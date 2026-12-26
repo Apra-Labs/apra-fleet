@@ -204,7 +204,7 @@ jobs:
                   | (if $green == null then $r else $r[:$green] end)[] | "\(.id) \(.created_at) \(.conclusion) \(.html_url)"')"
           while read -r id at c url; do
             [ -n "${id:-}" ] || continue
-            gh api --paginate "repos/${GH_REPO}/actions/runs/${id}/jobs?filter=latest&per_page=100" --jq '.jobs[]' | add "$id" "$at" "$c" "$url"
+            gh api --paginate "repos/${GH_REPO}/actions/runs/${id}/jobs?filter=all&per_page=100" --jq '.jobs[]' | add "$id" "$at" "$c" "$url"
           done <<<"$earlier"
 
           # The same one-open-issue rule and hidden marker as claim, so green

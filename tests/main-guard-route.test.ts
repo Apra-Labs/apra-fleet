@@ -299,6 +299,28 @@ describe('a nightly that stays red', () => {
     expect(text).not.toContain('only for that reason');
   });
 
+  it('keeps naming a hidden failure from an earlier night', () => {
+    const streak = redStreak([at(25, noBuild), at(24, masked)]);
+    expect(streak.onlyCapacity).toBe(false);
+    const text = redAlert(streak, opts);
+    expect(text).not.toContain('only for that reason');
+    expect(text).toContain(`- 2026-12-24: \`${UNDICI}\`: failed in attempt 1 (https://job/1), and the re-run then got no Mac`);
+  });
+
+  it('does not list a group as skipped when a later attempt ran its legs', () => {
+    const jobs = [...all(1, [skippedLegs, lost(ARM, 'macos-15')]), ...all(2, noLegs)];
+    const streak = redStreak([at(23, jobs), at(22, noBuild)]);
+    expect(streak.skipped).toEqual([]);
+    expect(streak.notRun.map((j: { name: string }) => j.name)).toContain('fresh-install (macos-15, pass U)');
+  });
+
+  it('does not wait for a retry that a timed out run never gets', () => {
+    for (const workflow of [REGRESSION_WORKFLOW, ARM_WORKFLOW]) {
+      const d = decide({ event: 'schedule', workflow, jobs: [lost('test (macos-15 arm64, full lane)', 'macos-15')], attempt: 1, streak: 2, conclusion: 'timed_out' });
+      expect(d.action, workflow).toBe('red-alert');
+    }
+  });
+
   it('a flake that passed on its re-run does not count against the shortage', () => {
     const flake = [...all(1, [failed(WIN, ['windows-2022'])]), ...all(2, noBuild)];
     expect(redStreak([at(25, flake), at(24, noBuild)])).toMatchObject({ onlyCapacity: true, masked: [] });
@@ -345,7 +367,8 @@ describe('main-guard red-streak alert wiring', () => {
 
   it('uses the one-issue marker, edits its comment, and shares one mention with the streak alert', () => {
     expect(job).toContain('contains(env.ISSUE_MARKER)');
-    expect(job).toContain('jobs?filter=all&per_page=100');
+    expect(job.match(/jobs\?filter=all&per_page=100/g)).toHaveLength(2);
+    expect(job).not.toContain('filter=latest');
     expect(job).toContain('gh api -X PATCH "repos/${GH_REPO}/issues/comments/${found}"');
     expect(job).toContain('if [ -n "$pinged" ]; then notify=""; fi');
     expect(job).not.toMatch(/main-autofix:dispatch|autofix-in-progress/);

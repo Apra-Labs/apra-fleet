@@ -50,7 +50,7 @@
 // since_date to $GITHUB_OUTPUT.
 import { readFileSync, appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { capacityLost, onMacos, AGGREGATOR, classify, latestJobs, maskedFailures, decide as capacityDecide } from './capacity-retry.mjs';
+import { capacityLost, onMacos, AGGREGATOR, classify, covers, latestJobs, maskedFailures, decide as capacityDecide } from './capacity-retry.mjs';
 
 /** Attempts up to which a real failure may still be re-run once here. */
 export const MAX_RERUN_ATTEMPT = 2;
@@ -111,9 +111,11 @@ export function decide({ jobs, prevJobs = [], prevScheduledJobs = [], attempt, e
   if (event !== 'push' && event !== 'schedule') return none(`event ${event} is not handled`);
   const bad = jobs.filter(isBad);
   // Another workflow is about to re-run this attempt, which wakes this one again.
+  // Both immediate retries act only on a run that concluded failure or cancelled.
   const retryPending =
-    (workflow === REGRESSION_WORKFLOW && attempt === 1 && bad.length > 0 && bad.every(onMacos)) ||
-    (workflow === ARM_WORKFLOW && capacityDecide(jobs, attempt).rerun);
+    (conclusion === 'failure' || conclusion === 'cancelled') &&
+    ((workflow === REGRESSION_WORKFLOW && attempt === 1 && bad.length > 0 && bad.every(onMacos)) ||
+      (workflow === ARM_WORKFLOW && capacityDecide(jobs, attempt).rerun));
   // Nothing to re-run or dispatch. A nightly that stays red must still be seen.
   const quiet = (reason) =>
     event === 'schedule' && streak >= 2 && !retryPending
@@ -187,9 +189,6 @@ export function redStreak(history) {
   // A matrix job skipped as a whole keeps its unexpanded name, which stands for
   // every one of its legs.
   const plain = (name) => name.replace(/(, )?[^,()]*\$\{\{[^}]*\}\}/g, '');
-  const covers = (template, name) =>
-    template.includes('${{') &&
-    new RegExp(`^${template.split(/\$\{\{[^}]*\}\}/).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(name);
   const day = (run) => run.created_at.slice(0, 10);
   // The first run of the unbroken stretch, ending now, that missed this job.
   const since = (name) => {
@@ -202,10 +201,15 @@ export function redStreak(history) {
     return from;
   };
   const listed = (jobs) => jobs.map((j) => ({ name: plain(j.name), since: since(j.name) }));
-  const realNames = (run) => [...maskedFailures(run.jobs), ...classify(latestJobs(run.jobs)).real].map((j) => j.name);
+  // Jobs that failed in their steps and whose re-run then got no Mac.
+  const hiddenIn = (run) =>
+    maskedFailures(run.jobs).map((now) => {
+      const failed = run.jobs.filter((j) => j.name === now.name && isReal(j)).at(-1);
+      return { name: now.name, attempt: failed.run_attempt, url: failed.html_url ?? '' };
+    });
   const jobs = length > 0 ? history[0].jobs : [];
   const latest = latestJobs(jobs);
-  const masked = maskedFailures(jobs);
+  const masked = length > 0 ? hiddenIn(history[0]) : [];
   const hidden = new Set(masked.map((j) => j.name));
   return {
     length,
@@ -217,16 +221,17 @@ export function redStreak(history) {
     notRun: listed(latest.filter((j) => capacityLost(j) && !hidden.has(j.name))),
     // Skipped jobs carry no runner labels, so the name says which are macOS.
     skipped: listed(latest.filter((j) => j.conclusion === 'skipped' && /macos/i.test(j.name))),
-    // Failed in its steps, then its re-run got no Mac.
-    masked: masked.map((now) => {
-      const failed = jobs.filter((j) => j.name === now.name && isReal(j)).at(-1);
-      return { name: now.name, attempt: failed.run_attempt, url: failed.html_url ?? '' };
-    }),
+    masked,
     other: classify(latest).real.map((j) => ({ name: j.name, conclusion: j.conclusion })),
     earlier: history
       .slice(1)
-      .map((run) => ({ day: day(run), url: run.url ?? '', names: realNames(run).map(plain) }))
-      .filter((run) => run.names.length > 0),
+      .map((run) => ({
+        day: day(run),
+        url: run.url ?? '',
+        names: classify(latestJobs(run.jobs)).real.map((j) => plain(j.name)),
+        masked: hiddenIn(run),
+      }))
+      .filter((run) => run.names.length > 0 || run.masked.length > 0),
   };
 }
 
@@ -235,6 +240,11 @@ export function redAlert(streak, { workflow, runUrl, notify = '' }) {
   if (streak.length < 2) return '';
   const section = (title, items, line) => (items.length > 0 ? ['', title, ...items.map(line)] : []);
   const missed = (j) => `- \`${j.name}\`: first missed in the run of ${j.since}`;
+  const failedIn = (j) => `\`${j.name}\`: failed in attempt ${j.attempt} (${j.url})`;
+  const earlier = streak.earlier.flatMap((r) => [
+    ...r.masked.map((j) => `- ${r.day}: ${failedIn(j)}, and the re-run then got no Mac, so it has not been disproved`),
+    ...(r.names.length > 0 ? [`- ${r.day}: ${r.names.map((n) => `\`${n}\``).join(', ')} (${r.url})`] : []),
+  ]);
   const count = `${streak.truncated ? 'at least ' : ''}${streak.length} consecutive scheduled runs on main, since ${streak.since}`;
   const headline = streak.onlyCapacity
     ? `GitHub had no Mac free: \`${workflow}\` is red only for that reason in ${count}.`
@@ -243,11 +253,11 @@ export function redAlert(streak, { workflow, runUrl, notify = '' }) {
     // Names the streak by its first run; main-guard.yml matches this line.
     `<!-- main-guard:red-alert since=${streak.id} -->`,
     `${notify ? `@${notify} ` : ''}${headline}`,
-    ...section('**Failed in its steps, and the re-run then got no Mac.** The failure has not been disproved:', streak.masked, (j) => `- \`${j.name}\`: failed in attempt ${j.attempt} (${j.url})`),
+    ...section('**Failed in its steps, and the re-run then got no Mac.** The failure has not been disproved:', streak.masked, (j) => `- ${failedIn(j)}`),
     ...section('GitHub had no Mac free for these jobs, which have not run:', streak.notRun, missed),
     ...section('Skipped because a job they need did not run:', streak.skipped, missed),
     ...section(`Also unsuccessful in the latest run (concluded \`${streak.conclusion}\`):`, streak.other, (j) => `- \`${j.name}\` (${j.conclusion})`),
-    ...section('Earlier runs of this streak had failures that were not a shortage:', streak.earlier, (r) => `- ${r.day}: ${r.names.map((n) => `\`${n}\``).join(', ')} (${r.url})`),
+    ...section('Earlier runs of this streak had failures that were not a shortage:', earlier, (line) => line),
     '',
     `No autofix agent is dispatched for the latest run${streak.onlyCapacity ? ', and no job failed in its steps in the latest attempt of these runs' : ''}. Jobs lost to a shortage are re-run a limited number of times; a green run closes this issue. Latest run: ${runUrl}`,
   ].join('\n');

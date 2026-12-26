@@ -126,7 +126,8 @@ It re-runs only a run that concluded `failure`, has been idle for 2h, is
 younger than 20h and lost jobs to capacity and nothing else, and only while no
 run of that workflow on main is queued or running. A real failure is never
 re-run by the sweep, including one from an earlier attempt whose re-run then
-got no Mac; such a run stays red and is not alerted.
+got no Mac; such a run stays red, and the red-streak alert names the failure
+once the nightly has been red for 2 runs.
 
 See "A nightly that stays red" for the alert.
 

@@ -59,13 +59,25 @@ export function capacityLost(job) {
   return job.conclusion === 'cancelled' && onMacos(job) && neverStarted(job);
 }
 
+/**
+ * True when `template`, the unexpanded name of a matrix job skipped as a whole
+ * ("x (pass ${{ matrix.pass }})"), stands for the leg `name`.
+ */
+export function covers(template, name) {
+  if (template === name || !template.includes('${{')) return false;
+  const parts = template.split(/\$\{\{[^}]*\}\}/).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(`^${parts.join('.*')}$`).test(name);
+}
+
 /** Each job's newest entry, from a list that may span attempts (filter=all). */
 export function latestJobs(jobs) {
   const newest = new Map();
   for (const j of jobs) {
     if (!newest.has(j.name) || (j.run_attempt ?? 0) >= (newest.get(j.name).run_attempt ?? 0)) newest.set(j.name, j);
   }
-  return [...newest.values()];
+  const all = [...newest.values()];
+  // A group skipped in one attempt is superseded by legs a later attempt ran.
+  return all.filter((g) => !all.some((leg) => covers(g.name, leg.name) && (leg.run_attempt ?? 0) > (g.run_attempt ?? 0)));
 }
 
 /**
