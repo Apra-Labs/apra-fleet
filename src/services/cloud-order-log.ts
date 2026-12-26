@@ -56,6 +56,9 @@ export type OrderState =
   /** Ended by the cloud before it was applied (replaced, expired, closed, gone): never applied. */
   | 'over';
 
+/** Work of a sprint on a member that was not seen to end. `cloudId`: the member as the cloud names it, when it is one of the run. */
+export interface OpenWork { sprintId: string; memberId: string; cloudId?: string }
+
 export interface OrderLogEntry {
   orderId: string;
   projectId: string;
@@ -80,13 +83,17 @@ export interface OrderLogEntry {
   error?: { code: string; message: string };
   /** Of an applied stop: ids of the members whose work was not seen to end. */
   notEnded?: string[];
+  /** The same as this device sees it, until it is empty. */
+  open?: OpenWork[];
   /** An end state the cloud has, or does not want any more. */
   reported: boolean;
   /** Of a start: the local sprint, and when it was asked for. */
   sprintId?: string;
   sentAt?: number;
   /** Of a start: how its run ended here, until the cloud took it. */
-  runEnd?: { status: 'success' | 'failed'; terminalReason?: string; reported: boolean };
+  runEnd?: { status: 'success' | 'failed' | 'cancelled'; at?: number; body?: Record<string, unknown>; reported: boolean };
+  /** Of a start: the cloud ids of its members. */
+  memberIds?: string[];
   /** Of an applied start: the cloud said that its claim is over, and the sprint was ended here. */
   lost?: true;
   receivedAt: number;
@@ -330,4 +337,20 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
     if (e.endedAt !== undefined && ['applied', 'refused', 'over'].includes(e.state)) return now - e.endedAt > ORDER_KEEP_MS;
     return e.state === 'received' && e.expiresAt !== undefined && now - e.expiresAt > ORDER_KEEP_MS;
   }
+}
+
+/** One run in the `runs` of a heartbeat. */
+export type RunDigest = { runId: string; status: 'running' | 'succeeded' | 'failed' | 'aborted'; terminalAt?: number };
+/** The most a digest takes. */
+const MAX_RUNS = 50;
+
+/** The run digest of a heartbeat: every sprint of an order that runs, or whose end the cloud has not heard. */
+export function runDigest(entries: OrderLogEntry[]): RunDigest[] {
+  return entries.filter((e) => e.cmd === 'startSprint' && e.runId !== undefined && !e.lost && (e.state === 'applying' || (e.state === 'applied' && !e.runEnd?.reported)))
+    .slice(-MAX_RUNS)
+    .map((e) => ({
+      runId: e.runId!,
+      status: e.runEnd ? (e.runEnd.status === 'success' ? 'succeeded' : e.runEnd.status === 'cancelled' ? 'aborted' : 'failed') : 'running',
+      ...(e.runEnd?.at !== undefined ? { terminalAt: e.runEnd.at } : {}),
+    }));
 }

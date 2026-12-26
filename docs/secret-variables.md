@@ -355,8 +355,7 @@ cloud, which refuses the write and stores nothing.
 
 With `cloud.deviceSync` on, the device keeps the cloud's command-signing public keys so it can
 verify signed cloud-to-device commands (`src/services/cloud-command-verify.ts`). No live command
-is received. Sprint orders are received and answered, but not carried out: see the end of this
-section.
+is received. Sprint orders are: see the end of this section.
 
 - The keys of the `apra-fleet join` reply are pinned in `cloud-command-keys.json` in the data dir,
   bound to the joined device and workspace (not in the secret store, not in the credential file).
@@ -381,12 +380,35 @@ section.
 - With `cloud.deviceSync` off, no key is kept and nothing is written.
 
 **Sprint orders.** An order to start or stop a sprint is signed like a command, waits in the cloud
-until the device fetches it, and is valid for hours. This version starts and stops no sprint for the
-cloud, and its heartbeat does not offer to. If an order arrives all the same:
+until the device fetches it, and is valid for hours. A computer takes orders when it is joined,
+`cloud.deviceSync` is on, and its supervisor runs with the supervisor member of a project of the
+cloud as its backlog member. Its heartbeat says so. Sprints that are started, stopped or resumed on
+the computer itself work the same with and without orders, and the cloud never ends one of them.
 
-- A start is refused with `start_not_supported`. Start the sprint on the computer itself.
-- A stop stays open with the reason `stop_not_supported`. The device does not report a sprint as
-  stopped that it did not stop. Stop it on the computer itself.
+- **Start.** Every field is checked again on the device: the members must be registered here and
+  linked to the cloud, their work folders must be clones of the ordered repository, and the branch
+  must not be the default branch. Then the set-up check of the supervisor runs. The sprint is started
+  through the supervisor and has the id `cloud-<order id>`. One order starts at most one sprint, also
+  when the server, the supervisor or the connection fails in between.
+- **A start waits** while something may pass: `member_busy` (another sprint or prompt works on a
+  member), `supervisor_off`, `member_offline`, or `run.blocked` from the cloud. It is refused with a
+  code when the reason stays.
+- **After a failed start** of an item, an order is refused with `last_start_failed` until a person
+  confirms the next start in the cloud. A failed start by an order never makes a start on this
+  computer ask for anything.
+- **Stop.** The sprint and its prompts on the members are ended. `applied` is reported only when the
+  supervisor can tell that nothing runs under the run; until then the order stays open with
+  `run_unknown`. Later starts of the same run are refused with `stopped`.
+- **A member that does not answer** a stop is named in the cloud. The device tries again, also after a
+  restart, and reports when its work has ended. It ends only the exact process it recorded
+  (`cloud-order-work.json` in the data dir: member, process id, start of the process), never one found
+  by a name or folder. Before an order starts a sprint, work that an earlier order left on a member is
+  ended first; if it cannot be, the start is refused with `leftover_not_ended`. Anything else that
+  works on a member is left alone, and the start waits.
+- A running sprint of an order goes on when the cloud cannot be reached. The device ends it only when
+  the cloud says that the run is over or not this device's any more.
+- An interactive session on a member cannot be ended from here. When the server was restarted while
+  one worked for an order, that member stays named as not ended.
 - The device asks for its orders only when the cloud says that there is something new, after a
   restart, and while an order is open. After an error it waits longer each time, up to 5 minutes; as long
   as the cloud says when it asks for too many requests (at most 1 hour); and at least 5 minutes when
@@ -396,8 +418,8 @@ cloud, and its heartbeat does not offer to. If an order arrives all the same:
   and the result; no signature, no name and no text. If it cannot be read or written, no order is
   taken, and the fleet log says so once. A damaged file is set aside as `cloud-orders.json.damaged`.
 - An order that does not prove genuine is written to the fleet log and not answered.
-- Without a joined workspace, or with `cloud.deviceSync` off, no order is asked for and there is no
-  such file.
+- Without a joined workspace, or with `cloud.deviceSync` off, no order is asked for and there are no
+  such files.
 
 ---
 

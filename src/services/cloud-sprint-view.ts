@@ -150,7 +150,7 @@ export const ENDED: ReadonlySet<SprintWord> = new Set(['succeeded', 'failed', 's
 /** The state row without generation, seq and run (cloud-sprint-sync.ts adds them). */
 export interface SprintRow {
   runId: string;
-  cloudRunId: null;
+  cloudRunId: string | null;
   name: string;
   state: SprintWord;
   pause: { kind: 'usage_limit' | 'question' | 'other'; member: null; since: string | null; resumeAt: string | null } | null;
@@ -224,6 +224,8 @@ export interface SprintInput {
   /** The supervisor's sprint id, which is the engine's run id. */
   sprintId: string;
   viewId: string;
+  /** The run of the cloud, for a sprint that a cloud order started. */
+  cloudRunId?: string | null;
   /** The supervisor's list row (or null when the sprint is gone from it). */
   row: Obj | null;
   /** The run state: `state` of GET /api/sprints/{id}, or the persisted end record. */
@@ -652,7 +654,7 @@ export function buildSprintView(input: SprintInput): BuiltView | null {
   return {
     row: {
       runId: cut(input.sprintId, MAX_TITLE),
-      cloudRunId: null,
+      cloudRunId: input.cloudRunId ?? null,
       name: cleanText(row?.name, input.clean, MAX_TITLE) ?? branch ?? cut(input.sprintId, MAX_TITLE),
       state,
       pause: waiting ? {

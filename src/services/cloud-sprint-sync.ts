@@ -160,6 +160,8 @@ export interface CloudSprintSyncDeps {
   userName(): string | null;
   /** Asks the beads sync to read device/beads again. */
   refreshProjects?(): void;
+  /** The run of the cloud that a sprint belongs to; null for a sprint started here. */
+  cloudRunOf?(sprintId: string): string | null;
   endRecord?(runId: string): Obj | null;
   stateFile?: string;
 }
@@ -476,7 +478,7 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       if (l.view && rec.row && from === l.built) return;
       l.built = from;
       l.view = buildSprintView({
-        sprintId: id, viewId: rec.viewId, row: l.row, run, ended: l.ended,
+        sprintId: id, viewId: rec.viewId, cloudRunId: deps.cloudRunOf?.(id) ?? null, row: l.row, run, ended: l.ended,
         unresponsive: l.silent >= SILENT_POLLS, replies: l.replies, clean: cleaner(),
       });
       if (l.view) rec.row = { ...l.view.row, ...(rec.row?.run ? { run: rec.row.run } : {}) };

@@ -449,6 +449,8 @@ export interface StartSprintArgs extends StopSprintArgs {
   limits: { budgetUsd?: number; maxCycles?: number };
   phases?: { regression: 'run' | 'skip' };
   requirementsFile?: string;
+  /** Start although the last start of an item failed. For this order only. */
+  retryFailed?: true;
 }
 
 const ORDER_ID_FIELD_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -477,7 +479,7 @@ export function stopSprintV1Args(args: unknown): string | undefined {
   return Number.isSafeInteger(args.orderNo) && (args.orderNo as number) >= 1 ? undefined : 'orderNo';
 }
 
-const START_FIELDS = ['runId', 'orderNo', 'items', 'members', 'roles', 'repositoryId', 'repositoryUrl', 'base', 'branch', 'goal', 'limits', 'phases', 'requirementsFile'];
+const START_FIELDS = ['runId', 'orderNo', 'items', 'members', 'roles', 'repositoryId', 'repositoryUrl', 'base', 'branch', 'goal', 'limits', 'phases', 'requirementsFile', 'retryFailed'];
 
 /**
  * startSprint v1 args, exactly as the contract gives them. The stricter rules
@@ -513,6 +515,7 @@ export function startSprintV1Args(args: unknown): string | undefined {
   if (maxCycles !== undefined && !(Number.isSafeInteger(maxCycles) && (maxCycles as number) >= 1)) return 'limits.maxCycles';
   if (args.phases !== undefined && (!isObj(args.phases) || unknownField(args.phases, ['regression']) !== undefined
     || (args.phases.regression !== 'run' && args.phases.regression !== 'skip'))) return 'phases';
+  if (args.retryFailed !== undefined && args.retryFailed !== true) return 'retryFailed';
   const file = args.requirementsFile;
   if (file !== undefined && (typeof file !== 'string' || file.length < 1 || file.length > 500
     || /[\\:\p{Cc}]/u.test(file) || /^[-/]/.test(file) || file.split('/').includes('..'))) return 'requirementsFile';

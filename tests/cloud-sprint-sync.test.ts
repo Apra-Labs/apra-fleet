@@ -165,6 +165,7 @@ describe('which sprints', () => {
     expect(row.url).toMatch(new RegExp(`^https://cloud\\.test/v1/ws/ws1/device/projects/proj-shop/sprints/${Date.parse(START)}-[0-9a-f]{24}$`));
     expect(row.body).toMatchObject({ generation: 3, seq: 1, runId: ID, name: 'A small shop', state: 'running', run: { contentHash: link.body.contentHash, bytes: link.body.bytes } });
     expect(put.body).toMatchObject({ schema: 'fleet-sprint-view/1', seq: 1 });
+    expect(row.body.cloudRunId).toBeNull();
     // The replies were read and reduced.
     expect(put.body.activity[3].outcome).toBe('sent_back');
     for (const c of calls) if (c.what.includes('local') || c.what === 'PUT bucket') expect(JSON.stringify(c.headers)).not.toContain('DEVICE-CRED');
@@ -762,5 +763,15 @@ describe('a failure stays inside', () => {
       sync.stop();
       expect(got).toEqual(['detect', 'stop']);
     });
+  });
+});
+
+describe('a sprint that an order of the cloud started', () => {
+  it('its view names the run of the cloud', async () => {
+    runs();
+    const sync = make({ cloudRunOf: (id) => (id === ID ? 'run-1' : null) });
+    sync.projects([SHOP], 1);
+    await advance(sync, 0);
+    expect(calls.find((c) => c.what === 'PUT row')!.body.cloudRunId).toBe('run-1');
   });
 });

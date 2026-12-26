@@ -69,7 +69,7 @@ export async function startCloudServices(
   // nowhere when the sync is off or failed to load.
   try {
     const { startDeviceHeartbeat, realHeartbeatDeps } = await deps.importDevice();
-    heartbeat = startDeviceHeartbeat(realHeartbeatDeps(log, sync?.heartbeatFeed, sync?.applyAdvert));
+    heartbeat = startDeviceHeartbeat(realHeartbeatDeps(log, sync?.heartbeatFeed, sync?.applyAdvert, ...(sync?.orders ? [sync.orders] : [])));
   } catch (err) {
     heartbeatFailure = `heartbeat (${reason(err)})`;
   }

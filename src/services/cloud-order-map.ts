@@ -4,8 +4,8 @@
  * hold. The signature proves who gave an order, not that it is harmless, so
  * every rule is checked here again.
  *
- * Pure: it reads no file, asks nobody and starts nothing. Nothing calls it to
- * launch a sprint in this version (cloud-orders.ts, ORDERS_TAKEN).
+ * Pure: it reads no file, asks nobody and starts nothing (cloud-order-run.ts
+ * does).
  *
  * Three results:
  *  - request: the body of POST /api/sprints, or what to stop. The set-up check
