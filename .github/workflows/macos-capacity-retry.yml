@@ -20,7 +20,8 @@ name: Retry macOS jobs that never got a machine
 # immediate retries (this one and regression-macos-retry.yml), so no two
 # workflows re-run the same attempt. The ticks follow the nightlies' finish;
 # GitHub may start them hours late, which those limits, not the cron, cover.
-# main-guard.yml raises the alert for a nightly that stays without a Mac.
+# main-guard.yml raises the alert for a nightly that stays red with nothing
+# dispatched, whether for lack of a Mac or any other mix of causes.
 #
 # Fork-safe: runs from the default branch's copy of this file, checks out only
 # the default branch (never the triggering run's code), and reads job metadata

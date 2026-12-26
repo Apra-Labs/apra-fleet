@@ -136,8 +136,12 @@ is dispatched without a flake re-run.
 
 ## A nightly that stays red
 
-A nightly red for 2 or more consecutive scheduled runs on main always ends in
-an autofix dispatch or one visible alert, whatever the mix of causes.
+A nightly red for 2 or more consecutive scheduled runs on main is meant to end
+in an autofix dispatch or one visible alert, whatever the mix of causes. Two
+limits: an API error in main-guard fails that main-guard run and posts nothing,
+so the alert can wait for the nightly's next run (a night); and while an autofix
+PR is open, a new dispatch is skipped with an issue comment that mentions no
+one.
 
 `red-alert` (main-guard.yml) covers the runs that would otherwise end in
 nothing: capacity loss, a run with no failed job, and a run that concluded

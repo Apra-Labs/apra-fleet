@@ -365,6 +365,18 @@ describe('main-guard red-streak alert wiring', () => {
     expect(job).not.toContain('group: main-autofix');
   });
 
+  it('reads only its own markers, and exits on a newer green run or an already alerted streak', () => {
+    // Both the issue and the comment lookups count the workflow's own posts only.
+    expect(job.match(/select\(\.user\.login == env\.MARKER_AUTHOR\)/g)).toHaveLength(2);
+    expect(job).toContain("mine='.[] | select(.user.login == env.MARKER_AUTHOR) | select(.body | startswith(env.ALERT_PREFIX)) | .id'");
+    const newer = job.indexOf('if [ -n "$newer" ]; then echo "A newer run already succeeded: $newer"; exit 0; fi');
+    const seen = job.indexOf('if [ -n "$seen" ]; then echo "This streak was already alerted."; exit 0; fi');
+    const post = job.indexOf('gh api "repos/${GH_REPO}/issues" -f title=');
+    expect(newer).toBeGreaterThan(0);
+    expect(seen).toBeGreaterThan(newer);
+    expect(post).toBeGreaterThan(seen);
+  });
+
   it('uses the one-issue marker, edits its comment, and shares one mention with the streak alert', () => {
     expect(job).toContain('contains(env.ISSUE_MARKER)');
     expect(job.match(/jobs\?filter=all&per_page=100/g)).toHaveLength(2);

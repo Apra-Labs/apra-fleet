@@ -188,6 +188,10 @@ describe('nightly capacity sweep wiring', () => {
     expect(sweep).toContain('--attempt "$attempt" --max-attempts 6');
     expect(sweep).toContain('jobs?filter=all&per_page=100');
     expect(sweep).toContain('gh run rerun "$id" --failed');
+    // The only shell line that keeps a refused run from being re-run.
+    const gate = sweep.indexOf('[[ "$verdict" == rerun=true:* ]] || continue\n');
+    expect(gate).toBeGreaterThan(0);
+    expect(gate).toBeLessThan(sweep.indexOf('gh run rerun'));
     expect(sweep).toContain('if [ "$again" != "$found" ]');
     expect(sweep).toContain('actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09');
     expect(sweep).not.toMatch(/\bref:|head_sha|head_branch/);
