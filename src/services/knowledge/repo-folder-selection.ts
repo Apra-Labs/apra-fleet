@@ -7,7 +7,11 @@
 //
 //   1. Resolve the input against every root as text (path.resolve) and keep
 //      the candidates that lie inside that root (case-insensitive on win32).
-//   2. Exactly one candidate must exist as a folder.
+//      An absolute input may also lie inside the root's real path, which is
+//      how fleet itself prints folders. Only the root is read for that, never
+//      anything the caller named.
+//   2. Exactly one candidate must exist as a folder. The same folder found
+//      through two spellings of the same opened folder counts once.
 //   3. Compare again with the real paths of root and candidate, so a symlink
 //      or junction leading outside is refused -- also one leading into
 //      another opened folder, whose text says the link leaves its folder.
@@ -24,8 +28,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { KbSelfError, absoluteGitDir, rootRepoTopLevel } from './kb-self.js';
-import { redactUserInfo } from './repo-folder-redact.js';
+import { KbSelfError, readGit, type GitRead } from './kb-self.js';
+import { redactUserInfo, startsWithUserInfo } from './repo-folder-redact.js';
 
 export type RepoFolderErrorCode = 'E-REPO-FOLDER-INVALID' | 'E-REPO-FOLDER-UNSUPPORTED';
 
@@ -87,12 +91,27 @@ function outsideError(repoFolder: string, resolved: readonly string[], roots: re
   );
 }
 
+/** The real path of `folder`, or null when it does not resolve. */
+function realPathOrNull(folder: string): string | null {
+  try {
+    return fs.realpathSync.native(folder);
+  } catch {
+    return null;
+  }
+}
+
+/** True when the absolute `folder` lies, as text, inside the real path of `root`. */
+function insideRealRoot(root: string, folder: string): boolean {
+  const realRoot = realPathOrNull(root);
+  return realRoot !== null && relativeInside(realRoot, folder) !== null;
+}
+
 /** Rule 1: candidates inside some root, compared as text only. */
 function textCandidates(rootFolders: readonly string[], repoFolder: string): Candidate[] {
   const byKey = new Map<string, Candidate>();
   for (const root of rootFolders) {
     const folder = path.resolve(root, repoFolder);
-    if (relativeInside(root, folder) === null) continue;
+    if (relativeInside(root, folder) === null && !(path.isAbsolute(repoFolder) && insideRealRoot(root, folder))) continue;
     const key = sameCase(folder);
     const known = byKey.get(key);
     if (known) known.roots.push(root);
@@ -109,9 +128,19 @@ function isDirectory(folder: string): boolean {
   }
 }
 
+/** Identifies a candidate by the real paths of its folder and of its opened folders. */
+function realKey(candidate: Candidate): string {
+  const roots = candidate.roots.map(r => sameCase(realPathOrNull(r) ?? r));
+  return JSON.stringify([sameCase(realPathOrNull(candidate.folder) ?? candidate.folder), ...[...new Set(roots)].sort()]);
+}
+
 /** Rule 2: exactly one candidate exists as a folder. */
 function existingCandidate(candidates: readonly Candidate[], repoFolder: string): Candidate {
   const existing = candidates.filter(c => isDirectory(c.folder));
+  // One folder opened under two spellings (directly and through a link) is not
+  // ambiguous. The opened folders must match too: a link into ANOTHER opened
+  // folder has the same real path, and rule 3 must still see it.
+  if (existing.length > 1 && new Set(existing.map(realKey)).size === 1) return existing[0];
   if (existing.length === 0) {
     throw new RepoFolderError(
       'E-REPO-FOLDER-INVALID',
@@ -133,28 +162,31 @@ function existingCandidate(candidates: readonly Candidate[], repoFolder: string)
 function realRootsContaining(candidate: Candidate, realFolder: string): string[] {
   const kept: string[] = [];
   for (const root of candidate.roots) {
-    let realRoot: string;
-    try {
-      realRoot = fs.realpathSync.native(root);
-    } catch {
-      continue;
-    }
-    if (relativeInside(realRoot, realFolder) !== null) kept.push(realRoot);
+    const realRoot = realPathOrNull(root);
+    if (realRoot !== null && relativeInside(realRoot, realFolder) !== null) kept.push(realRoot);
   }
   return kept;
 }
 
 /** The real paths of the roots that still resolve. */
 function realRootsOf(rootFolders: readonly string[]): string[] {
-  const real: string[] = [];
-  for (const root of rootFolders) {
-    try {
-      real.push(fs.realpathSync.native(root));
-    } catch {
-      // A root that no longer resolves contains nothing.
-    }
+  // A root that no longer resolves contains nothing.
+  return rootFolders.map(realPathOrNull).filter((r): r is string => r !== null);
+}
+
+const GIT_UNREADABLE_FIX = "Retry the call; if it keeps failing, run 'git rev-parse --show-toplevel' in that folder and fix what it reports.";
+
+/** The real path of the git directory git uses from `folder`; refused when git cannot tell. */
+function gitDirOf(folder: string): string {
+  const read: GitRead = readGit(folder, ['rev-parse', '--absolute-git-dir'], { ceiling: false });
+  if (read.kind !== 'ok') {
+    throw new RepoFolderError(
+      'E-REPO-FOLDER-INVALID',
+      `git could not read the repository of the requested folder at '${folder}' (${read.reason}), so which repository it belongs to is unknown.`,
+      GIT_UNREADABLE_FIX,
+    );
   }
-  return real;
+  return realPathOrNull(read.out) ?? path.resolve(read.out);
 }
 
 /**
@@ -165,12 +197,12 @@ function realRootsOf(rootFolders: readonly string[]): string[] {
  * subfolder uses the same git directory as its top level.
  */
 function assertSameGitDir(realFolder: string, realTop: string): void {
-  const folderGitDir = absoluteGitDir(realFolder);
-  const topGitDir = absoluteGitDir(realTop);
-  if (folderGitDir !== null && topGitDir !== null && sameCase(folderGitDir) === sameCase(topGitDir)) return;
+  const folderGitDir = gitDirOf(realFolder);
+  const topGitDir = gitDirOf(realTop);
+  if (sameCase(folderGitDir) === sameCase(topGitDir)) return;
   throw new RepoFolderError(
     'E-REPO-FOLDER-INVALID',
-    `The requested repository folder '${realFolder}' and its git top level '${realTop}' are different repositories (git directory '${folderGitDir ?? 'unreadable'}' versus '${topGitDir ?? 'unreadable'}': the repository's core.worktree points at the folder around it), so the call would be answered from a different repository than the one requested.`,
+    `The requested repository folder '${realFolder}' and its git top level '${realTop}' are different repositories (git directory '${folderGitDir}' versus '${topGitDir}': the repository's core.worktree points at the folder around it), so the call would be answered from a different repository than the one requested.`,
     `Pass the folder of a repository whose work tree is its own folder, or pass '${realTop}' to use the repository there.`,
   );
 }
@@ -197,6 +229,14 @@ export function selectRepoFolder(rootFolders: readonly string[], repoFolder: str
       'Pass a folder path (absolute, or relative to an opened folder), not a clone URL.',
     );
   }
+  if (startsWithUserInfo(repoFolder)) {
+    // Not quoted: without a scheme nothing marks where the password starts.
+    throw new RepoFolderError(
+      'E-REPO-FOLDER-INVALID',
+      'The requested repository folder starts with a user name and password, so it is a clone address and not a folder; it is not repeated here.',
+      'Pass a folder path (absolute, or relative to an opened folder), not a clone address.',
+    );
+  }
   const candidates = textCandidates(rootFolders, repoFolder);
   if (candidates.length === 0) {
     throw outsideError(repoFolder, rootFolders.map(r => path.resolve(r, repoFolder)), rootFolders);
@@ -221,8 +261,17 @@ export function selectRepoFolder(rootFolders: readonly string[], repoFolder: str
       relativeHint(),
     );
   }
-  const top = rootRepoTopLevel(realFolder);
-  if (top === null) {
+  const top = readGit(realFolder, ['rev-parse', '--show-toplevel'], { ceiling: false });
+  if (top.kind === 'failed') {
+    // A timeout, an ownership refusal or a broken config: not "no repository".
+    throw new KbSelfError(
+      'E-SELF-NOT-A-REPO',
+      realFolder,
+      `git could not read the requested repository folder '${realFolder}' (${top.reason}), so whether it is in a git repository is unknown.`,
+      GIT_UNREADABLE_FIX,
+    );
+  }
+  if (top.kind === 'not-a-repo' || !top.out) {
     throw new KbSelfError(
       'E-SELF-NOT-A-REPO',
       realFolder,
@@ -230,7 +279,7 @@ export function selectRepoFolder(rootFolders: readonly string[], repoFolder: str
       'Pass the folder of an existing git repository inside the folder the client opened.',
     );
   }
-  const realTop = fs.realpathSync.native(top);
+  const realTop = fs.realpathSync.native(top.out);
   if (relativeInside(realTop, realFolder) === null) {
     // core.worktree can point a repository's top level somewhere else: the
     // requested folder must never be answered from a different repository.
@@ -250,7 +299,7 @@ export function selectRepoFolder(rootFolders: readonly string[], repoFolder: str
     throw new RepoFolderError(
       'E-REPO-FOLDER-INVALID',
       `The requested repository folder '${realFolder}' is not a repository of its own: it belongs to the repository at '${realTop}', which contains the folder the client opened (a plain subfolder, an empty submodule or a broken .git).`,
-      `Pass the folder of a repository inside the opened folder, or omit the folder to use the repository at '${realTop}'.`,
+      `Pass the folder of a repository inside the opened folder, or pass the opened folder ${listRoots(realRoots)} to use the repository at '${realTop}'.`,
     );
   }
   return realTop;

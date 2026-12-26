@@ -183,6 +183,50 @@ describe('selectRepoFolder: refused folders', { timeout: GIT_HEAVY_TIMEOUT_MS },
   });
 });
 
+describe('selectRepoFolder: a folder opened through a link', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  let link: string;
+  beforeAll(() => {
+    link = path.join(scratch, 'parent-link');
+    fs.symlinkSync(parent, link, WIN ? 'junction' : 'dir');
+  }, GIT_HEAVY_TIMEOUT_MS);
+
+  it('the real path fleet prints is accepted back, and one outside is still refused', () => {
+    const printed = selectRepoFolder([link], 'widgets');
+    expect(printed).toBe(real(path.join(parent, 'widgets')));
+    expect(selectRepoFolder([link], printed)).toBe(printed);
+    expect(codeOf(() => selectRepoFolder([link], outside))).toBe('E-REPO-FOLDER-INVALID');
+    expect(codeOf(() => selectRepoFolder([link], path.join(parent, 'link-to-outside')))).toBe('E-REPO-FOLDER-INVALID');
+  });
+
+  it('one folder opened directly and through a link does not make a relative path ambiguous', () => {
+    for (const roots of [[parent, link], [link, parent]]) {
+      expect(selectRepoFolder(roots, 'widgets')).toBe(real(path.join(parent, 'widgets')));
+    }
+  });
+
+  it('a relative path that is a link into another opened folder stays ambiguous', () => {
+    const first = mkdir(path.join(scratch, 'amb-first'));
+    const second = mkdir(path.join(scratch, 'amb-second'));
+    gitRepo(path.join(second, 'tool'), 'https://example.test/tool.git');
+    fs.symlinkSync(path.join(second, 'tool'), path.join(first, 'tool'), WIN ? 'junction' : 'dir');
+    const err = errorOf(() => selectRepoFolder([first, second], 'tool'));
+    expect(err.code).toBe('E-REPO-FOLDER-INVALID');
+    expect(err.message).toMatch(/more than one folder/);
+  });
+});
+
+describe('selectRepoFolder: a repository git cannot read', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  it('a broken git config is reported as unreadable, not as no repository', () => {
+    const broken = gitRepo(path.join(parent, 'broken-config'), 'https://example.test/broken.git');
+    fs.appendFileSync(path.join(broken, '.git', 'config'), '[core]\n\tbare = notabool\n');
+    const err = errorOf(() => selectRepoFolder([parent], 'broken-config'));
+    expect(err.message).toMatch(/git could not read/);
+    expect(err.message).toMatch(/exited with status 128/);
+    expect(err.message).not.toMatch(/is not in a git repository/);
+    expect(err.message).not.toMatch(/core\.worktree/);
+  });
+});
+
 describe('selectRepoFolder: repositories inside repositories', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   it('a parent that is an origin-less repository still reaches a child repository', () => {
     const nest = gitRepo(path.join(scratch, 'nest'));
@@ -206,6 +250,10 @@ describe('selectRepoFolder: repositories inside repositories', { timeout: GIT_HE
       expect(err.message, child).toContain(real(host));
       // Setting up a repository there is never the advice: the caller may not own the folder.
       expect(err.message, child).not.toMatch(/initiali[sz]e/i);
+      // Omitting the folder could pick another opened folder; the advice names one that works.
+      expect(err.message, child).not.toMatch(/omit/i);
+      expect(err.message, child).toContain(`pass the opened folder '${real(host)}'`);
+      expect(selectRepoFolder([parent, host], real(host)), child).toBe(real(host));
     }
   });
 

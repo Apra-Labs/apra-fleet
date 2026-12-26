@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { redactUserInfo } from '../../src/services/knowledge/repo-folder-redact.js';
+import { redactRepoFolder, redactUserInfo } from '../../src/services/knowledge/repo-folder-redact.js';
 import { selectRepoFolder, RepoFolderError } from '../../src/services/knowledge/repo-folder-selection.js';
 import { formatKbCallLine } from '../../src/services/knowledge/kb-call-log.js';
 import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
@@ -86,6 +86,30 @@ describe('a URL in repo_folder is refused before resolving', { timeout: GIT_HEAV
     expect(err.message).not.toContain(scratch);
     for (const fragment of [USER, 'NOT', 'A_REAL_KEY']) expect(err.message).not.toContain(fragment);
   });
+
+  it.each([
+    ['scp-like', `${USER}:${SECRET}@example.test:org/w.git`, 'example.test:org/w.git'],
+    ['network-path', `//${USER}:${SECRET}@example.test/w.git`, '//example.test/w.git'],
+    ['one-letter user', `b:${SECRET}@example.test:org/w.git`, 'example.test:org/w.git'],
+  ])('a user name and password without a scheme (%s) is refused unquoted and logged redacted', (_name, value, logged) => {
+    const err = refusal(value);
+    expect(err.code).toBe('E-REPO-FOLDER-INVALID');
+    expect(err.message).toContain('user name and password');
+    expect(err.message).not.toContain(SECRET);
+    expect(err.message).not.toContain('example.test');
+    const line = formatKbCallLine({
+      toolName: 'kb_query', input: { query: 'q', repo_folder: value },
+      caller: { session: 'full', origin: 'agent' }, error: err, elapsedMs: 1,
+    });
+    expect(line).toContain(`repo_folder="${logged}"`);
+    expect(line).not.toContain(SECRET);
+  });
+
+  it.each(['widgets', 'user@home/widgets', 'C:\\work\\a@b', 'C:/work/a@b', '/home/bob/a:b@c', './a:b@c'])(
+    'the folder path %s is not taken for a user name and password', (value) => {
+      expect(redactRepoFolder(value)).toBe(value);
+      expect(refusal(`${value}-missing`).message).not.toContain('user name and password');
+    });
 
   it('a one-letter drive prefix is not a scheme, so it is not refused as a URL', () => {
     const err = refusal('C://nowhere-at-all');

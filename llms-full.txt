@@ -323,9 +323,11 @@ See [Semantic search](docs/knowledge-layer.md#6-semantic-search-on-by-default).
 
 Every KB tool call is scoped to the calling session's own repo -- a fleet
 server handling many members across many repos never lets one repo's
-learnings land in another repo's KB. No `kb_*` tool takes a scope argument:
-a member session uses its registered work folder and any other session uses
-the fleet server's working folder, and a folder that is not a git repository
+learnings land in another repo's KB. A member session uses its registered work
+folder. Any other session uses the first folder its client opened that is in a
+repository with an origin remote, or the repository a call names with
+`repo_folder` (see above); the fleet server's working folder is used only when
+the client reports no opened folders. A folder that is not a git repository
 with an origin remote is refused with a typed error that names the fix:
 `E-SELF-NO-WORKFOLDER` (create the folder or re-register the member),
 `E-SELF-NOT-A-REPO` (`git init` or clone there) or `E-SELF-NO-REMOTE`

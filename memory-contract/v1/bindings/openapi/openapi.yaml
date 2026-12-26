@@ -48,7 +48,7 @@
     },
     {
       "type": "https://github.com/Apra-Labs/apra-fleet/blob/main/memory-contract/v1/taxonomy.json#E-REPO-FOLDER-INVALID",
-      "title": "The repo_folder of a kb_* or code_* call is not a non-empty string, or does not name a folder inside a folder the client opened (a path outside every MCP root, a folder that does not exist, or one that is not in a git repository). Nothing is resolved, opened or changed.",
+      "title": "The repo_folder of a kb_* or code_* call is not a non-empty string, or does not name a folder inside a folder the client opened (a URL or clone address, a path outside every MCP root, a folder that does not exist, one found under two roots, or one that is only part of the repository around the opened folder). A folder in no git repository is E-SELF-NOT-A-REPO instead. Nothing is resolved, opened or changed.",
       "status": 400
     },
     {

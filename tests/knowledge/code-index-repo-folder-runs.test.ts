@@ -346,6 +346,9 @@ describe('analyze runs with repo_folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () 
         expect(out.structured?.retry_after_ms).toBe(180_000);
         expect(out.structured?.progress).toBeUndefined();
         expect(out.text).not.toContain('fake analyze gears');
+        // The text names the checkout that builds and does not send the reader to this folder's empty code_status.
+        expect(out.text).toContain(`an analyze of another folder (${co.main}) is running`);
+        expect(out.text).not.toContain('code_status shows');
       } finally {
         writeConfig(false);
       }
@@ -427,6 +430,40 @@ describe('analyze runs with repo_folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () 
 
       await finishRun('rivets', co.main);
     });
+  });
+
+  it('while a repo_folder build runs, a client opened through a link to that folder starts no second analyze', async () => {
+    const co = checkouts('dowels');
+    const viaParent = await connectWithRoots([parent]);
+    const viaLink = await connectWithRoots([co.link]);
+    await withFakeNpx(async () => {
+      expect((await callJson(viaParent, 'code_reindex', { repo_folder: 'dowels' })).outcome).toBe('started');
+      const liveLog = analyzeLog(co.main);
+      const second = await callJson(viaLink, 'code_reindex');
+      expect(second.outcome).toBe('already-running');
+      expect(second.detail).toContain(co.main);
+      expect(spawnsOf('dowels')).toHaveLength(1);
+      expect(analyzeLog(co.main)).toBe(liveLog);
+      await finishRun('dowels', co.main);
+      resetMarkers('dowels');
+      expect((await callJson(viaLink, 'code_reindex')).outcome).toBe('started');
+      await finishRun('dowels', co.main);
+    });
+  });
+
+  it('a run another server recorded for this folder is still building after an early meta.json with no commit', async () => {
+    const co = checkouts('washers');
+    fs.mkdirSync(codeIndexDir(co.main), { recursive: true });
+    fs.writeFileSync(path.join(codeIndexDir(co.main), 'status.json'), JSON.stringify({
+      repo: co.main, pid: process.pid, started: new Date(Date.now() - 60_000).toISOString(), lockHeld: false,
+      lastLine: 'working', lineCount: 1, phase: 'running', result: null, exitCode: null,
+    }));
+    fs.mkdirSync(path.dirname(metaPath(co.main)), { recursive: true });
+    fs.writeFileSync(metaPath(co.main), JSON.stringify({ repoPath: co.main, lastCommit: '', indexedAt: new Date().toISOString() }));
+    const client = await connectWithRoots([parent]);
+    const status = await callJson(client, 'code_status', { repo_folder: 'washers' });
+    expect(status.readiness).toBe('building');
+    expect(status.ready).toBe(false);
   });
 
   it('the pause set by a failed automatic build of a repo_folder call is seen at the real path under both spellings, and an explicit code_reindex with repo_folder clears both', async () => {

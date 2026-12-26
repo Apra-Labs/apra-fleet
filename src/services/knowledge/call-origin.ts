@@ -25,6 +25,22 @@ export type OriginRead =
 
 // `git remote get-url origin` exits 2 when there is no remote named origin.
 const NO_SUCH_REMOTE_EXIT = 2;
+// git before 2.30 exits 128 for that, as it does for every fatal error.
+const FATAL_EXIT = 128;
+// `git config --get` exits 1 when it read the config and the key is not set.
+const KEY_NOT_SET_EXIT = 1;
+
+/** True when git reads the config of `folder` and it sets no origin URL. */
+function hasNoConfiguredOrigin(folder: string, env: NodeJS.ProcessEnv): boolean {
+  try {
+    execFileSync(gitExecutable(), ['config', '--get', 'remote.origin.url'], {
+      cwd: folder, env, timeout: 3000, stdio: 'ignore', windowsHide: true,
+    });
+    return false;
+  } catch (err) {
+    return (err as { status?: number | null }).status === KEY_NOT_SET_EXIT;
+  }
+}
 
 /** Read `folder`'s origin remote once, now. Never throws. */
 export function readOrigin(folder: string): OriginRead {
@@ -39,6 +55,7 @@ export function readOrigin(folder: string): OriginRead {
   } catch (err) {
     const e = err as { status?: number | null; code?: string; signal?: string | null };
     if (e.status === NO_SUCH_REMOTE_EXIT) return { kind: 'none' };
+    if (e.status === FATAL_EXIT && hasNoConfiguredOrigin(folder, env)) return { kind: 'none' };
     if (e.code === 'ETIMEDOUT' || e.signal) return { kind: 'failed', reason: 'git did not answer within 3 seconds' };
     // git's own message is not quoted: it can echo a configured URL, which may
     // carry credentials.

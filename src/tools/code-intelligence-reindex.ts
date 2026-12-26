@@ -44,6 +44,8 @@ interface ReindexEntry {
    * that another checkout sharing its status folder is building.
    */
   runningIndexDir?: string;
+  /** The running child was started by a call that passed repo_folder (its folder is a real path). */
+  runningForRepoFolder?: boolean;
   lastFinishedAt?: number;
   /**
    * Set when an AUTOMATIC run ends without a ready index. While set, no
@@ -408,7 +410,7 @@ export function injectedBlockWarning(files: readonly string[]): string | null {
 
 export type SpawnAnalyzeOutcome =
   | { started: true; child: ChildProcess; dir: string }
-  | { started: false; reason: NotStartedReason; detail?: string };
+  | { started: false; reason: NotStartedReason; detail?: string; otherCheckout?: string };
 
 /**
  * Synchronously start `npx -y gitnexus analyze --index-only --force` in `repoPath` (detached off win32), with
@@ -424,6 +426,13 @@ export function spawnAnalyze(repoPath: string, opts: { auto?: boolean } = {}): S
   const keys = stateKeysOf(repoPath);
   const existing = state.get(stateKeyOf(repoPath));
   if (existing?.runningChild) return { started: false, reason: 'already-running' };
+  const linked = repoFolderRunOfSameFolder(repoPath);
+  if (linked !== null) {
+    return {
+      started: false, reason: 'already-running',
+      detail: `an analyze of this same folder is running under its real path (${linked}); retry when that build has ended`,
+    };
+  }
   // Checked before the log is opened: opening it truncates the other run's log.
   // Everything from here to setState below is synchronous, so two calls in
   // this process can never both pass this check and both start.
@@ -431,8 +440,8 @@ export function spawnAnalyze(repoPath: string, opts: { auto?: boolean } = {}): S
   const other = otherCheckoutRunningHere(repoPath, indexDir) ?? otherCheckoutLiveRun(repoPath);
   if (other !== null) {
     return {
-      started: false, reason: 'already-running',
-      detail: `an analyze of another checkout of the same origin (${other}) is running and shares this folder's status and log; retry when that build has ended`,
+      started: false, reason: 'already-running', otherCheckout: other,
+      detail: `an analyze of another folder (${other}) is running and shares this folder's status and log; retry when that build has ended`,
     };
   }
   if (readGitNexusIndexState(repoPath).lockHeld) {
@@ -514,6 +523,7 @@ export function spawnAnalyze(repoPath: string, opts: { auto?: boolean } = {}): S
     runningChild: child,
     runningAuto: auto,
     runningIndexDir: dir,
+    runningForRepoFolder: isRepoFolderCall(),
     lastFinishedAt: existing?.lastFinishedAt,
     autoPaused: auto ? existing?.autoPaused : undefined,
     gitnexusTooOld: auto ? existing?.gitnexusTooOld : undefined,
@@ -583,7 +593,7 @@ export type ScheduleNotStartedReason = 'disabled' | 'cooldown' | 'paused' | NotS
 export type ScheduleReindexOutcome =
   | { started: true }
   | { started: false; reason: 'paused'; pause: AutoReindexPause; detail?: string }
-  | { started: false; reason: Exclude<ScheduleNotStartedReason, 'paused'>; detail?: string };
+  | { started: false; reason: Exclude<ScheduleNotStartedReason, 'paused'>; detail?: string; otherCheckout?: string };
 
 /** The pause on automatic rebuilds of `repoPath`, or null when they are armed. */
 export function autoReindexPause(repoPath: string): AutoReindexPause | null {
@@ -621,7 +631,7 @@ export function scheduleReindex(repoPath: string): ScheduleReindexOutcome {
     }
 
     const out = spawnAnalyze(repoPath, { auto: true });
-    return out.started ? { started: true } : { started: false, reason: out.reason, detail: out.detail };
+    return out.started ? { started: true } : { started: false, reason: out.reason, detail: out.detail, otherCheckout: out.otherCheckout };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     try {
@@ -664,6 +674,20 @@ export function isRecordedAnalyzeAlive(repoPath: string, now: number = Date.now(
 /** codeIndexDir(repo), or null when it cannot be resolved. Never throws. */
 function codeIndexDirOrNull(repo: string): string | null {
   try { return codeIndexDir(repo); } catch { return null; }
+}
+
+/**
+ * For a call WITHOUT repo_folder: the real path of `repoPath` when a call that
+ * passed repo_folder has an analyze running there. Such a run is kept under
+ * the real path, which a client opened through a link does not spell, so
+ * without this a second analyze would start in the same folder.
+ */
+function repoFolderRunOfSameFolder(repoPath: string): string | null {
+  if (isRepoFolderCall()) return null;
+  for (const [folder, entry] of state) {
+    if (entry.runningChild && entry.runningForRepoFolder && realPathKey(folder) === realPathKey(repoPath)) return folder;
+  }
+  return null;
 }
 
 /**

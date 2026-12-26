@@ -1145,7 +1145,9 @@
  *   relative to the folder the client opened. Needed when the session was opened in a folder
  *   that holds several repositories; all other paths in the call are relative to that
  *   repository. Must be inside a folder the client opened (E-REPO-FOLDER-INVALID otherwise);
- *   not for member sessions (E-REPO-FOLDER-UNSUPPORTED).
+ *   not for member sessions (E-REPO-FOLDER-UNSUPPORTED). The MCP connection must declare the
+ *   roots capability and answer roots/list; this package's connect helpers do not, so on their
+ *   connection it fails with E-REPO-FOLDER-UNSUPPORTED.
  */
 
 /**
@@ -1515,7 +1517,8 @@ export function assertNoRemovedKbScopeKeys(tool, options) {
     const err = new Error(
         `E-SCOPE-KEY-REMOVED: ${tool} no longer accepts ${present.map((k) => `'${k}'`).join(', ')} ` +
         '(removed in the KB redesign); the call was not sent. Remediation: drop it -- every kb_* call acts on the ' +
-        "calling session's own KB (a member session's registered work folder; a FULL session's first MCP client root inside a git repository with an origin remote, or the fleet server working folder when the client offers no roots).",
+        "calling session's own KB (a member session's registered work folder; a FULL session's first MCP client root inside a git repository with an origin remote, or the fleet server working folder when the client offers no roots). " +
+        'To act on another repository, a session that is not a member session can pass repo_folder on kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback or kb_capabilities.',
     );
     err.code = 'E-SCOPE-KEY-REMOVED';
     throw err;

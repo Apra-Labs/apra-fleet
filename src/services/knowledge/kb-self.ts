@@ -28,6 +28,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { getRequestedRepoFolder, getSelfMemoSlot, isRepoFolderSupported, getSessionMemberId, getSessionRoots, type SessionRoots } from '../tool-scope.js';
 import { RepoFolderError, selectRepoFolder } from './repo-folder-selection.js';
+import { redactRepoFolder } from './repo-folder-redact.js';
 import { readOrigin, requestedFolderOrigin, unreadableOriginMessage } from './call-origin.js';
 import { getAgent } from '../registry.js';
 import type { Agent } from '../../types.js';
@@ -97,18 +98,47 @@ function noWorkFolder(folder: string, memberLabel?: string): KbSelfError {
   );
 }
 
-function gitOut(folder: string, args: string[], opts: { ceiling?: boolean } = {}): string | null {
+/** The outcome of one git read: its output, or why there is none. */
+export type GitRead =
+  | { kind: 'ok'; out: string }
+  /** git ran and reported that the folder is in no git repository. */
+  | { kind: 'not-a-repo'; reason: string }
+  /** git failed for another reason or timed out: the answer is unknown. */
+  | { kind: 'failed'; reason: string };
+
+/**
+ * Run git in `folder` and tell a folder in no repository apart from a git that
+ * could not answer. git's own message is matched, never quoted: it can echo a
+ * configured URL, which may carry credentials.
+ */
+export function readGit(folder: string, args: string[], opts: { ceiling?: boolean } = {}): GitRead {
   // Same ceiling as resolveProjectSlug: the folder itself must be the repo, so a
   // temp folder that merely sits inside some other checkout is not mistaken
   // for that checkout.
-  const env = opts.ceiling === false ? process.env : { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(folder) };
+  // LC_ALL=C: the message is matched below, so it must not be translated.
+  const env = { ...process.env, LC_ALL: 'C', ...(opts.ceiling === false ? {} : { GIT_CEILING_DIRECTORIES: path.dirname(folder) }) };
   try {
-    return execFileSync(gitExecutable(), args, {
-      cwd: folder, env, encoding: 'utf-8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
+    const out = execFileSync(gitExecutable(), args, {
+      cwd: folder, env, encoding: 'utf-8', timeout: 3000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     }).trim();
-  } catch {
-    return null;
+    return { kind: 'ok', out };
+  } catch (err) {
+    const e = err as { status?: number | null; code?: string; signal?: string | null; stderr?: string };
+    const stderr = String(e.stderr ?? '');
+    if (/not a git repository/i.test(stderr)) return { kind: 'not-a-repo', reason: 'not a git repository' };
+    if (e.code === 'ETIMEDOUT' || e.signal) return { kind: 'failed', reason: 'git did not answer within 3 seconds' };
+    if (/dubious ownership|safe\.directory/i.test(stderr)) {
+      return { kind: 'failed', reason: 'git refuses the repository because another user owns it (safe.directory)' };
+    }
+    if (typeof e.status === 'number') return { kind: 'failed', reason: `'git ${args.join(' ')}' exited with status ${e.status}` };
+    return { kind: 'failed', reason: `git could not be run${e.code ? ` (${e.code})` : ''}` };
   }
+}
+
+/** The output of readGit, or null whatever the reason there is none. */
+function gitOut(folder: string, args: string[], opts: { ceiling?: boolean } = {}): string | null {
+  const read = readGit(folder, args, opts);
+  return read.kind === 'ok' ? read.out : null;
 }
 
 /**
@@ -212,22 +242,6 @@ export function rootRepoTopLevel(root: string): string | null {
     if (fs.realpathSync.native(root) === fs.realpathSync.native(top)) return root;
   } catch { /* fall through to git's answer */ }
   return path.resolve(top);
-}
-
-/**
- * The absolute git directory git uses from `folder` (`git rev-parse
- * --absolute-git-dir`, no ceiling, like rootRepoTopLevel), as a real path;
- * null when git fails or the folder is in no repository. A linked worktree
- * answers its own directory under the main repository's .git/worktrees.
- */
-export function absoluteGitDir(folder: string): string | null {
-  const dir = gitOut(folder, ['rev-parse', '--absolute-git-dir'], { ceiling: false });
-  if (!dir) return null;
-  try {
-    return fs.realpathSync.native(dir);
-  } catch {
-    return path.resolve(dir);
-  }
 }
 
 /**
@@ -336,7 +350,7 @@ function selectRequestedFolder(roots: SessionRoots | undefined, requested: strin
       : `none of the client's MCP roots (${listForError(roots.offered)}) is a folder on this host`;
     throw new RepoFolderError(
       'E-REPO-FOLDER-UNSUPPORTED',
-      `The call asked for the repository folder '${requested}', but ${why}, so there is no opened folder to resolve it under; the server's working folder was not used in its place.`,
+      `The call asked for the repository folder '${redactRepoFolder(requested)}', but ${why}, so there is no opened folder to resolve it under; the server's working folder was not used in its place.`,
       'Open the client inside the repository (or in a folder that contains it) on this host, so it offers MCP roots.',
     );
   }
@@ -413,7 +427,7 @@ export function resolveSelfAnchor(): KbAnchor {
         folder,
         `This is a FULL session (no member identity) and none of the client's MCP roots (${listForError(self.roots?.folders ?? [folder])}) is in a git repository with an origin remote, so the session has no KB identity (code tools use the first offered git repository, '${folder}').`,
         isRepoFolderSupported()
-          ? REPO_FOLDER_FIX
+          ? `${REPO_FOLDER_FIX} If '${folder}' is the repository you mean, kb tools need it to have an origin remote.`
           : 'Use a client that opens in a repository with an origin, or open the client in a repository that has an origin remote.',
       );
     }

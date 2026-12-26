@@ -524,7 +524,12 @@ describe(
     () => {
         test('the server receives and honours repo_folder', async (t) => {
             const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'apra-fleet-client-repo-folder-')));
-            t.after(() => { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* best-effort */ } });
+            // The server is stopped before its folder is removed.
+            let transport;
+            t.after(async () => {
+                await transport?.stop();
+                try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* best-effort */ }
+            });
             const parent = path.join(tmp, 'parent');
             const widgets = path.join(parent, 'widgets');
             fs.mkdirSync(widgets, { recursive: true });
@@ -533,12 +538,11 @@ describe(
             const home = path.join(tmp, 'home');
             fs.mkdirSync(home);
 
-            const transport = new StdioTransport(process.execPath, [DIST_INDEX, 'run', '--transport', 'stdio'], {
+            transport = new StdioTransport(process.execPath, [DIST_INDEX, 'run', '--transport', 'stdio'], {
                 cwd: parent,
                 env: { ...process.env, HOME: home, USERPROFILE: home, APRA_FLEET_DATA_DIR: path.join(tmp, 'data') },
             });
             await transport.start();
-            t.after(() => transport.stop());
             // The client opens `parent`: answer the server's roots/list with it, as an IDE client does.
             transport.on('message', (message) => {
                 if (message.method !== 'roots/list') return;

@@ -7,7 +7,7 @@
     "repo_path": "/elsewhere/other-repo"
   },
   "error": {
-    "message": "E-SCOPE-KEY-REMOVED: kb_query no longer accepts 'repo_path' (removed in the KB redesign); the call was not run and no KB was changed. Remediation: repo_path: nothing -- drop it: every kb_* call acts on the calling session's own KB (a member session's registered work folder; a FULL session's first MCP client root inside a git repository with an origin remote, or the fleet server working folder when the client offers no roots). To act on another repository, pass repo_folder on kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback or kb_capabilities.",
+    "message": "E-SCOPE-KEY-REMOVED: kb_query no longer accepts 'repo_path' (removed in the KB redesign); the call was not run and no KB was changed. Remediation: repo_path: nothing -- drop it: every kb_* call acts on the calling session's own KB (a member session's registered work folder; a FULL session's first MCP client root inside a git repository with an origin remote, or the fleet server working folder when the client offers no roots). To act on another repository, a session that is not a member session can pass repo_folder on kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback or kb_capabilities; otherwise open the client in that repository, or call from a member session of a member registered on it.",
     "thrown": true
   },
   "expected_error_code": "E-SCOPE-KEY-REMOVED"

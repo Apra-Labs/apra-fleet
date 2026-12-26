@@ -94,7 +94,7 @@ function gitRepo(dir: string, origin: string): string {
   git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/main');
   git(dir, 'remote', 'add', 'origin', origin);
   fs.writeFileSync(path.join(dir, 'README.md'), `${path.basename(dir)}\n`);
-  for (let k = 0; k < NOTE_COUNT; k++) fs.writeFileSync(path.join(dir, 'notes', `n${k}.md`), `note ${k}\n`);
+  for (let k = 0; k < NOTE_COUNT; k++) fs.writeFileSync(path.join(dir, 'notes', 'n' + k + '.md'), 'note ' + k + '\n');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'init');
   return fs.realpathSync.native(dir);
@@ -556,6 +556,7 @@ describe('the repo_folder error-text table', { timeout: GIT_HEAVY_TIMEOUT_MS }, 
     expect(out.isError).toBe(true);
     expect(out.text).toContain('E-SELF-NO-REMOTE');
     expect(out.text).toContain('Pass repo_folder naming a repository inside the opened folder, or open the client inside one.');
+    expect(out.text).toContain('is the repository you mean, kb tools need it to have an origin remote');
     expect(out.text).not.toContain('git init');
     expect(out.text).not.toContain('git remote add origin');
   });
@@ -625,7 +626,8 @@ describe('the repo_folder error-text table', { timeout: GIT_HEAVY_TIMEOUT_MS }, 
     expect(out.isError).toBe(true);
     expect(out.text).toContain('E-SCOPE-KEY-REMOVED');
     expect(out.text).toContain('repo_path: nothing -- drop it');
-    expect(out.text).toContain('pass repo_folder on kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback or kb_capabilities');
+    expect(out.text).toContain('a session that is not a member session can pass repo_folder on kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback or kb_capabilities');
+    expect(out.text).toContain('call from a member session of a member registered on it');
   });
 
   it('the committed refusal-repo-folder-invalid fixture is what the real tool returns for a folder outside the opened one', async () => {
@@ -972,6 +974,27 @@ describe('every repo_folder tool answers for the requested repository', { timeou
       process.env.PATH = savedPath;
       if (gitOnlyDir) fs.rmSync(gitOnlyDir, { recursive: true, force: true });
     }
+  });
+
+  it('kb_session_prime returns the entries of the requested repository only', async () => {
+    const client = await connectWithRoots([parent]);
+    const title = `Primed only in widgets ${RUN}`;
+    const symbol = 'primedOnlyInWidgets';
+    const id = (await callJson(client, 'kb_capture', { ...captureArgs(title), symbols: [symbol], repo_folder: 'widgets' })).id as string;
+    const idsPrimed = async (folder: string) =>
+      ((await callJson(client, 'kb_session_prime', { repo_folder: folder, confidence: ALL_TIERS, hint_symbols: [symbol] })).top_entries as Array<{ id: string }>).map(e => e.id);
+    expect(await idsPrimed('widgets')).toContain(id);
+    expect(await idsPrimed('gadgets')).not.toContain(id);
+  });
+
+  it('an origin that gives no store name is refused and creates no store', async () => {
+    const odd = gitRepo(path.join(parent, 'odd-origin'), 'https://');
+    const client = await connectWithRoots([parent]);
+    const before = knowledgeDirs();
+    const out = await call(client, 'kb_query', { query: 'x', repo_folder: 'odd-origin' });
+    expect(out.isError, out.text).toBe(true);
+    expect(out.text).toContain(odd);
+    expect(knowledgeDirs()).toEqual(before);
   });
 
   it('every other code tool answers for the requested repository: its error names that folder', async () => {

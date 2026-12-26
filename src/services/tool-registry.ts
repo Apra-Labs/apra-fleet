@@ -398,7 +398,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
       // A successful call that passed repo_folder names the repository it was
       // answered from; the JSON result and structuredContent are unchanged.
       const repositoryLine = isError ? undefined : repositoryOfCall();
-      if (repositoryLine) content.push({ type: 'text' as const, text: repositoryReplyLine(repositoryLine) });
+      if (repositoryLine) content.push({ type: 'text' as const, text: sanitizeToolResult(repositoryReplyLine(repositoryLine)) });
       return { content, ...(structuredContent ? { structuredContent } : {}), ...(isError ? { isError: true } : {}) };
     };
   }

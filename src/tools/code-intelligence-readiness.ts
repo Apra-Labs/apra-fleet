@@ -278,6 +278,8 @@ function healText(heal: IndexHealOutcome | undefined): [string, string] {
   if (heal.started) return [' An index build was requested automatically.', RETRY_SOON];
   switch (heal.reason) {
     case 'already-running':
+      // code_status of this folder shows nothing of another checkout's build.
+      if (heal.otherCheckout) return [` No build was started${detail}.`, 'Retry the same call in a few minutes.'];
       return [' An index build is already running.', RETRY_SOON];
     case 'paused': {
       const p = heal.pause;

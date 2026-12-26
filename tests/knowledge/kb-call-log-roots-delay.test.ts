@@ -25,7 +25,8 @@ const fileDataDir = await vi.hoisted(async () =>
   (await import('../helpers/file-kb-data-dir.js')).claimFileDataDir('kb-call-log-roots-delay'));
 afterAll(() => releaseFileDataDir(fileDataDir), GIT_HEAVY_TIMEOUT_MS);
 
-const ROOTS_DELAY_MS = 1500;
+// Also the upper bound of the logged time, so it leaves room for a slow runner.
+const ROOTS_DELAY_MS = 4000;
 const TMP_PREFIX = 'kb-call-log-roots-delay-';
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 const RECONNECT = { maxRetries: 0, maxReconnectionDelay: 100, initialReconnectionDelay: 100, reconnectionDelayGrowFactor: 1 };

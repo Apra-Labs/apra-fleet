@@ -82,13 +82,13 @@
           "source": "src/services/knowledge/kb-removed-scope-keys.ts (assertNoRemovedKbScopeKeys), called by the kb_* tool wrapper in src/services/tool-registry.ts",
           "surfaced": "thrown",
           "retryable": false,
-          "remediation": "Drop the key: a member session acts on its registered work folder (a remote member's KB identity is its registered origin remote), a FULL session on its first MCP client root inside a git repository with an origin remote, or the fleet server's working folder when the client offers no roots. The thrown message names every removed key present and what replaces it.",
+          "remediation": "Drop the key: a member session acts on its registered work folder (a remote member's KB identity is its registered origin remote), a FULL session on its first MCP client root inside a git repository with an origin remote, or the fleet server's working folder when the client offers no roots. To act on another repository, a session that is not a member session can pass repo_folder on kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback or kb_capabilities. The thrown message names every removed key present and what replaces it.",
           "note": "The three keys stay declared on every kb_* input schema (described as REMOVED) only so the MCP layer does not strip them before the wrapper can refuse them. Raised for every kb_* tool, including kb_setup, which reaches no provider method and so is not listed in raising_methods."
         },
         {
           "$anchor": "E-REPO-FOLDER-INVALID",
           "code": "E-REPO-FOLDER-INVALID",
-          "meaning": "The repo_folder of a kb_* or code_* call is not a non-empty string, or does not name a folder inside a folder the client opened (a path outside every MCP root, a folder that does not exist, or one that is not in a git repository). Nothing is resolved, opened or changed.",
+          "meaning": "The repo_folder of a kb_* or code_* call is not a non-empty string, or does not name a folder inside a folder the client opened (a URL or clone address, a path outside every MCP root, a folder that does not exist, one found under two roots, or one that is only part of the repository around the opened folder). A folder in no git repository is E-SELF-NOT-A-REPO instead. Nothing is resolved, opened or changed.",
           "raising_methods": [
             { "method_id": "P-2", "member": "capture", "tool": "kb_capture", "position": "pre-provider" },
             { "method_id": "P-3", "member": "query", "tool": "kb_query", "position": "pre-provider" },
@@ -659,7 +659,7 @@
           "surfaced": "thrown",
           "retryable": false,
           "remediation": "Create the folder or re-register the member with an existing work folder (register_member / update_member).",
-          "group_decision": "PROVIDER_INTERNAL, not validation: no request field is wrong -- kb_* and code_* requests carry no scope argument. The configuration the session resolves to (its member registration or the server's working folder) cannot serve the call at all. Thrown before getKbProviders on every kb_* route, and before getProvider on every code_* route (position pre-provider). The thrown message carries a one-line 'Remediation:' clause."
+          "group_decision": "PROVIDER_INTERNAL, not validation: the fault is in the folder the call resolved to, not in the shape of a request field. The configuration the session resolves to (its member registration or the server's working folder) cannot serve the call at all. Thrown before getKbProviders on every kb_* route, and before getProvider on every code_* route (position pre-provider). The thrown message carries a one-line 'Remediation:' clause."
         },
         {
           "$anchor": "E-SELF-NOT-A-REPO",
@@ -703,7 +703,7 @@
           "surfaced": "thrown",
           "retryable": false,
           "remediation": "Run 'git init' (or clone the project) in the folder and add an origin remote.",
-          "group_decision": "PROVIDER_INTERNAL, not validation: no request field is wrong -- kb_* and code_* requests carry no scope argument. The configuration the session resolves to (its member registration or the server's working folder) cannot serve the call at all. Thrown before getKbProviders on every kb_* route, and before getProvider on every code_* route (position pre-provider). The thrown message carries a one-line 'Remediation:' clause."
+          "group_decision": "PROVIDER_INTERNAL, not validation: the fault is in the folder the call resolved to, not in the shape of a request field. The configuration the session resolves to (its member registration or the server's working folder) cannot serve the call at all. Thrown before getKbProviders on every kb_* route, and before getProvider on every code_* route (position pre-provider). The thrown message carries a one-line 'Remediation:' clause."
         },
         {
           "$anchor": "E-SELF-NO-REMOTE",
@@ -738,7 +738,7 @@
           "surfaced": "thrown",
           "retryable": false,
           "remediation": "Run 'git remote add origin <url>' in the folder (remote member: record the origin URL on the member's git_repos).",
-          "group_decision": "PROVIDER_INTERNAL, not validation: no request field is wrong -- kb_* requests carry no scope argument. The KB configuration the session resolves to (its member registration or the server's working folder) cannot serve the call at all. Thrown before getKbProviders, on every kb_* route (position pre-provider). The thrown message carries a one-line 'Remediation:' clause."
+          "group_decision": "PROVIDER_INTERNAL, not validation: the fault is in the folder the call resolved to, not in the shape of a request field. The KB configuration the session resolves to (its member registration or the server's working folder) cannot serve the call at all. Thrown before getKbProviders, on every kb_* route (position pre-provider). The thrown message carries a one-line 'Remediation:' clause."
         },
         {
           "$anchor": "E-MEMBER-VIEW-READ-ONLY",

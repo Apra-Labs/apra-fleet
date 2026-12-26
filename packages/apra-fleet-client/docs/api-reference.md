@@ -924,7 +924,9 @@ call is about, absolute or relative to the folder the client opened; needed when
 opened in a folder that holds several repositories. All other paths in the call are relative to
 that repository. A folder outside every opened folder fails with `E-REPO-FOLDER-INVALID`; a member
 session, a client that offers no MCP roots, or a `kb_*` tool that does not take it fails with
-`E-REPO-FOLDER-UNSUPPORTED`. A successful call that used it also returns a text item
+`E-REPO-FOLDER-UNSUPPORTED`. This package's own connect helpers declare no MCP roots, so on their
+connection `repo_folder` always fails with `E-REPO-FOLDER-UNSUPPORTED`: to use it, connect with an MCP
+client that declares the `roots` capability and answers `roots/list`. A successful call that used it also returns a text item
 `Repository: <host/path> (<folder>)`. Pass the same `repo_folder` on `codeReindex()` and the
 following `codeStatus()`.
 
