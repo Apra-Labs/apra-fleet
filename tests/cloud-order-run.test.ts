@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrderLog, type OrderState } from '../src/services/cloud-order-log.js';
 import { createOrderRunner } from '../src/services/cloud-order-run.js';
 import { createOrderSupervisor } from '../src/services/cloud-order-supervisor.js';
@@ -151,18 +151,23 @@ class Members {
   origins: Record<string, string> = {};
   git: string[] = [];
   /** `git remote get-url origin` of a member fails so; `remotes`: what `git remote` lists then. */
-  broken: Record<string, { stderr: string; remotes?: string }> = {};
+  broken: Record<string, { stderr: string; remotes?: string; gone?: boolean }> = {};
   online: Record<string, boolean> = {};
   renewable: (a: Agent, url: string | null) => boolean = () => false;
   /** `git ls-remote` fails, and origin/HEAD is not set: these are the branches of the last fetch. */
   fetched: string[] | null = null;
-  elsewhere = '';
+  /** What a shell profile writes to stderr at each command. */
+  noise = '';
+  asksDefault: (url: string) => string | null = () => null;
+  /** Runs while something is being ended on a member. */
+  ending: (memberId: string) => void = () => {};
   exec = async (agent: Agent, command: string): Promise<{ stdout: string }> => {
     if (!this.reachable.has(agent.id)) throw new Error('unreachable');
     if (!command.includes('fleet-work-end')) {
       const pids = [...command.match(/for p in ([\d ]+);/)![1].matchAll(/\d+/g)].map(Number);
       return { stdout: pids.map((p) => `fleet-work ${p} ${this.procs.get(p)?.mark ?? 'gone'};`).join('\n') };
     }
+    this.ending(agent.id);
     const [, pid, mark] = command.match(/"\$\(id (\d+)\)" = "([^"]+)"/)!;
     const p = this.procs.get(Number(pid));
     if (p?.mark === mark && p.dies) { this.procs.delete(Number(pid)); this.killed.push(Number(pid)); }
@@ -178,8 +183,8 @@ class Members {
     if (this.fetched && command.startsWith('git config')) return { code: 0, stdout: '+refs/heads/*:refs/remotes/origin/*\n', stderr: '' };
     if (this.fetched && command.startsWith('git branch')) return { code: 0, stdout: this.fetched.map((b) => `  origin/${b}\n`).join(''), stderr: '' };
     if (command.includes('ls-remote')) return { code: 0, stdout: 'ref: refs/heads/main\tHEAD\nabc\tHEAD\n' };
-    if (this.elsewhere === agent.id) return { code: 0, stdout: 'https://git.example/acme/other.git\n', stderr: "Set-Location : Cannot find path 'C:/x' because it does not exist." };
-    return { code: 0, stdout: `${this.origins[agent.id] ?? 'git@git.example:acme/shop.git'}\n` };
+    if (command === 'echo fleet-here') return bad?.gone ? { code: 1, stdout: '', stderr: bad.stderr } : { code: 0, stdout: 'fleet-here\n', stderr: this.noise };
+    return { code: 0, stdout: `${this.origins[agent.id] ?? 'git@git.example:acme/shop.git'}\n`, stderr: this.noise };
   };
 }
 
@@ -203,7 +208,7 @@ function boot(): void {
     stopPrompt: async (m, s) => { if (members.prompts.get(m) !== s) return 'not_running'; if (unconfirmed) return 'not_confirmed'; members.prompts.delete(m); return 'stopped'; }, currentPid: () => currentPid,
   });
   const runner = createOrderRunner({
-    supervisor: createOrderSupervisor({ fetch: sup.fetch, port: () => 8787 }), work, listMembers: () => AGENTS, runOnMember: members.run, online: (a) => members.online[a.id] ?? false, mayRenewAccess: (a, url) => members.renewable(a, url),
+    supervisor: createOrderSupervisor({ fetch: sup.fetch, port: () => 8787 }), work, listMembers: () => AGENTS, runOnMember: members.run, online: (a) => members.online[a.id] ?? false, mayRenewAccess: (a, url) => members.renewable(a, url), askDefaultBranch: async (url) => members.asksDefault(url),
     runningPrompt: (id) => members.prompts.get(id), log: (m) => lines.push(m), now: () => clock, monotonic: () => clock,
   });
   device = createCloudOrders({ fetch: cloud.fetch, readCredentials: () => CREDS, log: (m) => lines.push(m), now: () => clock, monotonic: () => clock, random: () => 1, dir, syncOn: () => true, runner });
@@ -467,6 +472,44 @@ describe('exactly once', () => {
     boot();
     await ping(3);
     expect([cloud.says(o), sup.spawned.length, log().get(o.orderId)!.state]).toEqual(['applied', 1, 'applied']);
+  });
+
+  it('the launch never arrived, and a stop came: refused at once, without another look at the members or a claim', async () => {
+    const o = start();
+    sup.fault = (r) => (r.endsWith('/start') ? 'drop' : undefined);
+    await ping();
+    expect(log().get(o.orderId)!.state).toBe('applying');
+    sup.fault = () => undefined;
+    const s = stop();
+    sup.asked = []; members.asked = [];
+    await ping(2);
+    expect([cloud.says(s), log().get(o.orderId)!.state, log().get(o.orderId)!.error!.code]).toEqual(['applied', 'refused', 'stopped']);
+    expect([sup.asked.filter((a) => /\/(check|start)$/.test(a.route)), members.asked, sup.spawned]).toEqual([[], [], []]);
+  });
+  it('a supervisor that is too old for the stop: the stop says so and waits', async () => {
+    start();
+    await ping();
+    const real = sup.fetch;
+    const s = stop();
+    sup.fetch = async (input, init) => (String(input).endsWith('/stop') ? json(404, {}) : real(input, init));
+    boot();
+    await ping();
+    expect(cloud.of(s).why).toEqual({ code: 'run_unknown', message: expect.stringMatching(/too old for orders of the cloud\. Wait until no sprint runs, or stop it/) });
+    sup.fetch = real;
+    boot();
+    await ping();
+    expect(cloud.says(s)).toBe('applied');
+  });
+  it('the answer of the launch was lost, and a stop came first: its sprint is found, and its run counts as cancelled', async () => {
+    const o = start();
+    sup.fault = (r) => (r.endsWith('/start') ? 'lost' : r.startsWith('GET') && r.includes(o.orderId) ? 'drop' : undefined);
+    await ping();
+    expect(log().get(o.orderId)!.state).toBe('applying');
+    sup.fault = () => undefined;
+    const s = stop();
+    await ping(2);
+    expect([cloud.says(s), log().get(o.orderId)]).toEqual(['applied', expect.objectContaining({ state: 'applied', runEnd: { status: 'cancelled', reported: true } })]);
+    expect([cloud.count('/report'), device.heartbeat().runs]).toEqual([0, undefined]);
   });
 
   it('killed while applying and the supervisor is off: nobody guesses; when it is back its word counts', async () => {
@@ -900,6 +943,53 @@ describe('work of an earlier sprint on a member', () => {
     await ping();
     expect([cloud.says(next), sup.spawned.length]).toEqual(['applied', 2]);
   });
+  it.each<[string, string | null]>([['a person', null], ['a local sprint', 'my-local-sprint']])('while it is ended on one member, a prompt of %s starts on the next: it is left alone, and the start waits', async (_n, by) => {
+    const o = start();
+    await ping();
+    await prompt(o, 'L-a', 501);
+    await prompt(o, 'L-b', 502);
+    Object.assign(sup.sprints.get(o.orderId)!, { phase: 'ended', end: { status: 'failed', terminalReason: 'crashed' } });
+    boot();
+    await ping();
+    const ended = vi.spyOn(work, 'end');
+    members.ending = (id) => { if (id === 'L-a') members.prompts.set('L-b', by); };
+    const next = start({ runId: 'run-2' });
+    await ping();
+    expect(cloud.of(next).why).toEqual({ code: 'member_busy', message: 'another prompt runs on "checker"', members: ['mem-b'] });
+    expect([members.prompts.get('L-b'), ended.mock.calls, members.killed, sup.spawned.length]).toEqual([by, [[`cloud-${o.orderId}`, 'L-a']], [501], 1]);
+    members.ending = () => {};
+    members.prompts.delete('L-b');
+    await ping();
+    expect([cloud.says(next), members.killed]).toEqual(['applied', [501, 502]]);
+  });
+  it('the same on a member that nothing was left on: the run is not even claimed', async () => {
+    const o = start();
+    await ping();
+    await prompt(o, 'L-a', 501);
+    Object.assign(sup.sprints.get(o.orderId)!, { phase: 'ended', end: { status: 'failed', terminalReason: 'crashed' } });
+    boot();
+    await ping();
+    members.ending = () => { members.prompts.set('L-b', null); };
+    const next = start({ runId: 'run-2' });
+    await ping();
+    expect([cloud.says(next), cloud.requests.filter((r) => r.includes('run-2') && r.endsWith('/claim')), members.killed]).toEqual(['received:member_busy', [], [501]]);
+  });
+  it('the same between two leftovers of one member; and nothing that is not of an order is ever ended', async () => {
+    const o = start();
+    await ping();
+    await prompt(o, 'L-a', 501);
+    Object.assign(sup.sprints.get(o.orderId)!, { phase: 'ended', end: { status: 'failed', terminalReason: 'crashed' } });
+    const older = { orderId: '2'.repeat(26) } as Listed;
+    await prompt(older, 'L-a', 503);
+    boot();
+    await ping();
+    members.ending = () => { members.prompts.set('L-a', null); };
+    const next = start({ runId: 'run-2' });
+    await ping();
+    expect([cloud.says(next), members.killed.length, members.prompts.get('L-a')]).toEqual(['received:member_busy', 1, null]);
+    members.prompts.set('L-b', 'my-local-sprint');
+    expect([await work.end('my-local-sprint', 'L-b'), await work.end(null as unknown as string, 'L-a'), members.prompts.get('L-b')]).toEqual(['unknown', 'unknown', 'my-local-sprint']);
+  });
   it('of an order, and it cannot be ended: refused with that reason, nothing started', async () => {
     await leftover(false);
     const next = start({ runId: 'run-2' });
@@ -1070,8 +1160,7 @@ describe('what a person is told', () => {
     ['a clone without origin, and one whose origin is a folder', () => { members.broken['L-a'] = { stderr: "error: No such remote 'origin'", remotes: 'upstream\n' }; members.origins['L-b'] = '/srv/git/shop.git'; }, { code: 'origin_missing', message: 'the clone of "builder" has no git remote "origin"; the git remote "origin" of "checker" is not an address on a git server', members: ['mem-a'] }],
     ['origin is a folder', () => { members.origins['L-b'] = 'C:/git/shop.git'; }, { code: 'origin_not_on_server', message: 'the git remote "origin" of "checker" is not an address on a git server', members: ['mem-b'] }],
     ['origin cannot be read', () => { members.broken['L-a'] = { stderr: 'fatal: bad config line 3 in file /w/.git/config' }; }, { code: 'origin_unknown', message: 'the address of the git remote "origin" could not be read on "builder"', members: ['mem-a'] }],
-    ['the folder is gone, and the shell went on in another clone', () => { members.elsewhere = 'L-a'; }, { code: 'member_offline', message: '"builder" does not answer, or its work folder is missing', members: ['mem-a'] }],
-    ['the folder is gone', () => { members.broken['L-a'] = { stderr: 'sh: 1: cd: can\'t cd to /w/builder' }; }, { code: 'member_offline', message: '"builder" does not answer, or its work folder is missing', members: ['mem-a'] }],
+    ['the folder is gone', () => { members.broken['L-a'] = { stderr: 'sh: 1: cd: can\'t cd to /w/builder', gone: true }; }, { code: 'member_offline', message: '"builder" does not answer, or its work folder is missing', members: ['mem-a'] }],
     ['two members cannot ask the repository: a warning for a local start, a wait for an order', () => { sup.findings = [{ level: 'warning', code: 'base_branch_unverified', members: ['Builder', 'checker', 'not registered'], sentence: "builder: fatal: could not read from https://me:fc_secret@git.example/x" }]; }, { code: 'repository_unreadable', message: '"Builder", "checker" could not ask the repository for the base branch', members: ['mem-a', 'mem-b'] }],
   ])('waiting: %s; the same text is not told again, also after a restart', async (_n, set, why) => {
     set();
@@ -1131,8 +1220,31 @@ describe('what a person is told', () => {
       members.fetched = ['main', 'feat/x'];
       const p = start({ runId: 'run-2' });
       await ping();
-      expect(cloud.says(p)).toMatch(/^received:/);
+      expect(cloud.of(p).why).toEqual({ code: 'default_branch_unknown', message: '"boss" could not read the default branch of the repository, and a sprint never works on that branch. Repair the git access of this member', members: ['mem-sup'] });
+      // The App of this server does not need the sign-in of the member.
+      const asked: string[] = [];
+      members.asksDefault = (url) => { asked.push(url); return 'main'; };
+      sup.sprints.clear();
+      await ping();
+      expect([cloud.says(p), asked]).toEqual(['applied', ['https://git.example/acme/shop']]);
+      members.asksDefault = () => 'feat/x';
+      sup.sprints.clear();
+      const q = start({ runId: 'run-3' });
+      await ping();
+      expect(cloud.says(q)).toBe('refused:branch_not_allowed');
     });
+  });
+
+  it('a shell profile that complains about another folder: the member is there, and it starts', async () => {
+    members.noise = "/home/me/.bashrc: line 3: cd: /old/project: No such file or directory\nSet-Location : Cannot find path 'C:/old' because it does not exist.\n+ FullyQualifiedErrorId : PathNotFound";
+    const o = start();
+    await ping();
+    expect(cloud.says(o)).toBe('applied');
+    // Also when git has something else to say.
+    members.broken['L-a'] = { stderr: `${members.noise}\nerror: No such remote 'origin'`, remotes: 'upstream\n' };
+    const p = start({ runId: 'run-2' });
+    await ping();
+    expect(cloud.says(p)).toBe('received:origin_missing');
   });
 
   it('the fleet log has the answer of git to a member, without the login; the cloud does not', async () => {
@@ -1347,19 +1459,22 @@ describe('the problems of a heartbeat', () => {
     expect([list.length, new Set(list.map((p) => p.runId)).size]).toEqual([8, 8]);
   });
 
-  it('members known to be online are looked at once an hour and after a change of the folder; the others never', async () => {
+  it('members known to be online are looked at once an hour, sooner with a problem, and after a change of the folder; the others never', async () => {
     const cloudMachine = { ...member('L-c', 'burst', 'mem-c'), cloud: {} } as unknown as Agent;
     AGENTS.push(cloudMachine);
     try {
       members.online = { 'L-a': true, 'L-c': true };
       members.broken['L-a'] = { stderr: 'x', remotes: '' };
       await ping(1, 1000); await settle();
-      expect(members.asked).toEqual(['L-a git remote get-url origin', 'L-a git remote']);
+      expect(members.asked).toEqual(['L-a git remote get-url origin', 'L-a echo fleet-here', 'L-a git remote']);
       expect(beat().problems).toEqual([
         { code: 'origin_missing', message: 'the clone of "builder" has no git remote "origin"', members: ['mem-a'] },
       ]);
-      await ping(20, 60_000); await settle();
-      expect(members.asked).toHaveLength(2);
+      await ping(9, 60_000); await settle();
+      expect(members.asked).toHaveLength(3);
+      // A person may have repaired it.
+      await ping(1, 60_000); await settle();
+      expect(members.asked).toHaveLength(6);
       const a = AGENTS.find((x) => x.id === 'L-a')!;
       const folder = a.workFolder;
       a.workFolder = '/w/other';
@@ -1367,9 +1482,11 @@ describe('the problems of a heartbeat', () => {
       delete members.broken['L-a'];
       await ping(1, 1000); await settle();
       a.workFolder = folder;
-      expect(members.asked).toHaveLength(3);
+      expect(members.asked).toHaveLength(7);
+      await ping(20, 60_000); await settle();
+      expect(members.asked).toHaveLength(8);
       await ping(1, 61 * 60_000); await settle();
-      expect(members.asked).toHaveLength(4);
+      expect(members.asked).toHaveLength(9);
       members.broken['L-a'] = { stderr: 'x', remotes: '' };
       await ping(1, 61 * 60_000); await settle();
       expect(codes()).toEqual(['origin_missing']);

@@ -75,6 +75,8 @@ export interface OrderRunDeps {
   online(agent: Agent): boolean;
   /** Whether a sprint may repair the sign-in of a member to its repository (`url`; null: not known) by itself. False only when that is certain. */
   mayRenewAccess(agent: Agent, url: string | null): boolean;
+  /** The default branch as this computer can ask for it without a member; null: it cannot. */
+  askDefaultBranch(url: string, timeoutMs: number): Promise<string | null>;
   /** The sprint whose prompt runs on the member now (null: a prompt without one), undefined when none does. */
   runningPrompt(memberId: string): string | null | undefined;
   log(msg: string): void;
@@ -116,6 +118,8 @@ const LEFT_MIN_MS = 15 * 1000;
 const LEFT_MAX_MS = 10 * 60 * 1000;
 /** The repository of a member is looked at for the problems of a heartbeat this often at the most. */
 const ORIGIN_LOOK_MS = 60 * 60 * 1000;
+/** One with a problem sooner: a person may have repaired it. */
+const ORIGIN_AGAIN_MS = 10 * 60 * 1000;
 /** The time that the next look may take to come. */
 const ORIGIN_GRACE_MS = 5 * 60 * 1000;
 const SPRINT_ID_RE = /^[A-Za-z0-9._-]{1,100}$/;
@@ -242,10 +246,13 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     try { const a = await deps.runOnMember(agent, command, GIT_MS); return a.code === 0 ? a.stdout : null; } catch { return null; }
   };
   /** The default branch, '' when it is not known but certainly not `ordered`, else null. */
-  async function defaultBranch(agent: Agent, ordered: string): Promise<string | null> {
+  async function defaultBranch(agent: Agent, ordered: string, url: string): Promise<string | null> {
     const remote = await git(agent, 'git -c credential.interactive=false ls-remote --symref origin HEAD');
     const named = remote?.match(/^ref: refs\/heads\/(\S+)\s+HEAD\s*$/m)?.[1];
     if (named) return named;
+    // The sign-in of the member may have expired: the sprint renews it, and this must not wait for that.
+    const asked = await deps.askDefaultBranch(url, GIT_MS);
+    if (asked) return asked;
     const kept = (await git(agent, 'git symbolic-ref --short refs/remotes/origin/HEAD'))?.trim().replace(/^origin\//, '');
     if (kept) return kept;
     // A clone that fetches every branch has the default one, so a branch it does not have is another.
@@ -282,9 +289,10 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     const run = async (command: string) => { try { return await deps.runOnMember(a, command, GIT_MS); } catch { return null; } };
     const folder = a.workFolder;
     const got = await run('git remote get-url origin');
-    // The shell could not go to the folder. PowerShell goes on in another one, so its answer is about that one.
-    const gone = /\bcd:|Cannot find path|PathNotFound/.test(got?.stderr ?? '');
-    const url = got?.code === 0 && !gone ? got.stdout.trim() || null : null;
+    const url = got?.code === 0 ? got.stdout.trim() || null : null;
+    // Whether the folder is there is asked with a command that cannot fail in it: the texts of a shell say too much and too little.
+    const there = got && got.code !== 0 ? await run('echo fleet-here') : null;
+    const gone = there !== null && !(there.code === 0 && there.stdout.includes('fleet-here'));
     let code: OriginCode | null = null;
     if (url !== null) code = remoteKey(url) === null ? 'origin_not_on_server' : null;
     else if (!got) code = 'origin_unknown';
@@ -319,11 +327,14 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
       await Promise.all(linked(r.creds).map(async (a) => {
         if (!ids.has(cloudId(a)) || a.agentType === 'relay' || a.cloud) return;
         const last = origins.get(a.id);
-        if (last && last.folder === a.workFolder && deps.monotonic() - last.at < ORIGIN_LOOK_MS) return;
+        if (last && last.folder === a.workFolder && deps.monotonic() - last.at < (last.code ? ORIGIN_AGAIN_MS : ORIGIN_LOOK_MS)) return;
         if (deps.online(a)) await readOrigin(a);
       }));
     } catch { /* looked at again after the next round */ } finally { looking = false; r.changed(); }
   }
+
+  /** A person or a local sprint works there now: that is never ended, the start waits. */
+  const ofOthers = (m: Agent): boolean => { const now = deps.runningPrompt(m.id); return now === null || (now !== undefined && !ORDER_SPRINT_ID_RE.test(now)); };
 
   /** Whether the members are free of anything else, after the work of earlier orders on them was ended. */
   async function membersFree(orderId: string, members: Agent[], reserved: SupervisorOverview['reserved']): Promise<Verdict<object>> {
@@ -331,18 +342,19 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     const busy = members.flatMap((m) => {
       const holders = [...live].filter(([id, names]) => id !== `cloud-${orderId}` && names.has(m.friendlyName.toLowerCase())).map(([id]) => id).sort();
       if (holders.length) return holders.map((id) => reason('member_busy', `${SPRINT_ID_RE.test(id) ? `sprint ${id}` : 'another sprint'} works on "${m.friendlyName}"`, [cloudId(m)]));
-      const now = deps.runningPrompt(m.id);
-      // Not of an order: a person or a local sprint works there.
-      return now === null || (now !== undefined && !ORDER_SPRINT_ID_RE.test(now)) ? [promptOn(m)] : [];
+      return ofOthers(m) ? [promptOn(m)] : [];
     });
     if (busy.length) return { kind: 'wait', why: together(busy) };
     for (const m of members) {
+      // The ending on the member before took a while.
+      if (ofOthers(m)) return { kind: 'wait', why: promptOn(m) };
       const now = deps.runningPrompt(m.id);
       let left: Set<string>;
-      try { left = new Set([...work.records().filter((w) => w.memberId === m.id).map((w) => w.sprintId), ...(now !== undefined ? [now as string] : [])]); } catch { return { kind: 'wait', why: damagedWork() }; }
+      try { left = new Set([...work.records().filter((w) => w.memberId === m.id).map((w) => w.sprintId), ...(typeof now === 'string' ? [now] : [])]); } catch { return { kind: 'wait', why: damagedWork() }; }
       left.delete(`cloud-${orderId}`);
       for (const sprintId of left) {
         if (live.has(sprintId)) return wait('member_busy', `sprint ${sprintId} still works on "${m.friendlyName}"`, [cloudId(m)]);
+        if (ofOthers(m)) return { kind: 'wait', why: promptOn(m) };
         const result = await work.end(sprintId, m.id);
         const help = result === 'ended' ? '' : work.hint(sprintId, m.id);
         once(`cloud orders: order ${orderId}: ${help || `work of the earlier sprint ${sprintId} on "${logSafe(m.friendlyName)}" has ended`}`);
@@ -401,7 +413,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     const wanted = agents.filter((a) => ids.has(a.cloudMember!.id));
     const [projects, branch, ...read] = await Promise.all([
       r.call('GET', '/device/beads'),
-      (async () => { const a = agents.find((x) => x.cloudMember!.id === supervisorMemberId); return a ? defaultBranch(a, args.branch) : null; })(),
+      (async () => { const a = agents.find((x) => x.cloudMember!.id === supervisorMemberId); return a ? defaultBranch(a, args.branch, args.repositoryUrl) : null; })(),
       ...wanted.map((a) => readOrigin(a)),
     ]);
     const listed = isObj(projects?.body) && Array.isArray(projects.body.projects) ? projects.body.projects : [];
@@ -410,7 +422,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     if (mapped.kind === 'refused') return no(mapped.code, mapped.message, mapped.members);
     if (mapped.kind === 'open') {
       if (mapped.code === 'origin_unknown') return { kind: 'wait', why: together(originReasons(wanted.map((agent, i) => ({ agent, code: read[i].code })))) };
-      if (mapped.code === 'default_branch_unknown') return wait(mapped.code, `${quoted(wanted.filter((a) => cloudId(a) === supervisorMemberId).map((a) => a.friendlyName))} could not read the default branch of the repository`, mineId);
+      if (mapped.code === 'default_branch_unknown') return wait(mapped.code, `${quoted(wanted.filter((a) => cloudId(a) === supervisorMemberId).map((a) => a.friendlyName))} could not read the default branch of the repository, and a sprint never works on that branch. Repair the git access of this member`, mineId);
       return wait(mapped.code);
     }
     const other = supervisorWhy(seen, mineId, mapped.supervisor);
@@ -568,7 +580,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
   async function stopRun(r: OrderRound, e: OrderLogEntry): Promise<OpenWork[] | string> {
     const starts = startsOf(r, e);
     const a = await supervisor.stopRun(e.runId!, starts.map((s) => s.orderId));
-    if (!a.ok) return a.code === 'orders_damaged' ? `${SUPERVISOR_RECORD} (on ${HERE})` : OFF;
+    if (!a.ok) return supervisorWhy(a, [])!.message!;
     if (!a.body.ended) return `the supervisor on ${HERE} did not see the sprint process end yet`;
     // A sprint of an order that neither side knows may be this run.
     if ((a.body.strays ?? []).some((id) => !r.log.get(id.slice('cloud-'.length)))) return `a sprint of the cloud runs on ${HERE} that this computer has no record of, and it may be this one`;

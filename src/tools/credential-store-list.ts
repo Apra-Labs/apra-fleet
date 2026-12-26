@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { cloudSecretList, credentialList, lookupLiveSecret, type CredentialMeta } from '../services/credential-store.js';
+import { cloudSecretsBlocked } from '../services/cloud-secret-gate.js';
 import { getLiveTokenStatus } from '../services/live-secret-cache.js';
 
 export const credentialStoreListSchema = z.object({});
@@ -42,9 +43,10 @@ const show = (e: CredentialMeta) => ({
 /** The local secrets as they are stored, then the cloud secrets of this device. Where both have a name, `wins` says which one is used. */
 export async function credentialStoreList(): Promise<string> {
   const cloud = cloudSecretList();
+  const blocked = cloudSecretsBlocked() ? { unavailable: 'the sync of the cloud secrets could not start, so no secret is used; the fleet log has the reason' } : {};
   const wins = new Map(cloud.map((c) => [c.meta.name, c.wins]));
   const display = [
-    ...credentialList().map((e) => ({ ...show(e), ...(wins.get(e.name) ? { wins: wins.get(e.name) } : {}) })),
+    ...credentialList().map((e) => ({ ...show(e), ...(wins.get(e.name) ? { wins: wins.get(e.name) } : {}), ...blocked })),
     ...cloud.map((c) => ({ ...show(c.meta), ...(c.wins ? { wins: c.wins } : {}), ...(c.unavailable !== undefined ? { unavailable: c.unavailable } : {}) })),
   ];
   return JSON.stringify(display, null, 2);

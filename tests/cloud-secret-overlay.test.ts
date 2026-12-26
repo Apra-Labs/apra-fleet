@@ -50,6 +50,7 @@ import {
   setActiveCloudSecretStore,
   type CloudSecretEntry,
 } from '../src/services/cloud-secret-store.js';
+import { blockSecretsWithoutCloudStore, resetCloudSecretsBlock } from '../src/services/cloud-secret-gate.js';
 import { getActiveLogFile } from '../src/utils/log-helpers.js';
 
 const MARK = crypto.randomBytes(16).toString('hex');
@@ -431,6 +432,15 @@ describe('credential_store_list', () => {
     expect(await resolveCommandSecret(name, 'a')).toMatchObject({ plaintext: value });
     // What is enforced: a cloud value that wins keeps the limits of the local record.
     expect([got[1].network_policy, got[1].members]).toEqual(wins === 'cloud' ? ['deny', 'a'] : ['allow', '*']);
+  });
+
+  it('the sync could not start: every secret is refused, and the list says so', async () => {
+    credentialSet(name, LOCAL_VALUE, true, 'allow');
+    try {
+      blockSecretsWithoutCloudStore(() => true);
+      expect((await list())[0].unavailable).toContain('could not start');
+    } finally { resetCloudSecretsBlock(); }
+    expect((await list())[0]).not.toHaveProperty('unavailable');
   });
 
   it('one without a value here, two of one name, a detached one', async () => {

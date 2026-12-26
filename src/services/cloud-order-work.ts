@@ -271,6 +271,8 @@ export function createOrderWork(deps: OrderWorkDeps): OrderWork {
   }
 
   async function end(sprintId: string, memberId: string): Promise<EndResult> {
+    // Only what a sprint of an order left is ever ended from here.
+    if (!ORDER_SPRINT_ID_RE.test(sprintId)) return 'unknown';
     await looking.get(memberId);
     const outcome = await deps.stopPrompt(memberId, sprintId);
     const own = () => records().filter((r) => r.sprintId === sprintId && r.memberId === memberId);

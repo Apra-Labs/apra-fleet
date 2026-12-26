@@ -406,7 +406,7 @@ cloud, which refuses the write and stores nothing.
   workspace stops it resolving here until it is set again locally.
 - `credential_store_list` shows the cloud secrets of this device after the local ones, with `scope: "cloud"`,
   their policy, members and expiry, never the value. When a local secret has the same name, both have `wins`
-  (`cloud` or `local`): the one a placeholder uses. `unavailable` says why a cloud secret cannot be used now.
+  (`cloud` or `local`): the one a placeholder uses. `unavailable` says why a secret cannot be used now.
   Tools that may keep a value in a file refuse cloud secrets (see above).
 - What was uploaded (ids, names and policies, never a value) is kept in `cloud-upload-state.json`
   next to `credentials.json`, so an interrupted upload resumes without a second copy. If that file
@@ -458,10 +458,15 @@ the computer itself work the same with and without orders, and the cloud never e
   member), `item_in_use`, `supervisor_off`, `supervisor_other` (it runs for another member),
   `member_offline`, `origin_missing`, or `run.blocked` from the cloud. It also waits with
   `repository_unreadable` while a member cannot ask the repository for the base branch and the sprint
-  certainly cannot renew its access itself; an expired token of the GitHub App never holds a start back. A start on the
-  computer itself only warns about that. It is refused with a code when the reason stays. A waiting start is looked at in full more and more rarely, at least every
-  5 minutes, and at once when something it may wait for has changed. A sprint that is started on this
-  computer in the meantime goes first.
+  certainly cannot renew its access itself; an expired token does not hold a start back when this
+  server has a GitHub App for the repository. A start on the computer itself only warns about that.
+  It waits with `default_branch_unknown` when nothing says that the ordered branch is not the default
+  one: the member of the supervisor cannot ask the repository, no GitHub App of this server answers
+  for it, its clone has no `origin/HEAD`, and that clone has the ordered branch from an earlier fetch
+  or does not fetch every branch. That ends when the git access of this member works again. It is
+  refused with a code when the reason stays. A waiting start is looked at in full more and more
+  rarely, at least every 5 minutes, and at once when something it may wait for has changed. A sprint
+  that is started on this computer in the meantime goes first.
 - **The reason goes to the cloud** as a code, a text for people and the cloud ids of the members it is
   about; several problems are in one text of at most 500 characters. The text may name members, items, sprints,
   tools, versions, this computer and names of files, and a process number after a stop or with
@@ -472,7 +477,7 @@ the computer itself work the same with and without orders, and the cloud never e
   what holds now; a change is sent within 30 seconds): `device_sync_off`, a supervisor that is off, not ready or runs for another member,
   damaged records, orders that cannot be checked, and a sprint that the supervisor has no trace of.
   For the members of a project whose supervisor is on this computer also `member_offline`,
-  `origin_unreadable`, `origin_missing` and `origin_not_on_server`: git is asked for the address at most once an hour and after a
+  `origin_unreadable`, `origin_missing` and `origin_not_on_server`: git is asked for the address at most once an hour (every 10 minutes while there is a problem) and after a
   change of the work folder, only on local members and over a connection that is open already, never on
   a cloud machine.
 - **After a failed start** of an item, also one where no process could be created, an order is refused with `last_start_failed` until a person

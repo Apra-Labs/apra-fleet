@@ -2234,7 +2234,7 @@ export class ApraFleet {
      * locally once its cloud copy was read back and matched. The secrets the
      * cloud gives this device follow the local ones, with scope 'cloud'. When a
      * local secret has the same name, both entries carry wins: 'cloud' | 'local';
-     * unavailable (a text) says why a cloud secret cannot be used now.
+     * unavailable (a text) says why a secret cannot be used now.
      */
     async credentialStoreList() {
         return this.mcpClient.callTool('credential_store_list', {});

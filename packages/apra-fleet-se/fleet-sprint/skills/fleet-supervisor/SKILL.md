@@ -357,7 +357,8 @@ differs from `/usr/bin/node`.
 `KillMode=process` makes systemd end only the supervisor on a stop or restart;
 without it systemd ends every process of the unit, running sprints included.
 A unit without that line: add it, then run `systemctl --user daemon-reload`
-before the next stop or restart.
+before the next stop or restart. With the line, a stop leaves running sprints
+going: stop them first when everything should end.
 
 Register and start:
 ```bash
