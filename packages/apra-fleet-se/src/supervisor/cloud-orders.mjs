@@ -54,6 +54,9 @@ const MAX_REQUIREMENTS_BYTES = 256 * 1024;
 /** The sprint id of an order: the same one every time. */
 export const orderSprintId = (orderId) => `cloud-${orderId}`;
 
+/** What a person does about a file that cannot be used. */
+const DAMAGED_HELP = 'Make sure that no sprint whose id begins with "cloud-" runs on this computer, delete the file, and restart the supervisor.';
+
 /** A refusal with a code the fleet server passes on. Nothing was started. */
 export class OrderRefusedError extends ApiError {
     constructor(status, code, message, extra = {}) {
@@ -177,15 +180,15 @@ export function createCloudOrders(deps) {
             else {
                 problem = `${filePath} cannot be used: ${err && err.message ? err.message : err}`;
                 // Never replaced: it is what keeps an order from starting twice.
-                (logger.error ?? logger.log)?.(`[cloud-orders] ${problem}. No sprint is started or stopped for the cloud until it can be read. Sprints started here are not affected.`);
+                (logger.error ?? logger.log)?.(`[cloud-orders] ${problem}. No sprint is started or stopped for the cloud until it can be read; sprints started here are not affected. ${DAMAGED_HELP}`);
             }
         }
-        // Killed in the middle of a start: its sprint gets its reservation back
-        // before another launch can take the members.
+        // Killed in the middle of a start: its sprint gets its reservation back.
+        // Only a start without an outcome is looked at, not every order ever.
         for (const rec of Object.values(store.orders)) {
             // Contained: nothing here may keep the supervisor from starting.
             try {
-                if (rec.phase === 'not_started' || ledger.get(rec.sprintId) || history.forSprint(rec.sprintId).length > 0) continue;
+                if (rec.phase !== 'starting' || ledger.get(rec.sprintId) || history.forSprint(rec.sprintId).length > 0) continue;
                 // eslint-disable-next-line no-await-in-loop
                 await stateOf(rec.orderId);
             } catch (err) { (logger.error ?? logger.log)?.(`[cloud-orders] '${rec.sprintId}': ${err && err.message ? err.message : err}`); }
@@ -195,7 +198,7 @@ export function createCloudOrders(deps) {
 
     function usable() {
         if (!ready) throw new OrderRefusedError(503, 'supervisor_starting', 'the supervisor is starting');
-        if (problem) throw new OrderRefusedError(503, 'orders_unavailable', problem);
+        if (problem) throw new OrderRefusedError(503, 'orders_damaged', problem);
     }
 
     const recordOf = (orderId) => (Object.hasOwn(store.orders, orderId) ? store.orders[orderId] : undefined);
@@ -219,7 +222,8 @@ export function createCloudOrders(deps) {
      *   none         not in the file, and no trace of its sprint: nothing was spawned for it
      *   starting     its launch runs now, in this process
      *   not_started  its launch ended before a process was spawned
-     *   running | ended (with `end`, null when nothing says how)
+     *   running | ended (with `end`, null when nothing says how); in the file
+     *                `gone` for a sprint that was looked for and left no word
      *   unknown      it cannot be told now
      */
     async function stateOf(orderId) {
@@ -233,7 +237,7 @@ export function createCloudOrders(deps) {
         const end = endOf(state, events.filter((e) => e.event !== HISTORY_EVENTS.CHILD_EXITED));
         const entry = ledger.get(sprintId);
         // A failed sprint process stays for its grace; its run is over.
-        if (state) return { phase: 'ended', sprintId, end };
+        if (state || rec.phase === 'gone') return { phase: 'ended', sprintId, end };
         const pid = entry?.childPid ?? rec.pid ?? null;
         if (pid != null) {
             const child = await verifyChild(pid, { sprintId });
@@ -249,12 +253,15 @@ export function createCloudOrders(deps) {
         // This supervisor was killed between the note and the first word of the
         // process. The run log is opened before the spawn.
         if (!logExists(sprintId)) {
-            await change((s) => { s.orders[orderId].phase = 'not_started'; });
+            await change((s) => { Object.assign(s.orders[orderId], notStarted(s, rec.runId)); });
             return { phase: 'not_started', sprintId };
         }
         const found = await findChild(sprintId);
         if (!found.ok) return { phase: 'unknown', sprintId };
-        if (found.pid == null) return { phase: 'ended', sprintId, end: endOf(readTerminalState(sprintId), []) };
+        if (found.pid == null) {
+            if (recordOf(orderId)) await change((s) => { s.orders[orderId].phase = 'gone'; });
+            return { phase: 'ended', sprintId, end: endOf(readTerminalState(sprintId), []) };
+        }
         if (recordOf(orderId)) await change((s) => { Object.assign(s.orders[orderId], { phase: 'started', pid: found.pid }); });
         await reserveAgain(traceOf(orderId), found.pid);
         return { phase: 'running', sprintId };
@@ -267,10 +274,18 @@ export function createCloudOrders(deps) {
         logger.log?.(`[cloud-orders] sprint '${rec.sprintId}' (pid ${childPid}) runs without a reservation; reserved again`);
     }
 
-    /** Ids of the items whose last start failed, whoever started it. */
-    function failedItems(issue) {
+    /** A start that ended without a process failed, unless a stop of its run was the reason. */
+    const notStarted = (s, runId) => ({ phase: 'not_started', ...(Object.hasOwn(s.stoppedRuns, runId) ? {} : { failed: true }) });
+
+    /**
+     * Ids of the items whose last start failed, whoever started it. A start
+     * without a process leaves no history; its record here says so.
+     */
+    function failedItems(orderId, issue) {
         return [...new Set(String(issue ?? '').split(',').map((s) => s.trim()).filter(Boolean))].filter((id) => {
             const last = history.latestForIssueRoot(id);
+            const since = last ? Date.parse(last.at) : -Infinity;
+            if (Object.values(store.orders).some((o) => o.failed === true && o.orderId !== orderId && (o.claim?.issueRoots ?? []).includes(id) && !(Date.parse(o.at) < since))) return true;
             return Boolean(last && isDeterministicTerminalReason(last));
         });
     }
@@ -303,7 +318,7 @@ export function createCloudOrders(deps) {
     async function refusalBefore(orderId, req) {
         const over = overRun(store, orderId, req.runId);
         if (over) return over;
-        const failed = req.retryFailed ? [] : failedItems(req.launch.issue);
+        const failed = req.retryFailed ? [] : failedItems(orderId, req.launch.issue);
         if (failed.length) return new OrderRefusedError(409, 'last_start_failed', 'the last start of an item failed', { failedItems: failed });
         if (req.launch.requirementsFile !== undefined) {
             const why = await checkRequirementsFile(req.launch.requirementsFile);
@@ -342,6 +357,16 @@ export function createCloudOrders(deps) {
         const refusal = await refusalBefore(orderId, req);
         if (refusal) throw refusal;
         const sprintId = orderSprintId(orderId);
+        let pid = null;
+        const writePid = async () => {
+            try {
+                await change((s) => { Object.assign(s.orders[orderId], { phase: 'started', pid }); });
+            } catch (err) {
+                // The ledger has the pid too.
+                Object.assign(store.orders[orderId], { phase: 'started', pid });
+                (logger.error ?? logger.log)?.(`[cloud-orders] the start of '${sprintId}' could not be written: ${err && err.message ? err.message : err}`);
+            }
+        };
         try {
             await controller.launch(launchBody(req), {
                 order: true,
@@ -356,30 +381,41 @@ export function createCloudOrders(deps) {
                     });
                     // A stop that was written while this was: it waits for this launch.
                     if (Object.hasOwn(store.stoppedRuns, req.runId)) throw overRun(store, orderId, req.runId);
-                },
-                afterSpawn: async ({ pid }) => {
-                    try {
-                        await change((s) => { Object.assign(s.orders[orderId], { phase: 'started', pid }); });
-                    } catch (err) {
-                        // The ledger, written next, has the pid too.
-                        Object.assign(store.orders[orderId], { phase: 'started', pid });
-                        (logger.error ?? logger.log)?.(`[cloud-orders] the start of '${sprintId}' could not be written: ${err && err.message ? err.message : err}`);
+                    // A sprint started here while the note was written has the
+                    // members: it stays, and the order waits, as if never noted.
+                    const holder = holderOf(claim);
+                    if (holder) {
+                        await change((s) => { delete s.orders[orderId]; });
+                        throw new OrderRefusedError(409, 'member_in_use', `sprint '${holder}' took a member or an item first`, { findings: [{ level: 'error', code: 'member_in_use' }] });
                     }
                 },
+                // Nothing slow between the spawn and the reservation, which has
+                // the pid as well: it is written here after that.
+                afterSpawn: (spawned) => { pid = spawned.pid; },
             });
+            await writePid();
         } catch (err) {
             const rec = recordOf(orderId);
             if (!rec) throw err;
-            if (rec.phase === 'starting') {
-                await change((s) => { s.orders[orderId].phase = 'not_started'; });
+            if (pid === null) {
+                await change((s) => { Object.assign(s.orders[orderId], notStarted(s, req.runId)); });
                 throw err;
             }
+            await writePid();
             // Spawned, but the launch did not finish: the sprint is what counts.
             (logger.error ?? logger.log)?.(`[cloud-orders] the launch of '${sprintId}' ended with an error after its process was started: ${err && err.message ? err.message : err}`);
             starting.delete(orderId);
             return stateOf(orderId);
         }
         return { phase: 'running', sprintId };
+    }
+
+    /** Another sprint of this supervisor that holds a member or an item of the claim. */
+    function holderOf(claim) {
+        const lower = (list) => (list ?? []).map((x) => String(x).toLowerCase());
+        const members = new Set(lower(claim.members));
+        const items = new Set(claim.issueRoots ?? []);
+        return ledger.list().find((r) => lower(r.members).some((m) => members.has(m)) || (r.issueRoots ?? []).some((i) => items.has(i)))?.sprintId;
     }
 
     /**
@@ -396,6 +432,19 @@ export function createCloudOrders(deps) {
         const mine = () => [...Object.values(store.orders).filter((o) => o.runId === runId), ...orderIds.filter((id) => !recordOf(id)).map(traceOf).filter(Boolean)];
         await Promise.all([...starting.values()].map((p) => p.catch(() => {})));
         const sprints = [];
+        // A start the caller knows and this supervisor has no trace of: its data
+        // was lost. Only the processes can say whether its sprint still runs.
+        for (const id of new Set(orderIds)) {
+            if (traceOf(id)) continue;
+            const sprintId = orderSprintId(id);
+            // eslint-disable-next-line no-await-in-loop
+            const found = await findChild(sprintId);
+            if (!found.ok) return { ended: false, sprints };
+            if (found.pid == null) continue;
+            // eslint-disable-next-line no-await-in-loop
+            if (!(await gone(found.pid, sprintId))) return { ended: false, sprints };
+            sprints.push({ orderId: id, sprintId, stop: null });
+        }
         for (const rec of mine()) {
             // eslint-disable-next-line no-await-in-loop -- one sprint after the other, there is one as a rule
             const st = await stateOf(rec.orderId);
@@ -437,7 +486,15 @@ export function createCloudOrders(deps) {
             // eslint-disable-next-line no-await-in-loop
             const { status } = await verifyChild(pid, { sprintId });
             if (status === 'gone' || status === 'mismatch') return true;
-            if (status === 'unverifiable' || Date.now() >= deadline) return false;
+            if (status === 'unverifiable') {
+                // Of a sprint that wrote its result the number may be another
+                // process now, one that cannot be read: look for the sprint itself.
+                if (!readTerminalState(sprintId)) return false;
+                // eslint-disable-next-line no-await-in-loop
+                const found = await findChild(sprintId);
+                return found.ok && found.pid == null;
+            }
+            if (Date.now() >= deadline) return false;
             // eslint-disable-next-line no-await-in-loop
             if (!asked) { asked = true; await kill(pid, { sprintId }); }
             // eslint-disable-next-line no-await-in-loop
@@ -455,9 +512,10 @@ export function createCloudOrders(deps) {
         startSprint,
         stopRun,
         async state(orderId) { usable(); return { ...(await stateOf(orderId)), storeId: store.storeId }; },
+        /** `damaged`: the file that cannot be used. The rest is still right. */
         overview() {
-            usable();
-            return { version: 1, storeId: store.storeId, supervisor: backlogName(), reserved: ledger.list().map((r) => ({ sprintId: r.sprintId, members: r.members })), strays: strays() };
+            if (!problem) usable();
+            return { version: 1, ...(problem ? { damaged: filePath } : {}), storeId: store.storeId, supervisor: backlogName(), reserved: ledger.list().map((r) => ({ sprintId: r.sprintId, members: r.members })), strays: strays() };
         },
         /** True for a sprint an order started here (api.mjs: its failed start does not gate a local one). */
         isOrderSprint: (sprintId) => typeof sprintId === 'string' && ORDER_SPRINT_ID.test(sprintId) && recordOf(sprintId.slice('cloud-'.length)) !== undefined,

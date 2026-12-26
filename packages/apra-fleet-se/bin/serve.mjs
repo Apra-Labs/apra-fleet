@@ -898,8 +898,10 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // watchdog-monitored, and HTTP-reachable exactly like a freshly-spawned
     // child.
     await history.start();
-    await readopter.readopt();
+    // Before the re-adoption, which then finds the sprint of an order whose start
+    // was cut off. Never rejects; without such a start it only reads one file.
     await cloudOrders.start();
+    await readopter.readopt();
 
     // One non-blocking startup refresh of the cached beads view (never
     // awaited, never rejects -- failures land in the view's lastError).

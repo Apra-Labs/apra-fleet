@@ -135,6 +135,21 @@ describe('a start', () => {
     });
 });
 
+test('a local start takes the member while the order is written down: the local one stays, the order starts nothing and can be asked again', async () => {
+    const fsp = (await import('node:fs/promises')).default;
+    let writes = 0;
+    let s;
+    const writeFile = async (...a) => {
+        if (++writes === 2) await s.ledger.claim('local-1', { members: ['Doer1'], issueRoots: ['p-9'], childPid: process.pid });
+        return fsp.writeFile(...a);
+    };
+    s = await up({ orders: { fs: { ...fsp, writeFile } } });
+    await assert.rejects(start(s), (err) => err.code === 'member_in_use' && err.findings[0].code === 'member_in_use');
+    assert.deepEqual([spawns.length, (await s.orders.state(ORDER)).phase, s.ledger.list().map((r) => r.sprintId)], [0, 'none', ['local-1']]);
+    await s.ledger.release('local-1');
+    assert.equal((await start(s)).phase, 'running');
+});
+
 describe('a supervisor that is killed', () => {
     const never = () => new Promise(() => {});
     /** Starts, and lets everything after the point hang for ever: what is on disk then is all there is. */
@@ -180,7 +195,7 @@ describe('a supervisor that is killed', () => {
     }
 
     test('the processes cannot be listed: unknown, not started again, and a stop does not say ended', async () => {
-        const storeId = await killedAt('before the pid is written');
+        const storeId = await killedAt('before the reservation');
         const s = await up({ orders: { findChild: async () => ({ ok: false }) } });
         assert.equal((await s.orders.startSprint(ORDER, { ...request(), storeId })).phase, 'unknown');
         assert.equal((await s.orders.stopRun('run-1')).ended, false);
@@ -189,9 +204,13 @@ describe('a supervisor that is killed', () => {
 
     test('a damaged file is never replaced: every order waits, a local start works as before', async () => {
         fs.writeFileSync(storeFile(), '{"version":1,');
-        const s = await up();
-        await assert.rejects(s.orders.check(ORDER, request()), code('orders_unavailable'));
-        await assert.rejects(s.orders.stopRun('run-1'), code('orders_unavailable'));
+        const said = [];
+        const s = await up({ orders: { logger: { ...quiet, error: (m) => said.push(m) } } });
+        await assert.rejects(s.orders.check(ORDER, request()), code('orders_damaged'));
+        await assert.rejects(s.orders.stopRun('run-1'), code('orders_damaged'));
+        const seen = s.orders.overview();
+        assert.deepEqual([seen.damaged, seen.supervisor], [storeFile(), 'sup']);
+        assert.match(said.join(), /cloud-orders\.json cannot be used.*delete the file, and restart the supervisor/);
         assert.equal(fs.readFileSync(storeFile(), 'utf8'), '{"version":1,');
         const local = await s.controller.launch({ issue: 'p-1', members: ['doer1'], branch: 'feat/x', base: 'main' });
         assert.ok(s.ledger.get(local.sprintId));
@@ -200,6 +219,36 @@ describe('a supervisor that is killed', () => {
         fs.writeFileSync(storeFile(), JSON.stringify({ version: 1, storeId: 's', orders: { [ORDER]: null }, stoppedRuns: {} }));
         const s = await up();
         assert.ok((await s.controller.launch({ issue: 'p-1', members: ['doer1'], branch: 'feat/x', base: 'main' })).sprintId);
+    });
+    test('a start of the supervisor looks for the process of a cut-off start only, and once', async () => {
+        const storeId = await killedAt('before the reservation');
+        fs.rmSync(path.join(dir, 'sleeper.mjs'));
+        procs.killAll();
+        const pid = spawns.length;
+        assert.equal(pid, 1);
+        const doc = JSON.parse(fs.readFileSync(storeFile(), 'utf8'));
+        doc.orders[ORDER2] = { orderId: ORDER2, runId: 'old', sprintId: `cloud-${ORDER2}`, phase: 'started', at: 't', claim: { members: ['x'] } };
+        // Both have a run log and nothing else.
+        fs.writeFileSync(resolveSprintLogPath(dir, `cloud-${ORDER2}`), '');
+        fs.writeFileSync(storeFile(), JSON.stringify(doc));
+        const looked = [];
+        const over = { orders: { findChild: async (id) => { looked.push(id); return { ok: true, pid: null }; } } };
+        const s = await up(over);
+        assert.deepEqual(looked, [SPRINT]);
+        await up(over);
+        assert.deepEqual(looked, [SPRINT]);
+        assert.deepEqual(await (await up(over)).orders.startSprint(ORDER, { ...request(), storeId }), { phase: 'ended', sprintId: SPRINT, end: null });
+        assert.ok(s);
+    });
+    test('the supervisor gives a cut-off start its reservation back before it adopts the running sprints', () => {
+        const text = fs.readFileSync(new URL('../bin/serve.mjs', import.meta.url), 'utf8');
+        const at = ['await history.start();', 'await cloudOrders.start();', 'await readopter.readopt();'].map((x) => text.indexOf(x));
+        assert.ok(at[0] > 0 && at[0] < at[1] && at[1] < at[2], String(at));
+    });
+    test('looking for a process fails with an error: the supervisor starts all the same', async () => {
+        await killedAt('before the reservation');
+        const s = await up({ orders: { findChild: async () => { throw new Error('x'); } } });
+        assert.equal(s.orders.overview().supervisor, 'sup');
     });
     test('another file than the one of the check: nothing is started', async () => {
         const storeId = await killedAt('before the spawn');
@@ -290,6 +339,61 @@ describe('a stop', () => {
         assert.equal(spawns.length, 1);
     });
 
+    for (const [what, found, ended] of [['runs', null, true], ['cannot be looked for', { ok: false }, false]]) {
+        test(`the data folder was lost and the sprint ${what}: ${ended ? 'found by its --run-id and ended' : 'not said to have ended'}`, async () => {
+            const s = await up();
+            await start(s);
+            const { childPid } = s.ledger.get(SPRINT);
+            // A new, empty folder in its place (the old one still has the open log).
+            dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-orders-'));
+            dirs.push(dir);
+            const again = await up(found ? { orders: { findChild: async () => found } } : {});
+            const r = await again.orders.stopRun('run-1', [ORDER]);
+            assert.deepEqual([r.ended, r.sprints.map((x) => x.sprintId), isPidAlive(childPid)], [ended, ended ? [SPRINT] : [], !ended]);
+        });
+    }
+
+    for (const [what, state, found, ended] of [
+        ['with a result, and no such sprint among the processes', true, { ok: true, pid: null }, true],
+        ['with a result, but the processes cannot be listed', true, { ok: false }, false],
+        ['without a result', false, { ok: true, pid: null }, false],
+    ]) {
+        test(`its pid belongs to a process that cannot be read, ${what}: ended ${ended}`, async () => {
+            const s = await up({ orders: { verifyChild: async () => ({ status: 'unverifiable' }), findChild: async () => found, readTerminalState: () => (state ? { status: 'success' } : null) } });
+            await start(s);
+            assert.equal((await s.orders.stopRun('run-1')).ended, ended);
+        });
+    }
+    test('its process survives the kill: not said to have ended', async () => {
+        const s = await up({ orders: { verifyChild: async () => ({ status: 'match' }), kill: async () => {}, killWaitMs: 50 } });
+        await start(s);
+        assert.equal((await s.orders.stopRun('run-1')).ended, false);
+    });
+
+    test('ends the sprints of its own run only', async () => {
+        const s = await up();
+        await start(s);
+        await start(s, ORDER2, { runId: 'run-2', launch: { ...request().launch, issue: 'p-2', members: ['rev1'], branch: 'feat/y' } });
+        assert.deepEqual((await s.orders.stopRun('run-1')).sprints.map((x) => x.sprintId), [SPRINT]);
+        assert.ok(isPidAlive(s.ledger.get(`cloud-${ORDER2}`).childPid));
+    });
+
+    test('while the process of the start is being created: it waits for that, then ends it', async () => {
+        let go;
+        const gate = new Promise((r) => { go = r; });
+        const s = await up({ ledger: (l) => { const claim = l.claim.bind(l); return { claim: async (...a) => { await gate; return claim(...a); } }; } });
+        const started = start(s);
+        while (spawns.length === 0) await new Promise((r) => setTimeout(r, 10));
+        let done = false;
+        const stopped = s.orders.stopRun('run-1').then((r) => { done = true; return r; });
+        await new Promise((r) => setTimeout(r, 100));
+        assert.equal(done, false);
+        go();
+        assert.equal((await started).phase, 'running');
+        const r = await stopped;
+        assert.deepEqual([r.ended, r.sprints.length, s.ledger.get(SPRINT)], [true, 1, undefined]);
+    });
+
     test('never touches a local sprint', async () => {
         const s = await up();
         const local = await s.controller.launch({ issue: 'p-1', members: ['doer1'], branch: 'feat/x', base: 'main' });
@@ -314,12 +418,42 @@ describe('the last start of an item failed', () => {
         await assert.rejects(start(s, ORDER2, { runId: 'run-2' }), code('last_start_failed'));
     });
 
+    for (const how of ['its process could not be created', 'the supervisor was killed before the spawn']) {
+        test(`${how}: the next order asks, a confirmed one starts, a local start never asks`, async () => {
+            if (how.startsWith('its')) await assert.rejects(start(await up({ spawnFails: true })));
+            else { await assert.rejects(start(await up({ spawnFails: true }))); const doc = JSON.parse(fs.readFileSync(storeFile(), 'utf8')); doc.orders[ORDER].phase = 'starting'; delete doc.orders[ORDER].failed; fs.rmSync(resolveSprintLogPath(dir, SPRINT), { force: true }); fs.writeFileSync(storeFile(), JSON.stringify(doc)); }
+            const s = await up();
+            await assert.rejects(start(s, ORDER2, { runId: 'run-2' }), (err) => { assert.deepEqual([err.code, err.failedItems], ['last_start_failed', ['p-1']]); return true; });
+            const local = await s.controller.launch(body);
+            await s.reconciler.forceRelease(local.sprintId, { by: 't', reason: 't' });
+            // That one was the last start since then, and it did not fail.
+            await start(s, ORDER2, { runId: 'run-2' });
+            await s.orders.stopRun('run-2');
+        });
+    }
+    test('its process could not be created: a confirmed order starts', async () => {
+        await assert.rejects(start(await up({ spawnFails: true })));
+        assert.equal((await start(await up(), ORDER2, { runId: 'run-2', retryFailed: true })).phase, 'running');
+    });
+    test('a start that a stop held back did not fail', async () => {
+        const s = await up({ controller: { spawner: { spawnSprint: async () => { throw new Error('never'); } } }, orders: {} });
+        const { storeId } = await s.orders.check(ORDER, request());
+        const p = s.orders.startSprint(ORDER, { ...request(), storeId });
+        const stopped = s.orders.stopRun('run-1');
+        await assert.rejects(p);
+        await stopped;
+        await start(await up(), ORDER2, { runId: 'run-2' });
+    });
+
     test('a failed start by an order never makes a local start ask; it does ask for the next order', async () => {
         const s = await up();
         await start(s);
         await s.orders.stopRun('run-1');
         await fail(s, SPRINT);
         await assert.rejects(start(s, ORDER2, { runId: 'run-2' }), code('last_start_failed'));
+        // The launch itself judges an order the same way.
+        const gate = async (opts) => (await s.controller.checkSetup(body, opts)).findings.some((f) => f.code === 'relaunch_gate');
+        assert.deepEqual([await gate({ order: true }), await gate()], [true, false]);
         const local = await s.controller.launch(body);
         assert.ok(local.sprintId && !local.sprintId.startsWith('cloud-'));
     });
