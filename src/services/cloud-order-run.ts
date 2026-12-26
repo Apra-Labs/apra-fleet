@@ -84,6 +84,8 @@ export interface OrderRunner {
   look(r: OrderRound): Promise<void>;
   /** Looks after what was started and stopped before. */
   tend(r: OrderRound): Promise<void>;
+  /** The part of tend() that needs no cloud: ends what is left on members. What changed is reported later. */
+  endLeft(r: OrderRound): Promise<void>;
   /** What the cloud said about runs in the answer to a heartbeat. True: the orders are worth a look. */
   hint(runs: unknown): boolean;
   facts(): SupervisorFact[] | undefined;
@@ -190,8 +192,8 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
   async function claim(r: OrderRound, e: OrderLogEntry): Promise<{ kind: 'ok'; token: string } | { kind: 'final'; code: string } | { kind: 'again'; code: string | null; answered: boolean }> {
     const a = await r.call('POST', `/device/workflow-runs/${encodeURIComponent(e.runId!)}/claim`, { generation: e.generation, orderId: e.orderId });
     const run = a && a.status === 200 && isObj(a.body) ? (isObj(a.body.run) ? a.body.run : a.body) : null;
-    if (run && typeof run.claimToken === 'string') { confirmed.add(e.orderId); return { kind: 'ok', token: run.claimToken }; }
-    if (a && a.code !== null && FINAL_CLAIM.has(`${a.status} ${a.code}`)) return { kind: 'final', code: a.code };
+    if (run && typeof run.claimToken === 'string') { confirmed.add(e.orderId); nextAsk.delete(e.orderId); return { kind: 'ok', token: run.claimToken }; }
+    if (a && a.code !== null && FINAL_CLAIM.has(`${a.status} ${a.code}`)) { nextAsk.delete(e.orderId); return { kind: 'final', code: a.code }; }
     strange(r, e, a);
     return { kind: 'again', code: a?.code ?? null, answered: a !== null };
   }
@@ -463,7 +465,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
   }
 
   /** The members a stop, or the end of a lost run, could not end: asked again, not at every marker when they do not answer. */
-  async function lookAgain(r: OrderRound, e: OrderLogEntry): Promise<void> {
+  async function lookAgain(r: OrderRound, e: OrderLogEntry, tell = true): Promise<void> {
     const next = nextLook.get(e.orderId);
     if (next && deps.monotonic() < next.at) return;
     let left: OpenWork[];
@@ -479,7 +481,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     const { open: _open, ...rest } = e;
     const entry = r.log.put({ ...rest, ...(left.length ? { open: left } : {}), ...(fewer ? { notEnded: ids, reported: false } : {}) });
     deps.log(`cloud orders: ${r.nameOf(entry)}: ${left.length ? `${left.length} of ${e.open!.length} members left whose work was not seen to end` : 'the work on every member has ended now'}`);
-    if (fewer) await r.reportEnd(entry);
+    if (fewer && tell) await r.reportEnd(entry);
   }
 
   // --- What was started before ---
@@ -555,6 +557,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
 
   return {
     start, stop, unlisted, look, tend,
+    async endLeft(r) { for (const e of r.log.all()) if (e.state === 'applied' && e.open?.length) await lookAgain(r, e, false); },
     async settle(r, e) { return e.state === 'applying' && settled(r, e); },
     hint(runs) {
       if (!Array.isArray(runs)) return false;

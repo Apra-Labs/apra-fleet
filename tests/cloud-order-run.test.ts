@@ -744,6 +744,36 @@ describe('what must not hold up or lose anything', () => {
     await ping();
     expect(lines.filter((l) => l.includes('was damaged; a copy is kept'))).toHaveLength(1);
   });
+  it('the cloud gives no list for a long time: what is left on a member that is back is ended all the same, and reported later', async () => {
+    const o = start();
+    await ping();
+    await prompt(o, 'L-a', 77);
+    members.reachable.delete('L-a');
+    const s = stop();
+    await ping();
+    expect(cloud.of(s).body.notEnded).toEqual(['mem-a']);
+    cloud.seq++;
+    cloud.fault = (w) => (w === 'GET /device/orders' ? err(429, 'rate_limited') : undefined);
+    members.reachable.add('L-a');
+    await ping(2);
+    expect(members.killed).toEqual([77]);
+    expect(cloud.runs.get('run-1')!.notEnded).toEqual(['mem-a']);
+    cloud.fault = () => undefined;
+    await ping(2);
+    expect(cloud.runs.get('run-1')!.notEnded).toEqual([]);
+  });
+  it('blocked for a while, then started: its end is reported at the next ping', async () => {
+    cloud.fault = (w) => (w.endsWith('/claim') ? err(409, 'run.blocked') : undefined);
+    const o = start();
+    await ping(60, 15_000);
+    cloud.fault = () => undefined;
+    cloud.seq++;
+    await ping(1, 1000);
+    expect(cloud.says(o)).toBe('applied');
+    Object.assign(sup.sprints.get(o.orderId)!, { phase: 'ended', end: { status: 'success', verdict: 'PASS' } });
+    await ping(1, 1000);
+    expect(cloud.runs.get('run-1')!.status).toBe('success');
+  });
   it('members that are left are asked again ever more rarely', async () => {
     const o = start();
     await ping();

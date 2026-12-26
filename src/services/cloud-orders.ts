@@ -403,39 +403,46 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       if (runner && err instanceof OrderLogUnavailableError) await tellStopsWait();
       throw err;
     }
-    if (runner) {
-      // Which projects this computer has the supervisor of; read again after a change of the workspace, not at each one.
-      if (st.supervised === null || (st.readFor !== changed && mono() - st.readAt >= FACTS_REREAD_MS)) await readBootstrap();
-      await runner.look(roundOf(undefined));
+    try { return await rest(); } catch (err) {
+      // What is left on members is ended also while the cloud gives no list. Nothing is asked of it here.
+      if (err instanceof RoundFailed) await runner?.endLeft(roundOf(undefined));
+      throw err;
     }
-    // After the list: what is looked after never holds up a stop.
-    const tend = async () => { await runner?.tend(roundOf(undefined)); };
-    if (!fetchOrders) await tend();
-    if (!fetchOrders) return { seq: null, open, failed };
-    const r = await call('GET', '/device/orders', MAX_ORDERS_BYTES);
-    if (!r) { await tend(); throw new RoundFailed(); }
-    const seq = r.status === 200 && isObj(r.body) ? readSeq(r.body.ordersSeq) : null;
-    if (seq === null || !Array.isArray((r.body as Obj).orders)) {
-      once(`fetch:${r.status}`, `cloud orders: the list of orders was not understood (HTTP ${r.status}); asked again later`);
-      await tend();
-      throw new RoundFailed();
-    }
-    // Stop orders come first; the cloud's order is kept.
-    const listed = ((r.body as Obj).orders as unknown[]).slice(0, 50).filter(isObj);
-    for (const o of listed) await take(o);
-    if (runner && (r.body as Obj).more !== true) {
-      for (const e of log.all()) {
-        if (e.cmd !== 'startSprint' || !['claiming', 'claimed', 'applying'].includes(e.state) || listed.some((o) => o.orderId === e.orderId)) continue;
-        await runner.unlisted(roundOf(undefined), e);
+
+    async function rest(): Promise<{ seq: number | null; open: boolean; failed: boolean }> {
+      if (runner) {
+        // Which projects this computer has the supervisor of; read again after a change of the workspace, not at each one.
+        if (st.supervised === null || (st.readFor !== changed && mono() - st.readAt >= FACTS_REREAD_MS)) await readBootstrap();
+        await runner.look(roundOf(undefined));
       }
-      // A stop that was begun is finished, also when its time has passed.
-      for (const e of log.all()) if (e.cmd === 'stopSprint' && e.state === 'applying' && !listed.some((o) => o.orderId === e.orderId)) await runner.stop(roundOf(undefined), e);
+      // After the list: what is looked after never holds up a stop.
+      const tend = async () => { await runner?.tend(roundOf(undefined)); };
+      if (!fetchOrders) { await tend(); return { seq: null, open, failed }; }
+      const r = await call('GET', '/device/orders', MAX_ORDERS_BYTES);
+      if (!r) { await tend(); throw new RoundFailed(); }
+      const seq = r.status === 200 && isObj(r.body) ? readSeq(r.body.ordersSeq) : null;
+      if (seq === null || !Array.isArray((r.body as Obj).orders)) {
+        once(`fetch:${r.status}`, `cloud orders: the list of orders was not understood (HTTP ${r.status}); asked again later`);
+        await tend();
+        throw new RoundFailed();
+      }
+      // Stop orders come first; the cloud's order is kept.
+      const listed = ((r.body as Obj).orders as unknown[]).slice(0, 50).filter(isObj);
+      for (const o of listed) await take(o);
+      if (runner && (r.body as Obj).more !== true) {
+        for (const e of log.all()) {
+          if (e.cmd !== 'startSprint' || !['claiming', 'claimed', 'applying'].includes(e.state) || listed.some((o) => o.orderId === e.orderId)) continue;
+          await runner.unlisted(roundOf(undefined), e);
+        }
+        // A stop that was begun is finished, also when its time has passed.
+        for (const e of log.all()) if (e.cmd === 'stopSprint' && e.state === 'applying' && !listed.some((o) => o.orderId === e.orderId)) await runner.stop(roundOf(undefined), e);
+      }
+      await tend();
+      // What ended here and the cloud does not know yet.
+      const late = log.all().filter((e) => (e.state === 'applied' || e.state === 'refused') && !e.reported && !reportedNow.has(e.orderId));
+      for (const e of late.slice(0, MAX_LATE_REPORTS)) await reportEnd(e);
+      return { seq, open: open || (r.body as Obj).more === true || late.length > MAX_LATE_REPORTS, failed };
     }
-    await tend();
-    // What ended here and the cloud does not know yet.
-    const late = log.all().filter((e) => (e.state === 'applied' || e.state === 'refused') && !e.reported && !reportedNow.has(e.orderId));
-    for (const e of late.slice(0, MAX_LATE_REPORTS)) await reportEnd(e);
-    return { seq, open: open || (r.body as Obj).more === true || late.length > MAX_LATE_REPORTS, failed };
   }
 
   function pause(afterMs?: number): void {

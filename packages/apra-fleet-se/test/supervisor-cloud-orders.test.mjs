@@ -18,6 +18,8 @@ import { createReconciler, isPidAlive, killPid } from '../src/supervisor/reconci
 import { createSpawner } from '../src/supervisor/spawner.mjs';
 import { resolveSprintLogPath } from '../src/supervisor/spawner.mjs';
 import { createSupervisor } from '../src/supervisor/server.mjs';
+import { getTerminalRunStatePath } from '@apralabs/apra-fleet-workflow/viewer/run-state-paths';
+import { defaultHasTerminalState } from '../src/supervisor/watchdog.mjs';
 import { createProcessTracker } from './helpers/owned-pids.mjs';
 
 const ORDER = '01KDXR8N0000000000000000A1';
@@ -368,6 +370,20 @@ describe('a stop', () => {
         const s = await up({ orders: { verifyChild: async () => ({ status: 'match' }), kill: async () => {}, killWaitMs: 50 } });
         await start(s);
         assert.equal((await s.orders.stopRun('run-1')).ended, false);
+    });
+
+    test('stopped with the dashboard: the saved run state says cancelled, with its sentence as the reason', async () => {
+        const env = { FLEET_WORKFLOW_DATA_DIR: dir, APRA_FLEET_DATA_DIR: dir };
+        const file = getTerminalRunStatePath(SPRINT, env);
+        assert.ok(path.resolve(file).startsWith(path.resolve(dir)), file);
+        const s = await up({ orders: { readTerminalState: (id) => defaultHasTerminalState(id, undefined, env) } });
+        await start(s);
+        // The file as the viewer saves it when the sprint process ends.
+        const why = 'Stop requested via dashboard /stop endpoint';
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, JSON.stringify({ status: 'cancelled', terminalReason: why, startedAt: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T00:10:00.000Z', result: undefined, extensions: { terminal: null }, stats: { calls: 3 } }));
+        const { phase, end } = await s.orders.state(ORDER);
+        assert.deepEqual([phase, end], ['ended', { status: 'cancelled', verdict: null, terminalReason: why, prUrl: null, endedAt: '2026-01-01T00:10:00.000Z' }]);
     });
 
     test('ends the sprints of its own run only', async () => {
