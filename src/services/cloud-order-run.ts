@@ -33,6 +33,7 @@ import { mapStartOrder, type LocalMember } from './cloud-order-map.js';
 import { CLOUD_ORDER_WORK_FILE, ORDER_SPRINT_ID_RE, type OrderWork } from './cloud-order-work.js';
 import { SUPERVISOR_RECORD, WORK_RECORD, holding, judgeFindings, plain, quoted, reason, reasonText, sameReason, together, type Problem, type Reason } from './cloud-order-reasons.js';
 import { remoteKey } from './cloud-sprint-sync.js';
+import { MEMBER_ID_RE } from './cloud-member-status.js';
 import type { OrderLog, OrderLogEntry, OpenWork } from './cloud-order-log.js';
 import type { OrderBody, StartSprintArgs } from './cloud-command-verify.js';
 import type { OrderSupervisor, SprintEnd, SupervisorAnswer, SupervisorFinding, SupervisorOverview } from './cloud-order-supervisor.js';
@@ -72,6 +73,8 @@ export interface OrderRunDeps {
   runOnMember(agent: Agent, command: string, timeoutMs: number): Promise<{ code: number; stdout: string; stderr?: string }>;
   /** What this server knows without asking. `unsure` is never asked for the problems of a heartbeat. */
   online(agent: Agent): boolean;
+  /** Whether a sprint may repair the sign-in of a member to its repository (`url`; null: not known) by itself. False only when that is certain. */
+  mayRenewAccess(agent: Agent, url: string | null): boolean;
   /** The sprint whose prompt runs on the member now (null: a prompt without one), undefined when none does. */
   runningPrompt(memberId: string): string | null | undefined;
   log(msg: string): void;
@@ -165,7 +168,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
   /** Order ids of the sprints that the supervisor has no trace of. */
   const lost = new Set<string>();
   /** Member id -> what its repository showed last. `code` null: fine, or not known. */
-  const origins = new Map<string, { folder: string; at: number; code: OriginCode | null }>();
+  const origins = new Map<string, { folder: string; url: string | null; at: number; code: OriginCode | null }>();
   let looking = false;
   const said = new Set<string>();
   const once = (msg: string): void => {
@@ -238,11 +241,18 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
   const git = async (agent: Agent, command: string): Promise<string | null> => {
     try { const a = await deps.runOnMember(agent, command, GIT_MS); return a.code === 0 ? a.stdout : null; } catch { return null; }
   };
-  async function defaultBranch(agent: Agent): Promise<string | null> {
+  /** The default branch, '' when it is not known but certainly not `ordered`, else null. */
+  async function defaultBranch(agent: Agent, ordered: string): Promise<string | null> {
     const remote = await git(agent, 'git -c credential.interactive=false ls-remote --symref origin HEAD');
     const named = remote?.match(/^ref: refs\/heads\/(\S+)\s+HEAD\s*$/m)?.[1];
     if (named) return named;
-    return (await git(agent, 'git symbolic-ref --short refs/remotes/origin/HEAD'))?.trim().replace(/^origin\//, '') || null;
+    const kept = (await git(agent, 'git symbolic-ref --short refs/remotes/origin/HEAD'))?.trim().replace(/^origin\//, '');
+    if (kept) return kept;
+    // A clone that fetches every branch has the default one, so a branch it does not have is another.
+    const fetches = await git(agent, 'git config --get-all remote.origin.fetch');
+    if (!fetches?.split(/\r?\n/).some((l) => /^\+?refs\/heads\/\*:refs\/remotes\/origin\/\*$/.test(l.trim()))) return null;
+    const has = [...((await git(agent, 'git branch -r --no-color')) ?? '').matchAll(/^\s*origin\/(\S+)/gm)].map((m) => m[1].toLowerCase());
+    return has.length && !has.includes(ordered.toLowerCase()) ? '' : null;
   }
 
   const damagedWork = () => reason('work_record_damaged', `${WORK_RECORD} (on ${HERE})`);
@@ -284,7 +294,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
       const list = await run('git remote');
       code = list?.code === 0 && !list.stdout.split(/\r?\n/).some((l) => l.trim() === 'origin') ? 'origin_missing' : 'origin_unknown';
     }
-    origins.set(a.id, { folder, at: deps.monotonic(), code: code === 'origin_unknown' ? null : code });
+    origins.set(a.id, { folder, url, at: deps.monotonic(), code: code === 'origin_unknown' ? null : code });
     return { url, code };
   }
   /** One reason for each code, with all of its members. */
@@ -345,7 +355,24 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     return { kind: 'go' };
   }
 
-  function judge(r: OrderRound, e: OrderLogEntry, findings: SupervisorFinding[]): Verdict<object> {
+  /**
+   * A member whose sign-in the sprint may renew by itself holds nothing back:
+   * a token of an hour has often expired when an order comes. Nor does one of
+   * which it is not known.
+   */
+  function notRenewed(e: OrderLogEntry, f: SupervisorFinding): SupervisorFinding[] {
+    if (f.code !== 'base_branch_unverified' || f.level === 'error') return [f];
+    const stay = (f.members ?? []).filter((name) => {
+      const a = deps.listMembers().find((x) => x.friendlyName.toLowerCase() === name.toLowerCase());
+      const seen = a && origins.get(a.id);
+      return a !== undefined && !deps.mayRenewAccess(a, seen && seen.folder === a.workFolder ? seen.url : null);
+    });
+    if (stay.length < (f.members?.length ?? 1)) once(`cloud orders: order ${e.orderId}: not every member could ask the repository for the base branch; the start does not wait for those whose access the sprint may renew itself`);
+    return stay.length ? [{ ...f, members: stay }] : [];
+  }
+
+  function judge(r: OrderRound, e: OrderLogEntry, all: SupervisorFinding[]): Verdict<object> {
+    const findings = all.flatMap((f) => notRenewed(e, f));
     const v = judgeFindings(findings, idsOf(r.creds));
     if (!v) return { kind: 'go' };
     // The whole of it stays on this computer.
@@ -374,7 +401,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     const wanted = agents.filter((a) => ids.has(a.cloudMember!.id));
     const [projects, branch, ...read] = await Promise.all([
       r.call('GET', '/device/beads'),
-      (async () => { const a = agents.find((x) => x.cloudMember!.id === supervisorMemberId); return a ? defaultBranch(a) : null; })(),
+      (async () => { const a = agents.find((x) => x.cloudMember!.id === supervisorMemberId); return a ? defaultBranch(a, args.branch) : null; })(),
       ...wanted.map((a) => readOrigin(a)),
     ]);
     const listed = isObj(projects?.body) && Array.isArray(projects.body.projects) ? projects.body.projects : [];
@@ -699,7 +726,8 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
       const out: Problem[] = [...supervisorProblems];
       try { work.records(); } catch { out.push(damagedWork()); }
       const ids = new Set(members);
-      out.push(...originReasons(linked(c).filter((a) => ids.has(cloudId(a)) && !a.cloud && a.agentType !== 'relay').map((agent) => {
+      // Without a member id that the cloud takes it would be shown for the whole computer, or dropped.
+      out.push(...originReasons(linked(c).filter((a) => ids.has(cloudId(a)) && MEMBER_ID_RE.test(cloudId(a)) && !a.cloud && a.agentType !== 'relay').map((agent) => {
         const last = origins.get(agent.id);
         // One that could not be looked at again says nothing about now.
         return { agent, code: last && last.folder === agent.workFolder && deps.monotonic() - last.at < ORIGIN_LOOK_MS + ORIGIN_GRACE_MS ? last.code : null };

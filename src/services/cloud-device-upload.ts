@@ -327,7 +327,7 @@ export function repositoryKey(url: string): string | null {
   return `${host}/${p}`.toLowerCase();
 }
 
-function providerForHost(host: string): string | undefined {
+export function providerForHost(host: string): string | undefined {
   const h = host.toLowerCase();
   if (h === 'github.com') return 'github';
   if (h === 'bitbucket.org') return 'bitbucket';

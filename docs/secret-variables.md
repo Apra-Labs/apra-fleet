@@ -457,7 +457,8 @@ the computer itself work the same with and without orders, and the cloud never e
 - **A start waits** while something may pass, for example: `member_busy` (another sprint or prompt works on a
   member), `item_in_use`, `supervisor_off`, `supervisor_other` (it runs for another member),
   `member_offline`, `origin_missing`, or `run.blocked` from the cloud. It also waits with
-  `repository_unreadable` while a member cannot ask the repository for the base branch; a start on the
+  `repository_unreadable` while a member cannot ask the repository for the base branch and the sprint
+  certainly cannot renew its access itself; an expired token of the GitHub App never holds a start back. A start on the
   computer itself only warns about that. It is refused with a code when the reason stays. A waiting start is looked at in full more and more rarely, at least every
   5 minutes, and at once when something it may wait for has changed. A sprint that is started on this
   computer in the meantime goes first.

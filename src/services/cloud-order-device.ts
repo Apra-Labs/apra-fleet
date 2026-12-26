@@ -14,9 +14,13 @@ import { runningDispatches } from '../tools/execute-prompt.js';
 import { stopPrompt } from '../tools/stop-prompt.js';
 import { getStoredPid } from '../utils/agent-helpers.js';
 import { setDispatchPidListener } from '../utils/dispatch-pid-hook.js';
+import { providerForHost } from './cloud-device-upload.js';
 import { createOrderRunner, type OrderRunner } from './cloud-order-run.js';
 import { createOrderSupervisor } from './cloud-order-supervisor.js';
 import { CLOUD_ORDER_WORK_FILE, createOrderWork } from './cloud-order-work.js';
+import { remoteKey } from './cloud-sprint-sync.js';
+import { credentialList } from './credential-store.js';
+import { getGitHubApp } from './git-config.js';
 import { getAgent, getAllAgents } from './registry.js';
 import { hasOpenConnection } from './ssh.js';
 import { getStrategy } from './strategy.js';
@@ -27,6 +31,28 @@ export async function runOnMember(agent: Agent, command: string, timeoutMs: numb
   if (agent.agentType === 'local' && !fs.existsSync(agent.workFolder)) return { code: 1, stdout: '', stderr: 'cd: no such work folder' };
   const r = await getStrategy(agent).execCommand(commandInWorkFolder(resolveCommandShell(agent), agent.workFolder, command), timeoutMs);
   return { code: r.code ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+
+/** The secret that a sprint gives a remote member again, by provider: fleet-sprint/vcs-providers. */
+const STORED_TOKEN: Readonly<Record<string, string>> = { bitbucket: 'bitbucket_api_token', 'azure-devops': 'azdevops_pat' };
+
+/**
+ * Whether a sprint may repair the sign-in of a member to its repository by
+ * itself, as the engine does it before the work of a member (createVcsAuthPreflightCallback
+ * in fleet-sprint/vcs-auth.mjs). False only when it certainly cannot; what is not clear is true.
+ */
+export function mayRenewAccess(agent: Pick<Agent, 'agentType' | 'vcsProvider'>, url: string | null): boolean {
+  // A token is no help for a key.
+  if (url !== null && !/^(?:git\+)?https?:\/\//i.test(url.trim())) return false;
+  const host = url === null ? undefined : remoteKey(url)?.split('/')[0].replace(/^www\./, '');
+  const provider = (host === undefined ? undefined : providerForHost(host)) ?? agent.vcsProvider;
+  if (provider === undefined) return url === null;
+  try {
+    if (provider === 'github') return getGitHubApp() !== undefined;
+    // The token of a local member is its owner's: a sprint never writes it.
+    if (agent.agentType === 'local') return false;
+    return credentialList().some((c) => c.name === STORED_TOKEN[provider] && !(c.expiresAt && Date.parse(c.expiresAt) <= Date.now()));
+  } catch { return true; }
 }
 
 export function createDeviceOrderRunner(log: (msg: string) => void): OrderRunner {
@@ -49,6 +75,7 @@ export function createDeviceOrderRunner(log: (msg: string) => void): OrderRunner
     listMembers: getAllAgents,
     runOnMember,
     // A remote member: only an open connection proves it.
+    mayRenewAccess,
     online: (agent) => agent.agentType === 'local' || hasOpenConnection(agent),
     runningPrompt: (memberId) => { const d = runningDispatches.get(memberId); return d === undefined ? undefined : d.sprintId ?? null; },
     log,

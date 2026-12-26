@@ -153,6 +153,9 @@ class Members {
   /** `git remote get-url origin` of a member fails so; `remotes`: what `git remote` lists then. */
   broken: Record<string, { stderr: string; remotes?: string }> = {};
   online: Record<string, boolean> = {};
+  renewable: (a: Agent, url: string | null) => boolean = () => false;
+  /** `git ls-remote` fails, and origin/HEAD is not set: these are the branches of the last fetch. */
+  fetched: string[] | null = null;
   elsewhere = '';
   exec = async (agent: Agent, command: string): Promise<{ stdout: string }> => {
     if (!this.reachable.has(agent.id)) throw new Error('unreachable');
@@ -171,6 +174,9 @@ class Members {
     const bad = this.broken[agent.id];
     if (bad && command === 'git remote') return bad.remotes === undefined ? { code: 128, stdout: '', stderr: bad.stderr } : { code: 0, stdout: bad.remotes, stderr: '' };
     if (bad && command.includes('get-url')) return { code: 2, stdout: '', stderr: bad.stderr };
+    if (this.fetched && /ls-remote|symbolic-ref/.test(command)) return { code: 128, stdout: '', stderr: 'fatal: Authentication failed' };
+    if (this.fetched && command.startsWith('git config')) return { code: 0, stdout: '+refs/heads/*:refs/remotes/origin/*\n', stderr: '' };
+    if (this.fetched && command.startsWith('git branch')) return { code: 0, stdout: this.fetched.map((b) => `  origin/${b}\n`).join(''), stderr: '' };
     if (command.includes('ls-remote')) return { code: 0, stdout: 'ref: refs/heads/main\tHEAD\nabc\tHEAD\n' };
     if (this.elsewhere === agent.id) return { code: 0, stdout: 'https://git.example/acme/other.git\n', stderr: "Set-Location : Cannot find path 'C:/x' because it does not exist." };
     return { code: 0, stdout: `${this.origins[agent.id] ?? 'git@git.example:acme/shop.git'}\n` };
@@ -197,7 +203,7 @@ function boot(): void {
     stopPrompt: async (m, s) => { if (members.prompts.get(m) !== s) return 'not_running'; if (unconfirmed) return 'not_confirmed'; members.prompts.delete(m); return 'stopped'; }, currentPid: () => currentPid,
   });
   const runner = createOrderRunner({
-    supervisor: createOrderSupervisor({ fetch: sup.fetch, port: () => 8787 }), work, listMembers: () => AGENTS, runOnMember: members.run, online: (a) => members.online[a.id] ?? false,
+    supervisor: createOrderSupervisor({ fetch: sup.fetch, port: () => 8787 }), work, listMembers: () => AGENTS, runOnMember: members.run, online: (a) => members.online[a.id] ?? false, mayRenewAccess: (a, url) => members.renewable(a, url),
     runningPrompt: (id) => members.prompts.get(id), log: (m) => lines.push(m), now: () => clock, monotonic: () => clock,
   });
   device = createCloudOrders({ fetch: cloud.fetch, readCredentials: () => CREDS, log: (m) => lines.push(m), now: () => clock, monotonic: () => clock, random: () => 1, dir, syncOn: () => true, runner });
@@ -1066,7 +1072,7 @@ describe('what a person is told', () => {
     ['origin cannot be read', () => { members.broken['L-a'] = { stderr: 'fatal: bad config line 3 in file /w/.git/config' }; }, { code: 'origin_unknown', message: 'the address of the git remote "origin" could not be read on "builder"', members: ['mem-a'] }],
     ['the folder is gone, and the shell went on in another clone', () => { members.elsewhere = 'L-a'; }, { code: 'member_offline', message: '"builder" does not answer, or its work folder is missing', members: ['mem-a'] }],
     ['the folder is gone', () => { members.broken['L-a'] = { stderr: 'sh: 1: cd: can\'t cd to /w/builder' }; }, { code: 'member_offline', message: '"builder" does not answer, or its work folder is missing', members: ['mem-a'] }],
-    ['two members cannot ask the repository: a warning for a local start, a wait for an order', () => { sup.findings = [{ level: 'warning', code: 'base_branch_unverified', members: ['Builder', 'checker', 'not linked'], sentence: "builder: fatal: could not read from https://me:fc_secret@git.example/x" }]; }, { code: 'repository_unreadable', message: '"Builder", "checker", "not linked" could not ask the repository for the base branch', members: ['mem-a', 'mem-b'] }],
+    ['two members cannot ask the repository: a warning for a local start, a wait for an order', () => { sup.findings = [{ level: 'warning', code: 'base_branch_unverified', members: ['Builder', 'checker', 'not registered'], sentence: "builder: fatal: could not read from https://me:fc_secret@git.example/x" }]; }, { code: 'repository_unreadable', message: '"Builder", "checker" could not ask the repository for the base branch', members: ['mem-a', 'mem-b'] }],
   ])('waiting: %s; the same text is not told again, also after a restart', async (_n, set, why) => {
     set();
     const o = start();
@@ -1077,6 +1083,56 @@ describe('what a person is told', () => {
     boot();
     await ping(2);
     expect([reports(), sup.spawned.length]).toEqual([before, 0]);
+  });
+
+  describe('a member that cannot ask the repository', () => {
+    const unread = (...names: string[]) => [{ level: 'warning' as const, code: 'base_branch_unverified', members: names, sentence: 'fatal: Authentication failed' }];
+    it('the sprint may renew its access: it starts at once', async () => {
+      members.renewable = (_a, url) => url === 'https://git.example/acme/shop.git';
+      members.origins = { 'L-a': 'https://git.example/acme/shop.git', 'L-b': 'https://git.example/acme/shop.git' };
+      sup.findings = unread('builder', 'checker');
+      const o = start();
+      await ping();
+      expect(cloud.says(o)).toBe('applied');
+    });
+    it('of two only one may be renewed: it waits for the other alone, and starts by itself after that was repaired', async () => {
+      members.renewable = (a) => a.id === 'L-a';
+      sup.findings = unread('builder', 'checker');
+      const o = start();
+      await ping(3);
+      expect([cloud.of(o).why, sup.spawned.length]).toEqual([{ code: 'repository_unreadable', message: '"checker" could not ask the repository for the base branch', members: ['mem-b'] }, 0]);
+      sup.findings = unread('builder');
+      // Nothing tells of it: it is looked at again after 5 minutes at the latest.
+      await ping(1, 5 * 60_000);
+      expect(cloud.says(o)).toBe('applied');
+    });
+    it('no answer once: it starts at the first round after 30 seconds', async () => {
+      sup.findings = unread('checker');
+      const o = start();
+      await ping();
+      sup.findings = [];
+      await ping(1, 15_000);
+      expect(cloud.says(o)).toBe('received:repository_unreadable');
+      await ping(1, 15_000);
+      expect(cloud.says(o)).toBe('applied');
+    });
+    it('a supervisor that does not name the members, or names one that is not known here: it goes on', async () => {
+      sup.findings = [{ level: 'warning', code: 'base_branch_unverified', sentence: 'x' }, ...unread('nobody')];
+      const o = start();
+      await ping();
+      expect(cloud.says(o)).toBe('applied');
+    });
+    it('the default branch cannot be asked for: a branch that the last fetch did not bring is not it; one that it brought waits', async () => {
+      members.renewable = () => true;
+      members.fetched = ['main', 'develop'];
+      const o = start();
+      await ping();
+      expect(cloud.says(o)).toBe('applied');
+      members.fetched = ['main', 'feat/x'];
+      const p = start({ runId: 'run-2' });
+      await ping();
+      expect(cloud.says(p)).toMatch(/^received:/);
+    });
   });
 
   it('the fleet log has the answer of git to a member, without the login; the cloud does not', async () => {
