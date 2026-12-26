@@ -30,6 +30,7 @@ import { FLEET_DIR } from '../paths.js';
 import { writeAtomic } from './cloud-command-state.js';
 import type { DeviceCredentials } from './cloud-joined.js';
 import type { NonceStore, OrderIssuer } from './cloud-command-verify.js';
+import type { Reason } from './cloud-order-reasons.js';
 
 export const CLOUD_ORDER_LOG_FILE = 'cloud-orders.json';
 export const ORDER_ID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -82,10 +83,14 @@ export interface OrderLogEntry {
   receivedTold?: true;
   /** The reason for waiting the cloud was told last. */
   waiting?: string;
+  /** The whole of it. Counts only while its code is the one in `waiting`: an older version writes only that. */
+  waitingTold?: Reason;
   /** Why it was refused; for `over` the cloud's code. */
-  error?: { code: string; message: string };
+  error?: { code: string; message: string; members?: string[] };
   /** Of an applied stop: ids of the members whose work was not seen to end. */
   notEnded?: string[];
+  /** With notEnded: what is left there, for a person. */
+  leftMessage?: string;
   /** The same as this device sees it, until it is empty. */
   open?: OpenWork[];
   /** An end state the cloud has, or does not want any more. */

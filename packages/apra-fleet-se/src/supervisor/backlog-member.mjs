@@ -136,6 +136,7 @@ async function ensureOnce({ folder, listMembers, registerMember, updateMember, p
         return {
             status: BACKLOG_STATUS.DEGRADED,
             retry: false,
+            noBacklog: true,
             reason: 'no beads database was found, so this supervisor has no backlog member and cannot launch sprints. ' +
                 'Restart it with --beads-dir <project-or-.beads-path> (or from inside the project folder).',
         };
@@ -234,7 +235,7 @@ async function ensureOnce({ folder, listMembers, registerMember, updateMember, p
  * Ensure the supervisor's backlog member for project folder `beadsDir`.
  *
  * Resolves a state handle once the FIRST attempt settles:
- *   get()      -> { member, status: 'ready'|'degraded', reason }
+ *   get()      -> { member, status: 'ready'|'degraded', reason, noBacklog? }
  *   retryNow() -> runs one more attempt now (also what the timer calls)
  *   stop()     -> cancels any pending background retry
  * Rejects with BacklogMemberRefusedError when the first attempt hits a
@@ -297,7 +298,7 @@ export async function ensureBacklogMember(deps = {}) {
                     state = { member: out.member, status: BACKLOG_STATUS.READY, reason: null };
                     if (fromRetry && wasDegraded) log(`[backlog-member] backlog member '${out.member.name}' is ready; sprint launches are enabled.`);
                 } else {
-                    state = { member: null, status: BACKLOG_STATUS.DEGRADED, reason: out.reason };
+                    state = { member: null, status: BACKLOG_STATUS.DEGRADED, reason: out.reason, ...(out.noBacklog ? { noBacklog: true } : {}) };
                     warn(`[backlog-member] WARNING: degraded -- ${out.reason}${out.retry && !stopped ? ` Retrying every ${Math.round(retryIntervalMs / 1000)}s.` : ''}`);
                     if (out.retry) schedule();
                 }

@@ -52,9 +52,9 @@ export function plainText(text, max = 300) {
     return t.length > max ? `${t.slice(0, max)}...` : t;
 }
 
-/** @returns {{ code: string, member?: string, level: 'error'|'warning', sentence: string }} */
-export function finding(level, code, sentence, member) {
-    return { code, ...(member ? { member } : {}), level, sentence: plainText(sentence, 2000) };
+/** `about`: the members of a finding that is about more than one. @returns {{ code: string, member?: string, members?: string[], level: 'error'|'warning', sentence: string }} */
+export function finding(level, code, sentence, member, about) {
+    return { code, ...(member ? { member } : {}), ...(about ? { members: about } : {}), level, sentence: plainText(sentence, 2000) };
 }
 
 const names = (list) => list.map((m) => `'${m}'`).join(', ');
@@ -338,7 +338,7 @@ function judgeOrigins(plan, factsOf) {
     const distinct = (list) => new Set(list.map(([, u]) => u)).size > 1;
     if (distinct(urls)) {
         out.push(finding(distinct(urls.filter(([m]) => plan.aligned.includes(m))) ? 'error' : 'warning', 'origin_differs',
-            `The members do not have the same git 'origin': ${urls.map(([m, u]) => `${m} = ${plainText(u)}`).join(', ')}. Set the same URL, written the same way, on every member.`));
+            `The members do not have the same git 'origin': ${urls.map(([m, u]) => `${m} = ${plainText(u)}`).join(', ')}. Set the same URL, written the same way, on every member.`, undefined, urls.map(([m]) => m)));
     }
     return out;
 }
@@ -351,16 +351,16 @@ function judgeBase(plan, factsOf, base) {
     for (const m of plan.probed) {
         const { refs } = factsOf(m);
         if (!refs) continue;
-        if (!refs.ok) { failed.push(`${m}: ${plainText(refs.error, 160)}`); continue; }
+        if (!refs.ok) { failed.push([m, plainText(refs.error, 160)]); continue; }
         const found = parseRefs(refs.output);
         if (found.has(`refs/heads/${base}`)) continue;
         // git fetch also takes a tag or a full ref name.
         if ([base, `refs/${base}`, `refs/tags/${base}`].some((r) => found.has(r))) other = true;
         else absent.push(m);
     }
-    if (absent.length > 0) out.push(finding('error', 'base_branch_missing', `The base branch '${base}' does not exist on origin (asked by ${names(absent)}). Push it or choose another base.`));
+    if (absent.length > 0) out.push(finding('error', 'base_branch_missing', `The base branch '${base}' does not exist on origin (asked by ${names(absent)}). Push it or choose another base.`, undefined, absent));
     if (other) out.push(finding('warning', 'base_not_a_branch', `The base '${base}' exists on origin, but not as a branch name. Use the plain name of a branch.`));
-    if (failed.length > 0) out.push(finding('warning', 'base_branch_unverified', `Not every member could ask origin for the base branch '${base}': ${failed.join('; ')}. Check the network and the git access of these members.`));
+    if (failed.length > 0) out.push(finding('warning', 'base_branch_unverified', `Not every member could ask origin for the base branch '${base}': ${failed.map((f) => f.join(': ')).join('; ')}. Check the network and the git access of these members.`, undefined, failed.map(([m]) => m)));
     return out;
 }
 

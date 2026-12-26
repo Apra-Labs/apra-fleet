@@ -95,6 +95,15 @@ describe('SSH connection pool: cleanupEntry never reaps an entry with an active 
     vi.restoreAllMocks();
   });
 
+  it('hasOpenConnection only looks: false before and after a connection, true while it is open', async () => {
+    const agent = makeTestAgent();
+    expect([sshModule.hasOpenConnection(agent), lastClient]).toEqual([false, undefined]);
+    await sshModule.getConnection(agent);
+    expect(sshModule.hasOpenConnection(agent)).toBe(true);
+    sshModule.closeConnection(agent);
+    expect(sshModule.hasOpenConnection(agent)).toBe(false);
+  });
+
   it('does NOT end the client when the idle timer fires while a channel is still active (in-flight exec, no reply yet)', async () => {
     const agent = makeTestAgent();
 

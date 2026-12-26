@@ -40,19 +40,19 @@ describe('a start order as a local launch request', () => {
 
 describe('members', () => {
   it('are found by the cloud id only: a local member with the name of the order is not taken', () => {
-    expect(map({}, { members: [member('sup'), member('b'), { id: 'x', friendlyName: 'cloud name a', agentType: 'local' }] })).toMatchObject({ kind: 'refused', code: 'member_not_linked', message: expect.stringContaining('mem-a') });
+    expect(map({}, { members: [member('sup'), member('b'), { id: 'x', friendlyName: 'cloud name a', agentType: 'local' }] })).toMatchObject({ kind: 'refused', code: 'member_not_linked', message: 'not registered on this computer: cloud name a', members: ['mem-a'] });
   });
   it('a link made for another device does not count', () => {
     expect(code(map({}, { members: [member('sup'), member('b'), member('a', { cloudMember: { id: 'mem-a', deviceId: 'dev-2' } })] }))).toBe('member_not_linked');
   });
   it('all missing ones are named, also the supervisor', () => {
-    expect(map({}, { members: [] })).toMatchObject({ code: 'member_not_linked', message: 'not registered on this computer: mem-sup, mem-a, mem-b' });
+    expect(map({}, { members: [] })).toMatchObject({ code: 'member_not_linked', message: 'not registered on this computer: the supervisor of the project, cloud name a, cloud name b', members: ['mem-sup', 'mem-a', 'mem-b'] });
   });
   it('two members with one link: refused, not the first one taken', () => {
-    expect(map({}, { members: [...ctx().members, member('a', { id: 'other', friendlyName: 'copy' })] })).toMatchObject({ code: 'member_ambiguous', message: expect.stringContaining('mem-a') });
+    expect(map({}, { members: [...ctx().members, member('a', { id: 'other', friendlyName: 'copy' })] })).toMatchObject({ code: 'member_ambiguous', message: expect.stringContaining('here-a'), members: ['mem-a'] });
   });
   it('two local members with one name: refused, because the supervisor goes by the name', () => {
-    expect(map({}, { members: [...ctx().members, { id: 'x', friendlyName: 'HERE-A', agentType: 'local' }] })).toMatchObject({ code: 'member_ambiguous', message: expect.stringContaining('mem-a') });
+    expect(map({}, { members: [...ctx().members, { id: 'x', friendlyName: 'HERE-A', agentType: 'local' }] })).toMatchObject({ code: 'member_ambiguous', message: expect.stringContaining('here-a'), members: ['mem-a'] });
     expect(code(map({}, { members: [member('sup'), member('a', { friendlyName: 'same' }), member('b', { friendlyName: 'same' })] }))).toBe('member_ambiguous');
   });
   it('a member behind another server: refused', () => {
@@ -83,7 +83,7 @@ describe('repository', () => {
     expect(code(map({}, { origin: () => url }))).toBe('request');
   });
   it.each(['sup', 'a', 'b'])('member %s works in a clone of another one: refused', (id) => {
-    expect(map({}, { origin: (m) => (m.friendlyName === `here-${id}` ? 'https://git.example/acme/other' : 'https://git.example/acme/shop') })).toMatchObject({ code: 'repository_mismatch', message: expect.stringContaining(`mem-${id}`) });
+    expect(map({}, { origin: (m) => (m.friendlyName === `here-${id}` ? 'https://git.example/acme/other' : 'https://git.example/acme/shop') })).toMatchObject({ code: 'repository_mismatch', message: expect.stringContaining(`: here-${id}`), members: [`mem-${id}`] });
   });
   it('an origin that cannot be read: not refused, left open; one that is wrong wins', () => {
     expect(map({}, { origin: (m) => (m.friendlyName === 'here-a' ? null : 'https://git.example/acme/shop') })).toEqual({ kind: 'open', code: 'origin_unknown' });

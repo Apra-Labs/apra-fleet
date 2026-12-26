@@ -59,7 +59,8 @@ export type OrderOpen = 'project_unknown' | 'prefix_unknown' | 'origin_unknown' 
 
 export type StartMapResult =
   | { kind: 'request'; supervisor: string; request: OrderLaunchRequest }
-  | { kind: 'refused'; code: OrderRefusal; message: string }
+  /** `members`: the cloud ids it is about. */
+  | { kind: 'refused'; code: OrderRefusal; message: string; members?: string[] }
   | { kind: 'open'; code: OrderOpen };
 
 /** The roles an order may fill (contract, member roles). */
@@ -93,7 +94,10 @@ function filePathOk(file: string): boolean {
 
 export function mapStartOrder(order: OrderBody, ctx: OrderMapContext): StartMapResult {
   const args = order.args as StartSprintArgs;
-  const refused = (code: OrderRefusal, message: string): StartMapResult => ({ kind: 'refused', code, message: message.slice(0, MAX_MESSAGE) });
+  const refused = (code: OrderRefusal, message: string, members: string[] = []): StartMapResult => ({ kind: 'refused', code, message: message.slice(0, MAX_MESSAGE), ...(members.length ? { members } : {}) });
+  /** For a text only: the name here, else the one the cloud sent. */
+  const named = (ids: string[]): string => ids.map((id) => ctx.members.find((m) => m.cloudMember?.id === id && m.cloudMember.deviceId === ctx.deviceId)?.friendlyName
+    ?? [...args.members, ...Object.values(args.roles).flat()].find((m) => m.id === id)?.name ?? 'the supervisor of the project').join(', ');
 
   // Fields first: these need nothing of this computer.
   for (const field of ['branch', 'base'] as const) {
@@ -111,14 +115,14 @@ export function mapStartOrder(order: OrderBody, ctx: OrderMapContext): StartMapR
   const listed = new Set(args.members.map((m) => m.id));
   for (const [role, list] of roles) {
     const stray = role === 'backlog' ? [] : list.filter((m) => !listed.has(m.id));
-    if (stray.length) return refused('role_not_allowed', `the role ${role} names a member that is not in the member list: ${stray.map((m) => m.id).join(', ')}`);
+    if (stray.length) return refused('role_not_allowed', `the role ${role} names a member that is not in the member list: ${named(stray.map((m) => m.id))}`, stray.map((m) => m.id));
   }
 
-  // Members: by the link the cloud stored here, for this device. A name in the order is never used.
+  // Members: by the link the cloud stored here, for this device. A name in the order is only for a text.
   const { project } = ctx;
   if (project) {
     const others = (args.roles.backlog ?? []).filter((m) => m.id !== project.supervisorMemberId);
-    if (others.length) return refused('role_not_allowed', 'the role backlog can only be the supervisor of the project');
+    if (others.length) return refused('role_not_allowed', 'the role backlog can only be the supervisor of the project', others.map((m) => m.id));
   }
   const wanted = new Set([...(project ? [project.supervisorMemberId] : []), ...listed]);
   const local = new Map<string, LocalMember>();
@@ -132,16 +136,16 @@ export function mapStartOrder(order: OrderBody, ctx: OrderMapContext): StartMapR
     else if (ctx.members.filter((m) => m.friendlyName.toLowerCase() === found[0].friendlyName.toLowerCase()).length > 1) bad.member_ambiguous.push(id);
     else local.set(id, found[0]);
   }
-  if (bad.member_not_linked.length) return refused('member_not_linked', `not registered on this computer: ${bad.member_not_linked.join(', ')}`);
-  if (bad.member_ambiguous.length) return refused('member_ambiguous', `cannot be told apart on this computer (two members with this link, or with this name): ${bad.member_ambiguous.join(', ')}`);
-  if (bad.member_relay.length) return refused('member_relay', `reached through another apra-fleet server: ${bad.member_relay.join(', ')}`);
+  if (bad.member_not_linked.length) return refused('member_not_linked', `not registered on this computer: ${named(bad.member_not_linked)}`, bad.member_not_linked);
+  if (bad.member_ambiguous.length) return refused('member_ambiguous', `cannot be told apart on this computer (two members with this link, or with this name): ${named(bad.member_ambiguous)}`, bad.member_ambiguous);
+  if (bad.member_relay.length) return refused('member_relay', `reached through another apra-fleet server: ${named(bad.member_relay)}`, bad.member_relay);
 
   // Every folder the sprint works in must be a clone of the ordered repository.
   const repository = remoteKey(args.repositoryUrl);
   const origins = [...local].map(([id, m]) => { const url = ctx.origin(m); return { id, key: url === null ? null : remoteKey(url) }; });
   const elsewhere = origins.filter((o) => o.key !== null && repository !== null && o.key !== repository);
   if (repository === null) return refused('repository_mismatch', 'the repository of the order is not an address of a git server');
-  if (elsewhere.length) return refused('repository_mismatch', `the work folder is a clone of another repository: ${elsewhere.map((o) => o.id).join(', ')}`);
+  if (elsewhere.length) return refused('repository_mismatch', `the work folder is a clone of another repository: ${named(elsewhere.map((o) => o.id))}. Choose members whose work folder is a clone of the ordered one, or clone it into a new folder`, elsewhere.map((o) => o.id));
 
   if (project && project.prefix !== null) {
     const foreign = args.items.filter((x) => !x.startsWith(`${project.prefix}-`));

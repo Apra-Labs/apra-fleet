@@ -13,6 +13,7 @@ import { HUB_CREDENTIALS_PATH, writeDeviceCredentials } from '../src/services/cl
 import { commandKeysPath, commandNoncesPath } from '../src/services/cloud-command-state.js';
 import { INSTALL_ID_PATH } from '../src/services/cloud-joined.js';
 import { cloudOrderLogPath } from '../src/services/cloud-order-log.js';
+import type { CloudOrders } from '../src/services/cloud-orders.js';
 import { lazyOrders } from '../src/services/cloud-secret-sync.js';
 import { _resetCache } from '../src/services/user-config.js';
 import { DEV, PROJ, WS, newKey, signedOrder } from './helpers/signed-orders.js';
@@ -65,6 +66,8 @@ describe('sprint orders in the server', () => {
     const joined = name.startsWith('joined');
     // The heartbeat of a joined device is all there is.
     expect(asked).toEqual(joined ? ['POST /device/heartbeat'] : []);
+    // A joined computer says that it takes none, and why.
+    for (const b of beats) expect([b.facts.supervisors, b.problems]).toEqual([[], [{ code: 'device_sync_off' }]]);
     expect(intervals).toHaveBeenCalledTimes(1);
     expect(listing()).toEqual(before);
     expect(logs).toEqual(joined ? [expect.stringMatching(/^cloud heartbeat: connected/)] : []);
@@ -113,6 +116,16 @@ describe('a module of the orders that does not load', () => {
     expect([loads, logs.length]).toEqual([1, 1]);
     expect(logs[0]).toMatch(/could not load \(boom\).*Secrets, backlog snapshots and sprint views are not affected/);
     orders.stop();
+  });
+  it('hands over who wants to know of a change', async () => {
+    let tell: (() => void) | undefined;
+    const real = { marker: () => {}, stop: () => {}, idle: async () => {}, subscribe: (fn: () => void) => { tell = fn; } } as unknown as CloudOrders;
+    const orders = lazyOrders(async () => real, () => {});
+    let told = 0;
+    orders.subscribe!(() => { told++; });
+    orders.marker(1); await orders.idle();
+    tell!();
+    expect(told).toBe(1);
   });
   it('hands over the newest marker that came while it loaded, and nothing after a stop', async () => {
     const got: unknown[] = [];

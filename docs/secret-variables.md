@@ -453,10 +453,25 @@ the computer itself work the same with and without orders, and the cloud never e
   through the supervisor and has the id `cloud-<order id>`. One order starts at most one sprint, also
   when the server, the supervisor or the connection fails in between.
 - **A start waits** while something may pass, for example: `member_busy` (another sprint or prompt works on a
-  member), `supervisor_off`, `member_offline`, or `run.blocked` from the cloud. It is refused with a
-  code when the reason stays. A waiting start is looked at in full more and more rarely, at least every
+  member), `item_in_use`, `supervisor_off`, `supervisor_other` (it runs for another member),
+  `member_offline`, `origin_missing`, or `run.blocked` from the cloud. It also waits with
+  `repository_unreadable` while a member cannot ask the repository for the base branch; a start on the
+  computer itself only warns about that. It is refused with a code when the reason stays. A waiting start is looked at in full more and more rarely, at least every
   5 minutes, and at once when something it may wait for has changed. A sprint that is started on this
   computer in the meantime goes first.
+- **The reason goes to the cloud** as a code, a text for people and the cloud ids of the members it is
+  about; several problems are in one text of at most 500 characters. The text may name members, items, sprints,
+  tools, versions, this computer and names of files, and a process number after a stop or with
+  `leftover_not_ended`. An address, a folder, the output of a command or a secret stays here: a
+  finding of the set-up check that may hold one is sent with a fixed text, and the fleet log has the
+  whole of it. The same reason is told once.
+- **The heartbeat says what stands in the way** before anybody starts something (`problems`, at most 8, only
+  what holds now; a change is sent within 30 seconds): `device_sync_off`, a supervisor that is off, not ready or runs for another member,
+  damaged records, orders that cannot be checked, and a sprint that the supervisor has no trace of.
+  For the members of a project whose supervisor is on this computer also `member_offline`,
+  `origin_unreadable`, `origin_missing` and `origin_not_on_server`: git is asked for the address at most once an hour and after a
+  change of the work folder, only on local members and over a connection that is open already, never on
+  a cloud machine.
 - **After a failed start** of an item, also one where no process could be created, an order is refused with `last_start_failed` until a person
   confirms the next start in the cloud. A failed start by an order never makes a start on this
   computer ask for anything.
@@ -480,8 +495,9 @@ the computer itself work the same with and without orders, and the cloud never e
 - Only prompts are recorded, not what `execute_command` runs on a member. A server that is killed in
   the moment between the start of a prompt and the report of its process id has no record of it.
 - **A damaged file** stops orders, never the sprints started here. A start waits with
-  `order_record_damaged`, and the fleet log names the file, the computer and what to do. It concerns
-  `cloud-order-work.json` here and `cloud-orders.json` of the supervisor; neither is ever replaced.
+  `work_record_damaged` (`cloud-order-work.json` here) or `order_record_damaged` (`cloud-orders.json`
+  of the supervisor), and the fleet log names the file, the computer and what to do. Neither file is
+  ever replaced.
 - The device asks for its orders only when the cloud says that there is something new, after a
   restart, and while an order is open. After an error it waits longer each time, up to 5 minutes; as long
   as the cloud says when it asks for too many requests (at most 1 hour); and at least 5 minutes when
@@ -493,7 +509,7 @@ the computer itself work the same with and without orders, and the cloud never e
   taken, and the fleet log says so once. A damaged file is set aside as `cloud-orders.json.damaged`.
 - An order that does not prove genuine is written to the fleet log and not answered.
 - Without a joined workspace, or with `cloud.deviceSync` off, no order is asked for and there are no
-  such files.
+  such files. A joined computer with `cloud.deviceSync` off says so in its heartbeat.
 
 ---
 
