@@ -1073,8 +1073,9 @@ After the cycle loop exits (goal met, or `max_cycles` reached):
 The run's return value reflects the **final verdict**, not blanket success:
 `status: 'success'` only when `finalVerdictResult.verdict === 'PASS'`,
 otherwise `status: 'failed'`. A PASS whose branch was pushed but whose PR was
-skipped for a VCS auth failure returns `status: 'success-with-warnings'` with
-`prSkipped` and a `warnings` array (`PR not opened: VCS auth failure (reason:
+skipped (a VCS auth failure, an answer that names no PR, or, on a member's own
+credential without a GitHub App, any failed call) returns `status: 'success-with-warnings'` with
+`prSkipped` and a `warnings` array (e.g. `PR not opened: VCS auth failure (reason:
 auth-failure)`); the verdict stays PASS. The supervisor's `GET /api/sprints/:id`
 for a finished sprint lifts `resultStatus` and `warnings` from `state.result`,
 the watchdog FINISHED detail repeats them, and the viewer/History result strip

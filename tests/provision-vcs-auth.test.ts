@@ -301,6 +301,17 @@ describe('provisionVcsAuth', () => {
     }
   });
 
+  it('github: a damaged git-config.json is deploy_threw, not a missing App', async () => {
+    fs.writeFileSync(GIT_CONFIG_PATH, '{ not json');
+    const member = makeTestAgent({ friendlyName: 'gh-damaged-config', gitAccess: 'push', gitRepos: ['Org/repo'] });
+    addAgent(member);
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+    const { structuredContent } = await provisionVcsAuth({ member_id: member.id, provider: 'github', github_mode: 'github-app' });
+    expect(structuredContent.ok).toBe(false);
+    expect(structuredContent.reason).toBe('deploy_threw');
+  });
+
   it('github: a failed mint with an App configured stays deploy_failed', async () => {
     setGitHubAppConfig();
     const member = makeTestAgent({ friendlyName: 'gh-mint-fails', gitAccess: 'push', gitRepos: ['Org/repo'] });

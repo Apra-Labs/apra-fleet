@@ -709,7 +709,9 @@ non-secret fields (Bitbucket `workspace`, Azure DevOps `org_url`) are
 validated before any out-of-band prompt; a missing one returns reason
 `credential_assembly_failed` naming the field. With `non_interactive: true`
 a missing secret field is never prompted for: the call returns `ok: false`,
-reason `credential_missing`, and `structuredContent.message` names the field. `pat_expires_at` must be parseable by `Date.parse` -- the server
+reason `credential_missing`, and `structuredContent.message` names the field. Reason `app_not_configured`
+means that `github-app` mode was asked for and the server has no GitHub App;
+the member's existing credential is left as it was. `pat_expires_at` must be parseable by `Date.parse` -- the server
 rejects an unparseable value rather than storing it, because a `NaN` expiry
 silences the near-expiry warning and makes the credential-cleanup timer
 fall back to its default.

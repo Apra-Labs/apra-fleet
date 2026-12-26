@@ -568,7 +568,8 @@ secret the tool exists to protect.
   fails its probe -- re-run `provision_vcs_auth` to deploy it sooner.
 - **GitHub without an App.** When no GitHub App is configured on the fleet
   server (`reason: app_not_configured`), the sprint uses the GitHub credential
-  already deployed on the member (e.g. a personal access token) for its push
+  already deployed on the member (e.g. a personal access token, with
+  [these permissions](github-app-setup.md#personal-access-token-instead-of-an-app)) for its push
   and its pull request. Any failure to open the pull request with it is a
   skipped pull request; the sprint keeps its verdict. A configured App whose
   mint fails never falls back to another credential.

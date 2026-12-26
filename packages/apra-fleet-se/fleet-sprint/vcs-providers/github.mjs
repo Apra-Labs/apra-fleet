@@ -735,7 +735,7 @@ function explainTokenFailure({ status, headers = {}, body }) {
     if (status === 403 && (classicLacks || /not accessible by personal access token/i.test(message))) {
         return { text: 'the token needs permission for pull requests on that repository (fine-grained token: access to the repository and "Pull requests: Read and write"; classic token: the "repo" scope).' };
     }
-    return { text: `possible causes: the token has no permission for pull requests on that repository, it cannot see the repository, or the organization has not approved it (single sign-on or its token policy)${status === 404 ? '; or the origin address is wrong' : ''}.` };
+    return { text: `possible causes: the token has no permission for pull requests on that repository, it cannot see the repository, the organization has not approved it (single sign-on or its token policy) or allows only listed IP addresses, or the repository is archived${status === 404 ? '; or the origin address is wrong' : ''}.` };
 }
 
 export const GitHubVCS = Object.freeze({

@@ -530,7 +530,9 @@ PAT) onto a member as a git credential helper, then verifies it. The result's
 `structuredContent.reason` is `ok`, `deployed_unverified` or
 `deployed_verification_skipped` when the credential was deployed, and
 `structuredContent.verificationReason` names the failing verification channel
-when the provider reports one.
+when the provider reports one. Reason `app_not_configured` means that
+`github-app` mode was asked for and this server has no GitHub App: nothing was
+changed, and a credential the member already has stays as it was.
 
 **Out-of-band collection:** required non-secret fields (Bitbucket
 `workspace`, Azure DevOps `org_url`) are validated first; a missing one

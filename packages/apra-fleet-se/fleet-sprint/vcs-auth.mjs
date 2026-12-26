@@ -568,7 +568,7 @@ async function provisionVcsAuthForMember({ fleetApi, command, member, log = () =
         const deployed = (record && Array.isArray(record.vcsCredentials) ? record.vcsCredentials : [])
             .filter((c) => c && c.provider === provider && !(Date.parse(c.expiresAt) <= Date.now()));
         if (deployed.length > 0) {
-            const existingCredential = deployed.map((c) => `label '${c.label}'`).join(', ');
+            const existingCredential = deployed.map((c) => `label '${c.label}', scope ${redactUrlUserinfo(c.scopeUrl) || 'unknown'}`).join('; ');
             log(`${logPrefix}: no '${provider}' app is configured on the fleet server; going on with the credential recorded on member '${member}' (${existingCredential}), as far as its scope covers the repository.`);
             const expiries = deployed.map((c) => Date.parse(c.expiresAt)).filter((t) => !Number.isNaN(t));
             return { expiresAt: expiries.length > 0 ? new Date(Math.min(...expiries)) : null, repo: derivedRepo, provider, provisionSkipped: true, existingCredential };
@@ -1735,7 +1735,7 @@ export function createVcsAuthSelfHealCallback(opts = {}) {
             // The failed command already ran with it: nothing was healed.
             const impl = getVcsProvider(provider);
             const setup = impl && impl.existingCredentialRemedy ? ` ${impl.existingCredentialRemedy.setup}` : '';
-            throw new Error(`nothing was re-provisioned for member '${member}': the only credential is the one already deployed (${existingCredential}); if it was refused, renew it.${setup}`);
+            throw new Error(`nothing was re-provisioned for member '${member}': the only credential is the one already deployed (${existingCredential}); if it was refused, renew it, or deploy one whose scope covers the repository.${setup}`);
         }
 
         log(`[Sync] self-heal: credentials re-provisioned for member '${member}' (${label}); the failed command will be retried once.`);

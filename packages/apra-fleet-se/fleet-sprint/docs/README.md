@@ -146,7 +146,9 @@ resumed sprint's resync step still runs real git commands against every
   (`setup_git_app`; see `docs/github-app-setup.md` in the apra-fleet repo),
   through which the publish step mints its own `push+pr` credential, or,
   with no App configured, a personal access token deployed on the member
-  (`provision_vcs_auth`, `github_mode: pat`) that may open pull requests.
+  (`provision_vcs_auth`, `github_mode: pat`) that may open pull requests (the
+  permissions it needs are in the same document, "Personal access token
+  instead of an App").
 - If a member's LLM session is stale or unauthenticated (dispatch fails with
   `empty_response`, or "member CLI likely died"), re-run `provision_llm_auth`
   for that member before retrying.
