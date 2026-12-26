@@ -327,8 +327,10 @@ the switch off, is not affected by any failure in the cloud code.
   secrets from the members.
 - **When the cloud refuses this computer** (its own 401, for example after the computer was revoked),
   the cloud secrets are held back at once and the cloud is asked again after 5 minutes. If it refuses
-  again, they are deleted for good and the git sign-ins made from them are removed; join again to get
-  them back. Any other failure (403, 429, 5xx, the page of a proxy, no connection) deletes nothing.
+  again, they are deleted and the git sign-ins made from them are removed. When a heartbeat is accepted
+  again after that, the secrets are pulled again without a restart (while the pulls are still refused, at
+  intervals that grow to 30 minutes); removed git sign-ins stay removed until `provision_vcs_auth` sets
+  them up again. A computer that was revoked or deleted must join again. Any other failure (403, 429, 5xx, the page of a proxy, no connection) deletes nothing.
   The heartbeat that keeps this computer online in the cloud goes on trying as well, at intervals that grow to
   30 minutes, and at once when the cloud accepts the computer again.
 - **Leaving the workspace, or `cloud.deviceSync` off** (after the restart it needs), deletes the file and removes

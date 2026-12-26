@@ -90,7 +90,10 @@ export async function startCloudServices(
   // nowhere when the sync is off or failed to load.
   try {
     const { startDeviceHeartbeat, realHeartbeatDeps } = await deps.importDevice();
-    heartbeat = startDeviceHeartbeat(realHeartbeatDeps(log, sync?.heartbeatFeed, sync?.applyAdvert, ...(sync?.orders ? [sync.orders] : [])), sync !== null);
+    const beatDeps = realHeartbeatDeps(log, sync?.heartbeatFeed, sync?.applyAdvert, ...(sync?.orders ? [sync.orders] : []));
+    // Each tells the other when the cloud accepts the credential.
+    if (sync) beatDeps.onAccepted = sync.heartbeatAccepted;
+    heartbeat = startDeviceHeartbeat(beatDeps, sync !== null);
     if (sync) sync.onAccepted = (credential) => heartbeat?.accepted?.(credential);
   } catch (err) {
     heartbeatFailure = `heartbeat (${reason(err)})`;

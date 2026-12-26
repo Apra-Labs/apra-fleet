@@ -335,6 +335,8 @@ export interface HeartbeatDeps {
   onChangeSeq?(changeSeq: unknown, beadsSeq?: unknown, ordersSeq?: unknown): void;
   /** The reply's channel advertisement fields, raw (any may be undefined), on every good reply. */
   onAdvert?(advert: { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown }): void;
+  /** Told at each beat the configured server accepted, with the credential it used. */
+  onAccepted?(credential: string): void;
   /** The sprint orders: the runs and the supervisors a beat names, and the `runs` of the reply (raw). */
   orders?: HeartbeatOrders;
   /** cloud.deviceSync is off, so nothing here takes an order. Asked only when there is no `orders`. */
@@ -560,6 +562,7 @@ function createBeat(deps: HeartbeatDeps, announce = false, keepTrying = false): 
       // are not taken.
       if (trusted) {
         foreignLogged = false;
+        try { deps.onAccepted?.(creds.credential); } catch { /* never fails the beat */ }
         // Before the markers, which start the round that uses it.
         if (runs !== undefined && deps.orders) { try { deps.orders.runsHint(runs); } catch { /* never fails the beat */ } }
         if ((changeSeq !== undefined || beadsSeq !== undefined || ordersSeq !== undefined) && deps.onChangeSeq) {

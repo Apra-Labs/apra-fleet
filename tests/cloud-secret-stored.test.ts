@@ -18,7 +18,8 @@ import { cloudSecretsBlockedWhy, cloudSecretsPath } from '../src/services/cloud-
 import { credentialDelete, credentialList, credentialResolve, credentialSet, localSecretsForCloudUpload, lookupServerSecret } from '../src/services/credential-store.js';
 import { credentialStoreList } from '../src/tools/credential-store-list.js';
 import { credentialStoreUpdate } from '../src/tools/credential-store-update.js';
-import type { DeviceCredentials } from '../src/services/cloud-device.js';
+import { startDeviceHeartbeat, type DeviceCredentials } from '../src/services/cloud-device.js';
+import { startCloudServices, type CloudStartupDeps } from '../src/services/cloud-startup.js';
 import { FLEET_DIR, otherAccountsOn } from './test-helpers.js';
 import { FAKE_CREDENTIAL, FAKE_WS, startFakeCloud, type FakeCloud, type FakeSecret } from './helpers/fake-cloud-device-sync.js';
 
@@ -530,6 +531,114 @@ describe('the cloud refuses the credential', () => {
     online = () => { asked++; return revoked(); };
     await handle!.pull();
     expect(asked).toBe(0);
+  });
+
+  describe('and a heartbeat is accepted after the secrets were deleted', () => {
+    const MINUTE = 60_000;
+    let beatOk: boolean;
+    let beats: number;
+    let pulls: number;
+    let ends: string[];
+    let looked: number;
+    let tick: () => void;
+    let services: { stop(): void } | null;
+    /** One regular beat a minute later, with the pull it may start. */
+    const minute = async (ms = 25) => { clock += MINUTE; tick(); await new Promise((r) => setTimeout(r, ms)); };
+    const count = (what: string) => logs.filter((l) => l.includes(what)).length;
+
+    /** The server's own wiring of the heartbeat and the sync, then two refusals of both. */
+    beforeEach(async () => {
+      beatOk = true; beats = 0; pulls = 0; ends = []; looked = 0;
+      secret();
+      store = open();
+      const signIns = { reconcile: () => { looked++; }, endAll: (w: string) => { ends.push(w); }, open: () => false, idle: async () => {}, stop: () => {} };
+      services = await startCloudServices((m) => logs.push(m), {
+        importSync: async () => ({ startCloudSecretSyncIfEnabled: () => (handle = startCloudSecretSync({ ...deps(), signIns })) }),
+        importDevice: async () => ({
+          startDeviceHeartbeat,
+          realHeartbeatDeps: () => ({
+            fetch: (async () => { beats++; return beatOk ? new Response('{"changeSeq":1}') : revoked(); }) as typeof fetch,
+            readCredentials: () => creds, collectFacts: () => { throw new Error('none'); }, log: (m: string) => logs.push(m), now: () => clock,
+            setInterval: (fn: () => void) => { tick = fn; return 0; }, clearInterval: () => {},
+          }),
+        }),
+        usesCloud: () => true,
+      } as unknown as CloudStartupDeps);
+      await handle!.firstPull;
+      expect(valueOf()).toBe(`v1-${MARK}`);
+      online = () => { pulls++; return revoked(); };
+      beatOk = false;
+      await minute();
+      await handle!.pull();
+      clock += REFUSAL_RECHECK_MS;
+      await recheck();
+      expect(fs.existsSync(file)).toBe(false);
+      expect(ends).toEqual(['refused']);
+      logs = []; pulls = 0; beats = 0; looked = 0;
+    });
+    afterEach(() => { services?.stop(); });
+
+    it('the values are back without a restart, after one pull; one line says what stays removed', async () => {
+      online = () => { pulls++; return null; };
+      beatOk = true;
+      for (let i = 0; i < 40 && beats === 0; i++) await minute();
+      expect(beats).toBe(1);
+      await vi.waitFor(() => expect(valueOf()).toBe(`v1-${MARK}`));
+      expect(onDisk()).toContain('"enc"');
+      // The list and the one value.
+      expect(pulls).toBe(2);
+      expect(looked).toBeGreaterThan(0);
+      for (let i = 0; i < 5; i++) await minute();
+      expect(pulls).toBe(2);
+      expect(ends).toEqual(['refused']);
+      expect(count('stay removed until they are set up again')).toBe(1);
+      // A refusal after that is a first one again.
+      online = revoked;
+      await handle!.pull();
+      expect(onDisk()).toContain('"enc"');
+      expect(why()).toContain('the cloud refused the credential');
+    });
+
+    it.each([['the list', false], ['the values', true]])('beats accepted, %s refused: asked at growing intervals up to 30 minutes, nothing said, nothing kept', async (_n, listOk) => {
+      let tries: number[] = [];
+      let t = 0;
+      online = (url) => { if (url.endsWith('/device/secrets')) { tries.push(t); if (listOk) return null; } return revoked(); };
+      beatOk = true;
+      for (t = 1; t <= 180; t++) await minute(listOk ? 25 : 5);
+      const gaps = tries.slice(1).map((x, i) => x - tries[i]);
+      expect(gaps).toEqual([5, 10, 20, 30, 30, 30, 30]);
+      expect(fs.existsSync(file)).toBe(false);
+      expect(store.heldValueCount()).toBe(0);
+      expect(ends).toEqual(['refused']);
+      expect(count('refused')).toBe(0);
+      expect(count('accepts')).toBe(0);
+      if (!listOk) expect(logs.length).toBeLessThanOrEqual(2);
+      // Accepted at last.
+      online = null;
+      for (let i = 0; i < 31 && valueOf() === undefined; i++) await minute();
+      expect(valueOf()).toBe(`v1-${MARK}`);
+      expect(count('stay removed until they are set up again')).toBe(1);
+    }, 30_000);
+
+    it('beats refused as well: no pull, few beats, no line', async () => {
+      for (let i = 0; i < 180; i++) await minute(5);
+      expect(pulls).toBe(0);
+      expect(beats).toBeLessThanOrEqual(10);
+      expect(logs).toEqual([]);
+    }, 30_000);
+
+    it('a beat accepted with another credential, or a clock that was set back', async () => {
+      handle!.heartbeatAccepted('another');
+      await new Promise((r) => setTimeout(r, 25));
+      expect(pulls).toBe(0);
+      handle!.heartbeatAccepted(FAKE_CREDENTIAL);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(pulls).toBe(1);
+      clock -= 24 * 60 * MINUTE;
+      handle!.heartbeatAccepted(FAKE_CREDENTIAL);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(pulls).toBe(2);
+    });
   });
 
   it('the first 401 is remembered over a restart: held back without a connection, and the next one counts as the second', async () => {

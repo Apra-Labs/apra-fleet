@@ -18,13 +18,13 @@ function setup(importSync: () => Promise<unknown>) {
 
 describe('startCloudServices wiring', () => {
   it('gives the heartbeat the feeds of the running sync, and stops both', async () => {
-    const sync: Record<string, any> = { heartbeatFeed: vi.fn(), applyAdvert: vi.fn(), stop: vi.fn() };
+    const sync: Record<string, any> = { heartbeatFeed: vi.fn(), applyAdvert: vi.fn(), heartbeatAccepted: vi.fn(), stop: vi.fn() };
     const log = vi.fn();
     const { deps, realHeartbeatDeps, heartbeatStop, heartbeatAccepted, startDeviceHeartbeat } = setup(async () => ({ startCloudSecretSyncIfEnabled: () => sync }));
     const handle = await startCloudServices(log, deps);
     expect(realHeartbeatDeps).toHaveBeenCalledWith(log, sync.heartbeatFeed, sync.applyAdvert);
     // Keeps trying after a refusal.
-    expect(startDeviceHeartbeat).toHaveBeenCalledWith(expect.anything(), true);
+    expect(startDeviceHeartbeat).toHaveBeenCalledWith({ onAccepted: sync.heartbeatAccepted }, true);
     sync.onAccepted('cred');
     expect(heartbeatAccepted).toHaveBeenCalledWith('cred');
     handle.stop();
@@ -40,7 +40,7 @@ describe('startCloudServices wiring', () => {
     const { deps, realHeartbeatDeps, heartbeatStop, startDeviceHeartbeat } = setup(importSync);
     const handle = await startCloudServices(log, deps);
     expect(realHeartbeatDeps).toHaveBeenCalledWith(log, undefined, undefined);
-    expect(startDeviceHeartbeat).toHaveBeenCalledWith(expect.anything(), false);
+    expect(startDeviceHeartbeat).toHaveBeenCalledWith({}, false);
     expect(log).not.toHaveBeenCalled();
     handle.stop();
     expect(heartbeatStop).toHaveBeenCalledTimes(1);

@@ -34,7 +34,9 @@
  *    the credential: the secrets are held back, and only when a second one
  *    follows, at least CONFIRM_REFUSAL_MS later and with no good answer in
  *    between, everything is deleted. A 403 "forbidden" and a 401 on the
- *    websocket only hold back or ask again. Anything else (another 403 or 401,
+ *    websocket only hold back or ask again. After the deletion nothing is asked
+ *    until a heartbeat is accepted (heartbeatAccepted) or the computer joins
+ *    again. Anything else (another 403 or 401,
  *    429, 5xx, a proxy page, no connection) is temporary.
  *
  * What is held is stored for the next start (cloud-secret-store.ts), and the
@@ -209,6 +211,8 @@ export interface CloudSecretSyncHandle {
   heartbeatFeed?(changeSeq: unknown, beadsSeq?: unknown, ordersSeq?: unknown): void;
   /** Set by the server: told each time the cloud accepted this credential (a list pull, an open socket), so that a heartbeat it had refused is tried at once. */
   onAccepted?: (credential: string) => void;
+  /** Told by the server at each heartbeat the cloud accepted: after the secrets were deleted for a refusal of this credential, the list is asked for again. */
+  heartbeatAccepted(credential: string): void;
   /** What the sprint orders say in a heartbeat, and the `runs` of its answer. */
   orders?: Pick<CloudOrders, 'heartbeat' | 'runsHint'>;
   /**
@@ -227,6 +231,11 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
 
   let stopped = false;
   let refusedCredential: string | null = null;
+  /** After the secrets were deleted for a refusal: a pull is wanted because a heartbeat was accepted, it runs, how many there were, and when the next one may be. */
+  let retryWanted = false;
+  let retrying = false;
+  let retries = 0;
+  let retryAt = 0;
   let etag: string | null = null;
   let failingLogged = false;
   /** Set at start and by each changeSeq-triggered or periodic pull; handed to the upload once. */
@@ -317,6 +326,13 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   function refused(c: DeviceCredentials, status: number, counts: boolean): void {
     // A late answer: the sync stopped, or the computer joined again meanwhile.
     if (stopped || creds()?.credential !== c.credential) return;
+    // Still refused although a heartbeat was accepted: all is as it was, and nothing new is said.
+    if (retrying) {
+      retrying = false;
+      etag = null;
+      if (listArrived) store.wipe();
+      return;
+    }
     const held = store.suspension();
     const t = nowMs();
     const first = held?.at401;
@@ -332,13 +348,35 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
 
   function refusedForGood(c: DeviceCredentials, status: number): void {
     refusedCredential = c.credential;
+    retries = 0;
+    retryAt = 0;
     etag = null;
     tracker.reset();
     store.wipe();
     setComplete(false);
-    deps.log(`cloud secret sync stopped: the device credential was refused again (${status}); the cloud secrets on this computer are deleted and the git sign-ins made from them are removed. Join again with a new key (apra-fleet join) to get them back`);
+    deps.log(`cloud secret sync stopped: the device credential was refused again (${status}); the cloud secrets on this computer are deleted and the git sign-ins made from them are removed. They come back when the cloud accepts this computer again; if it was revoked or deleted, join again with a new key (apra-fleet join)`);
     try { deps.signIns?.endAll('refused'); } catch { /* the records are looked at again at the next start */ }
     for (const ch of channels) ch.refresh?.();
+  }
+
+  /**
+   * A heartbeat with this credential was accepted. When the secrets were deleted
+   * for a refusal of it, one pull finds out whether it holds for them too; while
+   * those pulls are refused, the next one waits at growing intervals.
+   */
+  function heartbeatAccepted(credential: string): void {
+    if (stopped || credential !== refusedCredential) return;
+    const wait = retryAt - nowMs();
+    // More than the longest wait: the clock was set back.
+    if (wait > 0 && wait <= REFUSAL_RECHECK_MAX_MS) return;
+    retryWanted = true;
+    void tracker.pullNow('recheck');
+  }
+
+  /** The cloud answered the pull after an accepted heartbeat with its list: the refusal is over. */
+  function refusalOver(): void {
+    refusedCredential = null;
+    deps.log('cloud secret sync: the cloud accepts this computer again; its cloud secrets are pulled again. Git sign-ins that were removed stay removed until they are set up again (provision_vcs_auth)');
   }
 
   /** Whether a 401 is the cloud's own answer about the credential, not one of something in between. */
@@ -536,7 +574,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     let complete = true;
     const forbidden: string[] = [];
     try { for (const entry of toFetch) {
-      if (stopped || c.credential === refusedCredential || !sameJoin(creds(), c)) return { kind: 'failed' };
+      if (stopped || (c.credential === refusedCredential && !retrying) || !sameJoin(creds(), c)) return { kind: 'failed' };
       const r = await fetchValue(c, entry);
       if (r === 'refused') return { kind: 'failed' };
       // A 429 ends the pass: the next pull waits for the backoff (rule 7).
@@ -588,7 +626,14 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     if (!c && heldFor !== null && deps.hasLeft?.()) leftWorkspace();
     // What could not be stored or deleted last time.
     store.flush();
-    if (!c || c.credential === refusedCredential) return { kind: 'failed' };
+    if (!c) return { kind: 'failed' };
+    if (c.credential === refusedCredential) {
+      if (!retryWanted) return { kind: 'failed' };
+      retrying = true;
+      retryAt = nowMs() + Math.min(REFUSAL_RECHECK_MAX_MS, REFUSAL_RECHECK_MS * 2 ** Math.min(retries, 5));
+      retries++;
+    }
+    retryWanted = false;
     forgetIfCredentialChanged(c);
     listArrived = false;
     // Anything a changeSeq or the periodic pull reports may include a member change.
@@ -604,7 +649,10 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       deps.log('cloud secret sync: the upload state file reads again; cloud secrets resolve');
     }
     let result: PullResult;
-    try { result = await pullManifest(c, true); } catch { failOnce('manifest pull failed'); setComplete(heldStillComplete()); return { kind: 'failed' }; }
+    try { result = await pullManifest(c, true); } catch { retrying = false; failOnce('manifest pull failed'); setComplete(heldStillComplete()); return { kind: 'failed' }; }
+    // Not over at a refusal (refused() ended the try) nor without an answer.
+    if (retrying && listArrived && !stopped && sameJoin(creds(), c)) refusalOver();
+    retrying = false;
     // The beads detection rides on the start and periodic pulls (no poller of
     // its own), and only once the secret values it strips are complete.
     const wasComplete = secretsComplete;
@@ -761,7 +809,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   signInsNow();
   const firstPull = tracker.start();
   for (const ch of channels) ch.start();
-  return Object.assign(handle, { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, ...(heartbeatFeed ? { heartbeatFeed } : {}), ...(deps.orders ? { orders: deps.orders } : {}) });
+  return Object.assign(handle, { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, heartbeatAccepted, ...(heartbeatFeed ? { heartbeatFeed } : {}), ...(deps.orders ? { orders: deps.orders } : {}) });
 }
 
 export interface MaybeStartDeps {
