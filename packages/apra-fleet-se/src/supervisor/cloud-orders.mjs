@@ -182,9 +182,12 @@ export function createCloudOrders(deps) {
         // Killed in the middle of a start: its sprint gets its reservation back
         // before another launch can take the members.
         for (const rec of Object.values(store.orders)) {
-            if (rec.phase === 'not_started' || ledger.get(rec.sprintId) || history.forSprint(rec.sprintId).length > 0) continue;
-            // eslint-disable-next-line no-await-in-loop
-            try { await stateOf(rec.orderId); } catch (err) { (logger.error ?? logger.log)?.(`[cloud-orders] '${rec.sprintId}': ${err && err.message ? err.message : err}`); }
+            // Contained: nothing here may keep the supervisor from starting.
+            try {
+                if (rec.phase === 'not_started' || ledger.get(rec.sprintId) || history.forSprint(rec.sprintId).length > 0) continue;
+                // eslint-disable-next-line no-await-in-loop
+                await stateOf(rec.orderId);
+            } catch (err) { (logger.error ?? logger.log)?.(`[cloud-orders] '${rec.sprintId}': ${err && err.message ? err.message : err}`); }
         }
         ready = true;
     }

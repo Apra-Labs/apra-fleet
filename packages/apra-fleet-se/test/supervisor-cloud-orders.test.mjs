@@ -196,6 +196,11 @@ describe('a supervisor that is killed', () => {
         const local = await s.controller.launch({ issue: 'p-1', members: ['doer1'], branch: 'feat/x', base: 'main' });
         assert.ok(s.ledger.get(local.sprintId));
     });
+    test('a record that is no record does not keep the supervisor from starting', async () => {
+        fs.writeFileSync(storeFile(), JSON.stringify({ version: 1, storeId: 's', orders: { [ORDER]: null }, stoppedRuns: {} }));
+        const s = await up();
+        assert.ok((await s.controller.launch({ issue: 'p-1', members: ['doer1'], branch: 'feat/x', base: 'main' })).sprintId);
+    });
     test('another file than the one of the check: nothing is started', async () => {
         const storeId = await killedAt('before the spawn');
         fs.rmSync(storeFile());
