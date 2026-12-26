@@ -107,8 +107,8 @@ export interface CleanOptions {
 const PATH_NAME = '[^\\\\/\\s"\'`<>|:*?,;()\\[\\]{}]+';
 const PATH_FOLDERS = `(?:${PATH_NAME}(?: ${PATH_NAME}){0,3}[\\\\/]+)*`;
 const LOCAL_PATH = new RegExp(
-  // C:\..., \\server\share\..., /opt/... and ~/...; a repository path (src/a.ts) and a route (/api/x) stay.
-  `(?:(?<![A-Za-z0-9])[A-Za-z]:[\\\\/]+|(?<![\\\\\\w])\\\\\\\\(?=\\w)|(?<![\\w.:/-])(?:/[A-Za-z])?/(?:home|Users|root|opt|tmp|var|etc|srv|usr|mnt|media|private|Volumes|data|workspaces?|builds?)/|(?<![\\w/])~[\\\\/]+)`
+  // C:\..., \\server\share\..., /c/... (Git Bash), /opt/..., ~/..., $HOME/... and %VAR%\...; a repository path (src/a.ts) and a route (/api/x) stay.
+  `(?:(?<![A-Za-z0-9])[A-Za-z]:[\\\\/]+|(?<![\\\\\\w])\\\\\\\\(?=\\w)|(?<![\\w.:/-])(?:/[A-Za-z])?/(?:home|Users|root|opt|tmp|var|etc|srv|usr|mnt|media|private|Volumes|data|workspaces?|builds?|runner|Library|Applications)/|(?<![\\w.:/-])/[a-z]/(?=[^/\\s])|(?<![\\w/])~[\\\\/]+|(?:%[A-Za-z_]+%|\\$\\{?HOME\\}?)[\\\\/]+)`
   + `${PATH_FOLDERS}(?:${PATH_NAME})?`,
   'g',
 );

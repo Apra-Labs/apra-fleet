@@ -208,8 +208,9 @@ the switch off, is not affected by any failure in the cloud code.
   (default 60, kept within 15 to 3600) passed since the last upload; an unchanged backlog is never
   uploaded again. The upload link is never logged. Memories (`bd remember`) are never exported.
   The first export waits for the first complete pull of the cloud secrets. When a sprint that is
-  shown in the cloud ends, the backlogs are looked at again at once (at most once a minute), so what
-  the sprint planned and closed does not wait for the next periodic pull. bd must match the
+  shown in the cloud ends, the backlogs are looked at again as soon as the supervisor lists no
+  running sprint (at most once a minute), so what the sprint planned and closed does not have to
+  wait for the next periodic pull. bd must match the
   pinned version. A request for a new backlog (seed) is not run by this version: it is reported
   as `unsupported`. When the workspace does not know the prefix of a project's backlog yet, the server
   reads it with `bd config get issue_prefix` in the same work folder and sends that prefix, nothing

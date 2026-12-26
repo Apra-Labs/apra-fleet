@@ -385,6 +385,37 @@ describe('the end', () => {
     expect(asked).toHaveLength(1);
   });
 
+  it('no backlog is asked for while another sprint runs, also one that is not shown', async () => {
+    const asked: number[] = [];
+    const sync = await begun({ refreshProjects: () => asked.push(clock) });
+    ended('success');
+    local.rows.push(listRow({ sprintId: 'other-2', live: true, port: null }));
+    await advance(sync, 10 * 60_000);
+    expect(asked).toEqual([]);
+    local.rows.pop();
+    await advance(sync, 60_000);
+    expect(asked).toHaveLength(1);
+  });
+
+  it('two ends inside a minute: the second ask waits until a minute after the first', async () => {
+    const asked: number[] = [];
+    const sync = await begun({ refreshProjects: () => asked.push(clock) });
+    ended('success');
+    await advance(sync, 15_000);
+    expect(asked).toHaveLength(1);
+    // A second sprint begins and ends at once.
+    runs();
+    local.rows[0].sprintId = 'shop-2';
+    local.runs['shop-2'] = local.runs[ID];
+    await advance(sync, 15_000);
+    local.rows[0].live = false;
+    local.rows[0].status = 'success';
+    Object.assign(local.runs['shop-2'].state, { status: 'success', endedAt: at(40), result: { verdict: 'PASS' } });
+    await advance(sync, 10 * 60_000);
+    expect(asked).toHaveLength(2);
+    expect(asked[1] - asked[0]).toBeGreaterThanOrEqual(60_000);
+  });
+
   it('the final review is in the run file only: not in a row, not on disk', async () => {
     const sync = await begun();
     ended('success');

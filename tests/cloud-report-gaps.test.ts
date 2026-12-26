@@ -192,6 +192,12 @@ describe('finalReview', () => {
     expect(cleanText('https://host.example/opt/x and packages/a/data/b', ctx, 200, { paths: true })).toBe('https://host.example/opt/x and packages/a/data/b');
   });
 
+  it.each(['/c/work/repo/x', '/d/w/x', '/mnt/c/work/x', '/root/w', 'file:///C:/work/x', '/runner/_work/x', '$HOME/work/x', '%USERPROFILE%\\work\\x', '${HOME}/work'])('a local path is hidden: %s', (p) => {
+    const out = cleanText(`at ${p} now`, prepareClean([], null), 200, { paths: true });
+    expect(out).toMatch(/\[(path|home)\]/);
+    expect(out).not.toMatch(/work|repo/);
+  });
+
   it('over the size limit: the reasons go first and finalReview last', () => {
     const noise = Array.from({ length: 120 }, (_, i) => Buffer.from(`${i * 7919}-${Math.sin(i)}`).toString('base64')).join(' ');
     const { run } = view(finalRun(record()), { verdict: 'PASS', notes: noise });
@@ -304,6 +310,35 @@ describe('memberStatus', () => {
     expect(collect).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
     expect(listing()).toEqual(before);
+  });
+
+  it('through the real files: registry, statusline state, a dead owner, then a state that can not be read', async () => {
+    const dir = process.env.APRA_FLEET_DATA_DIR!;
+    const registry = path.join(dir, 'registry.json');
+    const state = path.join(dir, 'statusline-state.json');
+    const owners = path.join(dir, 'statusline-owners.json');
+    fs.mkdirSync(dir, { recursive: true });
+    const member = (id: string) => ({ id, friendlyName: `name-${id}`, icon: 'x', cloudMember: link(`c-${id}`) });
+    fs.writeFileSync(registry, JSON.stringify({ version: '1.0', agents: ['a', 'b', 'c'].map(member) }));
+    fs.writeFileSync(state, JSON.stringify({ a: 'busy', b: 'idle', c: 'busy' }));
+    fs.writeFileSync(owners, JSON.stringify({ a: process.pid, c: 2 ** 30 }));
+    const bodies: Obj[] = [];
+    const send = async () => {
+      const hb = startDeviceHeartbeat({
+        ...realHeartbeatDeps(() => {}), readCredentials: () => CREDS, setInterval: () => ({}), clearInterval: () => {},
+        fetch: (async (_u: unknown, init: RequestInit) => { bodies.push(JSON.parse(String(init.body))); return new Response('{}'); }) as typeof fetch,
+      });
+      await vi.waitFor(() => expect(bodies.length).toBeGreaterThan(0));
+      hb.stop();
+      return bodies.splice(0)[0].memberStatus;
+    };
+    try {
+      expect(await send()).toEqual({ 'c-a': 'busy', 'c-b': 'idle', 'c-c': 'unknown' });
+      fs.writeFileSync(state, '{ not json');
+      expect(await send()).toEqual({ 'c-a': 'unknown', 'c-b': 'unknown', 'c-c': 'unknown' });
+    } finally {
+      for (const f of [registry, state, owners]) fs.rmSync(f, { force: true });
+    }
   });
 
   it('reading the members and their status creates no file', () => {

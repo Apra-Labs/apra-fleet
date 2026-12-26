@@ -20,8 +20,8 @@
  *    60 s. At the end both at once; the final row stays on disk until it is
  *    answered 200. Always the newest state, never a queue.
  *  - A sprint that ended asks once for the backlogs to be looked at, so what
- *    it planned and closed is exported soon; never while a sprint runs, whose
- *    writes must not meet an extra export.
+ *    it planned and closed is exported soon; only when no sprint of the
+ *    supervisor runs, whose writes must not meet an extra export.
  *  - Every failure is contained here: one log line, tried again later.
  *
  * What the pieces hold and what never leaves the device: cloud-sprint-view.ts.
@@ -309,7 +309,8 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       }
     }
     giveUpOld(st, (id) => rows.has(id));
-    askForBacklog();
+    // Every sprint of the supervisor counts, also one that is not shown here.
+    if (![...rows.values()].some((r) => r.live === true) && Object.values(st.sprints).every((r) => r.final)) askForBacklog();
     for (const id of live.keys()) if (!rows.has(id) && !st.sprints[id]) live.delete(id);
   }
 
@@ -325,14 +326,14 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       }
     }
     giveUpOld(st, () => false);
-    askForBacklog();
   }
 
   /**
    * A sprint that ended has planned and closed items: its backlog is exported
    * now instead of at the next periodic pull, at most once a minute. Not while
-   * it runs: a pull of the backlog holds its lock, and a sprint fails when
-   * another process holds that lock.
+   * any sprint runs: a pull of the backlog holds its lock, and a sprint fails
+   * when another process holds that lock. Without the supervisor's list it is
+   * not known what runs, so the ask waits for the next list.
    */
   function askForBacklog(): void {
     if (!backlogDue || stopped || now() - backlogAskedAt < BACKLOG_MIN_MS) return;
