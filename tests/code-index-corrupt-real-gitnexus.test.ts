@@ -249,12 +249,15 @@ describe('corrupt-index detector on a real gitnexus index', () => {
     expect(candidates.length, 'a symbol of an unedited file lost its row').toBeGreaterThan(0);
 
     // The CLI and the child can read a corrupt index differently, so ask the child
-    // about each lost candidate until it reports one missing.
+    // about lost candidates until it reports one missing. They are taken from the whole
+    // list: neighbours share a fate, and the child may still find all of the first ones.
+    const step = Math.max(1, Math.floor(candidates.length / MAX_CANDIDATES));
+    const sample = candidates.filter((_, i) => i % step === 0).slice(0, MAX_CANDIDATES);
     let name = '';
     let corrupt: Record<string, unknown> | undefined;
     let tried = 0;
     const answers: string[] = [];
-    for (const [, candidate] of candidates.slice(0, MAX_CANDIDATES)) {
+    for (const [, candidate] of sample) {
       tried++;
       schedule.mockClear();
       const answer = payloadOf(await context(candidate));
