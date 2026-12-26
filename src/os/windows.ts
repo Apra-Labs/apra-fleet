@@ -423,12 +423,13 @@ $merged | ConvertTo-Json -Depth 99 | Set-Content -Path $p -NoNewline;
     const credFileName = gitCredentialHelperStem(label, memberId);
     return [
       `$script = ('@echo off','echo protocol=https','echo host=${escapedHost}','echo username=${escapedUser}','echo password=${escapedToken}') -join [Environment]::NewLine`,
-      `$gcFile = "$env:USERPROFILE\\${credFileName}.bat"; $gcTmp = "$gcFile.tmp"; $u = $env:USERNAME; $gcs = $null`,
+      `$gcFile = "$env:USERPROFILE\\${credFileName}.bat"; $gcTmp = "$gcFile.tmp"; $gcs = $null`,
       // Restricted while it is empty, then filled through the open handle, then
       // put in place of the old file in one step. git can hold that one for a
       // moment, so this is tried for two seconds. Replace() keeps the
       // permissions of the old file: it is restricted (again) first.
-      `try { [IO.File]::Delete($gcTmp)`,
+      // The user by SID: the bare name is no account on a cloud-joined PC or in a service.
+      `try { $u = '*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; [IO.File]::Delete($gcTmp)`,
       `$gcs = [IO.File]::Open($gcTmp, 'CreateNew', 'Write', 'ReadWrite, Delete')`,
       `icacls $gcTmp /inheritance:r /grant:r "\${u}:F" | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'acl' }`,
       `$gcb = [Text.Encoding]::Default.GetBytes($script); $gcs.Write($gcb, 0, $gcb.Length); $gcs.Flush(); $gcs.Dispose(); $gcs = $null`,

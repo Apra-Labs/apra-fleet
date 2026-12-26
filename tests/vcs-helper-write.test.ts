@@ -24,11 +24,11 @@ let holder: ChildProcess | null = null;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'helper write-')); });
 afterEach(() => { holder?.kill(); holder = null; fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
 
-function run(shell: string, cmd: string): Promise<{ code: number; stdout: string; stderr: string }> {
+function run(shell: string, cmd: string, more: NodeJS.ProcessEnv = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   const [file, args] = shell === 'PowerShell'
     ? ['powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(`$ProgressPreference='SilentlyContinue'; ${cmd}`, 'utf16le').toString('base64')]]
     : [win ? 'C:\\Program Files\\Git\\bin\\bash.exe' : 'sh', ['-c', cmd]];
-  return new Promise((resolve) => execFile(file, args, { env: { ...process.env, HOME: dir, USERPROFILE: dir }, encoding: 'utf-8' }, (err, stdout, stderr) =>
+  return new Promise((resolve) => execFile(file, args, { env: { ...process.env, HOME: dir, USERPROFILE: dir, ...more }, encoding: 'utf-8' }, (err, stdout, stderr) =>
     resolve({ code: err ? Number((err as { code?: unknown }).code ?? 1) : 0, stdout, stderr })));
 }
 
@@ -63,6 +63,17 @@ describe.each(shells)('%s', (shell, cmds) => {
     }
     await run(shell, cmds.gitCredentialHelperRemove('github.com', 'lab', undefined, 'm1'));
     expect(helper()).toEqual([]);
+  }, 60_000);
+
+  it.runIf(win)('a user whose bare name is no account (a cloud-joined PC, a service): written and restricted all the same', async () => {
+    const cmd = cmds.gitCredentialHelperWrite('github.com', 'x-access-token', 'tok', 'lab', undefined, 'm1');
+    for (const USERNAME of ['no-such-user-here', '']) {
+      for (let i = 0; i < 2; i++) expect(await run(shell, cmd, { USERNAME })).toMatchObject({ code: 0, stderr: '' });
+      expect(await digest()).toBe(sha('tok'));
+      const acl = await run('PowerShell', `icacls '${path.join(dir, helper()[0])}'`);
+      expect(acl.stdout.split(/\r?\n/).filter((l) => /:\(/.test(l))).toHaveLength(1);
+      await run(shell, cmds.gitCredentialHelperRemove('github.com', 'lab', undefined, 'm1'));
+    }
   }, 60_000);
 
   it('a temp file that a killed write left behind counts as not removed, and goes with the removal and with the next write', async () => {

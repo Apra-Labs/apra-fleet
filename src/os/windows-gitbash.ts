@@ -356,7 +356,9 @@ export class WindowsGitBashCommands extends LinuxCommands {
     // git can hold that one for a moment, so the move is tried for two seconds.
     return [
       `_fleet_gc="$HOME/${gitCredentialHelperStem(label, memberId)}.bat"; _fleet_gt="$_fleet_gc.tmp"; rm -f "$_fleet_gt"; _fleet_n=0`,
-      `{ : > "$_fleet_gt" && icacls "$(cygpath -w "$_fleet_gt")" /inheritance:r /grant:r "$USERNAME:F" >/dev/null`,
+      // The bare name is no account on a cloud-joined PC or in a service: then the full one.
+      `_fleet_acl() { icacls "$(cygpath -w "$_fleet_gt")" /inheritance:r /grant:r "$1:F" >/dev/null 2>&1; }`,
+      `{ : > "$_fleet_gt" && { { [ -n "$USERNAME" ] && _fleet_acl "$USERNAME"; } || _fleet_acl "$("$(cygpath -S)/whoami.exe" | tr -d '\\r')"; }`,
       `printf '@echo off\\r\\necho protocol=https\\r\\necho host=%s\\r\\necho username=%s\\r\\necho password=%s\\r\\n' ${batch(host)} ${batch(username)} ${batch(token)} > "$_fleet_gt"`,
       `until mv -f "$_fleet_gt" "$_fleet_gc" 2>/dev/null; do _fleet_n=$((_fleet_n+1)); [ $_fleet_n -lt 20 ] || break; sleep 0.1; done`,
       `[ $_fleet_n -lt 20 ]; } || { rm -f "$_fleet_gt"; echo '${GIT_HELPER_NOT_WRITTEN}' >&2; false; }`,
