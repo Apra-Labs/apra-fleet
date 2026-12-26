@@ -22,7 +22,7 @@ import { sprintIdentity } from '../fleet-sprint/coordination.mjs';
 import { endSprintPrompts, sprintPromptMembers, STOP_OPEN_CALLS_MS, STOP_RELEASE_MS } from '../fleet-sprint/sprint-stop.mjs';
 import { normalizeRole } from '../fleet-sprint/contracts.mjs';
 import { prepareLaunchTopology, toAlignCommandResult } from '../fleet-sprint/member-align.mjs';
-import { createVcsAuthSelfHealCallback } from '../fleet-sprint/vcs-auth.mjs';
+import { createAppSignInRenewal } from '../fleet-sprint/app-sign-in-renewal.mjs';
 import { ROLE_BACKLOG, resolveBacklogRoleAlias, selectBacklogMember, formatBacklogSelection } from '../fleet-sprint/backlog-role.mjs';
 import { createMemberLookup, pruneMissingRoleMembers, describeEmptiedRoles } from '../fleet-sprint/role-members.mjs';
 import { beadsSizeLaunchLine } from '../src/supervisor/beads-size.mjs';
@@ -1242,8 +1242,9 @@ async function main() {
     };
     process.once('SIGINT', onLaunchSigint);
     // The same self-heal the run uses, for the fetches outside it (launch
-    // alignment, resume). Nothing is asked or renewed unless a fetch fails.
-    const onAuthFailure = createVcsAuthSelfHealCallback({
+    // alignment, resume), and only for a sign-in the GitHub App made. Nothing
+    // is asked or renewed unless a fetch is refused.
+    const onAuthFailure = createAppSignInRenewal({
         callTool: (name, args) => mcpClient.callTool(name, args),
         command: (cmd, { member_name }) => runAlignGit(cmd, member_name),
         log: (msg) => console.log(msg),

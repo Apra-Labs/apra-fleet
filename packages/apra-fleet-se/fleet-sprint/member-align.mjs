@@ -38,7 +38,7 @@
 // bin/cli.mjs wires it to the fleet's execute_command.
 // =============================================================================
 
-import { checkMemberTopology, runGitStep, commandResultToSoftGit } from './git-topology.mjs';
+import { checkMemberTopology, runGitStep, createSignInRetry, commandResultToSoftGit } from './git-topology.mjs';
 import { decideEnsureBranchAction } from './branch-ensure.mjs';
 import { healUnmergedIndex, gitErrorDetail } from './phases/ensure-sprint-branch.mjs';
 
@@ -190,9 +190,9 @@ function describeFetchFailure({ ref, originUrl, res, unreachable, isBase }) {
  *   sleep?: (ms: number) => Promise<void>,
  *   onAuthFailure?: Function,
  * }} opts
- *   `onAuthFailure` is runGitStep's self-heal for the fetches. They run before
- *   the engine renews any member's VCS credential, so an expired one is
- *   renewed here, once, and only after a fetch failed on it.
+ *   `onAuthFailure` renews a member's VCS credential. The fetches run before
+ *   the engine renews any, so an expired one is renewed here, once per member,
+ *   and only after a fetch was refused for it (createSignInRetry).
  * @returns {Promise<{ ok: boolean, message: string, aligned: Array<{ member: string, from: string, to: string, startPoint: string|null, reused: boolean, stash: string|null }>, failures?: Array<{ member: string, cause: string, fix: string }> }>}
  */
 export async function alignMembersToBase({ members, baseBranch, branch, runGit, log = () => {}, maxTransientRetries = 1, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), onAuthFailure }) {
@@ -222,9 +222,9 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
         return out;
     };
     const stepCommand = (cmd, opts) => run(cmd, opts.member_name);
-    const step = (member, cmd, label) => runGitStep({
-        command: stepCommand, member, cmd, label, log, maxTransientRetries, onAuthFailure,
-    });
+    const step = (withRenewal, member, cmd, label) => withRenewal(label, () => runGitStep({
+        command: stepCommand, member, cmd, label, log, maxTransientRetries,
+    }));
 
     // -----------------------------------------------------------------------
     // Pass 1: preconditions on EVERY member. Read-only commands only.
@@ -279,13 +279,14 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
     for (const plan of plans) {
         const { member, originUrl } = plan;
 
-        const baseFetch = await step(member, `git fetch origin ${baseBranch} --quiet`, `Launch alignment: fetch '${baseBranch}' on member '${member}'`);
+        const withRenewal = createSignInRetry({ member, onAuthFailure, log });
+        const baseFetch = await step(withRenewal, member, `git fetch origin ${baseBranch} --quiet`, `Launch alignment: fetch '${baseBranch}' on member '${member}'`);
         if (!baseFetch.ok) {
             failures.push({ member, ...describeFetchFailure({ ref: baseBranch, originUrl, res: baseFetch, unreachable: unreachableSeen.has(member), isBase: true }) });
             continue;
         }
 
-        const branchFetch = await step(member, `git fetch origin ${branch} --quiet`, `Launch alignment: fetch existing '${branch}' (if any) on member '${member}'`);
+        const branchFetch = await step(withRenewal, member, `git fetch origin ${branch} --quiet`, `Launch alignment: fetch existing '${branch}' (if any) on member '${member}'`);
         if (!branchFetch.ok && !branchFetch.missingRemoteRef) {
             failures.push({ member, ...describeFetchFailure({ ref: branch, originUrl, res: branchFetch, unreachable: unreachableSeen.has(member), isBase: false }) });
             continue;

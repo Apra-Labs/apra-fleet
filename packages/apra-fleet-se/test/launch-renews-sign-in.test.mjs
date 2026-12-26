@@ -15,12 +15,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { startFakeFleetServer } from './helpers/fake-fleet-server.mjs';
+import { whyNotAppSignIn } from '../fleet-sprint/app-sign-in-renewal.mjs';
 import { createSignInRetry } from '../fleet-sprint/git-topology.mjs';
 import { answerVersionProbe } from './helpers/pinned-tool-versions.mjs';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '../bin/cli.mjs');
 const REFUSED = "fatal: Authentication failed for 'https://github.com/acme/widgets.git/'";
 const GITHUB = 'https://github.com/acme/widgets.git';
+const DENIED = "fatal: unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 403";
+const UNEXPLAINED = "fatal: detected dubious ownership in repository at '/w/widgets'";
+const AZURE = 'https://dev.azure.com/acme/widgets/_git/widgets';
+const PAST = '2026-01-01T00:00:00Z';
+/** A credential as member_detail reports it: with an expiry the App made it, without one a person deployed it. */
+const credential = (over = {}) => ({ label: 'github', provider: 'github', scopeUrl: 'https://github.com', expiresAt: PAST, memberScoped: true, ...over });
+const BY_HAND = [credential({ expiresAt: null })];
 const BITBUCKET = 'https://bitbucket.org/acme/widgets.git';
 
 let root;
@@ -56,10 +64,11 @@ function healthy(command) {
 /**
  * Launch a sprint (two members) and wait until it is refused or its run begins.
  * `expired` members refuse every fetch until a provision_vcs_auth that succeeds.
+ * `credentials` is every member's record, by default an expired App token.
  * With `goOn` the run itself continues, with members that have their tools and
  * beads in order, and it is waited for until it ends.
  */
-async function launch(name, { expired = [], origin = GITHUB, provider = 'github', type = 'remote', provision = () => ({ ok: true }), members = ['alice', 'bob'], roleMap, goOn = false, whileHeld } = {}) {
+async function launch(name, { expired = [], refusal = REFUSED, credentials = [credential()], origin = GITHUB, provider = 'github', type = 'remote', provision = () => ({ ok: true }), members = ['alice', 'bob'], roleMap, goOn = false, whileHeld } = {}) {
     const dir = path.join(root, name);
     const dataDir = path.join(dir, 'data');
     await fsp.mkdir(path.join(dir, '.beads'), { recursive: true });
@@ -81,7 +90,8 @@ async function launch(name, { expired = [], origin = GITHUB, provider = 'github'
             return false;
         },
         respond: (tool, args) => {
-            if (tool === 'member_detail') return { content: [{ type: 'text', text: JSON.stringify({ name: args.member_name, type, vcsProvider: provider }) }] };
+            if (tool === 'member_detail') return { content: [{ type: 'text', text: JSON.stringify({ name: args.member_name, type, vcsProvider: provider, vcsCredentials: credentials }) }] };
+            if (tool === 'credential_store_list') return { content: [{ type: 'text', text: JSON.stringify([{ name: 'bitbucket_api_token' }, { name: 'azdevops_pat' }]) }] };
             if (tool === 'provision_vcs_auth') {
                 const structuredContent = provision(args);
                 if (structuredContent.ok) refused.delete(args.member_name);
@@ -89,7 +99,7 @@ async function launch(name, { expired = [], origin = GITHUB, provider = 'github'
             }
             if (tool !== 'execute_command') return undefined;
             if (args.command === 'git remote get-url origin') return ran(origin);
-            if (args.command.startsWith('git fetch origin ') && refused.has(args.member_name)) return ran('', 128, REFUSED);
+            if (args.command.startsWith('git fetch origin ') && refused.has(args.member_name)) return ran('', 128, refusal);
             return goOn || whileHeld ? healthy(args.command) : undefined;
         },
     });
@@ -112,7 +122,7 @@ async function launch(name, { expired = [], origin = GITHUB, provider = 'github'
 test('an expired sign-in is renewed once, on that member only, and the launch goes on', { timeout: 60_000 }, async () => {
     const r = await launch('expired', { expired: ['bob'] });
     assert.equal(r.end, 'begun', r.output);
-    assert.deepEqual(r.provisions.map((a) => [a.member_name, a.provider, a.git_access, a.repos]), [['bob', 'github', 'push', ['acme/widgets']]]);
+    assert.deepEqual(r.provisions.map((a) => [a.member_name, a.provider, a.git_access, a.repos, a.gh_login]), [['bob', 'github', 'push', ['acme/widgets'], false]]);
     assert.equal(r.fetches('bob'), 3, 'base refused, base again, sprint branch');
     assert.equal(r.fetches('alice'), 2);
 });
@@ -145,7 +155,7 @@ const deployerOnly = { members: ['alice'], roleMap: { deployer: ['carol'] }, goO
 // ends at carol's first fetch and nothing is renewed for carol.
 test('Ensure Sprint Branch renews the expired sign-in of a member that only deploys', { timeout: 60_000 }, async () => {
     const r = await launch('deployer', { ...deployerOnly, expired: ['carol'] });
-    assert.equal(r.provisions.filter((a) => a.member_name === 'carol').length, 1, r.output);
+    assert.deepEqual(r.provisions.filter((a) => a.member_name === 'carol').map((a) => a.gh_login), [false], r.output);
     assert.equal(r.fetches('carol'), 3, 'base refused, base again, sprint branch');
     const before = r.log.slice(0, r.log.findIndex((l) => l.startsWith('execute_command carol git fetch')));
     assert.equal(before.filter((l) => l.startsWith('execute_command alice git fetch')).length, 2, before.join('\n'));
@@ -188,9 +198,14 @@ test('a resume renews a sign-in that expired during the pause', { timeout: 60_00
     const r = await launch('resume', { whileHeld: pauseAndResume(['bob'], (out) => /member 'bob' re-synced|resume failed/.test(out)) });
     assert.match(r.output, /member 'bob' re-synced/);
     assert.doesNotMatch(r.output, /resume failed/);
-    assert.equal(r.fetches('bob'), 2 + 3, 'at launch, then base refused, base again, sprint branch');
-    assert.equal(r.fetches('alice'), 2 + 2);
-    assert.deepEqual(r.provisions.map((a) => a.member_name), ['bob']);
+    // Up to bob's last resume fetch: the resumed run goes on and may renew by itself.
+    const isFetch = (l, m) => l.startsWith(`execute_command ${m} git fetch `);
+    const at = r.log.map((l, i) => (isFetch(l, 'bob') ? i : -1)).filter((i) => i >= 0);
+    assert.ok(at.length >= 2 + 3, 'at launch, then base refused, base again, sprint branch');
+    const upTo = r.log.slice(0, at[4] + 1);
+    assert.equal(upTo.filter((l) => isFetch(l, 'alice')).length, 2 + 2);
+    assert.deepEqual(upTo.filter((l) => l.startsWith('provision_vcs_auth ')).map((l) => l.trim()), ['provision_vcs_auth bob']);
+    assert.equal(r.provisions[0].gh_login, false, 'the gh login of the member is left alone');
 });
 
 test('a resume whose renewal fails stays paused with the same text', { timeout: 60_000 }, async () => {
@@ -219,4 +234,68 @@ test('createSignInRetry renews for an authentication failure only, and at most o
     await assert.rejects(refusing('git fetch', refuse), { message: REFUSED });
     assert.equal(renewals, 1);
     assert.equal(attempts, 3);
+});
+
+// FALSIFICATION: without the `why` check in createAppSignInRenewal each of
+// these, and "a member without any recorded sign-in", sees a renewal.
+for (const [code, refusal] of [['401', REFUSED], ['403', DENIED]]) {
+    test(`launch: a token deployed by hand and refused with ${code} is not replaced`, { timeout: 60_000 }, async () => {
+        const r = await launch(`hand-${code}`, { expired: ['bob'], refusal, credentials: BY_HAND });
+        assert.equal(r.end, 1, r.output);
+        assert.deepEqual([r.provisions.length, r.fetches('bob')], [0, 1]);
+        assert.match(r.output, /member 'bob': fetch of 'main' from origin failed authentication/);
+    });
+
+    test(`deployer-only: a token deployed by hand and refused with ${code} is not replaced`, { timeout: 60_000 }, async () => {
+        const r = await launch(`hand-deployer-${code}`, { ...deployerOnly, expired: ['carol'], refusal, credentials: BY_HAND });
+        assert.deepEqual([r.provisions.filter((a) => a.member_name === 'carol').length, r.fetches('carol')], [0, 1]);
+        assert.ok(r.output.includes(`Sprint failed: CommandError: [Command Failed] Exit code 128: Exit code: 128\n${refusal}`), r.output);
+    });
+
+    test(`resume: a token deployed by hand and refused with ${code} is not replaced`, { timeout: 60_000 }, async () => {
+        const r = await launch(`hand-resume-${code}`, {
+            refusal, credentials: BY_HAND,
+            whileHeld: pauseAndResume(['bob'], (out) => /re-synced[^]*re-synced|resume barrier failed/.test(out)),
+        });
+        assert.match(r.output, /resume barrier failed/);
+        assert.deepEqual([r.provisions.filter((a) => a.member_name === 'bob').length, r.fetches('bob')], [0, 2 + 1]);
+    });
+}
+
+test('a member without any recorded sign-in is not renewed', { timeout: 60_000 }, async () => {
+    const r = await launch('no-record', { expired: ['bob'], credentials: [] });
+    assert.equal(r.end, 1, r.output);
+    assert.deepEqual([r.provisions.length, r.fetches('bob')], [0, 1]);
+    assert.match(r.output, /member 'bob': fetch of 'main' from origin failed authentication/);
+});
+
+// FALSIFICATION: with onAuthFailure handed to runGitStep in member-align.mjs
+// (which also heals an unexplained failure) the github case sees a renewal;
+// the other two also need the `why` check in createAppSignInRenewal removed.
+for (const [provider, origin] of [['github', GITHUB], ['bitbucket', BITBUCKET], ['azure-devops', AZURE]]) {
+    test(`launch: an unexplained fetch failure renews nothing (${provider})`, { timeout: 60_000 }, async () => {
+        const credentials = [credential({ label: provider, provider, scopeUrl: new URL(origin).origin })];
+        const r = await launch(`unexplained-${provider}`, { expired: ['bob'], refusal: UNEXPLAINED, origin, provider, credentials });
+        assert.equal(r.end, 1, r.output);
+        assert.deepEqual([r.provisions.length, r.fetches('bob')], [0, 1]);
+        assert.match(r.output, /member 'bob': fetch of 'main' from origin failed \(.*run the same fetch on the member/);
+    });
+}
+
+test('whyNotAppSignIn: only a sign-in that is certain to be the App\'s', () => {
+    const why = (credentials, origin = GITHUB) => whyNotAppSignIn(origin, { vcsCredentials: credentials });
+    assert.equal(why([credential()]), null);
+    assert.equal(why([credential(), credential({ label: 'orgb', scopeUrl: 'https://github.com/orgb' })]), null);
+    assert.equal(why([credential(), credential({ label: 'ado', provider: 'azure-devops', expiresAt: null })]), null);
+    for (const origin of ['', 'git@github.com:acme/widgets.git', 'https://x:tok@github.com/acme/widgets.git', 'https://tok@github.com/acme/widgets.git', BITBUCKET, AZURE]) {
+        assert.ok(why([credential()], origin), origin);
+    }
+    for (const credentials of [
+        undefined, [], BY_HAND,
+        [credential(), credential({ label: 'mine', expiresAt: null })],
+        [credential({ expiresAt: 'soon' })], [credential({ memberScoped: false })],
+        [credential({ label: 'orgb' })], [credential({ scopeUrl: null })], [credential({ scopeUrl: 'https://github.com/orgb' })],
+        [credential({ provider: 'bitbucket' })],
+    ]) assert.ok(why(credentials), JSON.stringify(credentials));
+    assert.ok(whyNotAppSignIn(GITHUB, null));
 });

@@ -70,6 +70,7 @@ export const GUARDED_MODULES = [
     // vcs_credential_exec selected by repository URL (older-server fallback
     // to the label) and the log-safe "credential used" line.
     'vcs-credential-use.mjs',
+    'app-sign-in-renewal.mjs',
     'abort.mjs',
     'branch-ensure.mjs',
     'prompts.mjs',
