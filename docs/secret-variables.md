@@ -448,12 +448,15 @@ cloud as its backlog member. Its heartbeat says so. Sprints that are started, st
 the computer itself work the same with and without orders, and the cloud never ends one of them.
 
 - **Start.** Every field is checked again on the device: the members must be registered here and
-  linked to the cloud, their work folders must be clones of the ordered repository, and the branch
+  linked to the cloud, their work folders must be clones of the ordered repository (by the address
+  set for `origin`, or by the one git makes of it with `url.<base>.insteadOf`), and the branch
   must be a plain name (not `origin/x`, `heads/x` or `refs/...`) and not the default branch. Then the set-up check of the supervisor runs. The sprint is started
   through the supervisor and has the id `cloud-<order id>`. One order starts at most one sprint, also
   when the server, the supervisor or the connection fails in between.
 - **A start waits** while something may pass, for example: `member_busy` (another sprint or prompt works on a
-  member), `supervisor_off`, `member_offline`, or `run.blocked` from the cloud. It is refused with a
+  member), `supervisor_off`, `member_offline`, `origin_missing` (a work folder has no git remote `origin`),
+  `origin_not_on_server` (its address is not on a git server), or `run.blocked` from the cloud. For the
+  two about `origin` the log names the member. It is refused with a
   code when the reason stays. A waiting start is looked at in full more and more rarely, at least every
   5 minutes, and at once when something it may wait for has changed. A sprint that is started on this
   computer in the meantime goes first.

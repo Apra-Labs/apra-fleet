@@ -6,7 +6,9 @@
  */
 import fs from 'node:fs';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { OrderLog, type OrderState } from '../src/services/cloud-order-log.js';
 import { createOrderRunner } from '../src/services/cloud-order-run.js';
@@ -144,6 +146,8 @@ class Members {
   killed: number[] = [];
   prompts = new Map<string, string | null>();
   origins: Record<string, string> = {};
+  /** The answer to one git command of one member, instead of the usual one. */
+  answers: Record<string, (command: string) => { code: number; stdout: string }> = {};
   git: string[] = [];
   exec = async (agent: Agent, command: string): Promise<{ stdout: string }> => {
     if (!this.reachable.has(agent.id)) throw new Error('unreachable');
@@ -158,6 +162,7 @@ class Members {
   };
   run = async (agent: Agent, command: string) => {
     this.git.push(command);
+    if (this.answers[agent.id] && !command.includes('ls-remote')) return this.answers[agent.id](command);
     if (command.includes('ls-remote')) return { code: 0, stdout: 'ref: refs/heads/main\tHEAD\nabc\tHEAD\n' };
     return { code: 0, stdout: `${this.origins[agent.id] ?? 'git@git.example:acme/shop.git'}\n` };
   };
@@ -349,6 +354,69 @@ describe('a start', () => {
     const o = start();
     await ping();
     expect(cloud.says(o)).toBe('applied');
+  });
+
+  describe('the address of a member\'s origin', () => {
+    const says = (used: string | null, set: string | null) => (command: string) => {
+      const url = command.includes('get-url') ? used : set;
+      return url === null ? { code: command.includes('get-url') ? 2 : 1, stdout: '' } : { code: 0, stdout: `${url}\n` };
+    };
+    const SHOP = 'https://git.example/acme/shop.git';
+
+    it.each([
+      ['a folder', 'file:///srv/shop.git', SHOP],
+      ['a mirror with an address of its own', 'https://mirror.example/shop.git', SHOP],
+      ['the ordered one, from a short name', SHOP, 'work:shop'],
+    ])('git rewrites it to %s: the clone is of the ordered repository, so it starts', async (_n, used, set) => {
+      members.answers['L-a'] = says(used, set);
+      const o = start();
+      await ping();
+      expect([cloud.says(o), sup.spawned.length]).toEqual(['applied', 1]);
+    });
+
+    it('a real git with url.insteadOf answers the two commands like that', async () => {
+      const clone = path.join(dir, 'rewritten');
+      const git = (...args: string[]) => spawnSync('git', ['-C', clone, ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } });
+      fs.mkdirSync(clone, { recursive: true });
+      git('init', '-q'); git('remote', 'add', 'origin', SHOP); git('config', `url.${pathToFileURL(dir).href}/bare/.insteadOf`, 'https://git.example/acme/');
+      members.answers['L-a'] = (command) => { const r = git(...command.replace(/^git /, '').split(' ')); return { code: r.status ?? 1, stdout: r.stdout }; };
+      expect(members.answers['L-a']('git remote get-url origin').stdout).toMatch(/^file:/);
+      const o = start();
+      await ping();
+      expect(cloud.says(o)).toBe('applied');
+    });
+
+    it.each([
+      ['both of another repository', 'https://git.example/acme/other.git', 'https://git.example/acme/other.git'],
+      ['a folder, set up for another repository', 'file:///srv/x.git', 'https://git.example/acme/other.git'],
+    ])('%s: refused', async (_n, used, set) => {
+      members.answers['L-b'] = says(used, set);
+      const o = start();
+      await ping();
+      expect([cloud.says(o), sup.spawned.length]).toEqual(['refused:repository_mismatch', 0]);
+    });
+
+    it.each([
+      ['origin_missing', 'has no git remote', says(null, null)],
+      ['origin_not_on_server', 'is not an address on a git server', says('C:/shop', 'C:/shop')],
+      ['origin_unknown', 'could not be read', () => { throw new Error('unreachable'); }],
+    ])('%s: it waits with that code, and the log names the member once', async (code, text, answer) => {
+      members.answers['L-b'] = answer;
+      const o = start();
+      await ping();
+      expect([cloud.says(o), sup.spawned.length]).toEqual([`received:${code}`, 0]);
+      const named = 'checker';
+      expect(lines.filter((l) => l.includes(text) && l.includes(`"${named}"`))).toHaveLength(1);
+      delete members.answers['L-b'];
+      await ping(3, 60_000);
+      expect(cloud.says(o)).toBe('applied');
+    });
+
+    it('an address that fits is asked for once per member', async () => {
+      start();
+      await ping();
+      expect(members.git.filter((c) => c.includes('config --get'))).toEqual([]);
+    });
   });
 
   it.each([[409, 'run.blocked'], [409, 'run.conflict']])('the claim is answered %i %s: it waits with that code and is claimed again', async (status, code) => {

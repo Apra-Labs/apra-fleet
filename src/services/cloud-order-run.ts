@@ -36,6 +36,7 @@ import type { OrderBody, StartSprintArgs } from './cloud-command-verify.js';
 import type { OrderSupervisor, SprintEnd, SupervisorAnswer, SupervisorFinding, SupervisorOverview } from './cloud-order-supervisor.js';
 import type { DeviceCredentials } from './cloud-joined.js';
 import { logSafe } from './cloud-http.js';
+import { remoteKey } from './cloud-sprint-sync.js';
 
 /** What one round of cloud-orders.ts gives. */
 export interface OrderRound {
@@ -147,6 +148,12 @@ type Verdict<T> = { kind: 'go' } & T | { kind: 'wait'; code: string } | { kind: 
 const wait = (code: string) => ({ kind: 'wait', code }) as const;
 const no = (code: string, message = reasonText(code)) => ({ kind: 'refuse', code, message }) as const;
 
+const ORIGIN_TEXT = {
+  origin_unknown: 'waits, the git remote "origin" could not be read',
+  origin_missing: 'waits, the work folder has no git remote "origin"',
+  origin_not_on_server: 'waits, the git remote "origin" is not an address on a git server',
+} as const;
+
 export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
   const { supervisor, work } = deps;
   /** Order ids whose claim the cloud confirmed since this server started. */
@@ -219,9 +226,35 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
 
   // --- A start ---
 
-  const git = async (agent: Agent, command: string): Promise<string | null> => {
-    try { const a = await deps.runOnMember(agent, command, GIT_MS); return a.code === 0 ? a.stdout : null; } catch { return null; }
+  const ask = async (agent: Agent, command: string): Promise<{ code: number; stdout: string } | null> => {
+    try { return await deps.runOnMember(agent, command, GIT_MS); } catch { return null; }
   };
+  const git = async (agent: Agent, command: string): Promise<string | null> => {
+    const a = await ask(agent, command);
+    return a?.code === 0 ? a.stdout : null;
+  };
+
+  /**
+   * The address of a member's origin, to compare with the ordered repository.
+   * `git remote get-url` gives the one git really uses, after the rewrites of
+   * the person's git config (url.<base>.insteadOf), which may be a mirror or a
+   * folder. The clone is of the ordered repository all the same when the
+   * address it was set up with says so. No order can change either of them.
+   */
+  async function originOf(agent: Agent, wanted: string | null): Promise<{ url: string } | { url: null; code: 'origin_unknown' | 'origin_missing' | 'origin_not_on_server' }> {
+    const used = await ask(agent, 'git remote get-url origin');
+    const usedUrl = used?.code === 0 ? used.stdout.trim() : '';
+    if (usedUrl && wanted !== null && remoteKey(usedUrl) === wanted) return { url: usedUrl };
+    const set = await ask(agent, 'git config --get remote.origin.url');
+    const setUrl = set?.code === 0 ? set.stdout.trim() : '';
+    if (setUrl && wanted !== null && remoteKey(setUrl) === wanted) return { url: setUrl };
+    const other = [usedUrl, setUrl].find((u) => u && remoteKey(u) !== null);
+    if (other) return { url: other };
+    if (usedUrl || setUrl) return { url: null, code: 'origin_not_on_server' };
+    // 1: git looked, and there is none.
+    return { url: null, code: used && set?.code === 1 ? 'origin_missing' : 'origin_unknown' };
+  }
+
   async function defaultBranch(agent: Agent): Promise<string | null> {
     const remote = await git(agent, 'git -c credential.interactive=false ls-remote --symref origin HEAD');
     const named = remote?.match(/^ref: refs\/heads\/(\S+)\s+HEAD\s*$/m)?.[1];
@@ -279,16 +312,27 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     if (seen.body.supervisor === null) return wait('supervisor_off');
     const ids = new Set([...(supervisorMemberId ? [supervisorMemberId] : []), ...args.members.map((m) => m.id)]);
     const wanted = agents.filter((a) => ids.has(a.cloudMember!.id));
-    const [projects, branch, ...urls] = await Promise.all([
+    const repository = remoteKey(args.repositoryUrl);
+    const [projects, branch, ...origins] = await Promise.all([
       r.call('GET', '/device/beads'),
       (async () => { const a = agents.find((x) => x.cloudMember!.id === supervisorMemberId); return a ? defaultBranch(a) : null; })(),
-      ...wanted.map((a) => git(a, 'git remote get-url origin')),
+      ...wanted.map((a) => originOf(a, repository)),
     ]);
     const listed = isObj(projects?.body) && Array.isArray(projects.body.projects) ? projects.body.projects : [];
     const project = listed.find((p) => isObj(p) && p.projectId === order.projectId) as Obj | undefined;
-    const mapped = map(new Map(wanted.map((a, i) => [a.id, urls[i]?.trim() || null])), typeof project?.prefix === 'string' ? project.prefix : null, branch);
+    const mapped = map(new Map(wanted.map((a, i) => [a.id, origins[i].url])), typeof project?.prefix === 'string' ? project.prefix : null, branch);
     if (mapped.kind === 'refused') return no(mapped.code, mapped.message);
-    if (mapped.kind === 'open') return wait(mapped.code);
+    if (mapped.kind === 'open') {
+      if (mapped.code !== 'origin_unknown') return wait(mapped.code);
+      let code: string = mapped.code;
+      wanted.forEach((a, i) => {
+        const o = origins[i];
+        if (o.url !== null) return;
+        if (code === 'origin_unknown') code = o.code;
+        once(`cloud orders: order ${e.orderId}: ${ORIGIN_TEXT[o.code]}: member "${logSafe(a.friendlyName)}", folder ${logSafe(a.workFolder)}`);
+      });
+      return wait(code);
+    }
     if (mapped.supervisor.toLowerCase() !== seen.body.supervisor.toLowerCase()) return wait('supervisor_off');
 
     const members = wanted.filter((a) => args.members.some((m) => m.id === a.cloudMember!.id));
