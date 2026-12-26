@@ -205,7 +205,7 @@ export const ENDED: ReadonlySet<SprintWord> = new Set(['succeeded', 'failed', 's
 /** The state row without generation, seq and run (cloud-sprint-sync.ts adds them). */
 export interface SprintRow {
   runId: string;
-  cloudRunId: null;
+  cloudRunId: string | null;
   name: string;
   state: SprintWord;
   pause: { kind: 'usage_limit' | 'question' | 'other'; member: null; since: string | null; resumeAt: string | null } | null;
@@ -339,6 +339,8 @@ export interface SprintInput {
   /** The supervisor's sprint id, which is the engine's run id. */
   sprintId: string;
   viewId: string;
+  /** The run of the cloud, for a sprint that a cloud order started. */
+  cloudRunId?: string | null;
   /** The supervisor's list row (or null when the sprint is gone from it). */
   row: Obj | null;
   /** The run state: `state` of GET /api/sprints/{id}, or the persisted end record. */
@@ -534,8 +536,8 @@ function reasonsOf(r: Obj, f: ReplyFacts): RunReason[] {
   const out: RunReason[] = [];
   const add = (kind: ReasonKind, item: unknown, text: string) => { out.push({ kind, item: str(item), text }); };
   for (const x of objs(r.findings)) add('finding', x.id, `The plan review found: ${codeWords(x.kind) ?? 'other'}`);
-  for (const id of f.sentBack) add('sent_back', id, 'Sent back by the review');
-  for (const x of objs(r.newTasks)) add('new_item', null, `The review added an item${/^P[0-4]$/.test(String(x.priority)) ? ` (${String(x.priority)})` : ''}`);
+  for (const id of f.sentBack) add('sent_back', id, 'The review asked to reopen this item');
+  for (const x of objs(r.newTasks)) add('new_item', null, `The review proposed an item${/^P[0-4]$/.test(String(x.priority)) ? ` (${String(x.priority)})` : ''}`);
   if (r.buildFailing === true) add('failed', null, 'The build fails');
   for (const x of objs(r.verifySetLeftOpen)) add('left_open', x.id, 'Left open by the integration test');
   for (const id of strings(r.blockedIds)) add('left_open', id, 'Left open by its streak');
@@ -947,7 +949,7 @@ export function buildSprintView(input: SprintInput): BuiltView | null {
   return {
     row: {
       runId: cut(input.sprintId, MAX_TITLE),
-      cloudRunId: null,
+      cloudRunId: input.cloudRunId ?? null,
       name: cleanText(row?.name, input.clean, MAX_TITLE) ?? branch ?? cut(input.sprintId, MAX_TITLE),
       state,
       pause: waiting ? {

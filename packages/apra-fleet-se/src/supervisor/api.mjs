@@ -767,6 +767,8 @@ export function createSprintController(deps = {}) {
     // code this running process was actually started from", distinct from
     // launch()'s own re-read of getBuildVersion() for "what's on disk now".
     const stampedBuildVersion = getBuildVersion();
+    // Whether a sprint was started by a cloud order (cloud-orders.mjs).
+    const isOrderSprint = typeof deps.isOrderSprint === 'function' ? deps.isOrderSprint : () => false;
 
     /** Validate a launch request against the SHARED runner.js helpers. */
     function validateLaunchRequest(body) {
@@ -999,10 +1001,10 @@ export function createSprintController(deps = {}) {
      *     side effect are judged on what is already known. Returns findings.
      * Once a launch is refused, the rest of it runs like the check.
      */
-    async function prepareLaunch(body, { apply }) {
+    async function prepareLaunch(body, { apply, order = false }) {
         const found = { findings: [], refusal: null };
         try {
-            return await runPreparation(body, { apply, found });
+            return await runPreparation(body, { apply, found, order });
         } catch (err) {
             // Collecting more findings must never replace a refusal, nor turn
             // a check into a server error.
@@ -1013,7 +1015,7 @@ export function createSprintController(deps = {}) {
         }
     }
 
-    async function runPreparation(body, { apply, found }) {
+    async function runPreparation(body, { apply, found, order }) {
         const { findings } = found;
         const refuse = (code, err, member) => {
             found.refusal ??= err;
@@ -1171,7 +1173,13 @@ export function createSprintController(deps = {}) {
         let priorTerminalRoot;
         if (typeof history.latestForIssueRoot === 'function') {
             for (const root of issueRoots) {
-                const found = history.latestForIssueRoot(root);
+                let found = history.latestForIssueRoot(root);
+                // A failed start by a cloud order never gates a local start:
+                // look past it, to what this gate judged before that order.
+                for (const past = new Set(); !order && found && isDeterministicTerminalReason(found) && isOrderSprint(found.sprintId);) {
+                    past.add(found.sprintId);
+                    found = history.latestForIssueRoot(root, past);
+                }
                 if (found && isDeterministicTerminalReason(found)) {
                     priorTerminal = found;
                     priorTerminalRoot = root;
@@ -1339,8 +1347,8 @@ export function createSprintController(deps = {}) {
     }
 
     // -- POST /api/sprints/check : the set-up check alone ----------------------
-    async function checkSetup(body = {}) {
-        const { findings } = await prepareLaunch(body, { apply: false });
+    async function checkSetup(body = {}, opts = {}) {
+        const { findings } = await prepareLaunch(body, { apply: false, order: opts.order === true });
         return { ok: !findings.some((f) => f.level === 'error'), findings, notes: [...CHECK_NOTES] };
     }
 
@@ -1349,7 +1357,7 @@ export function createSprintController(deps = {}) {
         const {
             findings, probeWarnings, issue, issueRoots, branch, base, members, union, name, childRoleMap, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify,
             aliasWarnings, beadsPushWarning, beadsSizeWarning, staleReleased,
-        } = await prepareLaunch(body, { apply: true });
+        } = await prepareLaunch(body, { apply: true, order: opts?.order === true });
 
         // apra-fleet-k7b.1: generate the sprintId BEFORE spawning (not after,
         // as before) so it can be forwarded into the child's own argv as
@@ -1357,7 +1365,8 @@ export function createSprintController(deps = {}) {
         // ledger reservation uses, so the engine's run-state and the ledger
         // agree on one identity for this launch instead of the child falling
         // back to reusing the (relaunch-shared) branch name.
-        const sprintId = generateSprintId(issue);
+        // A cloud order brings its own id, the same one every time it is asked.
+        const sprintId = opts?.sprintId ?? generateSprintId(issue);
 
         // Forward the per-request goal straight into the child argv (buildSprintArgv
         // pushes `--goal <goal>` when goal !== undefined).
@@ -1383,6 +1392,29 @@ export function createSprintController(deps = {}) {
             decisionNotify,
             ...(name ? { sprintName: name } : {}),
         };
+        const reservation = {
+            members: union,
+            issueRoots,
+            branch,
+            base,
+            goal: body.goal ?? null,
+            // GET /api/sprints reports it as maxCycles (null when omitted).
+            ...(body.maxCycles !== undefined ? { maxCycles: body.maxCycles } : {}),
+            // GET /api/sprints reports it as dispatchTimeoutS (null when omitted).
+            ...(body.dispatchTimeoutS !== undefined ? { dispatchTimeoutS: body.dispatchTimeoutS } : {}),
+            tierPolicy,
+            tierOverrides: tierOverrides ?? null,
+            // Which .beads this supervisor resolved at launch time (see
+            // beads-identity.mjs) -- the same identity the child received as
+            // --expect-beads, recorded so the dashboard can show it per row.
+            beads: beadsSummaryForLaunch(),
+            // docs/supervisor-auth.md audit: the caller who launched it.
+            ...(opts && opts.actor ? { launchedBy: opts.actor } : {}),
+            // The human-readable name (absent on entries that predate it).
+            ...(name ? { name } : {}),
+        };
+        // Only for a cloud order (cloud-orders.mjs): written down before the spawn.
+        if (opts?.beforeSpawn) await opts.beforeSpawn(reservation);
         let spawned;
         try {
             spawned = await spawner.spawnSprint(spawnOpts);
@@ -1396,6 +1428,7 @@ export function createSprintController(deps = {}) {
             console.error(`[supervisor] launch of '${sprintId}' failed at step 'spawn sprint child':`, err && err.stack ? err.stack : err);
             throw new ApiError(500, `sprint launch failed at step 'spawn sprint child': ${code}${detail}`);
         }
+        if (opts?.afterSpawn) await opts.afterSpawn(spawned);
         // apra-fleet-gey.2: best-effort stale-process detection -- compare
         // the build this supervisor process STAMPED at startup against
         // what's on disk RIGHT NOW. A mismatch means code changed after this
@@ -1423,27 +1456,9 @@ export function createSprintController(deps = {}) {
         // hasTerminalState()'s legacy fallback needs it as a lookup key for
         // reservations claimed before k7b.1's run-id plumbing shipped.
         await ledger.claim(sprintId, {
-            members: union,
-            issueRoots,
+            ...reservation,
             childPid: spawned.pid,
             logPath: spawned.logPath,
-            branch,
-            base,
-            goal: body.goal ?? null,
-            // GET /api/sprints reports it as maxCycles (null when omitted).
-            ...(body.maxCycles !== undefined ? { maxCycles: body.maxCycles } : {}),
-            // GET /api/sprints reports it as dispatchTimeoutS (null when omitted).
-            ...(body.dispatchTimeoutS !== undefined ? { dispatchTimeoutS: body.dispatchTimeoutS } : {}),
-            tierPolicy,
-            tierOverrides: tierOverrides ?? null,
-            // Which .beads this supervisor resolved at launch time (see
-            // beads-identity.mjs) -- the same identity the child received as
-            // --expect-beads, recorded so the dashboard can show it per row.
-            beads: beadsSummaryForLaunch(),
-            // docs/supervisor-auth.md audit: the caller who launched it.
-            ...(opts && opts.actor ? { launchedBy: opts.actor } : {}),
-            // The human-readable name (absent on entries that predate it).
-            ...(name ? { name } : {}),
         });
 
         return {

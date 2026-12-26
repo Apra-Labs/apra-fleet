@@ -520,3 +520,61 @@ describe('the log line that shows a working connection', () => {
     expect(log).not.toHaveBeenCalled();
   });
 });
+
+describe('sprint orders in a heartbeat', () => {
+  it('member status and the runs of the orders go in one beat; a member where work was left is not said to be idle', async () => {
+    vi.useRealTimers();
+    const { deps, calls } = ORDERS_DEPS();
+    const runs = [{ runId: 'r', status: 'running' }];
+    let left: string[] | undefined = ['m-idle', 'm-busy', 'm-other'];
+    deps.collectMemberStatus = () => ({ 'm-idle': 'idle', 'm-busy': 'busy', 'm-free': 'idle' });
+    deps.orders = { heartbeat: () => ({ runs, ...(left ? { left } : {}) }), runsHint: () => {} };
+    const { beat, stop } = startDeviceHeartbeat(deps);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 10));
+    left = undefined;
+    await beat();
+    stop();
+    expect(calls.map((b) => [b.runs, b.memberStatus])).toEqual([
+      [runs, { 'm-idle': 'unknown', 'm-busy': 'busy', 'm-free': 'idle' }],
+      [runs, { 'm-idle': 'idle', 'm-busy': 'busy', 'm-free': 'idle' }],
+    ]);
+    expect(calls[0]).not.toHaveProperty('left');
+  });
+
+  it('the sprint orders: their runs in every beat, the supervisors as a fact; the runs of the reply come before its markers', async () => {
+    vi.useRealTimers();
+    const { deps, calls } = ORDERS_DEPS();
+    const got: string[] = [];
+    let say: any = {};
+    deps.orders = { heartbeat: () => { if (say instanceof Error) throw say; return say; }, runsHint: (r) => { got.push(`runs ${JSON.stringify(r)}`); } };
+    deps.onChangeSeq = () => { got.push('marker'); };
+    const { beat, stop } = startDeviceHeartbeat(deps);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(calls[0]).not.toHaveProperty('runs');
+    expect(calls[0].facts).not.toHaveProperty('supervisors');
+    say = { runs: [{ runId: 'r', status: 'running' }], supervisors: [{ memberId: 'm', commands: {}, orders: ['startSprint'] }] };
+    await beat(); await beat();
+    expect(calls[1]).toMatchObject({ facts: { supervisors: say.supervisors }, runs: say.runs });
+    expect(calls[2].runs).toEqual(say.runs);
+    expect(calls[2]).not.toHaveProperty('facts');
+    say = new Error('x');
+    await beat();
+    expect(calls).toHaveLength(4);
+    expect(calls[3]).not.toHaveProperty('runs');
+    expect(got.slice(0, 2)).toEqual(['runs [{"runId":"r","action":"stop"}]', 'marker']);
+    stop();
+  });
+});
+
+function ORDERS_DEPS() {
+  const calls: any[] = [];
+  const deps: HeartbeatDeps = {
+    fetch: (async (_u: unknown, init: any) => { calls.push(JSON.parse(init.body)); return new Response(JSON.stringify({ serverTime: 1, changeSeq: 1, ordersSeq: 1, runs: [{ runId: 'r', action: 'stop' }] })); }) as typeof fetch,
+    readCredentials: () => ({ server: 'https://cloud.invalid', workspaceId: 'w', deviceId: 'd', installId: 'i', credential: 'c' }),
+    collectFacts: () => ({ hostname: 'h', osUser: 'u', os: 'linux', osVersion: '1', arch: 'x', homeDir: '/', agentVersion: '1', llmProviders: [] }),
+    log: () => {}, setInterval: () => ({}), clearInterval: () => {},
+  };
+  return { deps, calls };
+}

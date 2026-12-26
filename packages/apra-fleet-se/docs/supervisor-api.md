@@ -10,7 +10,7 @@ wire-level detail architecture.md deliberately leaves loose.
 
 Source files: `src/supervisor/api.mjs`, `server.mjs`, `dashboard.mjs`,
 `backlog.mjs`, `history.mjs`, `ledger.mjs`, `fleet-members.mjs`,
-`dolt-mutex.mjs`, `id-allocator.mjs`, `proxy.mjs`, `reconcile.mjs`,
+`dolt-mutex.mjs`, `id-allocator.mjs`, `cloud-orders.mjs`, `proxy.mjs`, `reconcile.mjs`,
 `history-view.mjs`, `log-view.mjs`, `self-log.mjs`, wired together in
 `bin/serve.mjs`.
 
@@ -19,7 +19,8 @@ Source files: `src/supervisor/api.mjs`, `server.mjs`, `dashboard.mjs`,
 Every non-GET/HEAD/OPTIONS supervisor route -- `POST /api/sprints`,
 `/api/sprints/:id/decisions/:decisionId`, `/api/sprints/:id/stop`,
 `/api/shutdown`, `/api/reservations/:sprintId/force-release`, the
-`/api/dolt-push-mutex/*` and `/api/child-id-allocator/*` routes, and the
+`/api/dolt-push-mutex/*`, `/api/child-id-allocator/*`, `/api/cloud-orders/*` and
+`/api/cloud-runs/*` routes, and the
 `/sprints/:id/live/{stop,pause,resume,save_logs}` and
 `/sprints/:id/live/extensions/:extId/actions/:actionId` proxy actions -- is
 checked by the single dispatcher in `server.mjs` (helper:
@@ -460,6 +461,53 @@ The `force-released` event also carries `launch` (`branch`, `base`, `goal`,
 of a force-release gets lost, for example to a gateway that gives up before the
 stop is done, the dashboard reads the outcome and these values from `GET
 /api/sprints/:id` and goes on.
+
+## Sprint orders of the cloud
+
+The fleet server of a computer that is joined to a cloud workspace verifies the
+signed orders and brings them here. These routes are for it only: an identity
+that a front asserts is refused, whatever its role. Without an order nothing
+here is used, and no file is written.
+
+- `GET /api/cloud-orders`: `{ version, storeId, supervisor, reserved, strays,
+  damaged? }`. `damaged` is the path of a `cloud-orders.json` that cannot be used.
+  `supervisor` is the backlog member, `null` while it is not ready; `reserved`
+  the sprints with their members; `strays` sprints with the id of an order that
+  this supervisor has no record of.
+- `POST /api/cloud-orders/:orderId/check`, body `{ runId, supervisor, launch,
+  retryFailed? }`: whether a start would go through. `launch` takes a part of the
+  fields of `POST /api/sprints`; none that switches a check off.
+- `POST /api/cloud-orders/:orderId/start`, the same body and the `storeId` of the
+  check. **One order starts at most one process.** The sprint id is
+  `cloud-<orderId>`, and it is written to `cloud-orders.json` in the data dir
+  before the process is created. The same request again, also after a restart or
+  a kill of the supervisor, answers what became of the sprint.
+- `GET /api/cloud-orders/:orderId`: `phase` is `none` (no process was created),
+  `starting`, `not_started`, `running`, `ended` (with `end`) or `unknown` (it
+  cannot be told now, for example because the processes cannot be listed).
+- `POST /api/cloud-runs/:runId/stop`, body `{ orderIds? }` (the start orders of
+  the run that the caller knows): remembers the run as stopped, so that a
+  start of it that comes later is refused, and force-releases its sprint.
+  An order id without a trace here is looked for among the processes.
+  `ended: false` means that its process may still run. Asking again is harmless.
+
+A refusal has a `code`: `stopped`, `already_started`, `last_start_failed` (with
+`failedItems`), `requirements_file_refused`, `supervisor_other`,
+`supervisor_starting`, `orders_damaged`, `orders_unavailable` (the file is not the
+one of the check) or `request_invalid`; a refusal of the launch itself has its
+`findings`. A sprint that is started here while the order is written down keeps its
+members: the order is refused with the finding `member_in_use` and may be asked again.
+
+`last_start_failed` is the relaunch gate for an order: the last start of an item,
+by an order or here, ended in a way that another start would repeat, or an order
+started and no process was created. `retryFailed:
+true` passes the gate for that order. A failed start by an order never makes a
+start here ask for `overrideRelaunchGate`.
+
+A damaged `cloud-orders.json` is never replaced: the orders wait, and sprints
+started here are not affected. The log of the supervisor names the file. Make sure
+that no sprint whose id begins with `cloud-` runs, delete the file, and restart the
+supervisor.
 
 ## Stale server-side reservations
 
