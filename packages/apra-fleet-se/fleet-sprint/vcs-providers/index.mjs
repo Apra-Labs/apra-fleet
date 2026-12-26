@@ -317,9 +317,10 @@
  *                                          //   behavior, unchanged.
  *     existingCredentialRemedy: {         // OPTIONAL; texts for a server with
  *       setup: string,                     //   no provider app, where a member's
- *       pullRequest: string                //   own deployed credential is used:
- *     }                                    //   how to set one up, and what a
- *                                          //   refused pull request call needs.
+ *       explain: (answer) =>               //   own deployed credential is used:
+ *         { text, rateLimited? }|null      //   how to set one up, and why the
+ *     }                                    //   provider refused a call, from
+ *                                          //   { status, headers, body }.
  *     permissionScope: {                  // OPTIONAL; permission-scope axis.
  *       rules: RegExp[],                  //   Patterns whose match means "the
  *       describe?: (raw) => string        //   identity was understood and the

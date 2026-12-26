@@ -569,7 +569,7 @@ async function provisionVcsAuthForMember({ fleetApi, command, member, log = () =
             .filter((c) => c && c.provider === provider && !(Date.parse(c.expiresAt) <= Date.now()));
         if (deployed.length > 0) {
             const existingCredential = deployed.map((c) => `label '${c.label}'`).join(', ');
-            log(`${logPrefix}: no '${provider}' app is configured on the fleet server; using the credential already deployed on member '${member}' (${existingCredential}).`);
+            log(`${logPrefix}: no '${provider}' app is configured on the fleet server; going on with the credential recorded on member '${member}' (${existingCredential}), as far as its scope covers the repository.`);
             const expiries = deployed.map((c) => Date.parse(c.expiresAt)).filter((t) => !Number.isNaN(t));
             return { expiresAt: expiries.length > 0 ? new Date(Math.min(...expiries)) : null, repo: derivedRepo, provider, provisionSkipped: true, existingCredential };
         }
@@ -898,7 +898,25 @@ function isPrAuthFailure(status, errorText) {
  * @param {{ fleetApi: object, command: Function, member: string, base: string, head: string, title: string, body?: string|Function, log?: Function, logPrefix: string, updateExisting?: Function }} opts
  * @returns {Promise<{ ok: boolean, alreadyExists: boolean, prUrl: string|null, error: string|null, authFailure: boolean, updated?: boolean, updateError?: string|null }>}
  */
-export async function raiseVcsPrForMember({ fleetApi, command, member, base, head, title, body, log = () => {}, logPrefix, remoteUrlOverride, updateExisting }) {
+export async function raiseVcsPrForMember(opts) {
+    // Without a provider app the call runs on the member's own credential,
+    // which nobody vouched for: a pull request that cannot be opened with it,
+    // whatever the cause and whether returned or thrown, is a SKIPPED one
+    // (`skipPr`), never the end of a sprint that already has its verdict.
+    const used = { existingCredential: false };
+    let result;
+    try {
+        result = await attemptVcsPr({ ...opts, used });
+    } catch (err) {
+        if (!used.existingCredential) throw err;
+        result = { ok: false, alreadyExists: false, prUrl: null, error: (err && err.message) || String(err), authFailure: false };
+    }
+    if (result.ok || !used.existingCredential) return result;
+    return { ...result, error: redactUrlUserinfo(result.error), skipPr: true };
+}
+
+/** The body of raiseVcsPrForMember; sets `used.existingCredential`. */
+async function attemptVcsPr({ fleetApi, command, member, base, head, title, body, log = () => {}, logPrefix, remoteUrlOverride, updateExisting, used }) {
     let repo;
     // Set when the provider's buildProvisionArgs hook answered `skip` (its
     // credential is deployed out of band only -- see provisionVcsAuthForMember).
@@ -911,6 +929,7 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
         repo = provisioned.repo;
         if (provisioned.provisionSkipped && provisioned.provider) skippedProvider = provisioned.provider;
         existingCredential = !!provisioned.existingCredential;
+        used.existingCredential = existingCredential;
     } catch (provisionErr) {
         // apra-fleet-5co8.15: provisionPrCapableAuthForMember has no failSoft
         // of its own (by design -- see its doc comment above), so a
@@ -1028,12 +1047,9 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
     }
     // The provider's operator-facing remedy, appended to every degraded
     // (authFailure) outcome below when the credential is out-of-band only.
-    const skippedRemedy = (status) => {
+    const skippedRemedy = () => {
         const impl = getVcsProvider(provider);
-        if (existingCredential && impl && impl.existingCredentialRemedy) {
-            const { setup, pullRequest } = impl.existingCredentialRemedy;
-            return ` -- ${status === 403 || status === 404 ? pullRequest : setup}`;
-        }
+        if (existingCredential && impl && impl.existingCredentialRemedy) return ` -- ${impl.existingCredentialRemedy.setup}`;
         return impl && impl.authRemedy && impl.authRemedy.hint ? ` -- ${impl.authRemedy.hint}` : '';
     };
     // A token that may not see the repository is answered with a bare 404.
@@ -1050,6 +1066,12 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
     let storeNames;
     const statusHint = async (parsed) => {
         const impl = getVcsProvider(provider);
+        if (existingCredential && impl && impl.existingCredentialRemedy) {
+            // The answer's own explanation stands alone: the generic remedy
+            // (deploy a token) is only for a failure it says nothing about.
+            const why = impl.existingCredentialRemedy.explain({ status: parsed.status, headers: parsed.headers || {}, body: parsed.body });
+            return why ? { hint: ` -- ${why.text}`, remedy: '', rateLimited: why.rateLimited === true } : { hint: '', remedy: null };
+        }
         if (!impl || typeof impl.httpFailureHint !== 'function') return { hint: '', remedy: null };
         const { status } = parsed;
         if (storeNames === undefined && typeof status === 'number' && status >= 400 && status < 500) {
@@ -1113,7 +1135,14 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
     let lastHandoff = null;
     let credentialLogged = false;
     const execVcs = async (b) => {
-        const res = await execVcsWithPayload({ fleetApi, command, member, label: credentialLabel, url: targetUrl || undefined, built: b, target: { os, shell }, log, logPrefix });
+        const send = (built) => execVcsWithPayload({ fleetApi, command, member, label: credentialLabel, url: targetUrl || undefined, built, target: { os, shell }, log, logPrefix });
+        // The member's own credential: ask curl for the response headers too
+        // (parseVcsCurlOutput reads them), they tell the causes of a refusal
+        // apart; and a call that throws is a failed call, so one made after
+        // the pull request was opened never hides that it was.
+        const res = !existingCredential ? await send(b) : await send({ ...b, command: `${b.command} -D -` }).catch((err) => ({
+            content: [], structuredContent: { ok: false, reason: 'dispatch_failed', exitCode: null, stdout: '', stderr: (err && err.message) || String(err) },
+        }));
         const h = (res && res.structuredContent) || null;
         if (h) lastHandoff = h;
         if (h && h.ok && !credentialLogged) {
@@ -1187,7 +1216,7 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
                 continue;
             }
             const why = await statusHint(parsed);
-            return { ok: false, error: `${what} failed: HTTP ${parsed.status ?? '(unknown)'}: ${msg}${why.hint}${skippedProvider && isRefusal(parsed.status, msg) ? (why.remedy ?? skippedRemedy(parsed.status)) : ''}` };
+            return { ok: false, error: `${what} failed: HTTP ${parsed.status ?? '(unknown)'}: ${msg}${why.hint}${skippedProvider && isPrAuthFailure(parsed.status, msg) ? (why.remedy ?? skippedRemedy()) : ''}` };
         }
     };
     const coords = () => ({ provider, ...(repoRef ? { repoRef } : { repo }), token, os, shell });
@@ -1502,7 +1531,7 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
             // Nothing to re-provision (the provider skipped it), so a retry
             // would resend the same credential: report it with the remedy.
             const why = await statusHint(parsedResponse);
-            return { ok: false, alreadyExists: false, prUrl: null, error: `HTTP ${status ?? '(unknown)'}: ${errorText}${why.hint} [credential used: ${credentialDesc()}]${credentialFixSuffix(lastHandoff)}${why.remedy ?? skippedRemedy(status)}`, authFailure: true };
+            return { ok: false, alreadyExists: false, prUrl: null, error: `HTTP ${status ?? '(unknown)'}: ${errorText}${why.hint} [credential used: ${credentialDesc()}]${existingCredential && why.hint ? '' : credentialFixSuffix(lastHandoff)}${why.remedy ?? skippedRemedy()}`, authFailure: !why.rateLimited };
         }
 
         // A provider whose duplicate-PR response is unverified declares

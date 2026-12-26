@@ -32,7 +32,7 @@ const PROVISION_ANSWERS = {
     app: { ok: true, reason: 'ok', expiresAt: '2099-01-01T00:00:00.000Z', metadata: { repos: 'acme/widgets' } },
 };
 
-function fakeServer({ provision = 'no-app', credentials = [PAT], create = [201, { number: 42, html_url: PR_URL }], exec, detail } = {}) {
+function fakeServer({ provision = 'no-app', credentials = [PAT], create = [201, { number: 42, html_url: PR_URL }], exec, detail, failAfterCreate } = {}) {
     const staged = createStagedFileRecorder();
     const s = { provision: [], exec: [], creates: 0, details: 0, logs: [], commands: [] };
     s.log = (m) => s.logs.push(String(m));
@@ -51,11 +51,13 @@ function fakeServer({ provision = 'no-app', credentials = [PAT], create = [201, 
         if (name === 'vcs_credential_exec') {
             s.exec.push(args);
             const used = { credentialLabel: credentials[0]?.label ?? null, credentialResolvedBy: 'url', credentialScopeUrl: credentials[0]?.scopeUrl ?? null };
+            if (exec === 'throw' || (failAfterCreate && s.creates)) throw new Error('server went away');
             if (exec) return { content: [{ text: '[FAIL] exec' }], structuredContent: { ...used, ...exec } };
             const isCreate = /-X POST/.test(args.command) && /\/pulls\b/.test(args.command);
             if (isCreate) s.creates++;
-            const [status, body] = isCreate ? create : [200, []];
-            return { content: [{ text: '' }], structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout: `${JSON.stringify(body)}\n${status}`, stderr: '', ...used } };
+            const [status, body, headers = {}] = isCreate ? create : [200, []];
+            const head = / -D -/.test(args.command) ? `HTTP/2 ${status} \r\n${Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join('')}\r\n` : '';
+            return { content: [{ text: '' }], structuredContent: { ok: true, reason: 'ok', exitCode: 0, stdout: `${head}${JSON.stringify(body)}\n${status}`, stderr: '', ...used } };
         }
         throw new Error(`unexpected tool ${name}`);
     };
@@ -100,7 +102,7 @@ describe('no GitHub App on the server, the member has a GitHub credential', () =
         assert.equal(result.prSkipped, undefined, s.text());
         assert.equal(s.creates, 1);
         assert.equal(s.exec[0].url, REMOTE);
-        assert.equal(s.logs.filter((l) => /using the credential already deployed/.test(l)).length, 1, s.text());
+        assert.equal(s.logs.filter((l) => /going on with the credential recorded/.test(l)).length, 1, s.text());
         assert.match(s.text(), new RegExp(PR_URL));
     });
 
@@ -155,16 +157,76 @@ describe('no GitHub App on the server, the member has a GitHub credential', () =
         assert.doesNotMatch(s.text(), /credentials re-provisioned/);
     });
 
-    for (const [status, message] of [[403, 'Resource not accessible by personal access token'], [404, 'Not Found']]) {
-        test(`HTTP ${status} on create: the PR is skipped and the message names the missing permission`, async () => {
-            const s = fakeServer({ create: [status, { message }] });
+    const SCOPES = { 'x-oauth-scopes': 'read:org', 'x-accepted-oauth-scopes': 'repo' };
+    const REFUSALS = [
+        ['missing permission (fine-grained)', 403, { message: 'Resource not accessible by personal access token' }, {}, /needs permission for pull requests on that repository/, 'auth-failure'],
+        ['missing permission (classic, by scope headers)', 403, { message: 'x' }, SCOPES, /needs permission for pull requests on that repository/, 'auth-failure'],
+        ['single sign-on, by header', 403, { message: 'x' }, { 'X-GitHub-SSO': 'required; url=https://github.com/orgs/acme/sso?authorization_request=SECRETLINK' }, /authorize the existing token/, 'auth-failure'],
+        ['primary rate limit, by header', 403, { message: 'x' }, { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '4102444800' }, /hourly API rate limit.*2100-01-01/, 'create-failed'],
+        ['secondary rate limit, by header', 403, { message: 'x' }, { 'Retry-After': '60' }, /secondary rate limit.*Retry after 60 seconds/, 'create-failed'],
+        ['rate limit by status', 429, { message: 'x' }, {}, /secondary rate limit/, 'create-failed'],
+        ['unclear 403', 403, { message: 'Forbidden' }, {}, /possible causes: .*no permission.*single sign-on/, 'auth-failure'],
+        ['bare 404', 404, { message: 'Not Found' }, {}, /possible causes: .*cannot see the repository.*origin address/, 'auth-failure'],
+    ];
+    for (const [name, status, body, headers, text, reason] of REFUSALS) {
+        test(`${name}: the PR is skipped and the log gives the fix that fits`, async () => {
+            const s = fakeServer({ create: [status, body, headers] });
             const { result, closes } = await publish(s);
-            assert.equal(result.prSkipped && result.prSkipped.reason, 'auth-failure', s.text());
-            assert.match(s.text(), /needs permission for pull requests on that repository/);
+            assert.equal(result.prSkipped && result.prSkipped.reason, reason, s.text());
+            assert.match(s.text(), text);
+            assert.doesNotMatch(s.text(), /SECRETLINK|deploy a personal access token|provision_vcs_auth\(/i);
+            if (!/permission/.test(name) && !/possible causes/.test(text.source)) assert.doesNotMatch(s.text(), /permission for pull requests/);
             assert.equal(s.creates, 1, 'the same credential is not sent twice');
             assert.deepEqual(closes, []);
         });
     }
+
+    const FAILURES = {
+        'a renamed repository (307)': [{ create: [307, { message: 'Moved Permanently' }] }, /HTTP 307.*renamed or moved/],
+        'a 502': [{ create: [502, { message: 'Bad Gateway' }] }, /HTTP 502: Bad Gateway/],
+        'a 422': [{ create: [422, { message: 'Validation Failed: base invalid' }] }, /HTTP 422: Validation Failed: base invalid/],
+        'a curl error': [{ exec: { ok: true, reason: 'ok', exitCode: 6, stdout: '', stderr: 'curl: (6) Could not resolve host' } }, /curl: \(6\)/],
+        'a credential read that broke off': [{ exec: { ok: false, reason: 'credential_read_failed', stdout: '', stderr: '' } }, /transient read failure/],
+        'an unsupported member (thrown)': [{ exec: { ok: false, reason: 'unsupported_member_os', stdout: '', stderr: '' } }, /unsupported_member_os/],
+        'a tool call that throws': [{ exec: 'throw' }, /server went away/],
+        'a 200 that is no pull request': [{ create: [200, { hello: 1 }] }, /200/],
+    };
+    for (const [name, [opts, cause]] of Object.entries(FAILURES)) {
+        test(`${name}: a skipped pull request with its cause, in publish and in abort`, async () => {
+            const s = fakeServer(opts);
+            const { result, closes } = await publish(s);
+            assert.equal(result.pushed, true);
+            assert.ok(result.prSkipped, s.text());
+            assert.match(s.logs.find((l) => l.startsWith('[Publish PR Skipped]')), cause);
+            assert.deepEqual(closes, []);
+            const a = fakeServer(opts);
+            const r = await abort(a);
+            assert.equal(r.pushed, true);
+            assert.equal(r.commitCount, 2);
+            assert.equal(r.prUrl, null);
+            assert.match(a.text(), cause);
+        });
+    }
+
+    test('a call that throws after the pull request was opened does not hide it', async () => {
+        const s = fakeServer({ failAfterCreate: true });
+        const r = await raiseVcsPrForMember({
+            fleetApi: new ApraFleet({ callTool: s.callTool }), command: s.command, member: 'dev1', base: 'main', head: 'feat/x', title: 'T',
+            body: () => ({ body: 'B', comments: ['more'], failedBody: 'F' }), log: s.log, logPrefix: '[Publish PR]', remoteUrlOverride: REMOTE,
+        });
+        assert.equal(r.ok, true, s.text());
+        assert.equal(r.prUrl, PR_URL);
+        assert.equal(r.overflow.ok, false);
+    });
+
+    test('with an App the same failures still throw, and the command asks for no headers', async () => {
+        for (const opts of [{ create: [502, { message: 'Bad Gateway' }] }, { exec: 'throw' }]) {
+            const s = fakeServer({ provision: 'app', ...opts });
+            await assert.rejects(publish(s));
+            await assert.rejects(abort(fakeServer({ provision: 'app', ...opts })));
+            assert.ok(s.exec.every((e) => !/ -D -/.test(e.command)));
+        }
+    });
 
     test('a recorded credential whose helper is gone skips the PR and leaves the targets open', async () => {
         const s = fakeServer({ exec: { ok: false, reason: 'credential_read_failed', exitCode: 1, stdout: '', stderr: '' } });
