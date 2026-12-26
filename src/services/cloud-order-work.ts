@@ -12,10 +12,15 @@
  *   the same start           it runs: ended, and looked at again
  *   no answer, no mark       cannot be told: it counts as running
  *
+ * A prompt that went to an interactive session has no process of its own. The
+ * session belongs to a person, so it is never ended: the prompt is over when
+ * the session answers the message, also after a restart, or its process is gone.
+ *
  * Only sprints with the id of an order are recorded. A local sprint is not.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { getOsCommands } from '../os/index.js';
 import { wrapPowerShellEncoded } from '../os/windows.js';
@@ -24,6 +29,7 @@ import { getAgentOS, getAgentShell, isPosixShell } from '../utils/agent-helpers.
 import { escapeShellArg } from '../utils/shell-escape.js';
 import type { DispatchPid } from '../utils/dispatch-pid-hook.js';
 import { writeAtomic } from './cloud-command-state.js';
+import { logSafe } from './cloud-http.js';
 
 export const CLOUD_ORDER_WORK_FILE = 'cloud-order-work.json';
 /** The id of a sprint that an order started (the supervisor gives it). */
@@ -32,22 +38,31 @@ export const ORDER_SPRINT_ID_RE = /^cloud-([0-9A-HJKMNP-TV-Z]{26})$/;
 const LOOK_TIMEOUT_MS = 20 * 1000;
 const END_TIMEOUT_MS = 60 * 1000;
 const FORMAT = 1;
+const CLEAR_HELP = 'Delete it once nothing works for a sprint of the cloud on the members.';
 const MARK_RE = /^[A-Za-z0-9:-]{3,120}$/;
 
 export interface WorkRecord {
   sprintId: string;
   memberId: string;
-  /** null: a prompt whose process nobody here can name (an interactive session). */
+  /** null: a prompt whose process nobody here can name. */
   pid: number | null;
   /** The start of the process. null: it could not be read, so it is never ended. */
   mark: string | null;
   /** The server that saw it: only that one knows when a prompt without a pid is over. */
   server: string;
   at: number;
+  /** The message that took the prompt to an interactive session. `pid` is the session then: it is looked at, never ended. */
+  message?: string;
 }
 
-/** ended: nothing recorded runs. running: it was asked to end and still runs, or the member gave no answer. unknown: it runs, but it is not certain that it is ours. */
-export type EndResult = 'ended' | 'running' | 'unknown';
+/**
+ * ended: nothing recorded runs. session: an interactive session may still work
+ * on it, and this ends by itself. silent: no answer, or not confirmed; asked
+ * again it may end. unknown: nobody can tell, or it is not certain that the
+ * process is ours. running: it was asked to end and still runs.
+ */
+export type EndResult = 'ended' | 'session' | 'silent' | 'unknown' | 'running';
+const WORSE: readonly EndResult[] = ['ended', 'session', 'silent', 'unknown', 'running'];
 
 export interface OrderWorkDeps {
   file: string;
@@ -63,6 +78,10 @@ export interface OrderWorkDeps {
 
 export interface OrderWork {
   note(d: DispatchPid): void;
+  /** An interactive session answered this message. */
+  answered(message: string): void;
+  /** What is left of a sprint on a member, and what a person can do about it. A sentence for a person. */
+  hint(sprintId: string, memberId: string): string;
   /** Ends what is left of a sprint on a member, and says whether all of it is gone. */
   end(sprintId: string, memberId: string): Promise<EndResult>;
   /** What is recorded: throws when the file cannot be read. */
@@ -154,22 +173,33 @@ function readRecord(v: unknown): WorkRecord | null {
   if (typeof v !== 'object' || v === null) return null;
   const r = v as WorkRecord;
   const ok = typeof r.sprintId === 'string' && ORDER_SPRINT_ID_RE.test(r.sprintId) && typeof r.memberId === 'string' && typeof r.server === 'string' && Number.isFinite(r.at)
-    && (r.pid === null || (Number.isSafeInteger(r.pid) && r.pid > 0)) && (r.mark === null || (typeof r.mark === 'string' && MARK_RE.test(r.mark)));
+    && (r.pid === null || (Number.isSafeInteger(r.pid) && r.pid > 0)) && (r.mark === null || (typeof r.mark === 'string' && MARK_RE.test(r.mark)))
+    && (r.message === undefined || typeof r.message === 'string');
   return ok ? r : null;
 }
 
 export function createOrderWork(deps: OrderWorkDeps): OrderWork {
   const server = crypto.randomUUID();
   let list: WorkRecord[] | null = null;
-  let looking = Promise.resolve();
+  /** Per member: one that does not answer holds up no other. */
+  const looking = new Map<string, Promise<void>>();
   let warned = false;
+  /** The file as this server last read or wrote it. null: the list in memory is not on disk. */
+  let stamp: string | null = null;
+  const stampNow = (): string => { try { const s = fs.statSync(deps.file); return `${s.mtimeMs} ${s.size}`; } catch { return 'none'; } };
 
-  /** Read once: this server is the only one that writes it. Throws while it cannot be read. */
+  /**
+   * Read again when it is another file than before: while one server takes over
+   * from another both write it, and a person may delete it, which clears it.
+   * Throws while it cannot be read.
+   */
   function records(): WorkRecord[] {
-    if (list) return list;
+    const now = stampNow();
+    if (list && (stamp === null || stamp === now)) return list;
+    list = null;
     let text: string;
     try { text = fs.readFileSync(deps.file, 'utf-8'); } catch (err: any) {
-      if (err?.code === 'ENOENT') return (list = []);
+      if (err?.code === 'ENOENT') { stamp = 'none'; return (list = []); }
       throw err;
     }
     try {
@@ -177,9 +207,10 @@ export function createOrderWork(deps: OrderWorkDeps): OrderWork {
       if (doc?.version !== FORMAT || !Array.isArray(doc.records)) throw new Error('format');
       const read = doc.records.map(readRecord);
       if (read.includes(null)) throw new Error('record');
+      stamp = now;
       return (list = read);
     } catch {
-      if (!warned) deps.log(`cloud orders: ${deps.file} is damaged or from a newer version; no sprint is started for the cloud while it cannot be read. Delete it once no sprint of an order runs on this computer or its members.`);
+      if (!warned) deps.log(`cloud orders: ${deps.file} is damaged or from a newer version; no sprint is started for the cloud on this computer (${logSafe(os.hostname())}) while it cannot be read. ${CLEAR_HELP}`);
       warned = true;
       throw new Error('the record of running work is damaged');
     }
@@ -187,8 +218,9 @@ export function createOrderWork(deps: OrderWorkDeps): OrderWork {
 
   function save(next: WorkRecord[]): void {
     list = next;
+    stamp = null;
     // The list in memory stays right when the write fails.
-    try { fs.mkdirSync(path.dirname(deps.file), { recursive: true, mode: 0o700 }); writeAtomic(deps.file, { version: FORMAT, records: next }, { flush: true }); } catch (err: any) {
+    try { fs.mkdirSync(path.dirname(deps.file), { recursive: true, mode: 0o700 }); writeAtomic(deps.file, { version: FORMAT, records: next }, { flush: true }); stamp = stampNow(); } catch (err: any) {
       deps.log(`cloud orders: ${deps.file} could not be written (${String(err?.code ?? 'error')})`);
     }
   }
@@ -204,45 +236,71 @@ export function createOrderWork(deps: OrderWorkDeps): OrderWork {
 
   function note(d: DispatchPid): void {
     if (!ORDER_SPRINT_ID_RE.test(d.sprintId)) return;
-    const rec: WorkRecord = { sprintId: d.sprintId, memberId: d.memberId, pid: d.pid, mark: null, server, at: deps.now() };
+    const rec: WorkRecord = { sprintId: d.sprintId, memberId: d.memberId, pid: d.pid, mark: null, server, at: deps.now(), ...(d.message !== undefined ? { message: d.message } : {}) };
     // On disk before anything is asked: a crash in between leaves the pid at least.
     try { save([...records(), rec]); } catch { return; }
-    looking = looking.then(async () => {
+    if (rec.pid === null) return;
+    const { pid } = rec;
+    looking.set(d.memberId, (looking.get(d.memberId) ?? Promise.resolve()).then(async () => {
       const agent = deps.getMember(d.memberId);
       if (!agent) return;
       const mine = records().filter((r) => r.memberId === d.memberId && r.pid !== null);
       const seen = await look(agent, [...new Set(mine.map((r) => r.pid!))]);
-      const mark = seen.get(d.pid);
+      const mark = seen.get(pid);
       // The prompt still runs, so the process that was looked at is its own.
-      if (mark && MARK_RE.test(mark) && mark !== 'gone' && mark !== 'unknown' && deps.currentPid(d.memberId) === d.pid) rec.mark = mark;
+      if (mark && MARK_RE.test(mark) && mark !== 'gone' && mark !== 'unknown' && (rec.message !== undefined || deps.currentPid(d.memberId) === pid)) rec.mark = mark;
       save(records().filter((r) => !mine.includes(r) || !over(r, seen.get(r.pid!))));
-    }).catch(() => { /* the record stays without a mark */ });
+    }).catch(() => { /* the record stays without a mark */ }));
+  }
+
+  function answered(message: string): void {
+    try { if (records().some((r) => r.message === message)) save(records().filter((r) => r.message !== message)); } catch { /* it cannot be read: nothing rests on it */ }
+  }
+
+  function hint(sprintId: string, memberId: string): string {
+    const name = logSafe(deps.getMember(memberId)?.friendlyName ?? memberId);
+    let own: WorkRecord[] = [];
+    try { own = records().filter((r) => r.sprintId === sprintId && r.memberId === memberId); } catch { /* said when it was read */ }
+    const session = own.find((r) => r.message !== undefined && r.pid !== null);
+    const blind = own.find((r) => r.pid === null);
+    const process = own.find((r) => r.message === undefined && r.pid !== null);
+    if (blind) return `member "${name}": it cannot be seen whether a prompt of the earlier sprint ${sprintId} still runs. Close what works there, then delete ${deps.file}`;
+    if (process) return `member "${name}": process ${process.pid} of the earlier sprint ${sprintId} ${process.mark === null ? 'may still run. End it if it is a prompt' : 'could not be ended. Make the member reachable, or end it there'}`;
+    if (session) return `member "${name}": an interactive session (process ${session.pid}) may still work for the earlier sprint ${sprintId}. This is over when it answers or is closed`;
+    return `member "${name}": a prompt of the earlier sprint ${sprintId} could not be ended`;
   }
 
   async function end(sprintId: string, memberId: string): Promise<EndResult> {
-    await looking;
+    await looking.get(memberId);
     const outcome = await deps.stopPrompt(memberId, sprintId);
     const own = () => records().filter((r) => r.sprintId === sprintId && r.memberId === memberId);
     const drop = (r: WorkRecord, left: WorkRecord[] = []) => save([...records().filter((x) => x !== r), ...left]);
     if (outcome === 'not_confirmed' && own().length === 0) save([...records(), { sprintId, memberId, pid: null, mark: null, server, at: deps.now() }]);
 
-    let result: EndResult = outcome === 'not_confirmed' ? 'running' : 'ended';
-    const worse = (r: EndResult) => { if (result !== 'running') result = r; };
+    let result: EndResult = outcome !== 'not_confirmed' ? 'ended' : own().some((r) => r.message !== undefined) ? 'session' : 'silent';
+    const worse = (r: EndResult) => { if (WORSE.indexOf(r) > WORSE.indexOf(result)) result = r; };
     const agent = deps.getMember(memberId);
     for (const r of own()) {
+      if (r.message !== undefined) {
+        // The server that waits for the answer now knows that it runs.
+        if (r.pid === null || !agent) { worse(outcome === 'not_confirmed' ? 'session' : 'unknown'); continue; }
+        const seen = (await look(agent, [r.pid])).get(r.pid);
+        if (over(r, seen)) drop(r); else worse(seen === undefined ? 'silent' : seen === r.mark ? 'session' : 'unknown');
+        continue;
+      }
       if (r.pid === null) {
-        if (r.server === server && outcome !== 'not_confirmed') drop(r); else worse('unknown');
+        if (r.server !== server) worse('unknown'); else if (outcome !== 'not_confirmed') drop(r);
         continue;
       }
       if (!agent) { worse('unknown'); continue; }
       if (r.mark === null) {
         const seen = (await look(agent, [r.pid])).get(r.pid);
-        if (over(r, seen)) drop(r); else worse(seen === undefined ? 'running' : 'unknown');
+        if (over(r, seen)) drop(r); else worse(seen === undefined ? 'silent' : 'unknown');
         continue;
       }
       let stdout = '';
       try { ({ stdout } = await deps.exec(agent, endCommand(r.pid, r.mark, shellOf(agent)), END_TIMEOUT_MS)); } catch { /* no answer */ }
-      if (!/^\s*fleet-work-end\s*$/m.test(stdout)) { worse('running'); continue; }
+      if (!/^\s*fleet-work-end\s*$/m.test(stdout)) { worse('silent'); continue; }
       const left = [...parse(stdout)];
       if (left.some(([pid, mark]) => pid === r.pid && mark === 'unknown')) { worse('unknown'); continue; }
       if (left.length) worse('running');
@@ -251,5 +309,5 @@ export function createOrderWork(deps: OrderWorkDeps): OrderWork {
     return result;
   }
 
-  return { note, end, records: () => [...records()], async idle() { await looking; } };
+  return { note, answered, hint, end, records: () => [...records()], async idle() { await Promise.all(looking.values()); } };
 }

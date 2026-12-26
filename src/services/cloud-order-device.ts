@@ -28,7 +28,7 @@ export function createDeviceOrderRunner(log: (msg: string) => void): OrderRunner
     stopPrompt: async (member_id, sprint_id) => (await stopPrompt({ member_id, sprint_id })).structuredContent.outcome,
     currentPid: getStoredPid,
   });
-  setDispatchPidListener(work.note);
+  setDispatchPidListener(work.note, work.answered);
   return createOrderRunner({
     supervisor: createOrderSupervisor({
       fetch: (...a) => globalThis.fetch(...a),

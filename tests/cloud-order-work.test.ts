@@ -39,8 +39,8 @@ describe('real processes of this system', () => {
   /** A process with a child of its own, and the pids of both. */
   async function tree(): Promise<[number, number]> {
     const note = path.join(dir, `child-${children.length}`);
-    const code = `const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});require('fs').writeFileSync(${JSON.stringify(note)},String(c.pid));setInterval(()=>{},1000)`;
-    const c = spawn(process.execPath, ['-e', code], { stdio: 'ignore', windowsHide: true });
+    const code = "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});require('fs').writeFileSync(process.argv[1],String(c.pid));setInterval(()=>{},1000)";
+    const c = spawn(process.execPath, ['-e', code, note], { stdio: 'ignore', windowsHide: true });
     children.push(c);
     await until(() => fs.existsSync(note) && fs.readFileSync(note, 'utf8') !== '');
     return [c.pid!, Number(fs.readFileSync(note, 'utf8'))];
@@ -83,13 +83,29 @@ describe('real processes of this system', () => {
     expect(await w.end(SPRINT, 'm1')).toBe('ended');
   }, 60_000);
 
+  it('an interactive session: looked at by its process, never ended, over once that is gone', async () => {
+    const [pid, child] = await tree();
+    const w = make();
+    w.note({ memberId: 'm1', sprintId: SPRINT, pid, message: 'msg-1' });
+    await w.idle();
+    const second = make();
+    expect(second.records()).toEqual([expect.objectContaining({ pid, message: 'msg-1', mark: expect.stringMatching(/^[lmw]-/) })]);
+    expect(await second.end(SPRINT, 'm1')).toBe('session');
+    expect([alive(pid), second.records().length]).toEqual([true, 1]);
+    process.kill(child, 'SIGKILL');
+    children[0].kill('SIGKILL');
+    await until(() => !alive(pid));
+    expect(await second.end(SPRINT, 'm1')).toBe('ended');
+    expect(second.records()).toEqual([]);
+  }, 60_000);
+
   it('a new prompt of the member drops the records of the ones before that are gone', async () => {
     const [a] = await tree();
     let current = a;
     const w = make({ currentPid: () => current });
     w.note({ memberId: 'm1', sprintId: SPRINT, pid: a });
     await w.idle();
-    execFileSync(process.execPath, ['-e', `process.kill(${a}, 'SIGKILL')`]);
+    execFileSync(process.execPath, ['-e', "process.kill(Number(process.argv[1]), 'SIGKILL')", String(a)]);
     await until(() => !alive(a));
     [current] = await tree();
     w.note({ memberId: 'm1', sprintId: SPRINT, pid: current });
@@ -103,8 +119,8 @@ describe('what a member answers', () => {
   const seed = (...records: unknown[]) => fs.writeFileSync(file(), JSON.stringify({ version: 1, records }));
 
   it.each<[string, () => Promise<{ stdout: string }>, string, number]>([
-    ['no answer', async () => { throw new Error('unreachable'); }, 'running', 1],
-    ['an answer that was cut', async () => ({ stdout: 'fleet-work 77 l-boot-5;' }), 'running', 1],
+    ['no answer', async () => { throw new Error('unreachable'); }, 'silent', 1],
+    ['an answer that was cut', async () => ({ stdout: 'fleet-work 77 l-boot-5;' }), 'silent', 1],
     ['cannot be read', async () => ({ stdout: 'fleet-work 77 unknown;\nfleet-work-end' }), 'unknown', 1],
     ['still there', async () => ({ stdout: 'fleet-work 77 l-boot-5;\nfleet-work-end' }), 'running', 1],
     ['a child is left', async () => ({ stdout: 'fleet-work 78 l-boot-6;\nfleet-work-end' }), 'running', 1],
@@ -141,7 +157,7 @@ describe('what a member answers', () => {
   it('a prompt without a pid: only the server that saw it can say that it is over', async () => {
     let said: 'not_confirmed' | 'not_running' = 'not_confirmed';
     const first = make({ stopPrompt: async () => said });
-    expect(await first.end(SPRINT, 'm1')).toBe('running');
+    expect(await first.end(SPRINT, 'm1')).toBe('silent');
     said = 'not_running';
     expect(await make({ stopPrompt: async () => said }).end(SPRINT, 'm1')).toBe('unknown');
     expect(await first.end(SPRINT, 'm1')).toBe('ended');

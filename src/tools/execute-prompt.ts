@@ -737,6 +737,7 @@ async function executePromptInteractive(
   input: ExecutePromptInput,
   workspaceId: string,
   heuristicWarningSuffix: string,
+  sprintId: string | null | undefined,
 ): Promise<string | ExecutePromptResult> {
   const timeoutS = input.timeout_s ?? 300;
   const scope = new LogScope('execute_prompt', `[interactive] timeout=${timeoutS}s ${truncateForLog(maskSecrets(input.prompt))}`, agent);
@@ -750,6 +751,8 @@ async function executePromptInteractive(
       structuredContent: { isError: true, reason: 'interactive_failed', dispatched: false },
     };
   }
+  // The session works on it from here, also after this call gave up waiting.
+  noteDispatchPid(agent.id, sprintId, sessionRegistry.get(workspaceId, agent.id)?.pid ?? sessionRegistry.lastKnownPid(workspaceId, agent.id) ?? null, parsed.msgid);
 
   try {
     const response = await waitForInteractiveResponse(agent, workspaceId, parsed.msgid, timeoutS * 1000, scope);
@@ -1411,7 +1414,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     try {
       refuseIfEnded();
       running.interactive = true;
-      return await executePromptInteractive(agent, renderedPrompt, input, workspaceId, heuristicWarningSuffix);
+      return await executePromptInteractive(agent, renderedPrompt, input, workspaceId, heuristicWarningSuffix, dispatchSprintId);
     } finally {
       releaseMember();
     }
