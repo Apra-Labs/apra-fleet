@@ -43,11 +43,11 @@
 //
 //   node scripts/ci/main-guard-route.mjs capacity-alert --workflow W --run-url U [--notify LOGIN] < history.json
 // where history.json is [{"id", "created_at", "jobs": [...]}], newest (the
-// current run) first. Prints the alert comment, or nothing without a capacity
+// current run, with every attempt's jobs) first. Prints the alert comment, or nothing without a capacity
 // streak; writes since, since_date and truncated to $GITHUB_OUTPUT.
 import { readFileSync, appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { capacityLost, onMacos, AGGREGATOR, classify, decide as capacityDecide } from './capacity-retry.mjs';
+import { capacityLost, onMacos, AGGREGATOR, classify, latestJobs, maskedFailures, decide as capacityDecide } from './capacity-retry.mjs';
 
 /** Attempts up to which a real failure may still be re-run once here. */
 export const MAX_RERUN_ATTEMPT = 2;
@@ -178,23 +178,28 @@ export function streakLength(runs, current) {
  * @param {Array<{id: number, created_at: string, jobs: Array<object>}>} history newest first
  */
 export function capacityStreak(history) {
+  const capacityOnly = (run) => classify(latestJobs(run.jobs)).only && maskedFailures(run.jobs).length === 0;
   let length = 0;
-  while (length < history.length && classify(history[length].jobs).only) length += 1;
+  while (length < history.length && capacityOnly(history[length])) length += 1;
   const streak = history.slice(0, length);
-  // A matrix job skipped as a whole keeps its unexpanded name.
+  // A matrix job skipped as a whole keeps its unexpanded name, which stands for
+  // every one of its legs.
   const plain = (name) => name.replace(/(, )?[^,()]*\$\{\{[^}]*\}\}/g, '');
+  const covers = (template, name) =>
+    template.includes('${{') &&
+    new RegExp(`^${template.split(/\$\{\{[^}]*\}\}/).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(name);
   const day = (run) => run.created_at.slice(0, 10);
-  // The first night of the unbroken stretch, ending now, without this job.
+  // The first run of the unbroken stretch, ending now, that missed this job.
   const since = (name) => {
     let from = day(streak[0]);
     for (const run of streak) {
-      const job = run.jobs.find((j) => j.name === name) ?? run.jobs.find((j) => plain(j.name) === plain(name));
-      if (!job || !(capacityLost(job) || job.conclusion === 'skipped')) break;
+      const same = latestJobs(run.jobs).filter((j) => j.name === name || covers(j.name, name) || covers(name, j.name));
+      if (same.length === 0 || !same.every((j) => capacityLost(j) || j.conclusion === 'skipped')) break;
       from = day(run);
     }
     return from;
   };
-  const latest = length > 0 ? streak[0].jobs : [];
+  const latest = length > 0 ? latestJobs(streak[0].jobs) : [];
   const listed = (jobs) => jobs.map((j) => ({ name: plain(j.name), since: since(j.name) }));
   return {
     length,
@@ -210,7 +215,7 @@ export function capacityStreak(history) {
 /** The alert comment for a capacity streak of 2 or more runs, else ''. */
 export function capacityAlert(streak, { workflow, runUrl, notify = '' }) {
   if (streak.length < 2) return '';
-  const list = (jobs) => jobs.map((j) => `- \`${j.name}\`: not since the run of ${j.since}`);
+  const list = (jobs) => jobs.map((j) => `- \`${j.name}\`: first missed in the run of ${j.since}`);
   return [
     // Names the streak by its first run; main-guard.yml matches this line.
     `<!-- main-guard:capacity-alert since=${streak.id} -->`,
@@ -220,7 +225,7 @@ export function capacityAlert(streak, { workflow, runUrl, notify = '' }) {
     ...list(streak.notRun),
     ...(streak.skipped.length > 0 ? ['', 'Skipped because a job they need did not run:', ...list(streak.skipped)] : []),
     '',
-    `No job failed in its steps, so no autofix agent is dispatched. The failed jobs are re-run a limited number of times; a green run closes this issue. Latest run: ${runUrl}`,
+    `No job failed in its steps in the latest attempt of these runs, so no autofix agent is dispatched. The failed jobs are re-run a limited number of times; a green run closes this issue. Latest run: ${runUrl}`,
   ].join('\n');
 }
 

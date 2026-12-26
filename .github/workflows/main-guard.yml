@@ -184,7 +184,10 @@ jobs:
           # This run and the scheduled runs before it, newest first, with jobs.
           hist="$RUNNER_TEMP/history.jsonl"; : > "$hist"
           add() { jq -s --argjson id "$1" --arg at "$2" '{id: $id, created_at: $at, jobs: .}' >> "$hist"; }
-          gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" --jq '.jobs[]' \
+          # Every attempt of this run: a real failure that a later attempt lost
+          # to capacity must not be reported as capacity only.
+          gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?filter=all&per_page=100" \
+            --jq '.jobs[] | select(.run_attempt <= (env.RUN_ATTEMPT | tonumber))' \
             | add "$RUN_ID" "$RUN_CREATED_AT"
           earlier="$(gh api "repos/${GH_REPO}/actions/workflows/${WORKFLOW_ID}/runs?branch=main&event=schedule&status=completed&per_page=30" \
             --jq '[.workflow_runs[] | select(.created_at < env.RUN_CREATED_AT)] | sort_by(.created_at) | reverse | .[:13][] | "\(.id) \(.created_at)"')"

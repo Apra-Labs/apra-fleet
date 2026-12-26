@@ -106,6 +106,12 @@ on its issue, once per issue (so once per streak; the issue closes on green).
 The alert is posted before the skip rules, so it fires even when the dispatch
 is skipped.
 
+Only push runs (CI) and scheduled runs (nightlies) on main of this repo are
+handled; PR, merge-queue, manual-dispatch and fork runs are ignored. The
+agent and publish jobs check out only main's own commits; the one exception
+is the nightly verification run, which runs the fix branch (see Residual
+risks).
+
 ## When GitHub has no Mac
 
 A macOS job that no runner picks up is cancelled before any step starts. That
@@ -118,7 +124,8 @@ up to attempt 6, on the newest scheduled run on main of each watched nightly.
 It re-runs only a run that concluded `failure`, has been idle for 2h, is
 younger than 20h and lost jobs to capacity and nothing else, and only while no
 run of that workflow on main is queued or running. A real failure is never
-re-run by the sweep.
+re-run by the sweep, including one from an earlier attempt whose re-run then
+got no Mac; such a run stays red and is not alerted.
 
 Alert (`capacity-alert` in main-guard.yml): when a nightly's scheduled run is
 red only for that reason, the previous scheduled run was too, and no immediate
@@ -130,12 +137,6 @@ it. A green run closes the issue like any other.
 
 A real failure that first shows at attempt 3 or later (after capacity re-runs)
 is dispatched without a flake re-run.
-
-Only push runs (CI) and scheduled runs (nightlies) on main of this repo are
-handled; PR, merge-queue, manual-dispatch and fork runs are ignored. The
-agent and publish jobs check out only main's own commits; the one exception
-is the nightly verification run, which runs the fix branch (see Residual
-risks).
 
 ## What needs you
 

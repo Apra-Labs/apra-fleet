@@ -127,6 +127,17 @@ describe('nightly capacity sweep', () => {
     expect(decide(macFailed, 2, 6).rerun).toBe(false);
   });
 
+  it('does not sweep a job that failed for real and then got no Mac, but does after it passed', () => {
+    const all = (attempt: number, job: object) => ({ ...job, run_attempt: attempt });
+    const failedMac = { ...ok('undici-pack-install (macos-15)', ['macos-15']), conclusion: 'failure' };
+    const masked = [all(1, failedMac), all(2, lost('undici-pack-install (macos-15)'))];
+    expect(decide(masked, 2, 6)).toMatchObject({ rerun: false });
+    expect(decide(masked, 2, 6).reason).toMatch(/earlier attempt/);
+    const flake = { ...ok('test (windows-latest)', ['windows-latest']), conclusion: 'failure' };
+    const passed = [all(1, flake), all(2, ok('test (windows-latest)', ['windows-latest'])), all(1, lost(ARM)), all(2, lost(ARM))];
+    expect(decide(passed, 2, 6).rerun).toBe(true);
+  });
+
   it('waits out the immediate retries, so re-runs are hours apart and never doubled', () => {
     expect(picked([run()], at('2026-12-24T12:30:00Z'))).toBeNull();
     expect(picked([run()], at('2026-12-24T14:29:06Z'))).toBe(3);
@@ -175,6 +186,7 @@ describe('nightly capacity sweep wiring', () => {
   it('decides with the shared rules, checks again before re-running, and runs only default-branch code', () => {
     expect(sweep).toContain('capacity-retry.mjs sweep-candidate');
     expect(sweep).toContain('--attempt "$attempt" --max-attempts 6');
+    expect(sweep).toContain('jobs?filter=all&per_page=100');
     expect(sweep).toContain('gh run rerun "$id" --failed');
     expect(sweep).toContain('if [ "$again" != "$found" ]');
     expect(sweep).toContain('actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09');

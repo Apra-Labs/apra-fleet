@@ -12,6 +12,9 @@
 // succeed. A job that failed, timed out, or was cancelled after a step started
 // (a test step included) is never re-run, so a real failure always stays red.
 //
+// The sweep passes every attempt's jobs (filter=all), so a job that failed for
+// real and then got no runner is not re-run; a later pass clears the failure.
+//
 // The sweep looks only at the newest scheduled run of a nightly on main, and
 // only when that run failed, has been idle for SWEEP_MIN_IDLE_HOURS (so the
 // immediate retries have acted and re-runs are hours apart), is younger than
@@ -30,7 +33,7 @@
 import { readFileSync, appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-/** Attempts a run may reach through capacity re-runs (attempt 1 + 2 re-runs). */
+/** Attempts a run may reach through immediate capacity re-runs (attempt 1 + 2). */
 export const MAX_ATTEMPTS = 3;
 
 /** Attempts a nightly may reach through the sweep's spaced re-runs. */
@@ -56,6 +59,24 @@ export function capacityLost(job) {
   return job.conclusion === 'cancelled' && onMacos(job) && neverStarted(job);
 }
 
+/** Each job's newest entry, from a list that may span attempts (filter=all). */
+export function latestJobs(jobs) {
+  const newest = new Map();
+  for (const j of jobs) {
+    if (!newest.has(j.name) || (j.run_attempt ?? 0) >= (newest.get(j.name).run_attempt ?? 0)) newest.set(j.name, j);
+  }
+  return [...newest.values()];
+}
+
+/**
+ * Jobs lost to capacity now that failed for real in an earlier attempt: the
+ * loss hides a failure that nothing has disproved.
+ */
+export function maskedFailures(jobs) {
+  const failed = (j) => !['success', 'skipped', 'neutral', null].includes(j.conclusion) && !capacityLost(j) && !AGGREGATOR.test(j.name);
+  return latestJobs(jobs).filter((now) => capacityLost(now) && jobs.some((j) => j.name === now.name && failed(j)));
+}
+
 /**
  * Splits a run's unsuccessful jobs into capacity losses and real failures (a
  * failed aggregator is neither). `only`: something was lost to capacity and
@@ -77,7 +98,11 @@ export function classify(jobs) {
 export function decide(jobs, attempt, maxAttempts = MAX_ATTEMPTS) {
   if (!(attempt >= 1)) return { rerun: false, reason: `bad attempt ${attempt}` };
   if (attempt >= maxAttempts) return { rerun: false, reason: `attempt ${attempt} is the last (${maxAttempts})` };
-  const { lost, real } = classify(jobs);
+  const { lost, real } = classify(latestJobs(jobs));
+  const masked = maskedFailures(jobs);
+  if (masked.length > 0) {
+    return { rerun: false, reason: `a real failure in an earlier attempt: ${masked.map((j) => j.name).join(', ')}` };
+  }
   if (lost.length === 0) return { rerun: false, reason: 'no macOS job was cancelled before a step started' };
   if (real.length > 0) {
     return { rerun: false, reason: `a real failure: ${real.map((j) => `${j.name} (${j.conclusion})`).join(', ')}` };

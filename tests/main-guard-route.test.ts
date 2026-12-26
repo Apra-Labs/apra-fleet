@@ -209,7 +209,7 @@ describe('a nightly that keeps getting no Mac', () => {
   const skippedLegs = { name: 'fresh-install (macos-15, pass ${{ matrix.pass }})', conclusion: 'skipped', labels: [], steps: [] };
   const others = [ok('fresh-install (ubuntu-latest, pass U)'), ok('member-host-upgrade (windows-2022)', ['windows-2022'])];
   const noBuild = [...others, lost(ARM, 'macos-15'), lost(UNDICI, 'macos-15'), skippedLegs];
-  const noLegs = [...others, ok(ARM, ['macos-15']), lost(UNDICI, 'macos-15'),
+  const noLegs = [...others, ok(ARM, ['macos-15']), lost(UNDICI, 'macos-15'), ok('fresh-install (macos-15, pass A)', ['macos-15']),
     ...['U2', 'U', 'B'].map((p) => lost(`fresh-install (macos-15, pass ${p})`, 'macos-15'))];
   const green = [...others, ok(ARM, ['macos-15']), ok(UNDICI, ['macos-15'])];
   const at = (day: number, jobs: unknown[]) => ({ id: day, created_at: `2026-12-${day}T11:50:00Z`, jobs });
@@ -256,11 +256,25 @@ describe('a nightly that keeps getting no Mac', () => {
     expect(text).toContain('GitHub had no Mac free');
     expect(text).toContain('3 consecutive scheduled runs on main, since 2026-12-23');
     // The arm64 installer did build on 12-23; it has not run since 12-24.
-    expect(text).toContain(`- \`${ARM}\`: not since the run of 2026-12-24`);
-    expect(text).toContain(`- \`${UNDICI}\`: not since the run of 2026-12-23`);
+    expect(text).toContain(`- \`${ARM}\`: first missed in the run of 2026-12-24`);
+    expect(text).toContain(`- \`${UNDICI}\`: first missed in the run of 2026-12-23`);
     // Some macOS legs ran on 12-23 (pass A), so the whole group is out since 12-24.
-    expect(text).toContain('- `fresh-install (macos-15)`: not since the run of 2026-12-24');
+    expect(text).toContain('- `fresh-install (macos-15)`: first missed in the run of 2026-12-24');
     expect(text).not.toContain('${{');
+  });
+
+  it('follows a matrix leg back through a night where the whole group was skipped', () => {
+    const legU = 'fresh-install (macos-15, pass U)';
+    const streak = capacityStreak([at(24, noLegs), at(23, noBuild), at(22, green)]);
+    expect(streak.notRun).toContainEqual({ name: legU, since: '2026-12-23' });
+  });
+
+  it('does not call a run capacity only when a lost job failed for real in an earlier attempt', () => {
+    const all = (attempt: number, jobs: object[]) => jobs.map((j) => ({ ...j, run_attempt: attempt }));
+    const masked = [...all(1, [failed(UNDICI, ['macos-15'])]), ...all(2, noBuild)];
+    expect(capacityStreak([at(24, masked), at(23, noBuild)]).length).toBe(0);
+    const flake = [...all(1, [failed('member-host-upgrade (windows-2022)', ['windows-2022'])]), ...all(2, noBuild)];
+    expect(capacityStreak([at(24, flake), at(23, noBuild)]).length).toBe(2);
   });
 
   it('says "at least" when the streak is longer than the history read', () => {
@@ -290,6 +304,7 @@ describe('main-guard capacity alert wiring', () => {
 
   it('uses the one-issue marker, edits its comment, and stays apart from the dispatch and streak markers', () => {
     expect(job).toContain('contains(env.ISSUE_MARKER)');
+    expect(job).toContain('jobs?filter=all&per_page=100');
     expect(job).toContain('-f "labels[]=main-red" -f "labels[]=nightly"');
     expect(job).toContain('gh api -X PATCH "repos/${GH_REPO}/issues/comments/${found}"');
     expect(job).not.toMatch(/main-autofix:dispatch|main-guard:streak-alert|autofix-in-progress/);
