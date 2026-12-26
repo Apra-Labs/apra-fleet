@@ -22,7 +22,8 @@ import {
   MAX_SNAPSHOT_ISSUES,
   SNAPSHOT_REDACTION,
 } from '../src/services/cloud-beads-snapshot.js';
-import { BEADS_COMMANDS, beadsMemberRunner, createCloudBeadsSync, readBeadsState, removeSpillFiles, writeBeadsState, type CloudBeadsSync } from '../src/services/cloud-beads-sync.js';
+import { BEADS_COMMANDS, beadsMemberRunner, createCloudBeadsSync, readBeadsState, writeBeadsState, type CloudBeadsSync } from '../src/services/cloud-beads-sync.js';
+import { removeSpillFiles } from '../src/services/spill-files.js';
 import { createHeartbeatChannel, type ChangeChannel } from '../src/services/cloud-change-channel.js';
 import { beadsSecretValues, startCloudSecretSync } from '../src/services/cloud-secret-sync.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';

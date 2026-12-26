@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
-import { removeSpillFiles } from '../services/cloud-beads-sync.js';
+import { removeSpillFiles } from '../services/spill-files.js';
 import { getMemberPathContext } from '../services/member-home.js';
 import { resolveSessionLogPath } from '../services/stall/log-path-resolver.js';
 import { psQuote, wrapStallPowerShell } from '../services/stall/read-log-tail.js';
