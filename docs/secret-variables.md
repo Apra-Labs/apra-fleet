@@ -219,18 +219,22 @@ the switch off, is not affected by any failure in the cloud code.
   usable, nothing uploads and it is tried again at each later pass. A backlog without any issue uploads as empty when bd's own
   prefix is exactly the project's. If the snapshot code cannot load, only the snapshots stop (one fleet log
   line); secrets still resolve.
-- No bd command of the cloud runs in a clone that a sprint uses, whatever asked for it: bd holds
+- No bd command of the cloud starts in a clone that a sprint uses, whatever asked for it: bd holds
   the beads lock while it runs, and a sprint fails when another process holds that lock for long.
   A clone is one work folder on one machine, with every member registered on it. It is in use while
-  a sprint lock of this computer (supervisor or command line), a running sprint of the supervisor or
-  a member reservation at this server names one of those members, and while that can not be told.
-  The work is not dropped: the server looks again every minute and runs it within about two minutes
-  after the sprint ended. So the cloud's backlog of that project does not move while its sprint
-  runs. A lock of a dead process or from before the last start of the computer does not count, and a
-  reservation with no lock and no running sprint behind it counts for one day. A command that
-  already runs when a sprint starts goes on: `bd export` is stopped after 60 seconds, `bd dolt pull`
-  is never cut short. A sprint run from another computer is not seen, except by its reservation at
-  this server.
+  a sprint lock of this computer (supervisor or command line), a sprint that the supervisor does not
+  list as over, or a member reservation at this server names one of those members, and while that can
+  not be told. The work is not dropped: the server looks again every minute and runs it within about
+  two minutes after the sprint ended. So the cloud's backlog of that project does not move while its
+  sprint runs. A lock of a dead process or from before the last start of the computer does not count,
+  nor does a listed sprint whose process is gone; a reservation, or a listed sprint without a process
+  id, with nothing else behind it counts for one day. A sprint run from another computer is not seen,
+  except by its reservation at this server.
+- A command that already runs when a sprint starts goes on, and no further one starts. `bd export`
+  is stopped after 60 seconds, so the sprint waits and goes on. `bd dolt pull` and `bd bootstrap`
+  write, so they have no such limit (only the 10 minutes without output that stop any of them): on
+  Linux and macOS a sprint that starts while one of them takes longer than about 70 seconds more can
+  fail on the held lock; on Windows it waits.
 - Sprint views show the fleet-sprint runs of this device in the cloud. The server reads them from this
   user's running supervisor over its local HTTP API (GET only, every 15 seconds, and only while a
   project this device supervises has a known prefix or a sprint already shown has not ended). It
@@ -249,14 +253,17 @@ the switch off, is not affected by any failure in the cloud code.
     used.
   - The final review is the one reply whose own texts are sent: the newest final review of a run,
     as `finalReview` in the run details (never in the state row or a push message). It holds
-    `result` (approved or failed), `at`, the reviewer's `notes`, `reopened` (item id and reason),
+    `result` (approved or failed, by the engine's verdict only; null when the sprint ended before the
+    engine decided, with `forced` saying so), `at`, the reviewer's `notes`, `reopened` (item id and reason),
     `newItems` (title and priority) and, when the reviewer gave one, `mergeAssessment`. When the
     engine failed a sprint that the reviewer passed, `forced` holds one fixed sentence that says
     why; when the engine made the verdict without any answer, `made` is `engine` and `notes` is
     null. File paths in these texts become `[path]`. `notes` is cut at 8000 characters, other
     texts at 500, each list at 50 entries, and `truncated` says so. The replacement below is best
     effort: a reviewer can quote something that it does not recognise.
-  - A sprint that ended without a pull request says why with one fixed sentence.
+  - A sprint that ended without a confirmed pull request says why with one fixed sentence. The publish
+    step is `part_not_run` only where it is certain that none was opened, and has no result where one
+    may exist.
   - Titles, names, questions and the final review's texts go through the same best-effort replacement as a snapshot, and e-mail
     addresses, home folders, private network addresses and this OS user's name are replaced too. Of a
     text that was cut, the last word is left out, and so is an end that is the beginning of a known

@@ -13,7 +13,7 @@
  *    hint()). On any difference: one GET device/beads after a 0-5 s jitter,
  *    single flight. The same detection also runs with the periodic manifest
  *    pull (every 25-35 minutes, detect()); there is no poller of its own.
- *  - No command runs in a clone that a sprint uses (cloud-clone-use.ts). The
+ *  - No command starts in a clone that a sprint uses (cloud-clone-use.ts). The
  *    project is held, looked at again every minute while it is, and run when
  *    the clone is free.
  *  - GET device/beads -> {beadsSeq, projects: [{projectId,
