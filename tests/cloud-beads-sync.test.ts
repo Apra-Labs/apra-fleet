@@ -1367,7 +1367,7 @@ describe('the supervisor\'s health answer, for a sprint that does not name the c
 describe('an export stopped at its limit', () => {
   it('is recognised from what the real runner says when it stops a command', async () => {
     answered();
-    const local = { ...agent, workFolder: tmp, os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux' } as Agent;
+    const local = { ...agent, workFolder: os.tmpdir(), os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux' } as Agent;
     const run = beadsMemberRunner((a) => getStrategy(a).execCommand.bind(getStrategy(a)));
     const sync = makeSync({
       // A real command that outlasts a real limit stands in for the export.
