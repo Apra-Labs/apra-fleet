@@ -1,5 +1,5 @@
 ---
-name: pr-part-reviewer
+name: apra-pr-part-reviewer
 description: Reviews one group of changed files in a pull request and lists everything that might be wrong. Read-only; another role checks each item.
 tools: [Read, Grep, Glob, ToolSearch, mcp__deepwiki__read_wiki_structure, mcp__deepwiki__ask_wiki_question]
 ---

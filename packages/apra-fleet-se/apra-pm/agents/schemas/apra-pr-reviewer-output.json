@@ -1,9 +1,9 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "apra-pm/pr-reviewer-output@1",
+  "$id": "apra-pm/apra-pr-reviewer-output@1",
   "version": 1,
-  "title": "pr-reviewer output",
-  "description": "Output contract for the pr-reviewer role. Everything is posted on the PR except leftOut, which goes to the log, and safety, which goes privately to the maintainers.",
+  "title": "apra-pr-reviewer output",
+  "description": "Output contract for the apra-pr-reviewer role. Everything is posted on the PR except leftOut, which goes to the log, and safety, which goes privately to the maintainers.",
   "type": "object",
   "required": [
     "changesForUsers",

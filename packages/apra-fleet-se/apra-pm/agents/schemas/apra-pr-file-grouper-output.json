@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "apra-pm/pr-file-grouper-output@1",
+  "$id": "apra-pm/apra-pr-file-grouper-output@1",
   "version": 1,
-  "title": "pr-file-grouper output",
+  "title": "apra-pr-file-grouper output",
   "description": "The changed files of a pull request, sorted into groups.",
   "type": "object",
   "required": [

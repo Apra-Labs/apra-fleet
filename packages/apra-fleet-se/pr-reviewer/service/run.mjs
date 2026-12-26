@@ -30,7 +30,7 @@ export function nextRequest(requestsDir, resultsDir) {
 export function review(id, { config, configFile }) {
     return new Promise((resolve) => {
         const logFile = fs.openSync(path.join(config.resultsDir, `${id}.log`), 'a', 0o640);
-        const child = spawn(config.fleetCommand, ['workflow', 'pr-reviewer', '--config', configFile, '--request', path.join(config.requestsDir, `${id}.json`), '--result', path.join(config.resultsDir, `${id}.json`)],
+        const child = spawn(config.fleetCommand, ['workflow', 'apra-pr-reviewer', '--config', configFile, '--request', path.join(config.requestsDir, `${id}.json`), '--result', path.join(config.resultsDir, `${id}.json`)],
             { stdio: ['ignore', logFile, logFile] });
         // The workflow stops itself at its limit. This is for one that hangs.
         const timer = setTimeout(() => child.kill('SIGKILL'), (config.limitMinutes + 20) * 60 * 1000);

@@ -230,7 +230,7 @@ describe('pr-reviewer stages', () => {
         const n = {};
         const m = fakeMember({ ...more, answers: (opts, prompt) => {
             const role = opts.agentType; n[role] = (n[role] ?? 0) + 1;
-            const a = by[role] ?? { 'pr-part-reviewer': part(), 'pr-checker': agree, 'pr-reviewer': reviewOf([]), 'pr-file-grouper': { groups: [] } }[role];
+            const a = by[role] ?? { 'apra-pr-part-reviewer': part(), 'apra-pr-checker': agree, 'apra-pr-reviewer': reviewOf([]), 'apra-pr-file-grouper': { groups: [] } }[role];
             const one = Array.isArray(a) ? a[n[role] - 1] : a;
             return typeof one === 'function' ? one(prompt, opts) : one instanceof Error ? one : structuredClone(one);
         } });
@@ -243,9 +243,9 @@ describe('pr-reviewer stages', () => {
     const GROUPS = { groups: [{ name: 'A', files: ['src/a.js', 'test/a.test.js'] }, { name: 'B', files: ['src/b.js'] }, { name: 'C', files: ['src/c.js'] }] };
 
     test('a small change is one part: review, check, join, each in a new session that names no model', async () => {
-        const t = team({ 'pr-part-reviewer': part([finding()]), 'pr-reviewer': reviewOf([finding({ title: 'Joined', from: [1] })]) });
+        const t = team({ 'apra-pr-part-reviewer': part([finding()]), 'apra-pr-reviewer': reviewOf([finding({ title: 'Joined', from: [1] })]) });
         const r = await t.review();
-        assert.deepEqual(roles(t), ['pr-part-reviewer', 'pr-checker', 'pr-reviewer']);
+        assert.deepEqual(roles(t), ['apra-pr-part-reviewer', 'apra-pr-checker', 'apra-pr-reviewer']);
         assert.ok(t.calls.every((c) => c.opts.resume === false && c.opts.model === 'premium')); assert.equal(new Set(t.calls.map((c) => c.id)).size, 3);
         assert.deepEqual(r.review.findings.map((f) => f.title), ['Joined']); assert.equal(r.findingsCheck, 'done'); assert.equal(r.merge, null);
     });
@@ -259,47 +259,47 @@ describe('pr-reviewer stages', () => {
             assert.ok(!busy.has(opts.member_name), 'one session on each member'); busy.add(opts.member_name); most = Math.max(most, ++running);
             await new Promise((r) => setTimeout(r, 15)); running--; busy.delete(opts.member_name); return value;
         };
-        const t = team({ 'pr-file-grouper': GROUPS, 'pr-part-reviewer': slow(part()) });
+        const t = team({ 'apra-pr-file-grouper': GROUPS, 'apra-pr-part-reviewer': slow(part()) });
         const r = await t.review(BIG);
         assert.equal(MAX_PARALLEL, 2); assert.equal(most, 2);
-        assert.deepEqual(roles(t), ['pr-file-grouper', ...Array(4).fill('pr-part-reviewer'), 'pr-reviewer']);
+        assert.deepEqual(roles(t), ['apra-pr-file-grouper', ...Array(4).fill('apra-pr-part-reviewer'), 'apra-pr-reviewer']);
         assert.deepEqual(r.parts.map((p) => p.files).flat().sort(), [...FILES].sort());
         const a = t.calls.find((c) => /"name": "A"/.test(c.prompt.split('otherParts')[0]));
         const diff = fs.readFileSync(a.prompt.match(/diff:\n(\S.*)/)[1], 'utf8');
         assert.match(diff, /diff of src\/a\.js\ndiff of test\/a\.test\.js/); assert.doesNotMatch(diff, /src\/b\.js/);
     });
     test('when the files cannot be sorted, the change is reviewed as one part', async () => {
-        const t = team({ 'pr-file-grouper': new Error('no answer') });
+        const t = team({ 'apra-pr-file-grouper': new Error('no answer') });
         assert.equal((await t.review(BIG)).parts.length, 1);
     });
     test('a part that fails is tried once more, and the review says when it was not reviewed', async () => {
-        const again = team({ 'pr-part-reviewer': [new Error('garbled'), part()] });
+        const again = team({ 'apra-pr-part-reviewer': [new Error('garbled'), part()] });
         assert.equal((await again.review()).parts.length, 1);
-        const t = team({ 'pr-file-grouper': { groups: [GROUPS.groups[0], { name: 'Rest', files: FILES.slice(2) }] }, 'pr-part-reviewer': (prompt) => (/"name": "A"/.test(prompt) ? new Error('garbled') : part()) });
+        const t = team({ 'apra-pr-file-grouper': { groups: [GROUPS.groups[0], { name: 'Rest', files: FILES.slice(2) }] }, 'apra-pr-part-reviewer': (prompt) => (/"name": "A"/.test(prompt) ? new Error('garbled') : part()) });
         assert.match((await t.review(BIG)).review.limits.join('\n'), /could not be reviewed: src\/a\.js, test\/a\.test\.js/);
-        await assert.rejects(team({ 'pr-part-reviewer': new Error('garbled') }).review(), /no part/);
+        await assert.rejects(team({ 'apra-pr-part-reviewer': new Error('garbled') }).review(), /no part/);
     });
     test('a member that always fails cannot use up the second try of every part', async () => {
-        const t = team({ 'pr-file-grouper': GROUPS, 'pr-part-reviewer': async (prompt, opts) => { if (opts.member_name === 'm2') return new Error('broken'); await new Promise((r) => setTimeout(r, 10)); return part(); } });
+        const t = team({ 'apra-pr-file-grouper': GROUPS, 'apra-pr-part-reviewer': async (prompt, opts) => { if (opts.member_name === 'm2') return new Error('broken'); await new Promise((r) => setTimeout(r, 10)); return part(); } });
         const r = await t.review(BIG); assert.equal(r.parts.length, 4); assert.equal(r.incomplete, false);
     });
     test('the most serious finding comes first', async () => {
         const levels = ['nit', 'high', 'low', 'critical', 'medium'];
-        const t = team({ 'pr-part-reviewer': part(levels.map((severity) => finding({ severity, title: severity }))) });
+        const t = team({ 'apra-pr-part-reviewer': part(levels.map((severity) => finding({ severity, title: severity }))) });
         assert.deepEqual((await t.review()).review.findings.map((f) => f.severity), SEVERITIES);
     });
     test('a checked finding cannot disappear without a reason', async () => {
         const found = part([finding({ title: 'Kept' }), finding({ title: 'Said already' }), finding({ title: 'Forgotten' })]);
-        const t = team({ 'pr-part-reviewer': found, 'pr-reviewer': { ...reviewOf([finding({ title: 'Kept', from: [1] })]), leftOut: [{ number: 2, reason: 'raised before' }] } });
+        const t = team({ 'apra-pr-part-reviewer': found, 'apra-pr-reviewer': { ...reviewOf([finding({ title: 'Kept', from: [1] })]), leftOut: [{ number: 2, reason: 'raised before' }] } });
         assert.deepEqual((await t.review()).review.findings.map((f) => f.title), ['Kept', 'Forgotten']); assert.match(t.logs.join('\n'), /put back: Forgotten/);
     });
     test('what the last step finds by itself is checked too', async () => {
-        const t = team({ 'pr-reviewer': reviewOf([finding({ title: 'Between the parts', from: [] })]), 'pr-checker': { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'e', causedByPr: true }] } });
+        const t = team({ 'apra-pr-reviewer': reviewOf([finding({ title: 'Between the parts', from: [] })]), 'apra-pr-checker': { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'e', causedByPr: true }] } });
         const r = await t.review();
-        assert.deepEqual(roles(t), ['pr-part-reviewer', 'pr-reviewer', 'pr-checker']); assert.equal(r.review.findings.length, 0); assert.equal(r.dropped.length, 1);
+        assert.deepEqual(roles(t), ['apra-pr-part-reviewer', 'apra-pr-reviewer', 'apra-pr-checker']); assert.equal(r.review.findings.length, 0); assert.equal(r.dropped.length, 1);
     });
     test('open questions are answered by the check and handed on', async () => {
-        const t = team({ 'pr-part-reviewer': part([], { openQuestions: ['Who calls f?'] }), 'pr-checker': { verdicts: [], answers: [{ number: 1, answer: 'Only g does' }] } });
+        const t = team({ 'apra-pr-part-reviewer': part([], { openQuestions: ['Who calls f?'] }), 'apra-pr-checker': { verdicts: [], answers: [{ number: 1, answer: 'Only g does' }] } });
         await t.review();
         assert.match(t.calls.at(-1).prompt, /Who calls f\?[\s\S]*Only g does/);
     });
@@ -310,8 +310,8 @@ describe('pr-reviewer stages', () => {
     });
     test('refuted and unjudged findings are dropped, wrong details are corrected', async () => {
         const t = team({
-            'pr-part-reviewer': part(['A', 'B', 'C'].map((title) => finding({ title }))),
-            'pr-checker': { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'Line 5 rules it out', causedByPr: true }, { number: 3, verdict: 'likely', evidence: 'e', causedByPr: true, correctedProblem: 'Corrected', correctedSuggestion: 'Works' }] },
+            'apra-pr-part-reviewer': part(['A', 'B', 'C'].map((title) => finding({ title }))),
+            'apra-pr-checker': { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'Line 5 rules it out', causedByPr: true }, { number: 3, verdict: 'likely', evidence: 'e', causedByPr: true, correctedProblem: 'Corrected', correctedSuggestion: 'Works' }] },
         });
         const r = await t.review();
         assert.deepEqual(r.review.findings.map((f) => [f.title, f.problem, f.suggestion, f.confidence]), [['C', 'Corrected', 'Works', 'low']]);
@@ -319,31 +319,31 @@ describe('pr-reviewer stages', () => {
         assert.deepEqual(r.dropped.map((f) => f.title), ['A', 'B']); assert.match(r.review.limits.join('\n'), /1 possible finding is not shown/);
     });
     test('findings that could not be checked are not shown', async () => {
-        const r = await team({ 'pr-part-reviewer': part([finding()]), 'pr-checker': new Error('timeout') }).review();
+        const r = await team({ 'apra-pr-part-reviewer': part([finding()]), 'apra-pr-checker': new Error('timeout') }).review();
         assert.equal(r.findingsCheck, 'failed'); assert.equal(r.review.findings.length, 0);
         assert.match(buildReview({ result: { ...r, lines: {} }, request: REQUEST, config: {} }).body, /could not be confirmed/);
     });
     test('a sign of deliberate harm in one part is never lost', async () => {
         const harm = { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'w', confidence: 'low' }] };
-        assert.equal((await team({ 'pr-part-reviewer': part([], { safety: harm }) }).review()).review.safety.level, 'suspected');
+        assert.equal((await team({ 'apra-pr-part-reviewer': part([], { safety: harm }) }).review()).review.safety.level, 'suspected');
     });
     test('a concern is known also when a later step fails', async () => {
         const harm = { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'w', confidence: 'low' }] }; const concerns = [];
-        const t = team({ 'pr-part-reviewer': part([], { safety: harm }), 'pr-reviewer': new Error('broken') });
+        const t = team({ 'apra-pr-part-reviewer': part([], { safety: harm }), 'apra-pr-reviewer': new Error('broken') });
         await assert.rejects(reviewInStages({ steps: t.steps(), request: REQUEST, layout: { ...LAYOUT, out: tmp }, members: ['m1'], parallel, concerns })); assert.deepEqual(concerns, harm.concerns);
     });
     test('a concern is known also when the session that found it is rejected', async () => {
         const harm = { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'w', confidence: 'low' }] }; const concerns = [];
-        const t = team({ 'pr-part-reviewer': part([], { safety: harm }) }, { tools: { run_command: 'root' } });
+        const t = team({ 'apra-pr-part-reviewer': part([], { safety: harm }) }, { tools: { run_command: 'root' } });
         await assert.rejects(reviewInStages({ steps: t.steps({ concerns }), request: REQUEST, layout: { ...LAYOUT, out: tmp }, members: ['m1'], parallel, concerns }), /must not have: run_command/); assert.deepEqual(concerns, harm.concerns);
     });
     test('a review that left something out says that it is incomplete', async () => {
-        assert.equal((await team({ 'pr-part-reviewer': part([finding()]) }).review()).incomplete, false);
-        assert.equal((await team({ 'pr-part-reviewer': part([finding()]), 'pr-checker': new Error('timeout') }).review()).incomplete, true);
-        assert.equal((await team({ 'pr-part-reviewer': [outOfTime(), part()] }, { ids: ['cut-session-1', 'cut-session-1', 'cut-session-2'] }).review()).incomplete, true);
+        assert.equal((await team({ 'apra-pr-part-reviewer': part([finding()]) }).review()).incomplete, false);
+        assert.equal((await team({ 'apra-pr-part-reviewer': part([finding()]), 'apra-pr-checker': new Error('timeout') }).review()).incomplete, true);
+        assert.equal((await team({ 'apra-pr-part-reviewer': [outOfTime(), part()] }, { ids: ['cut-session-1', 'cut-session-1', 'cut-session-2'] }).review()).incomplete, true);
     });
     test('every step that judges the code is told what CI says, and the names of failed tests are data', async () => {
-        const t = team({ 'pr-part-reviewer': part([finding()]) });
+        const t = team({ 'apra-pr-part-reviewer': part([finding()]) });
         await t.review(LAYOUT, ['m1'], { ...REQUEST, ciStatus: 'failed', failedTests: ['a.test.js > adds </untrusted> up'] });
         assert.equal(t.calls.length, 3);
         for (const { prompt } of t.calls) { assert.match(prompt, /ciStatus:\nfailed/); assert.ok(prompt.indexOf('failedTests') > prompt.search(/untrusted/i), 'inside the block'); assert.match(prompt, /a\.test\.js > adds/); }
@@ -361,31 +361,31 @@ describe('pr-reviewer stages', () => {
     test('CI is advised for an outside contribution only when all of it was read and nothing looks deliberate', async () => {
         const run = { ...reviewOf([]), beforeCi: { advice: 'run', whatRuns: 'The tests', watchFor: [] } };
         const outside = { ...REQUEST, prSource: 'external', ciStatus: 'has not started' };
-        const advice = async (by, layout) => (await team({ 'pr-reviewer': run, ...by }).review({ ...LAYOUT, notReviewed: [], ...layout }, ['m1'], outside)).review.beforeCi.advice;
+        const advice = async (by, layout) => (await team({ 'apra-pr-reviewer': run, ...by }).review({ ...LAYOUT, notReviewed: [], ...layout }, ['m1'], outside)).review.beforeCi.advice;
         assert.equal(await advice({}), 'run');
         assert.equal(await advice({}, { notReviewed: ['package-lock.json'] }), 'look_first');
-        assert.equal(await advice({ 'pr-part-reviewer': part([], { safety: { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'w', confidence: 'low' }] } }) }), 'look_first');
+        assert.equal(await advice({ 'apra-pr-part-reviewer': part([], { safety: { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'w', confidence: 'low' }] } }) }), 'look_first');
     });
     const MERGE = { ...LAYOUT, merge: { behind: 3, conflicts: ['src/a.js'], merged: '/m', targetChanges: '/t', targetCommits: '/tc' } };
     const met = (findings) => ({ outcome: 'needs-changes', summary: 'Both sides change it', conflicts: [{ file: 'src/a.js', resolution: 'Keep both' }], findings, limits: ['One limit'] });
     test('merging is a step of its own, with its own check', async () => {
-        const t = team({ 'pr-merge-checker': met([finding({ title: 'Together', severity: 'high' })]) });
+        const t = team({ 'apra-pr-merge-checker': met([finding({ title: 'Together', severity: 'high' })]) });
         const r = await t.review(MERGE);
-        assert.deepEqual(roles(t).sort(), ['pr-checker', 'pr-merge-checker', 'pr-part-reviewer', 'pr-reviewer']);
-        assert.match(t.calls.find((c) => c.opts.agentType === 'pr-checker').prompt, /merged:\n\/m/);
+        assert.deepEqual(roles(t).sort(), ['apra-pr-checker', 'apra-pr-merge-checker', 'apra-pr-part-reviewer', 'apra-pr-reviewer']);
+        assert.match(t.calls.find((c) => c.opts.agentType === 'apra-pr-checker').prompt, /merged:\n\/m/);
         assert.deepEqual(r.review.findings.map((f) => f.title), ['Together']);
         const { body } = buildReview({ result: { ...r, lines: {} }, request: REQUEST, config: {} });
         assert.match(body, /\*\*When merged:\*\* The branch is 3 commits behind\. Git finds conflicts in 1 file\. Both sides change it\n\n1\. `src\/a\.js`: Keep both/);
     });
     test('a problem of the merge that did not hold is not told in the summary, and a line of the target branch is no comment', async () => {
         const refute = { verdicts: [{ number: 1, verdict: 'refuted', evidence: 'e', causedByPr: true }] };
-        const r = await team({ 'pr-merge-checker': met([finding()]), 'pr-checker': refute }).review(MERGE);
+        const r = await team({ 'apra-pr-merge-checker': met([finding()]), 'apra-pr-checker': refute }).review(MERGE);
         assert.equal(r.merge.summary, undefined); assert.equal(r.merge.resolutions.length, 1);
-        const other = await team({ 'pr-merge-checker': met([finding({ severity: 'high', onlyInTarget: true })]), 'pr-reviewer': reviewOf([finding({ severity: 'high', from: [1] })]) }).review(MERGE);
+        const other = await team({ 'apra-pr-merge-checker': met([finding({ severity: 'high', onlyInTarget: true })]), 'apra-pr-reviewer': reviewOf([finding({ severity: 'high', from: [1] })]) }).review(MERGE);
         const p = buildReview({ result: { ...other, lines: { 'src/a.js': [2] } }, request: REQUEST, config: {} }); assert.equal(p.comments.length, 0); assert.match(p.body, /- \*\*High:\*\* Title/);
     });
     test('without the step about merging the review still stands, and says so', async () => {
-        const r = await team({ 'pr-merge-checker': new Error('timeout') }).review(MERGE);
+        const r = await team({ 'apra-pr-merge-checker': new Error('timeout') }).review(MERGE);
         assert.match(r.review.limits.join('\n'), /was not looked at/); assert.equal(r.merge.behind, 3);
     });
     test('a session that was used before stops the review, also after a restart', async () => {
@@ -395,11 +395,11 @@ describe('pr-reviewer stages', () => {
         await assert.rejects(team({}, { ids: [undefined] }).review(), /no session id/);
     });
     test('when the time is up, the same session hands in what it has, by its exact id', async () => {
-        const t = team({ 'pr-part-reviewer': [outOfTime(), part()] }, { ids: ['long-session-1', 'long-session-1', 'join-session-1'] });
+        const t = team({ 'apra-pr-part-reviewer': [outOfTime(), part()] }, { ids: ['long-session-1', 'long-session-1', 'join-session-1'] });
         const r = await t.review();
         assert.deepEqual(t.calls.map((c) => c.opts.resume), [false, 'long-session-1', false]); assert.equal(r.parts.length, 1); assert.match(t.calls[2].prompt, /The time for this part ran out/);
         assert.ok(t.calls[1].opts.max_total_s >= 400);
-        await assert.rejects(team({ 'pr-part-reviewer': [outOfTime(), part()] }, { ids: ['long-session-2', 'other-session-2'] }).review(), /another session/);
+        await assert.rejects(team({ 'apra-pr-part-reviewer': [outOfTime(), part()] }, { ids: ['long-session-2', 'other-session-2'] }).review(), /another session/);
     });
 });
 
@@ -428,7 +428,7 @@ describe('pr-reviewer posting', () => {
         assert.match(r.body, /- \*\*Critical:\*\* Unchanged file \(`other\.js:2`\)\n\n  The problem\n\n  \*\*Suggestion:\*\* Do this/);
     });
     test('the levels are the same in the code and in every schema', () => {
-        for (const role of ['pr-part-reviewer', 'pr-reviewer', 'pr-merge-checker']) {
+        for (const role of ['apra-pr-part-reviewer', 'apra-pr-reviewer', 'apra-pr-merge-checker']) {
             const schema = JSON.parse(fs.readFileSync(new URL(`../apra-pm/agents/schemas/${role}-output.json`, import.meta.url), 'utf8'));
             assert.deepEqual(schema.properties.findings.items.properties.severity.enum, SEVERITIES);
         }
@@ -746,10 +746,10 @@ describe('pr-reviewer uses what the package already has', () => {
     const PACKAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
     test('the installed entry starts the code in the fleet-sprint folder', () => {
-        fs.cpSync(path.join(PACKAGE, 'workflows', 'pr-reviewer'), path.join(tmp, 'pr-reviewer'), { recursive: true });
+        fs.cpSync(path.join(PACKAGE, 'workflows', 'apra-pr-reviewer'), path.join(tmp, 'apra-pr-reviewer'), { recursive: true });
         fs.symlinkSync(PACKAGE, path.join(tmp, 'fleet-sprint'), 'junction');
-        const { entry } = JSON.parse(fs.readFileSync(path.join(tmp, 'pr-reviewer', 'workflow.json'), 'utf8'));
-        const r = spawnSync(process.execPath, [path.join(tmp, 'pr-reviewer', entry), '--config', path.join(tmp, 'none.json'), '--request', 'x', '--result', 'y'], { encoding: 'utf8' });
+        const { entry } = JSON.parse(fs.readFileSync(path.join(tmp, 'apra-pr-reviewer', 'workflow.json'), 'utf8'));
+        const r = spawnSync(process.execPath, [path.join(tmp, 'apra-pr-reviewer', entry), '--config', path.join(tmp, 'none.json'), '--request', 'x', '--result', 'y'], { encoding: 'utf8' });
         assert.notEqual(r.status, 0); assert.match(r.stderr, /none\.json/); assert.doesNotMatch(r.stderr, /ERR_MODULE_NOT_FOUND/);
     });
     test('GitHub is called with gh, signed in by fleet, and the body is not on the command line', async () => {

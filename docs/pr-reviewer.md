@@ -6,25 +6,25 @@ for every pull request. It never approves, blocks, merges or runs code.
 ## The workflow
 
 The code is in `packages/apra-fleet-se/pr-reviewer/` and uses the package's own schema loader, prompt
-fencing and secret check. `workflows/pr-reviewer/` is only the entry that `apra-fleet workflow` starts.
+fencing and secret check. `workflows/apra-pr-reviewer/` is only the entry that `apra-fleet workflow` starts.
 
-`apra-fleet workflow pr-reviewer --config <file> --request <file> --result <file>`
+`apra-fleet workflow apra-pr-reviewer --config <file> --request <file> --result <file>`
 
 1. Moves each member's folder to the newest commit of the target branch and rebuilds the code index
    when that commit changed. Writes the pull request's files into a new folder, from one exact commit.
 2. **Tool check.** On each member, a short session calls every `kb_*` and `code_*` tool the review needs. The workflow
    reads the answers from fleet's record of the session. A tool that is missing, refused, timed out, empty,
    degraded or answers from another commit means: no review.
-3. **Group.** For a larger change, a session with the `pr-file-grouper` role sorts the changed files into
+3. **Group.** For a larger change, a session with the `apra-pr-file-grouper` role sorts the changed files into
    groups by name and size: code with its tests, documents on their own. The workflow makes sure that
    every file is in exactly one group.
-4. **Review each group.** A new session with the `pr-part-reviewer` role lists everything that might be
-   wrong in one group. Then another new session, with the `pr-checker` role, tries to disprove each item
+4. **Review each group.** A new session with the `apra-pr-part-reviewer` role lists everything that might be
+   wrong in one group. Then another new session, with the `apra-pr-checker` role, tries to disprove each item
    and answers the open questions.
 5. **When merged.** Only when the target branch has moved on. Git makes a trial merge without touching
-   any branch, and the `pr-merge-checker` role looks for conflicts and for what merges cleanly but no
+   any branch, and the `apra-pr-merge-checker` role looks for conflicts and for what merges cleanly but no
    longer works. Its findings are checked like the others.
-6. **Join.** The `pr-reviewer` role checks where the parts meet, merges and ranks what held, and gives its
+6. **Join.** The `apra-pr-reviewer` role checks where the parts meet, merges and ranks what held, and gives its
    view of the bigger picture. A checked finding cannot disappear without a reason, and what this step
    finds by itself is checked as well.
 7. Checks that no folder changed while it was running, then writes the result. It posts nothing.

@@ -13,11 +13,12 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { removeRetiredPrWorkflow } from './retired-pr-reviewer.js';
 import { NODE_MODULES_DIR, SCHEMAS_DIR, WORKFLOWS_DIR, GATEWAY_DIR } from './config.js';
 
 /** Recognized built-in workflow names installed by `apra-fleet install` and
  *  eligible for workflow.ts's self-heal extraction. */
-export const BUILTIN_WORKFLOW_NAMES = ['fleet-sprint', 'hello-world', 'pr-reviewer'];
+export const BUILTIN_WORKFLOW_NAMES = ['fleet-sprint', 'hello-world', 'apra-pr-reviewer'];
 
 export interface WorkflowSubsystemManifest {
   workflowRuntime?: Record<string, string>;
@@ -153,7 +154,7 @@ export function extractWorkflowSubsystemAssets(opts: ExtractWorkflowSubsystemAss
 
   if (!includeBuiltins) return;
 
-  // (3) ~/.apra-fleet/workflows/{fleet-sprint,hello-world,pr-reviewer} -- clear+extract ONLY the
+  // (3) ~/.apra-fleet/workflows/{fleet-sprint,hello-world,apra-pr-reviewer} -- clear+extract ONLY the
   // named built-in subdirectory; the workflows/ root (and any sibling
   // user-authored workflow directories) is never cleared.
   for (const name of builtinNames) {
@@ -170,6 +171,8 @@ export function extractWorkflowSubsystemAssets(opts: ExtractWorkflowSubsystemAss
     }
     extractPackageTree(path.join(WORKFLOWS_DIR, name), files, `workflows/${name}`, extractAssetBuffer, warn);
   }
+
+  removeRetiredPrWorkflow(WORKFLOWS_DIR); // before .installed.json below stops listing it
 
   // .installed.json -- records which subdirectories are built-in (vs. user-authored)
   // and the installing/self-healing binary's version, consumed by workflow.ts

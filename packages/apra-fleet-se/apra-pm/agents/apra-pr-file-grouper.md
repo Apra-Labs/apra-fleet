@@ -1,5 +1,5 @@
 ---
-name: pr-file-grouper
+name: apra-pr-file-grouper
 description: Sorts the changed files of a pull request into logical groups, so that each group can be reviewed on its own. Does not review.
 tools: [Read]
 ---

@@ -23,11 +23,11 @@ const ROLES = [
   'reviewer',
 ];
 
-// The pr-reviewer workflow's roles read a pull request and never a sprint, so the sprint's
+// The apra-pr-reviewer workflow's roles read a pull request and never a sprint, so the sprint's
 // Step 0 wording does not apply to them. Two of them prime the KB; the grouper sees only
 // file names, and the two checkers judge from the code alone.
-const PR_PRIMING_ROLES = ['pr-part-reviewer', 'pr-reviewer'];
-const PR_ROLES = [...PR_PRIMING_ROLES, 'pr-checker', 'pr-file-grouper', 'pr-merge-checker'];
+const PR_PRIMING_ROLES = ['apra-pr-part-reviewer', 'apra-pr-reviewer'];
+const PR_ROLES = [...PR_PRIMING_ROLES, 'apra-pr-checker', 'apra-pr-file-grouper', 'apra-pr-merge-checker'];
 
 function assetsByRole(): Map<string, string> {
   const byRole = new Map<string, string>();

@@ -31,10 +31,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const AGENTS_DIR = path.join(__dirname, '..', 'apra-pm', 'agents');
 const SCHEMAS_DIR = path.join(AGENTS_DIR, 'schemas');
 const PRE_REWRITE_FIXTURE = path.join(__dirname, 'fixtures', 'role-prompt-step0', 'doer.pre-rewrite.md');
-// The pr-* roles belong to the pr-reviewer workflow: they get no injected block, and that
+// The apra-pr-* roles belong to the apra-pr-reviewer workflow: they get no injected block, and that
 // workflow refuses to start them unless every KB and code tool has just been proven to work.
 // What no role may say is checked for them below.
-const PR_ROLES = ['pr-reviewer.md', 'pr-part-reviewer.md', 'pr-file-grouper.md', 'pr-merge-checker.md', 'pr-checker.md'];
+const PR_ROLES = ['apra-pr-reviewer.md', 'apra-pr-part-reviewer.md', 'apra-pr-file-grouper.md', 'apra-pr-merge-checker.md', 'apra-pr-checker.md'];
 const EXCLUDED = new Set(['kb-reconciler.md', ...PR_ROLES]);
 const MIN_ROLE_FILES = 10;
 
@@ -217,7 +217,7 @@ for (const file of PR_ROLES) {
         const content = fs.readFileSync(path.join(AGENTS_DIR, file), 'utf8');
         const required = /KNOWLEDGE BANK|^missing (?!deferred)/; // the sprint engine's block and wording
         const violations = step0Violations(content, { ...contractContext(), noBlock: true }).filter((v) => !required.test(v))
-            .filter((v) => file !== 'pr-file-grouper.md' || v !== 'missing deferred-tool loading rule'); // it uses no KB or code tool
+            .filter((v) => file !== 'apra-pr-file-grouper.md' || v !== 'missing deferred-tool loading rule'); // it uses no KB or code tool
         assert.deepEqual(violations, []);
     });
 }
