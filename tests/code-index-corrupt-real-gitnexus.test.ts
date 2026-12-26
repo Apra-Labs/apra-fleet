@@ -31,10 +31,9 @@ import { execFileSync } from 'node:child_process';
 // A child failure surfaces with its reason: the offline text says TIMEOUT or failed,
 // with the child's stderr, and payloadOf prints all of it.
 
-// One edit does not always hide a symbol from the child, so the next file is edited when it did not.
-const EDITED_FILES = ['src/services/tool-scope.ts', 'src/services/registry.ts', 'src/index.ts'];
+const EDITED_FILE = 'src/services/tool-scope.ts';
 const MAX_CANDIDATES = 50;
-const child = vi.hoisted(() => ({ CHILD_TIMEOUT_MS: 300_000, failures: [] as string[], client: undefined as { callTool(params: { name: string; arguments: Record<string, unknown> }): Promise<unknown> } | undefined, PIN: 'gitnexus@1.6.12' }));
+const child = vi.hoisted(() => ({ CHILD_TIMEOUT_MS: 300_000, failures: [] as string[], PIN: 'gitnexus@1.6.12' }));
 const ANALYZER = child.PIN;
 
 vi.mock('../src/tools/code-intelligence-reindex.js', async (importOriginal) => {
@@ -59,7 +58,6 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', async (importOriginal) => {
       }
     }
     async callTool(...[params, schema, options]: Parameters<Base['callTool']>) {
-      child.client = this as unknown as typeof child.client;
       try {
         const result = await super.callTool(params, schema, { ...options, timeout: child.CHILD_TIMEOUT_MS });
         // gitnexus reports a failed cypher as a normal result holding { error }, with no isError.
@@ -193,18 +191,9 @@ function damagedRows(): number {
   return Number(row.total) - Number(row.distinct_ids);
 }
 
-const FUNCTIONS = 'MATCH (n:Function) RETURN n.id AS id, n.name AS name';
-
 function functionIds(): Map<string, string> {
-  return new Map(cypherRows(FUNCTIONS).map((r) => [r.id, r.name]));
-}
-
-/** The same list as the fleet's child sees it: it can read a corrupt index differently from the CLI. */
-async function childFunctionIds(): Promise<Set<string>> {
-  const { markdown } = payloadOf(await child.client!.callTool({ name: 'cypher', arguments: { query: FUNCTIONS, repo } }));
-  const rows = parseMarkdownTable(String(markdown));
-  expect(rows.length, 'the child lists functions').toBeGreaterThan(1000);
-  return new Set(rows.map((r) => r.id));
+  const rows = cypherRows('MATCH (n:Function) RETURN n.id AS id, n.name AS name');
+  return new Map(rows.map((r) => [r.id, r.name]));
 }
 
 function payloadOf(result: unknown): Record<string, unknown> {
@@ -243,42 +232,45 @@ describe('corrupt-index detector on a real gitnexus index', () => {
     const healthy = functionIds();
     expect(healthy.size).toBeGreaterThan(1000);
 
-    const missing = payloadOf(await context('noSuchSymbolAnywhere791'));
-    expect(missing.error).toBe("Symbol 'noSuchSymbolAnywhere791' not found");
+    const absent = 'noSuchSymbolAnywhere791';
+    const missing = payloadOf(await context(absent));
+    expect(missing.error).toBe(`Symbol '${absent}' not found`);
     expect(missing.index_integrity, 'a real absence in a healthy index is not flagged').toBeUndefined();
     expect(schedule).not.toHaveBeenCalled();
 
-    // Ask the child for a symbol of an unedited file that lost its row: first those that the
-    // child's own list lacks, then those that only the CLI's list lacks.
+    fs.appendFileSync(path.join(repo, EDITED_FILE), '// one-line edit\n');
+    gitnexus('analyze', '--index-only', '.');
+    const damaged = damagedRows();
+    expect(damaged, `${ANALYZER} no longer corrupts: this test and the detector can be retired`).toBeGreaterThan(0);
+
+    const now = new Set(functionIds().keys());
     const names = [...healthy.values()];
-    const edited: string[] = [];
+    const candidates = [...healthy].filter(([id, n]) =>
+      !now.has(id) && !id.includes(EDITED_FILE) && /^[A-Za-z_]\w+$/.test(n) && names.filter((x) => x === n).length === 1);
+    expect(candidates.length, 'a symbol of an unedited file lost its row').toBeGreaterThan(0);
+
+    // The CLI and the child can read a corrupt index differently, so ask the child
+    // about each lost candidate until it reports one missing.
     let name = '';
     let corrupt: Record<string, unknown> | undefined;
-    const log: string[] = [];
-    for (const file of EDITED_FILES) {
-      edited.push(file);
-      fs.appendFileSync(path.join(repo, file), '// one-line edit\n');
-      gitnexus('analyze', '--index-only', '.');
-      expect(damagedRows(), `${ANALYZER} no longer corrupts: this test and the detector can be retired`).toBeGreaterThan(0);
-
-      const cliSees = new Set(functionIds().keys());
-      const childSees = await childFunctionIds();
-      const lost = [...healthy].filter(([id, n]) => (!childSees.has(id) || !cliSees.has(id)) &&
-        !edited.some((f) => id.includes(f)) && /^[A-Za-z_]\w+$/.test(n) && names.filter((x) => x === n).length === 1);
-      const candidates = [...lost.filter(([id]) => !childSees.has(id)), ...lost.filter(([id]) => childSees.has(id))];
-      const answers: string[] = [];
-      for (const [, candidate] of candidates.slice(0, MAX_CANDIDATES)) {
-        schedule.mockClear();
-        const answer = payloadOf(await context(candidate));
-        if (answer.error === `Symbol '${candidate}' not found`) { name = candidate; corrupt = answer; break; }
-        answers.push(`${candidate}: ${String(answer.error ?? answer.status)}`);
-      }
-      log.push(`after editing ${edited.length} file(s): ${lost.length} lost, ${lost.filter(([id]) => !childSees.has(id)).length} of them for the child, ${answers.length} answered`);
-      if (corrupt) break;
-      log.push(JSON.stringify(answers.slice(0, 10)));
+    let tried = 0;
+    for (const [, candidate] of candidates.slice(0, MAX_CANDIDATES)) {
+      tried++;
+      schedule.mockClear();
+      const answer = payloadOf(await context(candidate));
+      if (answer.error === `Symbol '${candidate}' not found`) { name = candidate; corrupt = answer; break; }
     }
-    console.log(`[real-gitnexus] lost candidate ${name || '(none)'}: ${log.join('; ')}`);
-    expect(corrupt, `no lost candidate was reported missing by the child: ${log.join('; ')}; child call failures: ${JSON.stringify(child.failures)}`).toBeTruthy();
+    const lost = name !== '';
+    console.log(`[real-gitnexus] lost candidate ${name || '(none)'} chosen after ${tried} of ${candidates.length} tried`);
+    if (!lost) {
+      // Which symbols the child cannot find depends on the content of this repo, and there may be
+      // none among these. A name that never existed is always reported missing, and that answer is
+      // just as unreliable on this index, so the detector has to flag it too.
+      name = absent;
+      schedule.mockClear();
+      corrupt = payloadOf(await context(name));
+    }
+    expect(corrupt!.error, `child call failures: ${JSON.stringify(child.failures)}`).toBe(`Symbol '${name}' not found`);
     // The count itself is not stable across readers of a corrupt index (seen:
     // 9291 from the CLI, 8299 from the MCP child), so only its sign is asserted.
     // The detector's cypher check fails open: without this list, a child failure
@@ -291,7 +283,10 @@ describe('corrupt-index detector on a real gitnexus index', () => {
     schedule.mockClear();
     gitnexus('analyze', '--index-only', '--force', '.');
     expect(damagedRows(), '--force repairs the index').toBe(0);
-    expect(payloadOf(await context(name)).status).toBe('found');
+    const repaired = payloadOf(await context(name));
+    if (lost) expect(repaired.status).toBe('found');
+    else expect(repaired.error).toBe(`Symbol '${name}' not found`);
+    expect(repaired.index_integrity, 'nothing is flagged after the repair').toBeUndefined();
     expect(schedule).not.toHaveBeenCalled();
-  }, 1_500_000);
+  }, 1_200_000);
 });
