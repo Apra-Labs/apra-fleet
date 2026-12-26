@@ -48,6 +48,9 @@ name: Regression - install/upgrade proof
 # honestly: a starved job still sits in the queue for as long as GitHub leaves
 # it there (up to the 24 hour queue limit) before the run completes and the
 # retry can fire; the retry shortens the recovery, not the wait.
+# Later, spaced re-runs of a scheduled run on main that lost jobs only to
+# runner capacity come from macos-capacity-retry.yml's sweep, and main-guard.yml
+# raises an issue when two scheduled runs in a row are lost that way.
 #
 # Nightly only (schedule runs on the default branch) plus manual dispatch for
 # a specific branch: `gh workflow run regression.yml --ref <branch>`. It used

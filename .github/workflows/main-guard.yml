@@ -2,13 +2,17 @@ name: Main guard - rerun, claim and autofix red main CI
 
 # When "CI - Build & Test" fails on a push to main, or a watched nightly
 # (NIGHTLIES below) fails on its scheduled run on main:
-#   route   -> scripts/ci/main-guard-route.mjs decides: leave macOS capacity
-#              loss to macos-capacity-retry.yml (and macOS-only regression
-#              first attempts to regression-macos-retry.yml), dispatch a
+#   route   -> scripts/ci/main-guard-route.mjs decides: leave re-runs of macOS
+#              capacity loss to macos-capacity-retry.yml (and of macOS-only
+#              regression first attempts to regression-macos-retry.yml), alert
+#              a nightly lost to capacity two scheduled runs running, dispatch a
 #              nightly at once when the same job failed in its previous
 #              scheduled run, else re-run a first real failure once, then
 #              dispatch the autofix agent on the failed job's own
 #              GitHub-hosted runner (Linux first, then Windows, then macOS).
+#   capacity-alert -> the nightly's one main-red issue, and one comment per
+#              capacity streak (mentioning MAIN_AUTOFIX_NOTIFY) naming the jobs
+#              that have not run. No agent, nothing counted against the caps.
 #   claim   -> one main-red issue per workflow per red streak (nightlies also
 #              labelled nightly); skip rules and separate daily caps for push
 #              and nightly dispatches stop double work and double spend.
@@ -144,6 +148,92 @@ jobs:
           set -euo pipefail
           gh run rerun "$RUN_ID" --failed
           echo "Requested one re-run of the failed jobs of run $RUN_ID (attempt $RUN_ATTEMPT)."
+
+  capacity-alert:
+    name: alert that the nightly gets no Mac
+    needs: route
+    if: needs.route.outputs.action == 'capacity-alert'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Its own group per workflow, not the claim's: GitHub keeps one pending job
+    # per group, so sharing it could drop a waiting claim.
+    concurrency:
+      group: main-guard-capacity-${{ github.event.workflow_run.workflow_id }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout the default branch (decision scripts only)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      - name: Open or update the capacity alert
+        shell: bash
+        run: |
+          set -euo pipefail
+          newer="$(gh api "repos/${GH_REPO}/actions/workflows/${WORKFLOW_ID}/runs?branch=main&status=success&per_page=20" \
+            --jq '.workflow_runs[] | select(.created_at > env.RUN_CREATED_AT) | .html_url' | sed -n 1p)"
+          if [ -n "$newer" ]; then echo "A newer run already succeeded: $newer"; exit 0; fi
+
+          # This run and the scheduled runs before it, newest first, with jobs.
+          hist="$RUNNER_TEMP/history.jsonl"; : > "$hist"
+          add() { jq -s --argjson id "$1" --arg at "$2" '{id: $id, created_at: $at, jobs: .}' >> "$hist"; }
+          gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" --jq '.jobs[]' \
+            | add "$RUN_ID" "$RUN_CREATED_AT"
+          earlier="$(gh api "repos/${GH_REPO}/actions/workflows/${WORKFLOW_ID}/runs?branch=main&event=schedule&status=completed&per_page=30" \
+            --jq '[.workflow_runs[] | select(.created_at < env.RUN_CREATED_AT)] | sort_by(.created_at) | reverse | .[:13][] | "\(.id) \(.created_at)"')"
+          while read -r id at; do
+            [ -n "${id:-}" ] || continue
+            gh api --paginate "repos/${GH_REPO}/actions/runs/${id}/jobs?filter=latest&per_page=100" --jq '.jobs[]' | add "$id" "$at"
+          done <<<"$earlier"
+
+          out="$RUNNER_TEMP/alert.out"; : > "$out"
+          text="$(jq -s '.' "$hist" | GITHUB_OUTPUT="$out" node scripts/ci/main-guard-route.mjs capacity-alert \
+            --workflow "$WORKFLOW_NAME" --run-url "$RUN_URL" --notify "${NOTIFY:-}")"
+          if [ -z "$text" ]; then echo "No capacity streak; nothing to alert."; exit 0; fi
+          since="$(sed -n 's/^since=//p' "$out")"
+          since_date="$(sed -n 's/^since_date=//p' "$out")"
+          truncated="$(sed -n 's/^truncated=//p' "$out")"
+
+          # One mention per streak: an existing comment for it is only edited.
+          # A streak longer than the history read has no stable first run.
+          export ALERT_PREFIX="<!-- main-guard:capacity-alert since=${since} -->"
+          if [ "$truncated" = "true" ]; then ALERT_PREFIX="<!-- main-guard:capacity-alert "; fi
+          mine='.[] | select(.user.login == env.MARKER_AUTHOR) | select(.body | startswith(env.ALERT_PREFIX)) | .id'
+
+          # The same one-open-issue rule and hidden marker as claim, so green
+          # closes it.
+          issue="$(gh api --paginate "repos/${GH_REPO}/issues?labels=main-red&state=open&sort=created&direction=asc&per_page=100" \
+            --jq '.[] | select(.pull_request == null) | select(.user.login == env.MARKER_AUTHOR)
+                  | select((.body // "") | contains(env.ISSUE_MARKER)) | .number' | sed -n 1p)"
+          if [ -n "$issue" ]; then
+            found="$(gh api --paginate "repos/${GH_REPO}/issues/${issue}/comments?per_page=100" --jq "$mine" | sed -n 1p)"
+            if [ -n "$found" ]; then
+              gh api -X PATCH "repos/${GH_REPO}/issues/comments/${found}" -f body="$text" >/dev/null
+              echo "Updated the capacity alert on #$issue."; exit 0
+            fi
+          fi
+          # Already alerted on an issue someone has since closed: stay quiet.
+          if [ "$truncated" != "true" ]; then
+            found="$(gh api --paginate "repos/${GH_REPO}/issues/comments?since=${since_date}T00:00:00Z&per_page=100" --jq "$mine" | sed -n 1p)"
+            if [ -n "$found" ]; then echo "This streak was already alerted."; exit 0; fi
+          fi
+
+          if [ -z "$issue" ]; then
+            gh label create main-red --color B60205 --description 'CI on main is red (tracked by main-guard)' 2>/dev/null || true
+            gh label create nightly --color 5319E7 --description 'main-guard: a nightly workflow on main is red' 2>/dev/null || true
+            body="$(printf '%s\nNightly workflow `%s` is red on main because GitHub had no Mac free; see the comment below. No code failure was seen and no autofix agent is dispatched.\n\nClaim protocol: docs/main-ci-autofix.md.\n' "$ISSUE_MARKER" "$WORKFLOW_NAME")"
+            issue="$(gh api "repos/${GH_REPO}/issues" -f title="nightly red: ${WORKFLOW_NAME}" -f "labels[]=main-red" -f "labels[]=nightly" -f body="$body" --jq .number)"
+            echo "Opened main-red issue #$issue for ${WORKFLOW_NAME}"
+          fi
+          gh api "repos/${GH_REPO}/issues/${issue}/comments" -f body="$text" >/dev/null
+          echo "Posted the capacity alert on #$issue."
 
   claim:
     name: claim main-red failure

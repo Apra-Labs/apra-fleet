@@ -19,7 +19,9 @@ test lane and the installer build; each is judged by its own job name).
    - only macOS runner-capacity loss (a macOS job cancelled before any step
      ran, plus the `build-and-test (<os>)` aggregators it failed): do nothing.
      `macos-capacity-retry.yml` owns those re-runs, with the same definitions
-     (`scripts/ci/capacity-retry.mjs`), so the two never both re-run a run;
+     (`scripts/ci/capacity-retry.mjs`), so the two never both re-run a run.
+     A nightly lost that way in two consecutive scheduled runs gets the
+     capacity alert (see "When GitHub has no Mac");
    - a first attempt of `Regression - install/upgrade proof` whose failed jobs
      all ran on macOS: do nothing; `regression-macos-retry.yml` re-runs it;
    - a nightly whose real failure also failed for real (same job name) in that
@@ -104,6 +106,31 @@ on its issue, once per issue (so once per streak; the issue closes on green).
 The alert is posted before the skip rules, so it fires even when the dispatch
 is skipped.
 
+## When GitHub has no Mac
+
+A macOS job that no runner picks up is cancelled before any step starts. That
+is not a code failure: no agent is dispatched and no cap is used.
+
+Recovery (`macos-capacity-retry.yml`): the macOS Apple silicon nightly is
+re-run at once, and the regression nightly's first attempt by
+`regression-macos-retry.yml`. A scheduled sweep then tries again hours later,
+up to attempt 6, on the newest scheduled run on main of each watched nightly.
+It re-runs only a run that concluded `failure`, has been idle for 2h, is
+younger than 20h and lost jobs to capacity and nothing else, and only while no
+run of that workflow on main is queued or running. A real failure is never
+re-run by the sweep.
+
+Alert (`capacity-alert` in main-guard.yml): when a nightly's scheduled run is
+red only for that reason, the previous scheduled run was too, and no immediate
+re-run is pending, the nightly's one `main-red` + `nightly` issue (opened if
+needed) gets a comment that @mentions `MAIN_AUTOFIX_NOTIFY`, says GitHub had
+no Mac free, and lists the jobs that have not run and since which run. There is
+one such comment, and one mention, per streak; later attempts and nights edit
+it. A green run closes the issue like any other.
+
+A real failure that first shows at attempt 3 or later (after capacity re-runs)
+is dispatched without a flake re-run.
+
 Only push runs (CI) and scheduled runs (nightlies) on main of this repo are
 handled; PR, merge-queue, manual-dispatch and fork runs are ignored. The
 agent and publish jobs check out only main's own commits; the one exception
@@ -121,7 +148,8 @@ risks).
 | Fix needs a workflow change | Issue comment with the proposed diff, @mentioning you, `needs-human` | Review the diff and apply it yourself |
 | Nightly red 2+ nights, no fix PR | Issue comment @mentioning you, once per streak | Look at the issue |
 | Skipped (cap, open fix PR, assigned, main moved, newer green nightly) | Issue comment with the reason | Depends on the reason |
-| Only macOS capacity loss | Nothing from main-guard | None (`macos-capacity-retry.yml` re-runs) |
+| Only macOS capacity loss, one night (or CI) | Nothing from main-guard | None (`macos-capacity-retry.yml` re-runs) |
+| Nightly without a Mac 2+ scheduled runs | Issue comment @mentioning you, once per streak | None required; run the listed jobs yourself if you need their result |
 
 ## Safety model
 
@@ -189,7 +217,7 @@ wrong or, through text in logs, code or commit messages, manipulated.
    defused, so it can neither ping anyone nor close issues.
    The secret scan is pattern-based and best-effort; it is a second line
    behind keeping secrets away from the agent in the first place.
-6. Claim, daily-cap and streak-alert markers, and the issues themselves, only
+6. Claim, daily-cap, streak-alert and capacity-alert markers, and the issues themselves, only
    count when posted by `github-actions[bot]`, so a comment or issue from
    anyone else cannot block or exhaust autofix.
 7. Secrets live in GitHub Environments restricted to the `main` branch:

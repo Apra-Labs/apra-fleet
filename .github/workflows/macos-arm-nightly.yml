@@ -14,7 +14,9 @@ name: macOS Apple silicon - full lane nightly
 #
 # Never cancelled by a newer run: the concurrency group is unique per run.
 # A job cancelled before any step started (no runner) is re-run by
-# macos-capacity-retry.yml, unless the other job failed; a failure never is.
+# macos-capacity-retry.yml (at once and, for the newest scheduled run on main,
+# again hours later), unless the other job failed; a failure never is. If two
+# scheduled runs in a row get no Mac, main-guard.yml says so on an issue.
 #
 # A separate workflow rather than a schedule in ci.yml: a schedule there would
 # run every ci.yml job nightly, and ci.yml cancels in-progress runs per ref.

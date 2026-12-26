@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 // @ts-expect-error -- plain .mjs helper
-import { decide, pickRunner, hostedLabel, isReal, previousScheduledRun, streakLength, MAX_RERUN_ATTEMPT, FALLBACK_RUNNER, REGRESSION_WORKFLOW } from '../scripts/ci/main-guard-route.mjs';
+import { decide, pickRunner, hostedLabel, isReal, previousScheduledRun, streakLength, MAX_RERUN_ATTEMPT, FALLBACK_RUNNER, REGRESSION_WORKFLOW, capacityStreak, capacityAlert, ARM_WORKFLOW, CAPACITY_HISTORY } from '../scripts/ci/main-guard-route.mjs';
 // @ts-expect-error -- plain .mjs helper
 import { decide as capacityDecide } from '../scripts/ci/capacity-retry.mjs';
 
@@ -196,5 +198,101 @@ describe('previous scheduled run and red streak', () => {
     expect(streakLength([run(17, 17, 'success')], current)).toBe(1);
     expect(streakLength([], current)).toBe(1);
     expect(streakLength([run(17, 17, 'timed_out'), run(16, 16, 'cancelled'), run(15, 15, 'success')], current)).toBe(3);
+  });
+});
+
+// The nights of 12-23, 12-24 and 12-25, as the jobs API reported them: every
+// unsuccessful job a macOS job cancelled with no steps, or skipped behind one.
+describe('a nightly that keeps getting no Mac', () => {
+  const ARM = 'build-installer (macos-15, apra-fleet-installer-darwin-arm64)';
+  const UNDICI = 'undici-pack-install (macos-15)';
+  const skippedLegs = { name: 'fresh-install (macos-15, pass ${{ matrix.pass }})', conclusion: 'skipped', labels: [], steps: [] };
+  const others = [ok('fresh-install (ubuntu-latest, pass U)'), ok('member-host-upgrade (windows-2022)', ['windows-2022'])];
+  const noBuild = [...others, lost(ARM, 'macos-15'), lost(UNDICI, 'macos-15'), skippedLegs];
+  const noLegs = [...others, ok(ARM, ['macos-15']), lost(UNDICI, 'macos-15'),
+    ...['U2', 'U', 'B'].map((p) => lost(`fresh-install (macos-15, pass ${p})`, 'macos-15'))];
+  const green = [...others, ok(ARM, ['macos-15']), ok(UNDICI, ['macos-15'])];
+  const at = (day: number, jobs: unknown[]) => ({ id: day, created_at: `2026-12-${day}T11:50:00Z`, jobs });
+  const nightly = { event: 'schedule', workflow: REGRESSION_WORKFLOW };
+
+  it('alerts on the second and third night, without dispatching anything', () => {
+    for (const [jobs, prevScheduledJobs] of [[noBuild, noLegs], [noBuild, noBuild]]) {
+      const d = decide({ ...nightly, jobs, prevScheduledJobs, attempt: 2 });
+      expect(d).toMatchObject({ action: 'capacity-alert', runner: '', failedJobs: [] });
+    }
+  });
+
+  it('does not alert on a streak of 1', () => {
+    expect(decide({ ...nightly, jobs: noLegs, prevScheduledJobs: green, attempt: 2 }).action).toBe('none');
+    expect(decide({ ...nightly, jobs: noLegs, attempt: 2 }).action).toBe('none');
+    expect(capacityAlert(capacityStreak([at(23, noLegs), at(22, green)]), { workflow: 'w', runUrl: 'u' })).toBe('');
+  });
+
+  it('does not alert when either night had a real failure', () => {
+    const real = [...noBuild, windowsTest];
+    expect(decide({ ...nightly, jobs: noBuild, prevScheduledJobs: real, attempt: 2 }).action).toBe('none');
+    expect(decide({ ...nightly, jobs: real, prevScheduledJobs: noBuild, attempt: 1 }).action).toBe('rerun');
+    expect(decide({ ...nightly, jobs: [windowsTest], prevScheduledJobs: [windowsTest], attempt: 1 }).action).toBe('dispatch');
+  });
+
+  it('never alerts for push CI', () => {
+    expect(decide({ jobs: noBuild, prevScheduledJobs: noBuild, attempt: 3 }).action).toBe('none');
+  });
+
+  it('waits while an immediate re-run of the attempt is pending', () => {
+    expect(decide({ ...nightly, jobs: noBuild, prevScheduledJobs: noBuild, attempt: 1 }).action).toBe('none');
+    const arm = { event: 'schedule', workflow: ARM_WORKFLOW };
+    const jobs = [lost('test (macos-15 arm64, full lane)', 'macos-15')];
+    for (const attempt of [1, 2]) expect(decide({ ...arm, jobs, prevScheduledJobs: jobs, attempt }).action).toBe('none');
+    expect(decide({ ...arm, jobs, prevScheduledJobs: jobs, attempt: 3 }).action).toBe('capacity-alert');
+  });
+
+  it('says GitHub had no Mac, which jobs have not run and since when, and mentions once', () => {
+    const streak = capacityStreak([at(25, noBuild), at(24, noBuild), at(23, noLegs), at(22, green)]);
+    expect(streak).toMatchObject({ length: 3, id: 23, since: '2026-12-23', truncated: false });
+    const text = capacityAlert(streak, { workflow: REGRESSION_WORKFLOW, runUrl: 'https://run', notify: 'owner' });
+    expect(text.split('\n')[0]).toBe('<!-- main-guard:capacity-alert since=23 -->');
+    expect(text.match(/@owner/g)).toHaveLength(1);
+    expect(text).toContain('GitHub had no Mac free');
+    expect(text).toContain('3 consecutive scheduled runs on main, since 2026-12-23');
+    // The arm64 installer did build on 12-23; it has not run since 12-24.
+    expect(text).toContain(`- \`${ARM}\`: not since the run of 2026-12-24`);
+    expect(text).toContain(`- \`${UNDICI}\`: not since the run of 2026-12-23`);
+    // Some macOS legs ran on 12-23 (pass A), so the whole group is out since 12-24.
+    expect(text).toContain('- `fresh-install (macos-15)`: not since the run of 2026-12-24');
+    expect(text).not.toContain('${{');
+  });
+
+  it('says "at least" when the streak is longer than the history read', () => {
+    const streak = capacityStreak(Array.from({ length: CAPACITY_HISTORY }, (_, i) => at(28 - i, noBuild)));
+    expect(streak.truncated).toBe(true);
+    expect(capacityAlert(streak, { workflow: 'w', runUrl: 'u' })).toContain(`at least ${CAPACITY_HISTORY} consecutive`);
+  });
+});
+
+describe('main-guard capacity alert wiring', () => {
+  const dir = path.join(__dirname, '..', '.github', 'workflows');
+  const read = (f: string) => fs.readFileSync(path.join(dir, f), 'utf8').replace(/\r\n/g, '\n');
+  const wf = read('main-guard.yml');
+  const job = wf.slice(wf.indexOf('\n  capacity-alert:\n'), wf.indexOf('\n  claim:\n'));
+
+  it('names the nightlies exactly', () => {
+    expect(read('macos-arm-nightly.yml')).toContain(`name: ${ARM_WORKFLOW}\n`);
+    expect(read('regression.yml')).toContain(`name: ${REGRESSION_WORKFLOW}\n`);
+  });
+
+  it('runs only for the alert action, can write issues and nothing else, and holds no secret', () => {
+    expect(job).toContain("if: needs.route.outputs.action == 'capacity-alert'\n");
+    expect(job).toContain('permissions:\n      actions: read\n      contents: read\n      issues: write\n');
+    expect(job).not.toMatch(/environment:|secrets\.|\bref:|head_sha/);
+    expect(job).not.toContain('group: main-autofix');
+  });
+
+  it('uses the one-issue marker, edits its comment, and stays apart from the dispatch and streak markers', () => {
+    expect(job).toContain('contains(env.ISSUE_MARKER)');
+    expect(job).toContain('-f "labels[]=main-red" -f "labels[]=nightly"');
+    expect(job).toContain('gh api -X PATCH "repos/${GH_REPO}/issues/comments/${found}"');
+    expect(job).not.toMatch(/main-autofix:dispatch|main-guard:streak-alert|autofix-in-progress/);
+    expect(wf).toContain("if: needs.route.outputs.action == 'dispatch'\n");
   });
 });
