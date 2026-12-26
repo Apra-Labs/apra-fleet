@@ -577,6 +577,10 @@ each get their own credential. The result names the credential used
 `no_matching_credential` and the provision_vcs_auth call that fixes it.
 `label` and `url` are mutually exclusive.
 
+**File permissions:** the sign-in file is restricted to the member's user. Where that is not possible
+(a home folder without file permissions), it is written all the same: the text has a `[WARN]` line and
+`structuredContent.fileWarning` the same text.
+
 **Global git config:** the helper is not registered in the global git config;
 fleet dispatches get it through `GIT_CONFIG_PARAMETERS`. When a label's helper
 is found on the global key `credential.<scope>.helper` (a legacy global

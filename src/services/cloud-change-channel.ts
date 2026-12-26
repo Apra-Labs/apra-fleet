@@ -79,6 +79,8 @@ export interface ChannelGate {
   refuse(c: DeviceCredentials, status: number): void;
   /** A channel now runs with a new credential: the sync pulls with it at once. */
   credentialChanged(): void;
+  /** The cloud opened the channel, so it accepts this credential. */
+  accepted?(credential: string): void;
 }
 
 export type ChangeChannelName = 'ws' | 'heartbeat';

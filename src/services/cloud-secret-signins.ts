@@ -28,7 +28,7 @@
 import type { Agent, CloudSignIn, CloudSignInEnd, UnsettledCloudDeploy, VcsCredentialRecord } from '../types.js';
 import type { CloudSecretStore } from './cloud-secret-store.js';
 import { getOsCommands } from '../os/index.js';
-import { GIT_HELPER_GONE, GIT_HELPER_SHA256 } from '../os/os-commands.js';
+import { GIT_HELPER_SHA256, GIT_HELPER_UNRESTRICTED } from '../os/os-commands.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { decryptPassword, sha256Hex } from '../utils/crypto.js';
 import { logSafe } from './cloud-http.js';
@@ -38,7 +38,7 @@ import { deleteSecretFile, sweepSecretTemp } from './cloud-secret-file.js';
 import { cloudSecretsPath } from './cloud-secret-gate.js';
 import { getAgent, getAllAgents } from './registry.js';
 import { getStrategy } from './strategy.js';
-import { changeVcsRecord, cloudSignInEndText, updateCloudSignIn } from './vcs-credential-record.js';
+import { UNRESTRICTED_SIGN_IN_TEXT, changeVcsRecord, cloudSignInEndText, updateCloudSignIn } from './vcs-credential-record.js';
 import { removeCloudSignInFile, vcsProviderServices } from './vcs-credential-revoke.js';
 import { asVcsUpkeep } from './vcs-sign-in-guard.js';
 
@@ -102,6 +102,8 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
   const retries = new Map<string, { attempt: number; timer: unknown }>();
   let expiryTimer: unknown = null;
   const failing = new Set<string>();
+  /** Members where a sign-in file could not be restricted: logged once. */
+  const unrestricted = new Set<string>();
 
   function agents(): Agent[] {
     try { return getAllAgents(); } catch { return []; }
@@ -122,7 +124,8 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
     if (entry?.deviceLinked === false && Array.isArray(entry.members) && entry.members.every((m) => typeof m === 'string')) {
       const ids = new Set(store.cloudIdsOfMember(agent.id));
       if (agent.cloudMember?.deviceId === cs.deviceId) ids.add(agent.cloudMember.id);
-      if (ids.size > 0 && !entry.members.some((m) => ids.has(m as string))) return 'not-for-member';
+      // Shared with nobody: that needs no known id.
+      if (entry.members.length === 0 || (ids.size > 0 && !entry.members.some((m) => ids.has(m as string)))) return 'not-for-member';
     }
     return null;
   }
@@ -185,6 +188,10 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
     const exec = async (cmd: string): Promise<string> => {
       const r = await strategy.execCommand(cmd, COMMAND_TIMEOUT_MS);
       if (r.code !== 0) throw new Error('the command failed on the member');
+      if (r.stdout.includes(GIT_HELPER_UNRESTRICTED) && !unrestricted.has(agent.id)) {
+        unrestricted.add(agent.id);
+        deps.log(`cloud secrets: member ${logSafe(agent.friendlyName)}: ${UNRESTRICTED_SIGN_IN_TEXT}`);
+      }
       return r.stdout;
     };
     // The record now, not the one the plan saw.

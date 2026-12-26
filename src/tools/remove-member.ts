@@ -1,23 +1,22 @@
 import { z } from 'zod';
 import fs from 'node:fs';
 import path from 'node:path';
-import { removeAgent as removeFromRegistry, getAgent, getAllAgents, getKeysDir } from '../services/registry.js';
+import { removeAgent as removeFromRegistry, getAllAgents, getKeysDir } from '../services/registry.js';
 import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getMemberHomeDir } from '../services/member-home.js';
 import { authorizedKeyMatch } from '../os/ssh-key-match.js';
 import { getProvider } from '../providers/index.js';
 import { getAgentOS, getAgentShell, isPosixShellMember } from '../utils/agent-helpers.js';
-import { FLEET_ENV_MARKER, GIT_HELPER_GONE, GIT_HELPER_SHA256, gitCredentialHelperStem } from '../os/os-commands.js';
+import { FLEET_ENV_MARKER } from '../os/os-commands.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { removeKnownHost } from '../services/known-hosts.js';
 import { writeStatusline, readMemberStatus } from '../services/statusline.js';
 import { cancelCredentialCleanup } from '../services/credential-cleanup.js';
-import { forgetVcsCredential, listVcsCredentials } from '../services/vcs-credential-record.js';
+import { listVcsCredentials } from '../services/vcs-credential-record.js';
 import { authorizedKeysOwner, memberSharingHostUser } from '../services/member-host-user.js';
-import { removeCloudSignInFile, revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
-import { asPersonsVcsChange } from '../services/vcs-sign-in-guard.js';
-import { decryptPassword } from '../utils/crypto.js';
+import { revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
+import { takeAwayCloudSignIns } from '../services/vcs-cloud-sign-in-removal.js';
 import { getStallDetector } from '../services/stall/index.js';
 import { removeAgyProject } from '../services/agy-project.js';
 import type { Agent } from '../types.js';
@@ -62,46 +61,6 @@ function memberSharingAuthorizedKey(agent: Agent): Agent | undefined {
     const theirs = authorizedKeysOwner(a);
     return theirs.host === mine.host && theirs.user === mine.user;
   });
-}
-
-/**
- * Takes away the git sign-ins made from cloud secrets, on a local member too:
- * with the record goes the only thing that knows of their files. Of a sign-in
- * that may hold a cloud value (a deploy over it broke off) the file goes only
- * when it does hold it. No other sign-in is touched. Returns the ones that are
- * still there, as text.
- */
-async function removeCloudSignIns(agent: Agent, reachable: boolean): Promise<string[]> {
-  const left: string[] = [];
-  const suffix = getAgentOS(agent) === 'windows' ? '.bat' : '';
-  for (const [label, rec] of Object.entries(getAgent(agent.id)?.vcsCredentials ?? {})) {
-    const from = rec.cloudSecret ?? rec.unsettled?.cloudSecret;
-    if (!from) continue;
-    let gone = false;
-    if (reachable) {
-      try {
-        gone = await asPersonsVcsChange(agent.id, label, async () => {
-          const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
-          const strategy = getStrategy(agent);
-          const exec = async (cmd: string): Promise<string> => {
-            const r = await strategy.execCommand(cmd, 15000);
-            if (r.code !== 0) throw new Error('the command failed on the member');
-            return r.stdout;
-          };
-          if (rec.unsettled) {
-            const out = await exec(cmds.gitCredentialHelperDigest(label, agent.id));
-            if (!out.includes(GIT_HELPER_SHA256 + decryptPassword(rec.unsettled.digest))) return out.includes(GIT_HELPER_SHA256) || out.includes(GIT_HELPER_GONE);
-          }
-          if (!await removeCloudSignInFile(agent, { provider: rec.provider, label, scopeUrl: rec.scopeUrl, memberScoped: true }, cmds, exec)) return false;
-          // Within the guard: no new value is written after this.
-          forgetVcsCredential(agent.id, label);
-          return true;
-        });
-      } catch { /* still there, as far as known */ }
-    }
-    if (!gone) left.push(`"${label}" (${rec.cloudSecret ? '' : 'perhaps from '}cloud secret ${from.name}, file ${gitCredentialHelperStem(label, agent.id)}${suffix})`);
-  }
-  return left;
 }
 
 export async function removeMember(input: RemoveMemberInput): Promise<string> {
@@ -190,7 +149,7 @@ export async function removeMember(input: RemoveMemberInput): Promise<string> {
     }
   }
 
-  const cloudLeft = await removeCloudSignIns(agent, reachable);
+  const cloudLeft = await takeAwayCloudSignIns(agent, reachable);
 
   // Best-effort: clear auth credentials from the member, and finally the
   // fleet's own SSH key. Skip for local members -- their credentials belong to

@@ -116,6 +116,7 @@ const DECRYPT_RETRY_MS = 30_000;
 export type MissingWhy =
   /** pooled or live. */
   | 'kind'
+  | 'expired'
   /** The upload state file cannot be read, so its limits are unknown. */
   | 'state'
   /** The cloud refused the credential of this device; asked again soon. */
@@ -192,6 +193,8 @@ export class CloudSecretStore {
   /** The file was written without the values, because storing them had failed. */
   private wasUnstored = false;
   private suspended: Suspension | null = null;
+  /** Memory only, and only to redact: a value that expired here can still work at its service. */
+  private readonly expiredValues = new Set<string>();
   private copies: CopyNote[] = [];
   /** Ids the last manifest listed, also those of entries that were not understood. */
   private listedIds = new Set<string>();
@@ -351,7 +354,12 @@ export class CloudSecretStore {
 
   /** Deletes the values of expired secrets. */
   dropExpired(): void {
-    for (const h of this.byId.values()) if (this.isExpired(h.entry) && (h.value !== undefined || h.enc !== undefined)) this.dropValue(h.entry.id);
+    for (const h of this.byId.values()) {
+      if (!this.isExpired(h.entry) || (h.value === undefined && h.enc === undefined)) continue;
+      const value = this.valueOf(h);
+      if (value !== undefined) this.expiredValues.add(value);
+      this.dropValue(h.entry.id);
+    }
     this.flush();
   }
 
@@ -609,6 +617,11 @@ export class CloudSecretStore {
         held.value = prev.value;
         held.valueVersion = prev.valueVersion;
         if (!isTemporary(e) && prev.enc !== undefined) held.enc = prev.enc;
+      } else if (prev?.enc !== undefined && prev.valueVersion === e.valueVersion && !isTemporary(e)) {
+        // It cannot be decrypted right now (the key file may only be busy): still the current value.
+        held.enc = prev.enc;
+        held.valueVersion = prev.valueVersion;
+        held.unreadAt = prev.unreadAt;
       }
       next.set(e.id, held);
     }
@@ -681,6 +694,7 @@ export class CloudSecretStore {
 
   private missingWhy(h: Held): MissingWhy | null {
     if (!RESOLVABLE_KINDS.has(h.entry.kind)) return 'kind';
+    if (this.isExpired(h.entry)) return 'expired';
     // The limits of migrated secrets are unknown: no cloud value is given out.
     if (this.stateError) return 'state';
     if (this.suspended) return 'refused';
@@ -728,7 +742,7 @@ export class CloudSecretStore {
 
   /** Every value held in memory, for redacting text that leaves the device (the cloud beads snapshot). Never logged. */
   heldValues(): string[] {
-    const out: string[] = [];
+    const out: string[] = [...this.expiredValues];
     for (const h of this.byId.values()) { const v = this.valueOf(h); if (v !== undefined) out.push(v); }
     return out;
   }

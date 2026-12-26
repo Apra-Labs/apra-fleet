@@ -19,6 +19,7 @@ import { credentialDelete, credentialList, credentialResolve, credentialSet, loc
 import { credentialStoreList } from '../src/tools/credential-store-list.js';
 import { credentialStoreUpdate } from '../src/tools/credential-store-update.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
+import { FLEET_DIR, otherAccountsOn } from './test-helpers.js';
 import { FAKE_CREDENTIAL, FAKE_WS, startFakeCloud, type FakeCloud, type FakeSecret } from './helpers/fake-cloud-device-sync.js';
 
 const MARK = crypto.randomBytes(12).toString('hex');
@@ -120,14 +121,12 @@ describe('stored on the computer', () => {
     expect(cloud.hits.value.s1).toBe(1);
   });
 
-  it('the file is readable by this user only', async () => {
+  it('the file is readable by nobody but this user (and SYSTEM and the Administrators, as Windows sets them)', async () => {
     secret();
+    if (process.platform === 'win32') execFileSync('icacls', [dir, '/grant', '*S-1-1-0:(OI)(CI)R']);
     await start();
     if (process.platform === 'win32') {
-      const acl = execFileSync('icacls', [file], { encoding: 'utf-8' });
-      const grants = acl.split(/\r?\n/).filter((l) => /:\(/.test(l));
-      expect(grants).toHaveLength(1);
-      expect(grants[0].toLowerCase()).toContain(os.userInfo().username.toLowerCase());
+      expect(otherAccountsOn(file)).toEqual([]);
     } else {
       expect(fs.statSync(file).mode & 0o777).toBe(0o600);
     }
@@ -271,6 +270,10 @@ describe('stored on the computer', () => {
     clock += 60_000; vi.setSystemTime(clock);
     expect(why()).toContain('has expired');
     timers.find((t) => t.ms === 60_000)!.fn();
+    expect(JSON.parse(await credentialStoreList())[0].unavailable).toContain('it has expired');
+    // It can still work at its service: text that leaves the computer stays redacted.
+    expect(store.heldValueCount()).toBe(0);
+    expect(store.heldValues()).toEqual([`v1-${MARK}`]);
     expect(readSecretFile(file)).toMatchObject({ content: { entries: [{ entry: { id: 's1' } }] } });
     expect(onDisk()).not.toContain('"enc"');
     // An expired value is not asked for again.
@@ -318,6 +321,32 @@ describe('stored on the computer', () => {
       expect([valueOf(), valueOf('LOCAL_ONLY_KEY')]).toEqual([`v1-${MARK}`, 'local']);
       expect(readSecretFile(file).state).toBe('ok');
     }
+  });
+
+  it('a damaged file and no local secret: the list is not simply empty', async () => {
+    secret();
+    await start();
+    fs.writeFileSync(file, '{');
+    online = offline;
+    await start();
+    expect(JSON.parse(await credentialStoreList())).toEqual([{ name: '(cloud secrets)', scope: 'cloud', unavailable: expect.stringContaining('cannot be read') }]);
+  });
+
+  it('the key file cannot be read for a moment while a list arrives: the stored value stays', async () => {
+    secret();
+    await start();
+    const salt = path.join(FLEET_DIR, 'salt');
+    fs.renameSync(salt, `${salt}.away`);
+    fs.mkdirSync(salt);
+    try {
+      online = (u) => (u.includes('/value') ? new Response(null, { status: 503 }) : null);
+      await start();
+      expect(store.manifestKnown()).toBe(true);
+      expect(valueOf()).toBeUndefined();
+    } finally { fs.rmdirSync(salt); fs.renameSync(`${salt}.away`, salt); }
+    online = offline;
+    await start();
+    expect(valueOf()).toBe(`v1-${MARK}`);
   });
 
   it('a value that cannot be decrypted is fetched again; its policy counts all the time, also for an older local secret', async () => {
@@ -459,12 +488,32 @@ describe('the cloud refuses the credential', () => {
     expect(onDisk()).toContain('"enc"');
     online = null;
     clock += REFUSAL_RECHECK_MS;
+    const told: string[] = [];
+    handle!.onAccepted = (c) => { told.push(c); };
     await recheck();
     expect(valueOf()).toBe(`v1-${MARK}`);
+    expect(told).toEqual([FAKE_CREDENTIAL]);
     // The next 401 is a first one again.
     online = revoked;
     await handle!.pull();
     expect(onDisk()).toContain('"enc"');
+  });
+
+  it('an open socket says that the credential is accepted', async () => {
+    secret();
+    handle?.stop();
+    store = open();
+    let opened: (() => void) | null = null;
+    handle = startCloudSecretSync({ ...deps(), channels: undefined, openSocket: (_u, _h, on) => { opened = () => on.onOpen(); return { send: () => {}, close: () => {} }; } });
+    const told: string[] = [];
+    await handle.firstPull;
+    handle.onAccepted = (c) => { told.push(c); };
+    handle.applyAdvert({ channels: undefined, wsUrl: 'wss://ws.example.test/', pingIntervalSec: undefined });
+    for (const t of timers.filter((x) => x.ms === 0)) t.fn();
+    await vi.waitFor(() => expect(opened).not.toBeNull());
+    expect(told).toEqual([]);
+    opened!();
+    expect(told).toEqual([FAKE_CREDENTIAL]);
   });
 
   it('a second 401 some minutes later: everything is deleted, and nothing is asked any more', async () => {

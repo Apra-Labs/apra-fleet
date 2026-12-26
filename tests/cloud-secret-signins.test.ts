@@ -15,6 +15,7 @@ import { backupAndResetRegistry, makeTestAgent, makeTestLocalAgent, restoreRegis
 import { addAgent, getAgent, updateAgent } from '../src/services/registry.js';
 import { provisionVcsAuth } from '../src/tools/provision-vcs-auth.js';
 import { revokeVcsAuth } from '../src/tools/revoke-vcs-auth.js';
+import { updateMember } from '../src/tools/update-member.js';
 import { removeMember } from '../src/tools/remove-member.js';
 import { memberDetail } from '../src/tools/member-detail.js';
 import { vcsCredentialExec } from '../src/tools/vcs-credential-exec.js';
@@ -45,6 +46,8 @@ const hangs = new Set<string>();
 const deaf = new Set<string>();
 /** Members whose answer to a write command is lost. */
 const lost = new Set<string>();
+/** Members where a file cannot be restricted. */
+const odd = new Set<string>();
 const sent: { id: string; cmd: string }[] = [];
 let onSend: ((id: string, cmd: string) => void) | null = null;
 
@@ -65,7 +68,7 @@ vi.mock('../src/services/strategy.js', () => ({
       if (stem && cmd.startsWith('rm -f')) held.delete(stem);
       else if (stem && cmd.includes('echo "password=') && !deaf.has(agent.id)) held.set(stem, cmd);
       if (stem && lost.has(agent.id) && cmd.includes('echo "password=')) throw new Error('connection lost');
-      return { stdout: '', stderr: '', code: 0 };
+      return { stdout: stem && odd.has(agent.id) && cmd.includes('echo "password=') ? 'FLEET_GIT_HELPER_FILE=unrestricted\n' : '', stderr: '', code: 0 };
     },
     transferFiles: vi.fn(), close: vi.fn(),
   }),
@@ -112,7 +115,7 @@ beforeEach(async () => {
   backupAndResetRegistry();
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-signins-'));
   clock = Date.now();
-  logs = []; files.clear(); away.clear(); hangs.clear(); deaf.clear(); lost.clear(); sent.length = 0; onSend = null; joined.ended = null;
+  logs = []; files.clear(); away.clear(); hangs.clear(); deaf.clear(); lost.clear(); odd.clear(); sent.length = 0; onSend = null; joined.ended = null;
   member = makeTestAgent({ friendlyName: 'build-box', os: 'linux' });
   addAgent(member);
   newServer();
@@ -245,6 +248,12 @@ describe('the sign-in follows the cloud secret', () => {
     expect(fileOf()).toBeUndefined();
     expect(getAgent(member.id)!.vcsCredentials ?? {}).toEqual({});
     expect(logs.join('\n')).toMatch(new RegExp(`build-box was removed: .*${text}`));
+  });
+
+  it('shared with nobody any more: removed also from a member whose cloud id is not known', async () => {
+    await github();
+    await list(entry({ deviceLinked: false, members: [] }));
+    expect(fileOf()).toBeUndefined();
   });
 
   it('no longer shared with this member: removed there, kept on the one that may have it; unknown members remove nothing', async () => {
@@ -437,6 +446,59 @@ describe('a deploy from a cloud secret over another sign-in that breaks off', ()
     await later(RETRY_FIRST_MS);
     expect(fileOf()).toBeUndefined();
     expect(getAgent(member.id)!.vcsCredentials ?? {}).toEqual({});
+  });
+});
+
+describe('a member whose home takes no file permissions', () => {
+  it.each([['a cloud secret', undefined], ['a typed token', 'typed-by-hand']])('%s: it succeeds, and the answer has the warning; elsewhere there is none', async (_n, token) => {
+    const ask = () => github(token ? { token } : {});
+    expect((await ask()).structuredContent).toMatchObject({ ok: true, fileWarning: null });
+    odd.add(member.id);
+    const r = await ask();
+    expect(r.structuredContent).toMatchObject({ ok: true, fileWarning: expect.stringContaining('could not be restricted to your user') });
+    expect(r.text).toMatch(/\[WARN\] On this member the git sign-in works, but its file could not be restricted.*Use a home folder/);
+  });
+
+  it('a new value is written all the same; the log says it once for the member', async () => {
+    odd.add(member.id);
+    await github();
+    for (const v of [2, 3]) await list(entry({ valueVersion: v }));
+    expect(signInOf()).toMatchObject({ valueVersion: 3 });
+    expect(logs.filter((l) => l.includes('could not be restricted'))).toHaveLength(1);
+  });
+});
+
+describe('update_member to another host, port or user', () => {
+  it.each([{ host: 'other.example' }, { username: 'someone' }, { port: 2222 }])('%j: the cloud sign-ins are taken off the old target first, others stay', async (change) => {
+    await github();
+    await provisionVcsAuth({ member_id: member.id, provider: 'bitbucket', workspace: 'w', email: 'a@b.c', api_token: 'typed', non_interactive: true } as any);
+    const hosts: string[] = [];
+    onSend = (_id, cmd) => { if (cmd.startsWith('rm -f') && cmd.includes('credential-github')) hosts.push(getAgent(member.id)!.host + getAgent(member.id)!.username + getAgent(member.id)!.port); };
+    const text = String(await updateMember({ member_id: member.id, ...change } as any));
+    onSend = null;
+    expect(hosts).toEqual([`${member.host}${member.username}${member.port}`]);
+    expect(fileOf()).toBeUndefined();
+    expect(fileOf('bitbucket')).toBeDefined();
+    expect(Object.keys(getAgent(member.id)!.vcsCredentials!)).toEqual(['bitbucket']);
+    expect(text).toContain('Run provision_vcs_auth for it again');
+    expect(text).not.toContain('could not be removed');
+  });
+
+  it('the old target is away: the answer names the file that stays, and nothing is later called removed', async () => {
+    await github();
+    away.add(member.id);
+    expect(String(await updateMember({ member_id: member.id, host: 'other.example' } as any))).toContain('could not be removed from');
+    away.clear();
+    await list();
+    expect(fileOf()).toBeDefined();
+    expect(logs.join('\n')).not.toContain('was removed');
+  });
+
+  it('another change of the member leaves them alone', async () => {
+    await github();
+    await updateMember({ member_id: member.id, host: member.host, friendly_name: 'renamed-box' } as any);
+    expect(fileOf()).toBeDefined();
+    expect(signInOf()).toBeDefined();
   });
 });
 

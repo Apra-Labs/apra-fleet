@@ -1,6 +1,6 @@
 import { execSync } from 'node:child_process';
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
-import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, GIT_HELPER_UNRESTRICTED, escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
 import { escapeShellArg, escapeForDoubleQuotes } from '../utils/shell-escape.js';
 import { assertAuthorizedKeyMatch } from './ssh-key-match.js';
@@ -371,8 +371,15 @@ export class LinuxCommands implements OsCommands {
     const credFile = `$HOME/${gitCredentialHelperStem(label, memberId)}`;
     // Written to a restricted temp file and moved over the old one: git never
     // reads a half written file, and a failure leaves the old one and says so.
-    const tmp = `${credFile}.tmp`;
-    return `( umask 077; rm -f "${tmp}"; printf '#!/bin/sh\\necho "protocol=https"\\necho "host=${escapedHost}"\\necho "username=${escapedUser}"\\necho "password=${escapedToken}"\\n' > "${tmp}" && chmod 600 "${tmp}" && chmod +x "${tmp}" && mv -f "${tmp}" "${credFile}" ) || { rm -f "${tmp}"; echo '${GIT_HELPER_NOT_WRITTEN}' >&2; false; }`;
+    // Where no temp file can be put in place, the file itself is written.
+    return [
+      `_fleet_gc="${credFile}"; _fleet_gt="$_fleet_gc.tmp"; _fleet_ok=0; _fleet_un=0; _fleet_direct=1`,
+      // $1: the file. chmod 600 may fail (no file modes there); the file must be executable though.
+      `_fleet_put() { ( umask 077; : > "$1" ) 2>/dev/null || return 1; chmod 600 "$1" 2>/dev/null || _fleet_un=1; _fleet_direct=0; printf '#!/bin/sh\\necho "protocol=https"\\necho "host=${escapedHost}"\\necho "username=${escapedUser}"\\necho "password=${escapedToken}"\\n' > "$1" && { chmod +x "$1" 2>/dev/null || [ -x "$1" ]; }; }`,
+      `rm -f "$_fleet_gt"; if _fleet_put "$_fleet_gt"; then if mv -f "$_fleet_gt" "$_fleet_gc" 2>/dev/null; then _fleet_ok=1; else _fleet_direct=1; fi; fi; rm -f "$_fleet_gt"`,
+      `if [ $_fleet_ok = 0 ] && [ $_fleet_direct = 1 ]; then _fleet_un=0; _fleet_put "$_fleet_gc" && _fleet_ok=1; fi`,
+      `if [ $_fleet_ok = 0 ]; then echo '${GIT_HELPER_NOT_WRITTEN}' >&2; false; elif [ $_fleet_un = 1 ]; then echo ${GIT_HELPER_UNRESTRICTED}; fi`,
+    ].join('; ');
   }
 
   gitCredentialHelperRemoveLegacyFile(): string {

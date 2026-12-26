@@ -67,6 +67,10 @@ export function usableVcsCredentials(agent: Agent): VcsCredentialEntry[] {
   return listVcsCredentials(agent).filter((e) => !e.cloudSecret?.removal);
 }
 
+/** A sign-in file was written but could not be restricted to its user: what that means and what to do. */
+export const UNRESTRICTED_SIGN_IN_TEXT = 'the git sign-in works, but its file could not be restricted to your user, so other accounts of that computer may be able to read the token in it. '
+  + 'The usual cause is a home folder that takes no file permissions (exFAT, some network folders). Use a home folder on a disk that does, or a token with few rights that expires soon.';
+
 /** True when any member has a sign-in made from a cloud secret. Changes no file. */
 export function anyCloudSignIn(): boolean {
   try { return peekAgents().some((a) => Object.values(a.vcsCredentials ?? {}).some((r) => r.cloudSecret || r.unsettled)); } catch { return false; }

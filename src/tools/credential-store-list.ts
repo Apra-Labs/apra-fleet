@@ -52,5 +52,7 @@ export async function credentialStoreList(): Promise<string> {
     ...credentialList().map((e) => ({ ...show(e), ...(wins.get(e.name) ? { wins: wins.get(e.name) } : {}), ...blocked })),
     ...cloud.map((c) => ({ ...show(c.meta), ...(c.wins ? { wins: c.wins } : {}), ...(c.temporary ? { temporary: true } : {}), ...(c.unavailable !== undefined ? { unavailable: c.unavailable } : {}) })),
   ];
+  // Nothing else would carry the reason: an empty list reads as "there are no secrets".
+  if (why !== null && display.length === 0) return JSON.stringify([{ name: '(cloud secrets)', scope: 'cloud', ...blocked }], null, 2);
   return JSON.stringify(display, null, 2);
 }

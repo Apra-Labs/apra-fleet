@@ -142,6 +142,9 @@ export function writeDeviceCredentials(creds: DeviceCredentials, deps: OwnerOnly
 }
 
 /** Recovery when the cloud already knows this install or device. */
+/** The longest wait between two tries with a refused credential. */
+export const REFUSED_RETRY_MAX_MS = 30 * 60 * 1000;
+
 export const RECOVERY_HINT =
   'Delete the old device in the cloud console (or replace it, if it is not revoked), then run apra-fleet join with a new key.';
 
@@ -347,6 +350,8 @@ export interface HeartbeatOrders {
 
 export interface HeartbeatHandle {
   stop(): void;
+  /** The cloud accepted this credential elsewhere: a beat that waits after a refusal of it is sent at once (keepTrying only). */
+  accepted(credential: string): void;
   /** Sends one heartbeat now; resolves when it is done. */
   beat(): Promise<void>;
 }
@@ -403,17 +408,22 @@ async function readReply(response: Response): Promise<{ ignored: string[]; chang
  * Every other non-2xx is logged once per failure streak and retried on the
  * next interval. A refusal of the credential (readRefusal: 401, or a 403
  * "forbidden") means it was revoked or replaced: beats stop until a new join
- * stores a different credential.
+ * stores a different credential. With the cloud device sync on (keepTrying) the
+ * refusal may be a passing one, and the cloud calls a device offline that sends
+ * no beat: the same credential is tried again at growing intervals, and at once
+ * when the cloud accepted it elsewhere. One log line for the refusal, none per try.
  *
  * announce (the server loop): the first accepted beat, and the first one after
  * a refused credential was replaced, is one log line, so the fleet log shows
  * that the connection works. A recovery from any other failure has its own
  * line; a beat that works as the one before logs nothing.
  */
-function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<void>; stopped: { value: boolean }; busy(): boolean; said(): string } {
+function createBeat(deps: HeartbeatDeps, announce = false, keepTrying = false): { beat(): Promise<void>; accepted(credential: string): void; stopped: { value: boolean }; busy(): boolean; said(): string } {
   let lastSentFacts: string | null = null;
   let lastCredential: string | null = null;
   let refusedCredential: string | null = null;
+  let refusals = 0;
+  let refusedUntil = Infinity;
   let legacyUntil = 0;
   let lastIgnored = '';
   // The fallback line is logged when the outcome changes, not on every hourly retry.
@@ -448,7 +458,7 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
   async function beat(): Promise<void> {
     if (stopped.value || inFlight) return;
     const creds = deps.readCredentials();
-    if (!creds || creds.credential === refusedCredential) return;
+    if (!creds || (creds.credential === refusedCredential && now() < refusedUntil)) return;
     if (creds.credential !== lastCredential) {
       lastCredential = creds.credential;
       lastSentFacts = null;
@@ -525,9 +535,16 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
         deps.log('cloud heartbeat: the reply came from another address than the configured server (a redirect); its change marker and channel list are ignored');
       }
       if (trusted && (response.status === 401 || response.status === 403) && (await readRefusal(response)).credentialRefused) {
+        const again = refusedCredential === creds.credential;
+        refusals = again ? refusals + 1 : 1;
         refusedCredential = creds.credential;
+        refusedUntil = keepTrying ? now() + Math.min(REFUSED_RETRY_MAX_MS, HEARTBEAT_INTERVAL_MS * 2 ** Math.min(refusals - 1, 10)) : Infinity;
         announceNext = announce;
-        deps.log(`cloud heartbeat stopped: the device credential was refused (${response.status}), so it was revoked, deleted or replaced. ${RECOVERY_HINT}`);
+        if (!again) {
+          deps.log(keepTrying
+            ? `cloud heartbeat: the device credential was refused (${response.status}); it is tried again at growing intervals. If it stays refused, it was revoked, deleted or replaced. ${RECOVERY_HINT}`
+            : `cloud heartbeat stopped: the device credential was refused (${response.status}), so it was revoked, deleted or replaced. ${RECOVERY_HINT}`);
+        }
         return;
       }
       if (!response.ok) {
@@ -535,6 +552,7 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
         fail(`HTTP ${response.status}`);
         return;
       }
+      refusedCredential = null;
       const { ignored, changeSeq, beadsSeq, ordersSeq, runs, advert } = await readReply(response);
       // A reply that was redirected, or that came from another origin than
       // the configured server, still counts as a beat, but its change marker
@@ -569,7 +587,14 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
     }
   }
 
-  return { beat, stopped, busy: () => inFlight, said: () => problemsSaid };
+  /** The cloud accepted this credential elsewhere: a refusal of it here may have been a passing one. */
+  function accepted(credential: string): void {
+    if (!keepTrying || refusedCredential !== credential) return;
+    refusedUntil = 0;
+    void beat();
+  }
+
+  return { beat, accepted, stopped, busy: () => inFlight, said: () => problemsSaid };
 }
 
 /**
@@ -577,9 +602,10 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
  * the server runs. Credentials are re-read on every tick, so a join done
  * while the server runs takes effect within one interval, no restart needed.
  * Never throws; see createBeat for the body and the failure handling.
+ * keepTrying: the cloud device sync runs here.
  */
-export function startDeviceHeartbeat(deps: HeartbeatDeps): HeartbeatHandle {
-  const { beat, stopped, busy, said } = createBeat(deps, true);
+export function startDeviceHeartbeat(deps: HeartbeatDeps, keepTrying = false): HeartbeatHandle {
+  const { beat, accepted, stopped, busy, said } = createBeat(deps, true, keepTrying);
   const timer = deps.setInterval(() => { void beat(); }, HEARTBEAT_INTERVAL_MS);
   timer.unref?.();
 
@@ -607,7 +633,7 @@ export function startDeviceHeartbeat(deps: HeartbeatDeps): HeartbeatHandle {
   }
 
   void beat();
-  return { stop, beat };
+  return { stop, beat, accepted };
 }
 
 /** Sends one heartbeat and resolves when it is done (used right after join). Never throws. */

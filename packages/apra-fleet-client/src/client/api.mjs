@@ -924,6 +924,8 @@
  *   key is dropped, never passed through). Providers additionally mask the token value here to
  *   its first four characters plus asterisks, so this never carries the plaintext token.
  * @property {string|null} expiryWarning - Near-expiry warning text when one applies, else null.
+ * @property {string|null} fileWarning - Set when the sign-in file was written on the member but
+ *   could not be restricted to its user (other accounts there may read the token), else null.
  * @property {LegacyGlobalHelperOutcome|null} legacyGlobalHelper - Upgrade migration of a legacy
  *   helper this label held (an older release registered it in the per-OS-user global git
  *   config), or null when there was none. See LegacyGlobalHelperOutcome.

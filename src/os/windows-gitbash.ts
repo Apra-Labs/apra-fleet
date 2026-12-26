@@ -5,7 +5,7 @@ import { wrapPowerShellEncoded, fleetProcessCheckPs } from './windows.js';
 import { escapeDoubleQuoted, escapeShellArg, escapeBatchMetachars } from '../utils/shell-escape.js';
 import { isWindowsPosixUname } from '../utils/platform.js';
 import { gitBashCandidates } from './git-bash-candidates.js';
-import { GIT_HELPER_NOT_WRITTEN, gitCredentialHelperStem } from './os-commands.js';
+import { GIT_HELPER_NOT_WRITTEN, GIT_HELPER_UNRESTRICTED, gitCredentialHelperStem } from './os-commands.js';
 import { assertAuthorizedKeyMatch } from './ssh-key-match.js';
 import { boundChildEnv, describeBoundedEnv } from './child-env-bound.js';
 import { defaultIsFile, envValue, searchWindowsPath } from './windows-executable.js';
@@ -354,15 +354,16 @@ export class WindowsGitBashCommands extends LinuxCommands {
     const batch = (s: string) => escapeShellArg(escapeBatchMetachars(s));
     // Restricted while it is empty, then filled, then moved over the old file.
     // git can hold that one for a moment, so the move is tried for two seconds.
+    // Where no temp file can be put in place, the file itself is written.
     return [
-      `_fleet_gc="$HOME/${gitCredentialHelperStem(label, memberId)}.bat"; _fleet_gt="$_fleet_gc.tmp"; rm -f "$_fleet_gt"; _fleet_n=0`,
-      // The bare name is no account on a cloud-joined PC or in a service: then the full one.
-      `_fleet_acl() { icacls "$(cygpath -w "$_fleet_gt")" /inheritance:r /grant:r "$1:F" >/dev/null 2>&1; }`,
-      `{ : > "$_fleet_gt" && { { [ -n "$USERNAME" ] && _fleet_acl "$USERNAME"; } || _fleet_acl "$("$(cygpath -S)/whoami.exe" | tr -d '\\r')"; }`,
-      `printf '@echo off\\r\\necho protocol=https\\r\\necho host=%s\\r\\necho username=%s\\r\\necho password=%s\\r\\n' ${batch(host)} ${batch(username)} ${batch(token)} > "$_fleet_gt"`,
-      `until mv -f "$_fleet_gt" "$_fleet_gc" 2>/dev/null; do _fleet_n=$((_fleet_n+1)); [ $_fleet_n -lt 20 ] || break; sleep 0.1; done`,
-      `[ $_fleet_n -lt 20 ]; } || { rm -f "$_fleet_gt"; echo '${GIT_HELPER_NOT_WRITTEN}' >&2; false; }`,
-    ].join(' && ');
+      `_fleet_gc="$HOME/${gitCredentialHelperStem(label, memberId)}.bat"; _fleet_gt="$_fleet_gc.tmp"; _fleet_ok=0; _fleet_un=0; _fleet_direct=1; _fleet_n=0`,
+      `_fleet_acl() { icacls "$(cygpath -w "$1")" /inheritance:r /grant:r "$2:F" >/dev/null 2>&1; }`,
+      // $1: the file. The bare name is no account on a cloud-joined PC or in a service: then the full one.
+      `_fleet_put() { ( : >> "$1" ) 2>/dev/null || return 1; { [ -n "$USERNAME" ] && _fleet_acl "$1" "$USERNAME"; } || _fleet_acl "$1" "$("$(cygpath -S)/whoami.exe" 2>/dev/null | tr -d '\\r')" || _fleet_un=1; _fleet_direct=0; printf '@echo off\\r\\necho protocol=https\\r\\necho host=%s\\r\\necho username=%s\\r\\necho password=%s\\r\\n' ${batch(host)} ${batch(username)} ${batch(token)} > "$1"; }`,
+      `rm -f "$_fleet_gt"; if _fleet_put "$_fleet_gt"; then until mv -f "$_fleet_gt" "$_fleet_gc" 2>/dev/null; do _fleet_n=$((_fleet_n+1)); [ $_fleet_n -lt 20 ] || break; sleep 0.1; done; if [ $_fleet_n -lt 20 ]; then _fleet_ok=1; else _fleet_direct=1; fi; fi; rm -f "$_fleet_gt"`,
+      `if [ $_fleet_ok = 0 ] && [ $_fleet_direct = 1 ]; then _fleet_un=0; _fleet_put "$_fleet_gc" && _fleet_ok=1; fi`,
+      `if [ $_fleet_ok = 0 ]; then echo '${GIT_HELPER_NOT_WRITTEN}' >&2; false; elif [ $_fleet_un = 1 ]; then echo ${GIT_HELPER_UNRESTRICTED}; fi`,
+    ].join('; ');
   }
 
   override gitCredentialHelperRemoveLegacyFile(): string {

@@ -229,7 +229,7 @@ describe('Multi-label credential isolation', () => {
       { email: 'dev@test.com', api_token: 'tok', workspace: 'ws' },
     );
 
-    expect(execCalls[0]).toContain('.fleet-git-credential.test-id" ) ||');
+    expect(execCalls[0]).toContain('.fleet-git-credential.test-id"; ');
     expect(execCalls[0]).not.toContain('.fleet-git-credential-');
   });
 

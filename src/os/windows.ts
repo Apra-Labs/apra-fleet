@@ -2,7 +2,7 @@ import { defaultWindowsPidWrapper } from './windows-wrapper.js';
 export { defaultWindowsPidWrapper as pidWrapWindows };
 ﻿import { execFileSync } from 'node:child_process';
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
-import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, escapeWindowsArg, sanitizeSessionId, FLEET_TASK_PROMPT_FILE, GIT_LS_REMOTE_OK_MARKER, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, GIT_HELPER_UNRESTRICTED, escapeWindowsArg, sanitizeSessionId, FLEET_TASK_PROMPT_FILE, GIT_LS_REMOTE_OK_MARKER, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
 import { escapeBatchMetachars, escapePowerShellArgInner } from '../utils/shell-escape.js';
 import { taskInstruction } from '../utils/task-instruction.js';
@@ -424,17 +424,26 @@ $merged | ConvertTo-Json -Depth 99 | Set-Content -Path $p -NoNewline;
     return [
       `$script = ('@echo off','echo protocol=https','echo host=${escapedHost}','echo username=${escapedUser}','echo password=${escapedToken}') -join [Environment]::NewLine`,
       `$gcFile = "$env:USERPROFILE\\${credFileName}.bat"; $gcTmp = "$gcFile.tmp"; $gcs = $null`,
+      // The user by SID: the bare name is no account on a cloud-joined PC or in a service.
+      `$gcUser = $env:USERNAME; try { $gcUser = '*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value } catch {}`,
+      `function Protect-GcFile($f) { try { icacls $f /inheritance:r /grant:r "\${gcUser}:F" 2>&1 | Out-Null; $LASTEXITCODE -eq 0 } catch { $false } }`,
       // Restricted while it is empty, then filled through the open handle, then
       // put in place of the old file in one step. git can hold that one for a
       // moment, so this is tried for two seconds. Replace() keeps the
-      // permissions of the old file: it is restricted (again) first.
-      // The user by SID: the bare name is no account on a cloud-joined PC or in a service.
-      `try { $u = '*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; [IO.File]::Delete($gcTmp)`,
+      // permissions of the old file: it is restricted (again) first. Where no
+      // temp file can be put in place, the file itself is written.
+      `$gcOwn = $true; $gcFilling = $false; $gcDone = $false`,
+      `try { [IO.File]::Delete($gcTmp)`,
       `$gcs = [IO.File]::Open($gcTmp, 'CreateNew', 'Write', 'ReadWrite, Delete')`,
-      `icacls $gcTmp /inheritance:r /grant:r "\${u}:F" | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'acl' }`,
-      `$gcb = [Text.Encoding]::Default.GetBytes($script); $gcs.Write($gcb, 0, $gcb.Length); $gcs.Flush(); $gcs.Dispose(); $gcs = $null`,
-      `for ($n = 1; ; $n++) { try { if ([IO.File]::Exists($gcFile)) { icacls $gcFile /inheritance:r /grant:r "\${u}:F" | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'acl' }; [IO.File]::Replace($gcTmp, $gcFile, [NullString]::Value) } else { [IO.File]::Move($gcTmp, $gcFile) }; break } catch { if ($n -ge 20) { throw }; Start-Sleep -Milliseconds 100 } } } `
-        + `catch { if ($gcs) { $gcs.Dispose() }; Remove-Item -LiteralPath $gcTmp -Force -ErrorAction SilentlyContinue; [Console]::Error.WriteLine('${GIT_HELPER_NOT_WRITTEN}'); exit 1 }`,
+      `$gcOwn = Protect-GcFile $gcTmp`,
+      `$gcFilling = $true; $gcb = [Text.Encoding]::Default.GetBytes($script); $gcs.Write($gcb, 0, $gcb.Length); $gcs.Flush(); $gcs.Dispose(); $gcs = $null; $gcFilling = $false`,
+      `for ($n = 1; ; $n++) { try { if ([IO.File]::Exists($gcFile)) { if (-not (Protect-GcFile $gcFile)) { $gcOwn = $false }; [IO.File]::Replace($gcTmp, $gcFile, [NullString]::Value) } else { [IO.File]::Move($gcTmp, $gcFile) }; $gcDone = $true; break } catch { if ($n -ge 20) { throw }; Start-Sleep -Milliseconds 100 } } } `
+        + `catch { if ($gcs) { try { $gcs.Dispose() } catch {} }; try { [IO.File]::Delete($gcTmp) } catch {}; `
+        + `if (-not $gcFilling) { try { if (-not (Test-Path -LiteralPath $gcFile)) { New-Item -ItemType File -Path $gcFile -ErrorAction Stop | Out-Null }; $gcOwn = Protect-GcFile $gcFile; Set-Content -LiteralPath $gcFile -Value $script -NoNewline -ErrorAction Stop; $gcDone = $true } catch {} } }`,
+      // Last, by the flag: whatever went wrong before, only a written file is a success.
+      `if (-not $gcDone) { try { [Console]::Error.WriteLine('${GIT_HELPER_NOT_WRITTEN}') } catch { cmd /c 'echo ${GIT_HELPER_NOT_WRITTEN} 1>&2' }; exit 1 }`,
+      // A failed icacls is no failed command.
+      `$global:LASTEXITCODE = 0; if (-not $gcOwn) { Write-Output '${GIT_HELPER_UNRESTRICTED}' }`,
     ].join('; ');
   }
 

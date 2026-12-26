@@ -1402,6 +1402,7 @@ function cloudMissingText(why: MissingWhy, kind: string): string {
   switch (why) {
     case 'kind': return `a ${/^[a-z]{1,20}$/.test(kind) ? kind : 'special'} cloud secret is not usable on this computer yet; use a plain secret`;
     case 'state': return 'its limits on this computer could not be read; the server log names the file to repair';
+    case 'expired': return 'it has expired; give it a new date or a new value in the cloud console';
     case 'refused': return 'the cloud refused the credential of this computer; it is asked again within some minutes. If it stays refused, add this computer to the workspace again (apra-fleet join with a new key)';
     case 'temporary': return 'it is a temporary secret, kept in memory only, and it was not fetched since the server started. It is fetched again as soon as this computer reaches the cloud: check the connection';
     case 'not-stored': return 'its value could not be stored on this computer before the last start (the disk was full, another program held the file, or the folder takes no file permissions). It is fetched again as soon as this computer reaches the cloud: check the connection, and fix the cause so that it lasts';

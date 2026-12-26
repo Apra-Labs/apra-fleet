@@ -4,6 +4,7 @@ import { encryptPassword } from '../utils/crypto.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { collectOobPassword } from '../services/auth-socket.js';
 import { credentialResolve, type CredentialMeta } from '../services/credential-store.js';
+import { cloudSignInsBeforeMove } from '../services/vcs-cloud-sign-in-removal.js';
 import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { isValidIcon, resolveIcon, DEFAULT_ICON } from '../services/icons.js';
 import { writeStatusline } from '../services/statusline.js';
@@ -40,7 +41,7 @@ export const updateMemberSchema = z.object({
   port: z.number().optional().describe('New SSH port (remote members only)'),
   username: z.string().optional().describe('New SSH username (remote members only)'),
   auth_type: z.enum(['password', 'key']).optional().describe('New auth method (remote members only)'),
-  password: z.string().optional().describe('New SSH password. Omit for out-of-band entry — a password prompt will open in a separate terminal window. Supports {{secret.NAME}} token — value is resolved from the credential store before use.'),
+  password: z.string().optional().describe('New SSH password. Omit for out-of-band entry — a password prompt will open in a separate terminal window. Supports {{secret.NAME}} token — value is resolved from the credential store before use. A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
   rotate_password: z.boolean().optional().describe(
     'Trigger out-of-band password re-entry for a member already using password auth. '
     + 'A password prompt will open in a separate terminal window. Ignored if auth_type is not password.'
@@ -293,6 +294,10 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
     } catch (e: any) {
       return `ERROR: could not create the agy project for "${existing.friendlyName}": ${e?.message ?? String(e)}\nMember was NOT updated.`;
     }
+  }
+
+  if (existing.agentType === 'remote' && (hostChanged || portChanged || (!!input.username && input.username !== existing.username))) {
+    warnings.push(...await cloudSignInsBeforeMove(existing));
   }
 
   const updated = updateInRegistry(existing.id, updates);

@@ -53,7 +53,7 @@ export async function startCloudServices(
 ): Promise<CloudServicesHandle> {
   let heartbeatFailure: string | null = null;
   let syncFailure: string | null = null;
-  let heartbeat: { stop(): void } | null = null;
+  let heartbeat: { stop(): void; accepted?(credential: string): void } | null = null;
   let sync: ReturnType<typeof import('./cloud-secret-sync.js').startCloudSecretSyncIfEnabled> = null;
 
   // Cloud device sync of workspace secrets: only on a joined device with
@@ -90,7 +90,8 @@ export async function startCloudServices(
   // nowhere when the sync is off or failed to load.
   try {
     const { startDeviceHeartbeat, realHeartbeatDeps } = await deps.importDevice();
-    heartbeat = startDeviceHeartbeat(realHeartbeatDeps(log, sync?.heartbeatFeed, sync?.applyAdvert, ...(sync?.orders ? [sync.orders] : [])));
+    heartbeat = startDeviceHeartbeat(realHeartbeatDeps(log, sync?.heartbeatFeed, sync?.applyAdvert, ...(sync?.orders ? [sync.orders] : [])), sync !== null);
+    if (sync) sync.onAccepted = (credential) => heartbeat?.accepted?.(credential);
   } catch (err) {
     heartbeatFailure = `heartbeat (${reason(err)})`;
   }

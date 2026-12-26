@@ -183,7 +183,12 @@ export interface OsCommands {
   // pushing through its own bare cache repo). Git finds the helper through
   // gitCredentialEnvPrefix(), which every fleet dispatch to the member
   // prepends (src/services/vcs-git-env.ts).
-  /** Write the helper file for (label, memberId). File only -- touches no git config. */
+  /**
+   * Write the helper file for (label, memberId). File only -- touches no git config.
+   * Restricted to the user before the content goes in; where that is not
+   * possible the file is written all the same and GIT_HELPER_UNRESTRICTED is
+   * printed. Fails only when the content was not written.
+   */
   gitCredentialHelperWrite(host: string, username: string, token: string, label?: string, scopeUrl?: string, memberId?: string): string;
   /** Delete the helper file for (label, memberId). File only -- touches no git config. */
   gitCredentialHelperRemove(host: string, label?: string, scopeUrl?: string, memberId?: string): string;
@@ -384,8 +389,10 @@ export const GIT_HELPER_GONE = 'FLEET_GIT_HELPER=gone';
 export const GIT_HELPER_THERE = 'FLEET_GIT_HELPER=there';
 /** What gitCredentialHelperDigest() prints before the digest. */
 export const GIT_HELPER_SHA256 = 'FLEET_GIT_HELPER_SHA256=';
+/** What gitCredentialHelperWrite() prints when the file was written but could not be restricted to the user. */
+export const GIT_HELPER_UNRESTRICTED = 'FLEET_GIT_HELPER_FILE=unrestricted';
 /** What gitCredentialHelperWrite() prints on stderr, with exit code 1, when the file was not written. */
-export const GIT_HELPER_NOT_WRITTEN = 'the git sign-in file could not be written on the member (another program may hold it, or the disk is full or takes no file permissions); an earlier file is unchanged';
+export const GIT_HELPER_NOT_WRITTEN = 'the git sign-in file could not be written on the member (another program may hold it, or the disk is full); an earlier file is unchanged';
 
 /**
  * File name (no directory, no extension) of the helper deployed for one member

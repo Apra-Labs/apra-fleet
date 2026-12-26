@@ -4,16 +4,17 @@
  * (the old file then stays), leaves no temp file, and the digest tells which
  * token git gets. Fake values only.
  */
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { otherAccountsOn } from './test-helpers.js';
 import { LinuxCommands } from '../src/os/linux.js';
 import { WindowsCommands } from '../src/os/windows.js';
 import { WindowsGitBashCommands } from '../src/os/windows-gitbash.js';
-import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, type OsCommands } from '../src/os/os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, GIT_HELPER_UNRESTRICTED, type OsCommands } from '../src/os/os-commands.js';
 
 const win = process.platform === 'win32';
 const shells: [string, OsCommands][] = win ? [['PowerShell', new WindowsCommands()], ['Git Bash', new WindowsGitBashCommands()]] : [['sh', new LinuxCommands()]];
@@ -21,7 +22,11 @@ const sha = (v: string) => GIT_HELPER_SHA256 + crypto.createHash('sha256').updat
 
 let dir: string;
 let holder: ChildProcess | null = null;
-beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'helper write-')); });
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'helper write-'));
+  // A home whose files everybody may read, unless they are restricted.
+  if (win) execFileSync('icacls', [dir, '/grant', '*S-1-1-0:(OI)(CI)R']);
+});
 afterEach(() => { holder?.kill(); holder = null; fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
 
 function run(shell: string, cmd: string, more: NodeJS.ProcessEnv = {}): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -55,8 +60,7 @@ describe.each(shells)('%s', (shell, cmds) => {
     await write('last');
     const file = path.join(dir, helper()[0]);
     if (win) {
-      const acl = await run('PowerShell', `icacls '${file}'`);
-      expect(acl.stdout.split(/\r?\n/).filter((l) => /:\(/.test(l))).toHaveLength(1);
+      expect(otherAccountsOn(file)).toEqual([]);
       expect(fs.readFileSync(file, 'utf-8')).toMatch(/^@echo off\r\necho protocol=https\r\necho host=github\.com\r\necho username=x-access-token\r\necho password=last/);
     } else {
       expect(fs.statSync(file).mode & 0o777).toBe(0o700);
@@ -70,10 +74,40 @@ describe.each(shells)('%s', (shell, cmds) => {
     for (const USERNAME of ['no-such-user-here', '']) {
       for (let i = 0; i < 2; i++) expect(await run(shell, cmd, { USERNAME })).toMatchObject({ code: 0, stderr: '' });
       expect(await digest()).toBe(sha('tok'));
-      const acl = await run('PowerShell', `icacls '${path.join(dir, helper()[0])}'`);
-      expect(acl.stdout.split(/\r?\n/).filter((l) => /:\(/.test(l))).toHaveLength(1);
+      expect(otherAccountsOn(path.join(dir, helper()[0]))).toEqual([]);
       await run(shell, cmds.gitCredentialHelperRemove('github.com', 'lab', undefined, 'm1'));
     }
+  }, 60_000);
+
+  // The command that restricts the file, made to fail or taken away.
+  const broken: [string, string, NodeJS.ProcessEnv?][] = shell === 'PowerShell'
+    ? [['fails', "function icacls { cmd /c 'echo Zugriff verweigert 1>&2 & exit 5' }; "], ['is missing', "$env:PATH = ''; "]]
+    : shell === 'Git Bash'
+      ? [['fails', 'icacls() { echo "Zugriff verweigert" >&2; return 5; }; '], ['is missing', 'PATH=/usr/bin; ']]
+      : [['fails', 'chmod() { [ "$1" = 600 ] && return 1; command chmod "$@"; }; ']];
+  it.each(broken)('the tool that restricts the file %s: the sign-in is written as before and works, and the answer says so', async (_n, before) => {
+    for (const token of ['one', 'two']) {
+      const r = await run(shell, before + cmds.gitCredentialHelperWrite('github.com', 'x-access-token', token, 'lab', undefined, 'm1'));
+      expect(r).toEqual({ code: 0, stdout: expect.stringMatching(new RegExp(`^${GIT_HELPER_UNRESTRICTED}\\s*$`)), stderr: '' });
+      expect(await digest()).toBe(sha(token));
+      expect(helper()).toHaveLength(1);
+    }
+    expect((await write('three')).stdout).toBe('');
+    if (win) expect(otherAccountsOn(path.join(dir, helper()[0]))).toEqual([]);
+  }, 60_000);
+
+  it('no temp file can be made: the file itself is written, restricted', async () => {
+    await write('one');
+    fs.mkdirSync(path.join(dir, `${helper()[0]}.tmp`, 'x'), { recursive: true });
+    expect(await write('two')).toMatchObject({ code: 0, stdout: '' });
+    expect(await digest()).toBe(sha('two'));
+    if (win) expect(otherAccountsOn(path.join(dir, helper().find((f) => !f.endsWith('.tmp'))!))).toEqual([]);
+  }, 60_000);
+
+  it.runIf(shell === 'PowerShell')('PowerShell in constrained language mode: written as before', async () => {
+    const r = await run(shell, `$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; ${cmds.gitCredentialHelperWrite('github.com', 'x-access-token', 'tok', 'lab', undefined, 'm1')}`);
+    expect(r).toMatchObject({ code: 0, stderr: '' });
+    expect(await digest()).toBe(sha('tok'));
   }, 60_000);
 
   it('a temp file that a killed write left behind counts as not removed, and goes with the removal and with the next write', async () => {

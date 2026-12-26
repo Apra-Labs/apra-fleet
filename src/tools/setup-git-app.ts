@@ -15,7 +15,7 @@ const STORED_KEY_PATH = path.join(FLEET_DIR, 'github-app.pem');
 
 export const setupGitAppSchema = z.object({
   app_id: z.string().regex(/^\d+$/, 'App ID must be numeric').describe('The GitHub App ID (numeric string)'),
-  private_key_path: z.string().describe('Path to the GitHub App private key (.pem) file. Supports {{secret.NAME}} token — if the resolved value starts with -----BEGIN it is treated as PEM key content directly (no file needed).'),
+  private_key_path: z.string().describe('Path to the GitHub App private key (.pem) file. Supports {{secret.NAME}} token — if the resolved value starts with -----BEGIN it is treated as PEM key content directly (no file needed). A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
   installation_id: z.number().describe('The GitHub App installation ID for your organization'),
 });
 

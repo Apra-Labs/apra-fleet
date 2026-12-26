@@ -207,6 +207,8 @@ export interface CloudSecretSyncHandle {
   announce(changeSeq: unknown, source: string): void;
   /** Where the HTTP heartbeat hands its changeSeq; absent when the heartbeat channel is not selected. */
   heartbeatFeed?(changeSeq: unknown, beadsSeq?: unknown, ordersSeq?: unknown): void;
+  /** Set by the server: told each time the cloud accepted this credential (a list pull, an open socket), so that a heartbeat it had refused is tried at once. */
+  onAccepted?: (credential: string) => void;
   /** What the sprint orders say in a heartbeat, and the `runs` of its answer. */
   orders?: Pick<CloudOrders, 'heartbeat' | 'runsHint'>;
   /**
@@ -219,6 +221,7 @@ export interface CloudSecretSyncHandle {
 /** Starts the sync. Never throws; see the module comment for the contract. */
 export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSyncHandle {
   const store = deps.store;
+  const handle = {} as CloudSecretSyncHandle;
   setActiveCloudSecretStore(store);
   const random = deps.random ?? Math.random;
 
@@ -292,8 +295,13 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     recheckTimer = deps.setTimeout(() => { recheckTimer = null; void tracker.pullNow('recheck'); }, ms);
   }
 
+  function credentialAccepted(credential: string): void {
+    try { handle.onAccepted?.(credential); } catch { /* never fails a pull or a channel */ }
+  }
+
   /** The cloud accepted the credential: a refusal before was a hiccup. */
-  function accepted(): void {
+  function accepted(c: DeviceCredentials): void {
+    credentialAccepted(c.credential);
     rechecks = 0;
     if (recheckTimer !== null) { deps.clearTimeout(recheckTimer); recheckTimer = null; }
     if (!store.suspension()) return;
@@ -472,7 +480,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     let toFetch: CloudSecretEntry[];
     if (res.status === 304) {
       if (report) deps.log('cloud secret sync: manifest unchanged (304)');
-      accepted();
+      accepted(c);
       toFetch = store.missingValues();
     } else if (res.status === 401) {
       if (await isCloud401(res)) refused(c, 401, true);
@@ -505,7 +513,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
           deps.log(`cloud secret ${logSafe(e.name)}: the cloud sent ${e.deviceLinked === undefined && e.members === undefined ? 'no member scope' : 'a member scope this device cannot read'}; no member may use it`);
         }
       }
-      accepted();
+      accepted(c);
       const before = cloudView();
       // Ids of entries that were not understood count as listed: they are not withdrawn.
       const ids = body.secrets.map((e) => (e as { id?: unknown } | null)?.id).filter((id): id is string => typeof id === 'string');
@@ -661,6 +669,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       void tracker.pullNow('recheck');
     },
     credentialChanged: () => { void tracker.pullNow('credential'); },
+    accepted: credentialAccepted,
   };
   let heartbeatFeed: HintListener | undefined;
   let channels: ChangeChannel[];
@@ -752,7 +761,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   signInsNow();
   const firstPull = tracker.start();
   for (const ch of channels) ch.start();
-  return { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, ...(heartbeatFeed ? { heartbeatFeed } : {}), ...(deps.orders ? { orders: deps.orders } : {}) };
+  return Object.assign(handle, { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, ...(heartbeatFeed ? { heartbeatFeed } : {}), ...(deps.orders ? { orders: deps.orders } : {}) });
 }
 
 export interface MaybeStartDeps {

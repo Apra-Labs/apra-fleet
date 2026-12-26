@@ -4,11 +4,11 @@ import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell, touchAgent, checkVcsTokenExpiry } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { getAgent } from '../services/registry.js';
-import { changeVcsRecord, forgetVcsCredential, getVcsCredentials, listVcsCredentials, recordVcsCredential } from '../services/vcs-credential-record.js';
+import { UNRESTRICTED_SIGN_IN_TEXT, changeVcsRecord, forgetVcsCredential, getVcsCredentials, listVcsCredentials, recordVcsCredential } from '../services/vcs-credential-record.js';
 import { removeCloudSignInFile, revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
 import type { VcsCredentialRevokeResult } from '../services/vcs-credential-revoke.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
-import { isSafeGitCredentialScope } from '../os/os-commands.js';
+import { GIT_HELPER_UNRESTRICTED, isSafeGitCredentialScope } from '../os/os-commands.js';
 import { credentialResolve, tryRememberGitSecretNames, type CredentialMeta } from '../services/credential-store.js';
 import { cloudSecretsInUse, cloudSignInsChanged } from '../services/cloud-secret-gate.js';
 import { asPersonsVcsChange } from '../services/vcs-sign-in-guard.js';
@@ -48,7 +48,7 @@ function resolveSecretField(value: string, callingMember: string): { resolved: s
     if ('expired' in entry) return { error: entry.expired, code: 'secret_variable_expired' };
     if (entry.meta.cloud) {
       // Only a whole value can be written again when the secret gets a new one.
-      if (value !== `{{secret.${name}}}` && value !== `{{secure.${name}}}`) {
+      if (tokens[0].raw !== value) {
         return { error: `Credential '${name}' is a cloud secret: it must be the whole value of the field, {{secret.${name}}} and nothing else, so that the sign-in can be renewed with it. Nothing was deployed.`, code: 'secret_variable_denied' };
       }
       cloud = entry.meta.cloud;
@@ -253,6 +253,8 @@ interface ProvisionVcsAuthFields {
   metadata: Record<string, string> | null;
   /** Near-expiry warning text when one applies, else null. */
   expiryWarning: string | null;
+  /** Set when the sign-in file was written but could not be restricted to its user, else null. */
+  fileWarning: string | null;
   /**
    * Upgrade migration of a LEGACY helper this label held (an older release
    * registered it in the per-OS-user global git config), or null when there
@@ -372,6 +374,7 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
         verificationReason: fields.verificationReason ?? null,
         metadata: fields.metadata ?? null,
         expiryWarning: fields.expiryWarning ?? null,
+        fileWarning: fields.fileWarning ?? null,
         legacyGlobalHelper: fields.legacyGlobalHelper ?? null,
         memberId: fields.memberId ?? null,
         memberName: fields.memberName ?? null,
@@ -499,9 +502,11 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
   }
 
   const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
+  let unrestricted = false;
   const exec = async (cmd: string): Promise<string> => {
     const result = await strategy.execCommand(cmd, 15000);
     if (result.code !== 0 && result.stderr) throw new Error(result.stderr);
+    if (result.stdout?.includes(GIT_HELPER_UNRESTRICTED)) unrestricted = true;
     return result.stdout;
   };
 
@@ -698,6 +703,7 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
     + (meta ? meta + '\n' : '')
     + `  Verification: ${verificationLine}`
     + (expiryWarning ? `\n  ${expiryWarning}` : '')
+    + (unrestricted ? `\n  [WARN] On this member ${UNRESTRICTED_SIGN_IN_TEXT}` : '')
     + (legacyNames.length > 0 ? `\n${legacyTokenWarning(legacyNames)}` : '')
     + (legacyGlobalHelper?.notice ? `\n  ${legacyGlobalHelper.notice}` : ''),
     {
@@ -711,6 +717,7 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
       verificationReason: connectivity.skipped ? null : (connectivity.reason ?? null),
       metadata: filteredMetadata,
       expiryWarning: expiryWarning ?? null,
+      fileWarning: unrestricted ? UNRESTRICTED_SIGN_IN_TEXT : null,
     },
   );
 }

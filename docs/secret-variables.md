@@ -329,8 +329,11 @@ the switch off, is not affected by any failure in the cloud code.
   the cloud secrets are held back at once and the cloud is asked again after 5 minutes. If it refuses
   again, they are deleted for good and the git sign-ins made from them are removed; join again to get
   them back. Any other failure (403, 429, 5xx, the page of a proxy, no connection) deletes nothing.
+  The heartbeat that keeps this computer online in the cloud goes on trying as well, at intervals that grow to
+  30 minutes, and at once when the cloud accepts the computer again.
 - **Leaving the workspace, or `cloud.deviceSync` off** (after the restart it needs), deletes the file and removes
-  the git sign-ins made from cloud secrets.
+  the git sign-ins made from cloud secrets. Off means that `config.json` can be read and does not turn it on: a
+  missing or damaged `config.json` stops the sync, but deletes nothing.
 - A name in both places resolves to the newer one (the cloud's last update against the time the
   local value was set). A newer cloud value never loosens a limit: its network policy is the
   stricter of the local secret's and the cloud's (deny over confirm over allow) and its allowed
@@ -354,13 +357,15 @@ the switch off, is not affected by any failure in the cloud code.
   removal that has begun is finished even if the secret comes back: provision the member again then.
   A new value counts as written only once the member confirmed it.
   `remove_member` removes these sign-ins too, on a local member as well, and names those it could not
-  remove. Only sign-ins made from that cloud secret are touched, never one made by hand, from a local
+  remove. When `update_member` points a member at another host, port or user, they are taken off the old one
+  first and must be provisioned again; the answer names those that could not be removed there. Only sign-ins made from that cloud secret are touched, never one made by hand, from a local
   secret or by the GitHub App. The `gh` command line is not logged in with a cloud secret, whatever `gh_login`
   says: that login is shared by the whole user account and could not be taken back for one member.
 - **Other copies** made from a cloud secret (the SSH password of a member, a provisioned AI key or KB
   token, a GitHub App key) are not changed or removed with it. The fleet log names each one once
-  when its secret gets a new value or is withdrawn. Such a copy is on a disk also when the secret is
-  temporary: a password encrypted in the registry, the AI key or KB token on the member, the GitHub App
+  when its secret gets a new value or is withdrawn. This is the exception to
+  "in memory only": as with a local secret stored without `--persist`, the copy that `register_member`,
+  `update_member`, `provision_llm_auth` or `setup_git_app` makes of a temporary secret is on a disk: a password encrypted in the registry, the AI key or KB token on the member, the GitHub App
   key as a file in the data folder.
 - Only static cloud secrets are resolved on the device; pooled and live cloud secrets are listed, and
   using one says that it is not usable on this computer yet.
