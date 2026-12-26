@@ -343,6 +343,7 @@ Description=Apra Fleet supervisor
 [Service]
 ExecStart=/usr/bin/node /home/<user>/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs --beads-dir /path/to/project
 Restart=no
+KillMode=process
 WorkingDirectory=/path/to/project
 
 [Install]
@@ -353,6 +354,11 @@ supervisor is already self-persistent (section 0), and an explicit `POST
 /api/shutdown` should stay stopped rather than being auto-respawned by the
 unit. Use the real path to `node` on the target member (`which node`) if it
 differs from `/usr/bin/node`.
+`KillMode=process` makes systemd end only the supervisor on a stop or restart;
+without it systemd ends every process of the unit, running sprints included.
+A unit without that line: add it, then run `systemctl --user daemon-reload`
+before the next stop or restart. With the line, a stop leaves running sprints
+going: stop them first when everything should end.
 
 Register and start:
 ```bash

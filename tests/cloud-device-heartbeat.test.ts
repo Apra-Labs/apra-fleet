@@ -566,6 +566,79 @@ describe('sprint orders in a heartbeat', () => {
     expect(got.slice(0, 2)).toEqual(['runs [{"runId":"r","action":"stop"}]', 'marker']);
     stop();
   });
+
+  it('the problems of the orders go in every beat while they last, at the top level; the basic body for an older cloud has none', async () => {
+    vi.useRealTimers();
+    const { deps, calls } = ORDERS_DEPS();
+    let problems: unknown[] | undefined = [{ code: 'supervisor_off' }];
+    let strict = false;
+    const send = deps.fetch;
+    deps.fetch = (async (u: any, init: any) => { const r = await send(u, init); return strict && calls.at(-1).problems ? new Response('{}', { status: 400 }) : r; }) as typeof fetch;
+    deps.orders = { heartbeat: () => ({ ...(problems ? { problems } : {}) }), runsHint: () => {} };
+    const { beat, stop } = startDeviceHeartbeat(deps);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 10));
+    await beat();
+    problems = undefined;
+    await beat();
+    expect(calls.map((b) => b.problems)).toEqual([[{ code: 'supervisor_off' }], [{ code: 'supervisor_off' }], undefined]);
+    expect(calls[2]).not.toHaveProperty('problems');
+    problems = [{ code: 'x' }]; strict = true;
+    await beat();
+    expect(calls).toHaveLength(5);
+    expect(calls[4]).not.toHaveProperty('problems');
+    stop();
+  });
+
+  it('a change of the problems is told soon: one extra beat for a change, none for the same list, one in 30 seconds at the most', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const { deps, calls } = ORDERS_DEPS();
+      let problems: unknown[] = [];
+      let tell = () => {};
+      deps.orders = { heartbeat: () => ({ problems }), runsHint: () => {}, subscribe: (fn) => { tell = fn; } };
+      // As the orders do it: each answer starts a round, and its end tells.
+      deps.onChangeSeq = () => tell();
+      const { stop } = startDeviceHeartbeat(deps);
+      const flush = () => vi.advanceTimersByTimeAsync(0);
+      await flush();
+      tell(); await flush();
+      expect(calls).toHaveLength(1);
+      problems = [{ code: 'supervisor_off' }];
+      tell(); tell(); await flush();
+      expect(calls.map((b) => b.problems)).toEqual([undefined, problems]);
+      problems = [];
+      tell(); await vi.advanceTimersByTimeAsync(29_000);
+      expect(calls).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(calls).toHaveLength(3);
+      expect(calls[2]).not.toHaveProperty('problems');
+      // The list changes while a beat is on its way.
+      const send = deps.fetch;
+      deps.fetch = (async (u: any, init: any) => { const r = await send(u, init); if (calls.length === 4) problems = [{ code: 'second' }]; return r; }) as typeof fetch;
+      problems = [{ code: 'first' }];
+      tell(); await vi.advanceTimersByTimeAsync(31_000);
+      expect(calls.slice(3).map((b) => b.problems[0].code)).toEqual(['first', 'second']);
+      problems = [];
+      tell(); stop(); await vi.advanceTimersByTimeAsync(300_000);
+      expect(calls).toHaveLength(5);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('the sync is off: no order is taken, and the beat says so; switched on, not joined, or with the orders there it does not', async () => {
+    vi.useRealTimers();
+    const { deps, calls } = ORDERS_DEPS();
+    let off = true;
+    deps.syncOff = () => off;
+    await sendHeartbeatOnce(deps);
+    expect([calls[0].facts.supervisors, calls[0].problems]).toEqual([[], [{ code: 'device_sync_off' }]]);
+    await sendHeartbeatOnce({ ...deps, orders: { heartbeat: () => ({}), runsHint: () => {} } });
+    off = false;
+    await sendHeartbeatOnce(deps);
+    for (const b of calls.slice(1)) { expect(b).not.toHaveProperty('problems'); expect(b.facts).not.toHaveProperty('supervisors'); }
+    await sendHeartbeatOnce({ ...deps, syncOff: () => true, readCredentials: () => null });
+    expect(calls).toHaveLength(3);
+  });
 });
 
 function ORDERS_DEPS() {

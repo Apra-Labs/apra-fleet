@@ -24,11 +24,13 @@
  *  - Log lines: ids, command, order number, who gave it (a person, or a device
  *    id) and codes; never the signature, the nonce or a text of the order.
  */
+import os from 'node:os';
 import path from 'node:path';
 import { captureCommandKeys, commandKeysPath, readCommandKeys } from './cloud-command-state.js';
 import { CLOCK_SKEW_MS, KEY_REFRESH_INTERVAL_MS, verifyOrder, type OrderBody, type OrderCmd, type OrderVerifyResult, type RefusalCode } from './cloud-command-verify.js';
 import { isCredentialRefusal, logSafe, readJsonCapped } from './cloud-http.js';
 import { sameJoin, type DeviceCredentials } from './cloud-joined.js';
+import { reason, reasonText, sameReason, type Problem, type Reason } from './cloud-order-reasons.js';
 import type { OrderRound, OrderRunner, SupervisorFact } from './cloud-order-run.js';
 import { ORDER_ID_RE, OrderLog, OrderLogUnavailableError, cloudOrderLogPath, runDigest, type OrderLogEntry, type RunDigest } from './cloud-order-log.js';
 
@@ -54,6 +56,8 @@ const MAX_FAILURES = 3;
 const MAX_CONFLICTS = 3;
 /** End states reported in one round, beside the orders it lists. */
 const MAX_LATE_REPORTS = 50;
+/** The most a heartbeat takes. */
+const MAX_PROBLEMS = 8;
 const PROJECT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** May be this device's own state, not the order's fault: it stays open. */
@@ -88,18 +92,29 @@ export interface CloudOrdersDeps {
 export interface CloudOrders {
   /** An ordersSeq from a heartbeat reply or a pong (raw, validated here): every one, also when it has not changed. `changeSeq`: the marker of the workspace beside it. */
   marker(ordersSeq: unknown, changeSeq?: unknown): void;
-  /** What a heartbeat says about the orders: the sprints they started, and which orders the supervisor here takes. `left`: cloud ids of members where work of a sprint of an order may still run. */
-  heartbeat(): { runs?: RunDigest[]; supervisors?: SupervisorFact[]; left?: string[] };
+  /** What a heartbeat says about the orders: the sprints they started, and which orders the supervisor here takes. `left`: cloud ids of members where work of a sprint of an order may still run. `problems`: what keeps orders from being taken or finished now. */
+  heartbeat(): { runs?: RunDigest[]; supervisors?: SupervisorFact[]; left?: string[]; problems?: Problem[] };
   /** The run of the cloud that a sprint belongs to, when an order started it here. */
   runOf(sprintId: string): string | null;
   /** The `runs` of a heartbeat answer (raw). */
   runsHint(runs: unknown): void;
+  /** `tell` is called when what a heartbeat says may have changed. */
+  subscribe?(tell: () => void): void;
   stop(): void;
   /** Resolves when no round runs (tests). */
   idle(): Promise<void>;
 }
 
-type Report = { state: 'received'; waiting?: { code: string } } | { state: 'applied'; notEnded?: string[] } | { state: 'refused'; code: string; message: string };
+type Report = { state: 'received'; waiting?: Reason } | { state: 'applied'; notEnded?: string[]; message?: string } | { state: 'refused'; code: string; message: string; members?: string[] };
+/** The same for a cloud that does not know the texts and members yet. */
+function olderReport(r: Report): Report {
+  if (r.state === 'received') return r.waiting ? { state: r.state, waiting: { code: r.waiting.code } } : r;
+  if (r.state === 'applied') return { state: r.state, ...(r.notEnded ? { notEnded: r.notEnded } : {}) };
+  return { state: r.state, code: r.code, message: r.message };
+}
+/** Why it waits, as the cloud was told last. */
+const toldOf = (e: OrderLogEntry): Reason | undefined => (e.waiting === undefined ? undefined : e.waitingTold?.code === e.waiting ? e.waitingTold : { code: e.waiting });
+const logUnusable = (err: OrderLogUnavailableError): Reason => reason('order_log_unusable', `the order log of the fleet server on "${os.hostname()}" cannot be used: ${err.why}`);
 interface Answer { status: number; body: unknown; code: string | null }
 
 /** Ends a round; the next one waits at least `afterMs`, else the growing pause. */
@@ -121,6 +136,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
   let askedAgain = false;
   let announced: number | null = null;
   let changed: number | null = null;
+  let tell: () => void = () => {};
 
   /** What is known of the current join; another join starts from nothing. */
   const fresh = (creds: DeviceCredentials | null) => ({
@@ -140,6 +156,13 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     rereads: 0,
     /** orderId -> order.conflict answers in a row. */
     conflicts: new Map<string, number>(),
+    /** Cloud ids of the members of the supervised projects on this device. */
+    members: [] as string[],
+    /** What the last list of orders showed. */
+    problems: [] as Problem[],
+    /** The order log failed in the last round; how often in a row it was only locked. */
+    logProblem: null as Reason | null,
+    locked: 0,
   });
   let st = fresh(null);
 
@@ -157,12 +180,13 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     : `${logSafe(e.cmd)} order ${e.orderId} (project ${logSafe(e.projectId)}, run ${logSafe(e.runId)}, number ${e.orderNo}, given by ${giver(e)})`);
 
   /** One round. Returns the marker of the fetch (null: `fetch` was false), whether to ask again at the next marker, and whether to wait longer. */
-  async function work(c: DeviceCredentials, fetchOrders: boolean): Promise<{ seq: number | null; open: boolean; failed: boolean }> {
+  async function work(c: DeviceCredentials, fetchOrders: boolean): Promise<{ seq: number | null; open: boolean; failed: boolean; problems: Problem[] }> {
     const log = new OrderLog(c, { file: logFile, now, log: deps.log });
     let failures = 0;
     let failed = false;
     let open = false;
     let reread = false;
+    const problems: Problem[] = [];
 
     const stillMine = (): void => { if (stopped || !sameJoin(deps.readCredentials(), c)) throw new RoundOver(); };
 
@@ -203,7 +227,10 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
 
     /** ok: the cloud took it. final: its answer ends the order. again: report it once more later. */
     async function send(e: OrderLogEntry, report: Report): Promise<{ kind: 'ok' | 'again' } | { kind: 'final'; code: string }> {
-      const r = await call('POST', `/device/projects/${encodeURIComponent(e.projectId)}/orders/${e.orderId}/outcome`, MAX_ANSWER_BYTES, report);
+      const post = (body: Report) => call('POST', `/device/projects/${encodeURIComponent(e.projectId)}/orders/${e.orderId}/outcome`, MAX_ANSWER_BYTES, body);
+      let r = await post(report);
+      const older = olderReport(report);
+      if (r?.status === 400 && r.code === 'bad_args' && JSON.stringify(older) !== JSON.stringify(report)) r = await post(older);
       const conflict = r?.status === 409 && r.code === 'order.conflict';
       if (r && !conflict) st.conflicts.delete(e.orderId);
       if (r && r.status >= 200 && r.status < 300) return { kind: 'ok' };
@@ -226,28 +253,28 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     async function reportEnd(e: OrderLogEntry): Promise<'ok' | 'final' | 'again'> {
       reportedNow.add(e.orderId);
       const r = await send(e, e.state === 'applied'
-        ? { state: 'applied', ...(e.notEnded ? { notEnded: e.notEnded } : {}) }
-        : { state: 'refused', code: e.error!.code, message: e.error!.message });
+        ? { state: 'applied', ...(e.notEnded ? { notEnded: e.notEnded } : {}), ...(e.leftMessage !== undefined ? { message: e.leftMessage } : {}) }
+        : { state: 'refused', ...e.error! });
       if (r.kind === 'final') once(`end:${e.orderId}`, `cloud orders: ${nameOf(e)}: ${e.state} here; the cloud has ended it another way (${logSafe(r.code)})`);
       if (r.kind !== 'again' && !e.reported) log.put({ ...e, reported: true });
       return r.kind;
     }
 
-    async function refuse(e: OrderLogEntry, code: string, message: string): Promise<void> {
-      const entry = log.put({ ...e, state: 'refused', error: { code, message }, reported: false });
-      deps.log(`cloud orders: ${nameOf(entry)}: refused (${code})`);
+    async function refuse(e: OrderLogEntry, why: Reason): Promise<void> {
+      const entry = log.put({ ...e, state: 'refused', error: { ...why, message: why.message ?? reasonText(why.code) }, reported: false });
+      deps.log(`cloud orders: ${nameOf(entry)}: refused (${why.code})`);
       await reportEnd(entry);
     }
 
     /** It stays open; the cloud is told so, and the reason, when it does not know. */
-    async function leaveOpen(e: OrderLogEntry, listedAs: unknown, waiting?: string): Promise<OrderLogEntry | null> {
+    async function leaveOpen(e: OrderLogEntry, listedAs: unknown, waiting?: Reason): Promise<OrderLogEntry | null> {
       open = true;
-      if (listedAs === 'received' && e.receivedTold && e.waiting === waiting) return e;
-      const r = await send(e, { state: 'received', ...(waiting !== undefined ? { waiting: { code: waiting } } : {}) });
+      if (listedAs === 'received' && e.receivedTold && sameReason(toldOf(e), waiting)) return e;
+      const r = await send(e, { state: 'received', ...(waiting ? { waiting } : {}) });
       if (r.kind === 'ok') {
-        const { waiting: _before, ...rest } = e;
-        const entry = log.put({ ...rest, receivedTold: true, ...(waiting !== undefined ? { waiting } : {}) });
-        if (e.waiting !== waiting || !e.receivedTold) deps.log(`cloud orders: ${nameOf(e)}: open${waiting !== undefined ? ` (${waiting})` : ''}`);
+        const { waiting: _before, waitingTold: _told, ...rest } = e;
+        const entry = log.put({ ...rest, receivedTold: true, ...(waiting ? { waiting: waiting.code, waitingTold: waiting } : {}) });
+        if (e.waiting !== waiting?.code || !e.receivedTold) deps.log(`cloud orders: ${nameOf(e)}: open${waiting ? ` (${waiting.code})` : ''}`);
         return entry;
       }
       // After a claim the claim decides, not this answer: see cloud-order-run.ts.
@@ -268,7 +295,8 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
         failed = true;
         return false;
       }
-      const mine = new Set(r.body.members.filter((m) => isObj(m) && m.deviceId === c.deviceId && typeof m.id === 'string').map((m) => (m as Obj).id));
+      const here = (r.body.members as unknown[]).filter((m): m is Obj & { id: string } => isObj(m) && m.deviceId === c.deviceId && typeof m.id === 'string');
+      const mine = new Set<unknown>(here.map((m) => m.id));
       const supervised: Record<string, number> = {};
       const supervisors: Record<string, string> = {};
       for (const p of r.body.projects) {
@@ -281,6 +309,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       st.readFor = readFor;
       st.supervised = supervised;
       st.supervisors = supervisors;
+      st.members = [...new Set([...Object.values(supervisors), ...here.filter((m) => typeof m.projectId === 'string' && Object.hasOwn(supervised, m.projectId)).map((m) => m.id)])];
       try {
         captureCommandKeys('bootstrap', r.body.commandKeys, c, { file: keysFile, now, log: deps.log, ...(deps.syncOn ? { syncOn: deps.syncOn } : {}) });
       } catch (err: any) {
@@ -329,6 +358,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
           else if (!(await runner.settle(roundOf(o.state), known))) { open = true; once(`begun:${orderId}:${v.code}`, `cloud orders: ${nameOf(known)}: cannot be checked now (${v.code}); tried again later`); }
         } else if (known.state !== 'over') {
           open = true;
+          problems.push({ ...reason('order_left_open', `another version of apra-fleet on "${os.hostname()}" began this order, and the one that runs now does not touch it`), ...(known.runId !== undefined ? { runId: known.runId } : {}) });
           once(`other:${orderId}`, `cloud orders: ${nameOf(known)}: another version of apra-fleet left it as ${logSafe(known.state)}; this one does not touch it`);
         }
         return;
@@ -338,6 +368,9 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       if (!v.ok) {
         if (NOT_YET.has(v.code)) {
           open = true;
+          if (v.code === 'clock_skew') problems.push({ code: 'clock_wrong' });
+          else if (v.code === 'unknown_kid') problems.push(reason('orders_unchecked', 'an order is signed with a key that this computer does not have yet'));
+          else if (v.code === 'replay_store_unavailable') problems.push(reason('orders_unchecked', 'it cannot be read which orders were carried out already'));
           const hint = v.code === 'clock_skew' ? `; the clock of this computer is behind by ${Math.max(1, Math.round((Number((o.payload as { body: OrderBody }).body.issuedAt) - now()) / 60_000))} minutes` : '';
           // Its signature is good and it is for this device: a person sees why it waits.
           if (v.code === 'clock_skew' && !said.has(`open:${orderId}:${v.code}`)) {
@@ -350,7 +383,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
         } else {
           // Signed by the cloud, for this device: its project is known, its other content is not used.
           const { projectId } = (o.payload as { body: OrderBody }).body;
-          await refuse(known ?? { orderId, projectId, state: 'received', reported: false, receivedAt: now() }, v.code, v.field === undefined ? 'the order did not pass the check of the device' : `the order did not pass the check of the device: ${logSafe(v.field)}`);
+          await refuse(known ?? { orderId, projectId, state: 'received', reported: false, receivedAt: now() }, reason(v.code, v.field === undefined ? 'the order did not pass the check of the device' : `the order did not pass the check of the device: ${logSafe(v.field)}`));
         }
         return;
       }
@@ -362,19 +395,19 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
         issuedAt: order.issuedAt, expiresAt: order.expiresAt, nonce: order.nonce, state: 'received', reported: false, receivedAt: now(),
       });
       if (order.cmd === 'stopSprint' && runner && taken.includes('stopSprint')) { await runner.stop(roundOf(o.state), entry); return; }
-      if (order.cmd === 'stopSprint') { await leaveOpen(entry, o.state, taken.includes('stopSprint') ? undefined : 'stop_not_supported'); return; }
+      if (order.cmd === 'stopSprint') { await leaveOpen(entry, o.state, taken.includes('stopSprint') ? undefined : { code: 'stop_not_supported' }); return; }
 
       const lost = log.lostBefore();
-      if (lost !== null && order.issuedAt <= lost + CLOCK_SKEW_MS) { await leaveOpen(entry, o.state, 'order_log_lost'); return; }
+      if (lost !== null && order.issuedAt <= lost + CLOCK_SKEW_MS) { await leaveOpen(entry, o.state, reason('order_log_lost', `the fleet server on "${os.hostname()}" lost its order log after this order was given`)); return; }
       const applied = log.all().filter((e) => e.runId === runId && e.projectId === order.projectId && e.state === 'applied');
-      if (applied.some((e) => e.cmd === 'stopSprint')) { await refuse(entry, 'stopped', 'the sprint was stopped before it started'); return; }
-      if (applied.some((e) => e.cmd === 'startSprint')) { await refuse(entry, 'already_started', 'the sprint was started by an earlier order'); return; }
-      if (!taken.includes('startSprint')) { await refuse(entry, 'start_not_supported', 'this version of apra-fleet does not start sprints from the cloud; start it on the computer itself'); return; }
+      if (applied.some((e) => e.cmd === 'stopSprint')) { await refuse(entry, reason('stopped', reasonText('stopped'))); return; }
+      if (applied.some((e) => e.cmd === 'startSprint')) { await refuse(entry, reason('already_started', reasonText('already_started'))); return; }
+      if (!taken.includes('startSprint')) { await refuse(entry, reason('start_not_supported', 'this version of apra-fleet does not start sprints from the cloud; start it on the computer itself')); return; }
       if (runner) await runner.start(roundOf(o.state), entry, order); else await leaveOpen(entry, o.state);
     }
 
     /** The log cannot be read, so nobody can say what runs. A person who waits for a stop sees that. */
-    async function tellStopsWait(): Promise<void> {
+    async function tellStopsWait(why: OrderLogUnavailableError): Promise<void> {
       const r = await call('GET', '/device/orders', MAX_ORDERS_BYTES);
       const orders = r?.status === 200 && isObj(r.body) && Array.isArray(r.body.orders) ? r.body.orders : [];
       if (st.supervised === null && orders.length) await readBootstrap();
@@ -384,7 +417,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
           keys: () => readCommandKeys(c, keysFile), workspaceId: c.workspaceId, deviceId: c.deviceId, supervised: () => st.supervised ?? {}, now, nonces: { available: () => true, has: () => false },
         });
         if (!v.ok || v.order.cmd !== 'stopSprint') continue;
-        const told = await send({ orderId: o.orderId, projectId: v.order.projectId, state: 'received', reported: false, receivedAt: now() }, { state: 'received', waiting: { code: 'run_unknown' } });
+        const told = await send({ orderId: o.orderId, projectId: v.order.projectId, state: 'received', reported: false, receivedAt: now() }, { state: 'received', waiting: reason('run_unknown', logUnusable(why).message) });
         if (told.kind === 'ok') once(`unknown:${o.orderId}`, `cloud orders: order ${o.orderId} (stop of run ${logSafe((v.order.args as { runId: string }).runId)}): waits until the order log can be read`);
       }
     }
@@ -393,14 +426,16 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       creds: c, log, nameOf, refuse, reportEnd,
       call: (method, route, body) => call(method, route, MAX_BOOTSTRAP_BYTES, body),
       supervisors: () => st.supervisors,
+      members: () => st.members,
       leaveOpen: (e, waiting) => leaveOpen(e, listedAs, waiting),
       keepOpen: () => { open = true; },
       marks: () => `${announced} ${changed}`,
+      changed: () => { if (!stopped) tell(); },
     });
 
     // Read before anything is asked: without the log no order may be taken.
     try { log.all(); } catch (err) {
-      if (runner && err instanceof OrderLogUnavailableError) await tellStopsWait();
+      if (runner && err instanceof OrderLogUnavailableError) await tellStopsWait(err);
       throw err;
     }
     try { return await rest(); } catch (err) {
@@ -409,7 +444,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       throw err;
     }
 
-    async function rest(): Promise<{ seq: number | null; open: boolean; failed: boolean }> {
+    async function rest(): Promise<{ seq: number | null; open: boolean; failed: boolean; problems: Problem[] }> {
       if (runner) {
         // Which projects this computer has the supervisor of; read again after a change of the workspace, not at each one.
         if (st.supervised === null || (st.readFor !== changed && mono() - st.readAt >= FACTS_REREAD_MS)) await readBootstrap();
@@ -417,7 +452,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       }
       // After the list: what is looked after never holds up a stop.
       const tend = async () => { await runner?.tend(roundOf(undefined)); };
-      if (!fetchOrders) { await tend(); return { seq: null, open, failed }; }
+      if (!fetchOrders) { await tend(); return { seq: null, open, failed, problems }; }
       const r = await call('GET', '/device/orders', MAX_ORDERS_BYTES);
       if (!r) { await tend(); throw new RoundFailed(); }
       const seq = r.status === 200 && isObj(r.body) ? readSeq(r.body.ordersSeq) : null;
@@ -441,7 +476,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       // What ended here and the cloud does not know yet.
       const late = log.all().filter((e) => (e.state === 'applied' || e.state === 'refused') && !e.reported && !reportedNow.has(e.orderId));
       for (const e of late.slice(0, MAX_LATE_REPORTS)) await reportEnd(e);
-      return { seq, open: open || (r.body as Obj).more === true || late.length > MAX_LATE_REPORTS, failed };
+      return { seq, open: open || (r.body as Obj).more === true || late.length > MAX_LATE_REPORTS, failed, problems };
     }
   }
 
@@ -462,12 +497,19 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     const at = st;
     try {
       const done = await work(c, due);
-      if (done.seq !== null) at.seen = done.seq;
+      if (done.seq !== null) { at.seen = done.seq; at.problems = done.problems; }
       at.again = done.open;
       if (done.failed) pause(); else at.attempt = 0;
       said.delete('log');
+      at.logProblem = null;
+      at.locked = 0;
     } catch (err) {
       if (err instanceof RoundOver) return;
+      if (err instanceof OrderLogUnavailableError) {
+        // Another process holds the lock for a moment: that is worth a word only when it lasts.
+        at.locked = err.code === 'locked' ? at.locked + 1 : 0;
+        at.logProblem = at.locked === 1 ? null : logUnusable(err);
+      }
       if (err instanceof OrderLogUnavailableError) once('log', `cloud orders: the order log ${logFile} cannot be used: ${err.why} (${err.code}); no order is taken until it can. ${err.code === 'locked' ? 'It is tried again.' : 'Make it readable and writable for this user, or update apra-fleet on this computer when a newer version wrote it.'}`);
       else if (!(err instanceof RoundFailed)) once('error', `cloud orders: a round failed (${logSafe((err as Error)?.name ?? 'error')}); tried again later`);
       pause(err instanceof RoundFailed ? err.afterMs : undefined);
@@ -478,6 +520,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     if (running) { askedAgain = true; return; }
     running = (async () => {
       do { askedAgain = false; await round(); } while (askedAgain && !stopped);
+      if (!stopped) tell();
     })().catch(() => { /* contained: orders never disturb the server */ }).finally(() => { running = null; });
   }
 
@@ -493,12 +536,17 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       const c = stopped || !runner ? null : deps.readCredentials();
       if (!c || !runner) return {};
       let entries: OrderLogEntry[] = [];
+      let unusable: Reason | null = null;
       // An unreadable log: the runs are not known, which is not the same as none.
-      try { entries = new OrderLog(c, { file: logFile, now, log: deps.log }).all(); } catch { /* left out */ }
+      try { entries = new OrderLog(c, { file: logFile, now, log: deps.log }).all(); } catch (err) { if (err instanceof OrderLogUnavailableError) unusable = logUnusable(err); }
       const runs = runDigest(entries);
       const left = runner.left(c, entries);
-      const supervisors = sameJoin(st.creds, c) ? runner.facts() : undefined;
-      return { ...(runs.length ? { runs } : {}), ...(supervisors ? { supervisors } : {}), ...(left.length ? { left } : {}) };
+      const known = sameJoin(st.creds, c);
+      const supervisors = known ? runner.facts() : undefined;
+      unusable ??= known ? st.logProblem : null;
+      // One entry per code and run: a repeated one is dropped there.
+      const problems = [...new Map([...(unusable ? [unusable] : []), ...(known ? [...st.problems, ...runner.problems(c, entries, st.members)] : [])].map((p: Problem) => [`${p.code} ${p.runId ?? ''}`, p])).values()].slice(0, MAX_PROBLEMS);
+      return { ...(runs.length ? { runs } : {}), ...(supervisors ? { supervisors } : {}), ...(left.length ? { left } : {}), ...(problems.length ? { problems } : {}) };
     },
     runOf(sprintId) {
       const c = sprintId.startsWith('cloud-') ? deps.readCredentials() : null;
@@ -509,6 +557,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       if (stopped || !runner?.hint(runs)) return;
       st.again = true;
     },
+    subscribe(fn) { tell = fn; },
     stop() { stopped = true; },
     async idle() { while (running) await running; },
   };

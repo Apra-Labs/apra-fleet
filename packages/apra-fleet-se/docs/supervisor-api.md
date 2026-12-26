@@ -282,7 +282,8 @@ as for the launch.
 ```
 
 - `code` is stable; `sentence` says what is wrong and what to do. `member` is
-  only there when the finding is about one member.
+  only there when the finding is about one member; `members` lists them for
+  `origin_differs`, `base_branch_missing` and `base_branch_unverified`.
 - `error`: the sprint would stop on it. `warning`: it may matter, it could not
   be checked, or the launch repairs it. `ok` is false when there is an `error`.
 - `notes`: what a clean result does not prove. A credential that is present is
@@ -470,8 +471,9 @@ that a front asserts is refused, whatever its role. Without an order nothing
 here is used, and no file is written.
 
 - `GET /api/cloud-orders`: `{ version, storeId, supervisor, reserved, strays,
-  damaged? }`. `damaged` is the path of a `cloud-orders.json` that cannot be used.
-  `supervisor` is the backlog member, `null` while it is not ready; `reserved`
+  damaged?, noBacklog? }`. `damaged` is the path of a `cloud-orders.json` that cannot be used.
+  `supervisor` is the backlog member, `null` while it is not ready (`noBacklog`:
+  there is no beads database, so it never will be); `reserved`
   the sprints with their members; `strays` sprints with the id of an order that
   this supervisor has no record of.
 - `POST /api/cloud-orders/:orderId/check`, body `{ runId, supervisor, launch,

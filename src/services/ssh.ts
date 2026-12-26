@@ -138,6 +138,11 @@ function connectClient(config: ConnectConfig, key: string): Promise<Client> {
   });
 }
 
+/** A connection to the member is open now. Opens none. */
+export function hasOpenConnection(agent: Agent): boolean {
+  return pool.has(poolKey(agent));
+}
+
 export async function getConnection(agent: Agent): Promise<Client> {
   const key = poolKey(agent);
   const entry = pool.get(key);

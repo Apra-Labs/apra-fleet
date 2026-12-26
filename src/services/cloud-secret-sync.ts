@@ -680,12 +680,14 @@ export function lazyOrders(load: () => Promise<CloudOrders>, log: (msg: string) 
   let stopped = false;
   let loading: Promise<void> | null = null;
   let waiting: [unknown, unknown] | null = null;
+  let tell: (() => void) | null = null;
   const begin = (): void => {
     loading ??= (async () => {
       try {
         const orders = await load();
         if (stopped) { orders.stop(); return; }
         real = orders;
+        if (tell) real.subscribe?.(tell);
         if (waiting) real.marker(...waiting);
       } catch (err: any) {
         log(`cloud orders: sprint orders could not load (${logSafe(err?.message ?? err)}); none is taken until the server restarts with them working. Secrets, backlog snapshots and sprint views are not affected.`);
@@ -703,6 +705,7 @@ export function lazyOrders(load: () => Promise<CloudOrders>, log: (msg: string) 
     heartbeat: () => real?.heartbeat() ?? {},
     runOf: (id) => real?.runOf(id) ?? null,
     runsHint(runs) { real?.runsHint(runs); },
+    subscribe(fn) { tell = fn; real?.subscribe?.(fn); },
     stop() { stopped = true; real?.stop(); },
     async idle() { await loading; await real?.idle(); },
   };

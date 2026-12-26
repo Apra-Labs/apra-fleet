@@ -391,7 +391,7 @@ test('differing origin URLs: refusal names every member and its origin; nothing 
         overrides: (cmd, member) => (cmd === 'git remote get-url origin' && member === 'm2' ? { ok: true, output: 'git@elsewhere.test:fork/widgets.git\n' } : undefined),
     });
     const res = await prepareLaunchTopology({ members: ['m1', 'm2'], mode: 'legacy', baseBranch: BASE, branch: SPRINT, runGit });
-    assertRefusal(res, 'm2', /differs from the other members/, /same repository/);
+    assertRefusal(res, 'm2', /differs from the other members/, /same repository.*clone of another repository, do not change its address/);
     assert.ok(res.message.includes(`m1=${ORIGIN}`) && res.message.includes('m2=git@elsewhere.test:fork/widgets.git'));
     assertNoMemberMoved(issued);
     assert.ok(!issued.some((c) => c.cmd.startsWith('git fetch')), 'no fetch once origins disagree');

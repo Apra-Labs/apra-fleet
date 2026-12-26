@@ -253,6 +253,12 @@ describe('a supervisor that is killed', () => {
         const s = await up({ orders: { findChild: async () => { throw new Error('x'); } } });
         assert.equal(s.orders.overview().supervisor, 'sup');
     });
+    test('no member: a supervisor without a backlog is told apart from one that is not ready yet', async () => {
+        for (const [state, expected] of [[{ noBacklog: true }, true], [{}, undefined]]) {
+            const s = await up({ orders: { backlogMember: { get: () => ({ status: 'degraded', member: null, reason: 'x', ...state }) } } });
+            assert.deepEqual([s.orders.overview().supervisor, s.orders.overview().noBacklog], [null, expected]);
+        }
+    });
     test('another file than the one of the check: nothing is started', async () => {
         const storeId = await killedAt('before the spawn');
         fs.rmSync(storeFile());

@@ -36,6 +36,8 @@ import { collectMemberStatus, type CloudMemberStatus } from './cloud-member-stat
 export { HUB_CREDENTIALS_PATH, INSTALL_ID_PATH, readDeviceCredentials, type DeviceCredentials };
 export const DEFAULT_CLOUD_SERVER = 'https://api.fleet.apralabs.com';
 export const HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
+/** At most one extra beat in this time for a change of the problems. */
+const PROBLEMS_SOON_MS = 30_000;
 const HEARTBEAT_TIMEOUT_MS = 30 * 1000;
 /** Logged once by the server loop when the cloud takes the first beat. Names nothing of the workspace. */
 export const HEARTBEAT_CONNECTED_LINE = `cloud heartbeat: connected (sent every ${HEARTBEAT_INTERVAL_MS / 1000}s; only a failure and a recovery are logged after this)`;
@@ -332,11 +334,15 @@ export interface HeartbeatDeps {
   onAdvert?(advert: { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown }): void;
   /** The sprint orders: the runs and the supervisors a beat names, and the `runs` of the reply (raw). */
   orders?: HeartbeatOrders;
+  /** cloud.deviceSync is off, so nothing here takes an order. Asked only when there is no `orders`. */
+  syncOff?(): boolean;
 }
 
 export interface HeartbeatOrders {
-  heartbeat(): { runs?: unknown[]; supervisors?: unknown[]; left?: string[] };
+  heartbeat(): { runs?: unknown[]; supervisors?: unknown[]; left?: string[]; problems?: unknown[] };
   runsHint(runs: unknown): void;
+  /** `tell` is called when what heartbeat() says may have changed. */
+  subscribe?(tell: () => void): void;
 }
 
 export interface HeartbeatHandle {
@@ -404,7 +410,7 @@ async function readReply(response: Response): Promise<{ ignored: string[]; chang
  * that the connection works. A recovery from any other failure has its own
  * line; a beat that works as the one before logs nothing.
  */
-function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<void>; stopped: { value: boolean } } {
+function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<void>; stopped: { value: boolean }; busy(): boolean; said(): string } {
   let lastSentFacts: string | null = null;
   let lastCredential: string | null = null;
   let refusedCredential: string | null = null;
@@ -417,6 +423,8 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
   /** The next accepted beat is logged as the first one. */
   let announceNext = announce;
   let inFlight = false;
+  /** The problems of the last beat, also when it was not accepted: the next regular beat has them again. */
+  let problemsSaid = '[]';
   /** Set while replies come from another origin than the configured server (logged once per run). */
   let foreignLogged = false;
   const stopped = { value: false };
@@ -464,9 +472,10 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
       const legacyBody = () => (legacyJson !== null && legacyJson !== lastSentFacts ? { facts: legacyFacts } : {});
 
       let orders: ReturnType<HeartbeatOrders['heartbeat']> = {};
-      try { orders = deps.orders?.heartbeat() ?? {}; } catch { /* a beat without them */ }
+      try { orders = deps.orders ? deps.orders.heartbeat() : deps.syncOff?.() ? { supervisors: [], problems: [{ code: 'device_sync_off' }] } : {}; } catch { /* a beat without them */ }
       // Idle is never a guess: work that a sprint of an order left there may still run.
       for (const id of orders.left ?? []) if (memberStatus?.[id] === 'idle') memberStatus = { ...memberStatus, [id]: 'unknown' };
+      problemsSaid = JSON.stringify(orders.problems ?? []);
       if (facts && orders.supervisors) facts = { ...facts, supervisors: orders.supervisors };
       const factsJson = facts ? JSON.stringify(facts) : null;
       const sendFacts = factsJson !== null && factsJson !== lastSentFacts;
@@ -475,6 +484,7 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
         ...(health ? { health } : {}),
         ...(orders.runs ? { runs: orders.runs } : {}),
         ...(memberStatus ? { memberStatus } : {}),
+        ...(orders.problems?.length ? { problems: orders.problems } : {}),
       };
 
       let legacy = now() < legacyUntil;
@@ -559,7 +569,7 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
     }
   }
 
-  return { beat, stopped };
+  return { beat, stopped, busy: () => inFlight, said: () => problemsSaid };
 }
 
 /**
@@ -569,12 +579,30 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
  * Never throws; see createBeat for the body and the failure handling.
  */
 export function startDeviceHeartbeat(deps: HeartbeatDeps): HeartbeatHandle {
-  const { beat, stopped } = createBeat(deps, true);
+  const { beat, stopped, busy, said } = createBeat(deps, true);
   const timer = deps.setInterval(() => { void beat(); }, HEARTBEAT_INTERVAL_MS);
   timer.unref?.();
 
+  // A change of the problems is told soon, not only with the next regular beat.
+  let lastSoon = -Infinity;
+  let soon: ReturnType<typeof setTimeout> | null = null;
+  function problemsChanged(): void {
+    if (stopped.value || soon) return;
+    try { if (JSON.stringify(deps.orders?.heartbeat().problems ?? []) === said()) return; } catch { return; }
+    const wait = Math.max(busy() ? 1000 : 0, lastSoon + PROBLEMS_SOON_MS - performance.now());
+    if (wait > 0) {
+      soon = setTimeout(() => { soon = null; problemsChanged(); }, wait);
+      soon.unref?.();
+      return;
+    }
+    lastSoon = performance.now();
+    void beat();
+  }
+  deps.orders?.subscribe?.(problemsChanged);
+
   function stop(): void {
     stopped.value = true;
+    if (soon) clearTimeout(soon);
     deps.clearInterval(timer);
   }
 
@@ -602,6 +630,7 @@ export const realHeartbeatDeps = (
   collectFacts: collectHeartbeatFacts,
   collectHealth: createHealthSampler(),
   collectMemberStatus,
+  syncOff: () => !cloudDeviceSyncSwitchOn(),
   log,
   setInterval: (fn, ms) => setInterval(fn, ms),
   clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),

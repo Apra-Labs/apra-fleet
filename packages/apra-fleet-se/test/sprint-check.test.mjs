@@ -243,6 +243,21 @@ describe('set-up check: each finding', () => {
         });
     }
 
+    test('a finding about several members lists them; its level, member and sentence are as before', async () => {
+        const cannotAsk = await setup({ members: { bob: { answers: { 'git -c': fail('fatal: could not read Username') } } } }).check();
+        assert.deepEqual(cannotAsk.findings, [{
+            code: 'base_branch_unverified', members: ['bob'], level: 'warning',
+            sentence: "Not every member could ask origin for the base branch 'main': bob: fatal: could not read Username. Check the network and the git access of these members.",
+        }]);
+        assert.equal(cannotAsk.ok, true);
+        const absent = await setup({ members: { alice: { answers: { 'git -c': ok('') } }, bob: { answers: { 'git -c': ok('') } } } }).check();
+        assert.deepEqual(absent.findings.map((f) => [f.code, f.members]), [['base_branch_missing', ['alice', 'bob']]]);
+        const differs = await setup({ members: { bob: { answers: { 'git remote': ok('https://github.com/acme/other.git') } } } }).check();
+        assert.deepEqual(differs.findings.find((f) => f.code === 'origin_differs').members, ['alice', 'bob']);
+        // A clone of another repository must not get the address of this one: its next push would bring foreign commits here.
+        assert.match(differs.findings.find((f) => f.code === 'origin_differs').sentence, /clone of another repository, do not change its address: use another member, or make a new clone/);
+    });
+
     for (const allowMissingMembers of [false, true]) {
         for (const ref of ['Bob', 'BOB', 'id-bob']) {
             for (const role of ['reviewer', 'backlog', 'deployer']) {

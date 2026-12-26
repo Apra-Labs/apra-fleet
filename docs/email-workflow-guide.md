@@ -114,8 +114,9 @@ not need to run a separate CLI command first.
 const credentialName = config.provider === 'smtp' ? 'smtp_password' : 'sendgrid_api_key';
 
 // credential_store_list returns a JSON array of { name, scope, ... } entries.
+// send_email cannot use a secret with scope 'cloud': it needs a local one.
 const credList = parseToolJson(await fleetApi.credentialStoreList({}));
-const hasCredential = Array.isArray(credList) && credList.some(c => c.name === credentialName);
+const hasCredential = Array.isArray(credList) && credList.some(c => c.name === credentialName && c.scope !== 'cloud');
 
 if (!hasCredential) {
   console.log(`Credential "${credentialName}" not found. Prompting...`);

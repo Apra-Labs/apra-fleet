@@ -63,7 +63,7 @@ function respond(status, bodyText) {
     };
 }
 
-function makeFleetApi(provider, answer) {
+function makeFleetApi(provider, answer, secrets = [{ name: 'azdevops_pat', scope: 'persistent' }]) {
     const staged = createStagedFileRecorder();
     const calls = { provision: [], exec: [] };
     return {
@@ -76,7 +76,7 @@ function makeFleetApi(provider, answer) {
             return { content: [{ text: 'ok' }], structuredContent: { ok: true, expiresAt: null } };
         },
         async credentialStoreList() {
-            return { content: [{ text: JSON.stringify([{ name: 'azdevops_pat', scope: 'persistent' }]) }] };
+            return { content: [{ text: JSON.stringify(secrets) }] };
         },
         sendFiles: staged.record,
         async vcsCredentialExec(args) {
@@ -86,9 +86,9 @@ function makeFleetApi(provider, answer) {
     };
 }
 
-async function raise(provider, answer) {
+async function raise(provider, answer, secrets) {
     const cfg = PROVIDERS[provider];
-    const fleetApi = makeFleetApi(provider, answer);
+    const fleetApi = makeFleetApi(provider, answer, secrets);
     const logs = [];
     const command = async (cmd) => (cmd === 'git remote get-url origin'
         ? { ok: true, output: cfg.remote, error: null }
@@ -185,4 +185,11 @@ describe('classifyPrResponseBody is not exponential on hostile bodies', () => {
         assert.ok(Date.now() - t1 < LIMIT_MS, 'took ' + (Date.now() - t1) + 'ms');
         assert.equal(classifyPrResponseBody('<!-- c --><!DOCTYPE html><html>').html, true);
     });
+});
+
+test('a secret of the cloud is no remedy: it cannot be provisioned to a member', async () => {
+    const said = async (list) => (await raise('bitbucket', () => respond(401, '{}'), list)).res.error;
+    const none = await said([]);
+    assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'persistent' }]), none);
+    assert.equal(await said([{ name: 'bitbucket_api_token', scope: 'cloud' }]), none);
 });

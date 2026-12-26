@@ -358,6 +358,7 @@ describe('ensureBacklogMember: degraded mode', () => {
         const h = await ensure(fleet, { beadsDir: null, scheduler });
         assert.equal(h.get().status, 'degraded');
         assert.match(h.get().reason, /--beads-dir/);
+        assert.equal(h.get().noBacklog, true);
         assert.equal(scheduler.pending.length, 0);
         assert.equal(fleet.state.registers.length, 0);
     });

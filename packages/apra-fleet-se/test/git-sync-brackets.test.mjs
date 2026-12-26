@@ -378,6 +378,7 @@ test('(e) synced mode REJECTS divergent origin URLs (cannot reconcile two remote
         doltProbe: async () => {},
     });
     check(res.ok === false, 'divergent origins must be rejected in synced mode');
+    check(/clone of another repository, do not change its address/.test(res.message), `message must not advise to change the address of another clone, got: ${res.message}`);
     check(/DIVERGENT origin/i.test(res.message), `message must name the divergent-origin failure, got: ${res.message}`);
 });
 
