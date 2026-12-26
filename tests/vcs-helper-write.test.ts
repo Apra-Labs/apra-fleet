@@ -20,6 +20,9 @@ const win = process.platform === 'win32';
 const shells: [string, OsCommands][] = win ? [['PowerShell', new WindowsCommands()], ['Git Bash', new WindowsGitBashCommands()]] : [['sh', new LinuxCommands()]];
 const sha = (v: string) => GIT_HELPER_SHA256 + crypto.createHash('sha256').update(v).digest('hex');
 
+/** Each character that a shell, printf or echo treats specially, alone and together. */
+const POSIX_TOKENS = [...`%"'$\`\\&^ `].map((c) => `a${c}b${c}`).concat(`%s%d%\\ "q" 'r' $HOME \`id\` \\n\\t\\\\0 & ^ !z`, `'`, `''`);
+
 let dir: string;
 let holder: ChildProcess | null = null;
 beforeEach(() => {
@@ -52,7 +55,7 @@ describe.each(shells)('%s', (shell, cmds) => {
     expect(await digest()).toBe(GIT_HELPER_GONE);
     // Characters the shells and cmd.exe treat specially. (A batch file cannot
     // echo a double quote or a percent sign written this way; no git host uses one in a token.)
-    for (const token of ['first-token', `sec&o^n${win ? '' : '%"'}d$t\`o|k<e>n`]) {
+    for (const token of ['first-token', 'sec&o^nd$t`o|k<e>n', ...(win ? [] : POSIX_TOKENS)]) {
       expect(await write(token)).toMatchObject({ code: 0, stderr: '' });
       expect(helper()).toHaveLength(1);
       expect(await digest()).toBe(sha(token));
@@ -146,6 +149,16 @@ describe.each(shells)('%s', (shell, cmds) => {
     expect(await digest()).toBe(sha('new-token'));
     expect(helper()).toHaveLength(1);
   }, 60_000);
+
+  it.runIf(!win)('readable by the user only also where an earlier file was not, and where the command that restricts it fails', async () => {
+    await write('one');
+    const file = path.join(dir, helper()[0]);
+    fs.chmodSync(file, 0o755);
+    const r = await run(shell, `umask 022; chmod() { [ "$1" = 600 ] && return 1; command chmod "$@"; }; ${cmds.gitCredentialHelperWrite('github.com', 'x-access-token', 'two', 'lab', undefined, 'm1')}; umask`);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o700);
+    // The rest of the shell keeps its own mask.
+    expect(r.stdout.trim()).toMatch(/0?022$/);
+  });
 
   it.runIf(!win)('a home that cannot be written: a clear error and nothing left', async () => {
     if (process.getuid?.() === 0) return;

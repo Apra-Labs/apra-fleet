@@ -61,14 +61,14 @@ vi.mock('../src/services/strategy.js', () => ({
       const held = files.get(agent.id) ?? files.set(agent.id, new Map()).get(agent.id)!;
       const stem = /\.fleet-git-credential-([a-z-]+)\./.exec(cmd)?.[1];
       if (stem && cmd.includes('FLEET_GIT_HELPER_SHA256')) {
-        const token = /echo "password=([^"]*)"/.exec(held.get(stem) ?? '')?.[1];
+        const token = /'password=([^']*)'/.exec(held.get(stem) ?? '')?.[1];
         return { stdout: token === undefined ? 'FLEET_GIT_HELPER=gone' : `FLEET_GIT_HELPER_SHA256=${crypto.createHash('sha256').update(token).digest('hex')}\n`, stderr: '', code: 0 };
       }
       if (stem && cmd.includes('FLEET_GIT_HELPER=')) return { stdout: `FLEET_GIT_HELPER=${held.has(stem) ? 'there' : 'gone'}\n`, stderr: '', code: 0 };
       if (stem && cmd.startsWith('rm -f')) held.delete(stem);
-      else if (stem && cmd.includes('echo "password=') && !deaf.has(agent.id)) held.set(stem, cmd);
-      if (stem && lost.has(agent.id) && cmd.includes('echo "password=')) throw new Error('connection lost');
-      return { stdout: stem && odd.has(agent.id) && cmd.includes('echo "password=') ? 'FLEET_GIT_HELPER_FILE=unrestricted\n' : '', stderr: '', code: 0 };
+      else if (stem && cmd.includes("'password=") && !deaf.has(agent.id)) held.set(stem, cmd);
+      if (stem && lost.has(agent.id) && cmd.includes("'password=")) throw new Error('connection lost');
+      return { stdout: stem && odd.has(agent.id) && cmd.includes("'password=") ? 'FLEET_GIT_HELPER_FILE=unrestricted\n' : '', stderr: '', code: 0 };
     },
     transferFiles: vi.fn(), close: vi.fn(),
   }),
@@ -232,7 +232,7 @@ describe('the sign-in follows the cloud secret', () => {
   });
 
   it('a sign-in by hand over it: the cloud one is taken away first; when the new one then fails, nothing of either is left to be mistaken', async () => {
-    onSend = (_id, cmd) => { if (cmd.includes('echo "password=')) throw new Error('connection lost'); };
+    onSend = (_id, cmd) => { if (cmd.includes("'password=")) throw new Error('connection lost'); };
     expect((await github({ token: 'typed-by-hand' })).structuredContent).toMatchObject({ ok: false });
     onSend = null;
     expect(fileOf()).toBeUndefined();
@@ -397,7 +397,7 @@ describe('a deploy from a cloud secret over another sign-in that breaks off', ()
   it('the same when the secret is withdrawn before the member can be asked', async () => {
     await byHand();
     lost.add(member.id);
-    onSend = (_id, cmd) => { if (cmd.includes('echo "password=')) away.add(member.id); };
+    onSend = (_id, cmd) => { if (cmd.includes("'password=")) away.add(member.id); };
     await github();
     onSend = null; lost.clear();
     await list();
@@ -411,7 +411,7 @@ describe('a deploy from a cloud secret over another sign-in that breaks off', ()
   it.each([['the cloud refused this computer', () => signIns.endAll('refused')], ['withdrawn', () => store.applyManifest([])]])('%s while the member is away: noted for good, also when the secret is listed again before the member is back', async (_n, end) => {
     await byHand();
     lost.add(member.id);
-    onSend = (_id, cmd) => { if (cmd.includes('echo "password=')) away.add(member.id); };
+    onSend = (_id, cmd) => { if (cmd.includes("'password=")) away.add(member.id); };
     await github();
     onSend = null; lost.clear();
     end();
@@ -426,7 +426,7 @@ describe('a deploy from a cloud secret over another sign-in that breaks off', ()
 
   it('the value did not arrive: the sign-in by hand stays, whatever happens to the secret', async () => {
     await byHand();
-    onSend = (_id, cmd) => { if (cmd.includes('echo "password=')) throw new Error('connection lost'); };
+    onSend = (_id, cmd) => { if (cmd.includes("'password=")) throw new Error('connection lost'); };
     await github();
     onSend = null;
     await list();
@@ -533,7 +533,7 @@ describe('remove_member', () => {
     addAgent(local);
     await github({ member_id: local.id, token: 'typed-by-hand' });
     signIns.stop();
-    if (arrived) lost.add(local.id); else onSend = (_id, cmd) => { if (cmd.includes('echo "password=')) throw new Error('connection lost'); };
+    if (arrived) lost.add(local.id); else onSend = (_id, cmd) => { if (cmd.includes("'password=")) throw new Error('connection lost'); };
     await github({ member_id: local.id });
     lost.clear(); onSend = null;
     expect(await removeMember({ member_id: local.id, force: false })).not.toContain('cloud secret');

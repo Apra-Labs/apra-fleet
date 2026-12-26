@@ -360,9 +360,11 @@ export class LinuxCommands implements OsCommands {
   // --- Git credential helper ---
 
   gitCredentialHelperWrite(host: string, username: string, token: string, label?: string, _scopeUrl?: string, memberId?: string): string {
-    const escapedHost = escapeDoubleQuoted(host);
-    const escapedUser = escapeDoubleQuoted(username);
-    const escapedToken = escapeDoubleQuoted(token);
+    // The helper prints each line with printf '%s\n' '<line>', and is itself
+    // written that way: a value is quoted once for each shell that reads it and
+    // is never part of a format string. (No echo: some interpret backslashes.)
+    const script = ['#!/bin/sh', ...['protocol=https', `host=${host}`, `username=${username}`, `password=${token}`]
+      .map((line) => `printf '%s\\n' ${escapeShellArg(line)}`)].map(escapeShellArg).join(' ');
     // $HOME (not `~`) -- `~` is only tilde-expanded by the shell in an UNQUOTED
     // leading position; every use below is inside double quotes (needed for
     // the other interpolated values), which suppresses that expansion.
@@ -373,11 +375,11 @@ export class LinuxCommands implements OsCommands {
     // reads a half written file, and a failure leaves the old one and says so.
     // Where no temp file can be put in place, the file itself is written.
     return [
-      `_fleet_gc="${credFile}"; _fleet_gt="$_fleet_gc.tmp"; _fleet_ok=0; _fleet_un=0; _fleet_direct=1`,
+      `_fleet_gc="${credFile}"; _fleet_gt="$_fleet_gc.tmp"; _fleet_ok=0; _fleet_un=0; _fleet_direct=1; _fleet_um=$(umask); umask 077`,
       // $1: the file. chmod 600 may fail (no file modes there); the file must be executable though.
-      `_fleet_put() { ( umask 077; : > "$1" ) 2>/dev/null || return 1; chmod 600 "$1" 2>/dev/null || _fleet_un=1; _fleet_direct=0; printf '#!/bin/sh\\necho "protocol=https"\\necho "host=${escapedHost}"\\necho "username=${escapedUser}"\\necho "password=${escapedToken}"\\n' > "$1" && { chmod +x "$1" 2>/dev/null || [ -x "$1" ]; }; }`,
+      `_fleet_put() { ( : > "$1" ) 2>/dev/null || return 1; chmod 600 "$1" 2>/dev/null || _fleet_un=1; _fleet_direct=0; printf '%s\\n' ${script} > "$1" && { chmod u+x "$1" 2>/dev/null || [ -x "$1" ]; }; }`,
       `rm -f "$_fleet_gt"; if _fleet_put "$_fleet_gt"; then if mv -f "$_fleet_gt" "$_fleet_gc" 2>/dev/null; then _fleet_ok=1; else _fleet_direct=1; fi; fi; rm -f "$_fleet_gt"`,
-      `if [ $_fleet_ok = 0 ] && [ $_fleet_direct = 1 ]; then _fleet_un=0; _fleet_put "$_fleet_gc" && _fleet_ok=1; fi`,
+      `if [ $_fleet_ok = 0 ] && [ $_fleet_direct = 1 ]; then _fleet_un=0; _fleet_put "$_fleet_gc" && _fleet_ok=1; fi; umask "$_fleet_um"`,
       `if [ $_fleet_ok = 0 ]; then echo '${GIT_HELPER_NOT_WRITTEN}' >&2; false; elif [ $_fleet_un = 1 ]; then echo ${GIT_HELPER_UNRESTRICTED}; fi`,
     ].join('; ');
   }

@@ -38,7 +38,9 @@ function forms(secret: string, usernames: string[]): string[] {
   add(encodeURIComponent(secret));
   // POSIX single quotes (escapeShellArg: httpGetStatusWithBearer, git-bash helper).
   add(escapeShellArgInner(secret));
-  // POSIX double quotes (linux/macos gitCredentialHelperWrite, ghAuthLogin).
+  // The same twice: a line of the helper script (linux/macos gitCredentialHelperWrite).
+  add(escapeShellArgInner(escapeShellArgInner(secret)));
+  // POSIX double quotes (ghAuthLogin).
   add(escapeDoubleQuoted(secret));
   add(escapeForDoubleQuotes(secret, false));
   // PowerShell single quotes (windows httpGetStatusWithBearer) and double quotes.
