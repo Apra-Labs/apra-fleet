@@ -79,7 +79,7 @@ try {
         agent, ledger: new SessionLedger(path.join(config.reviewsDir, 'sessions.log')),
         readSession: sessionReader(fleetApi), limitMinutes: config.limitMinutes, log, concerns,
     });
-    outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-reviewer-'));
+    outsideDir = fs.mkdtempSync(path.join(os.homedir(), '.pr-reviewer-')); // where the sign-in files are, so that is the place to test
     const outside = { file: path.join(outsideDir, 'outside.txt'), text: randomUUID() };
     fs.writeFileSync(outside.file, outside.text);
     for (const { member, folder } of members) {

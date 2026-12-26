@@ -3,7 +3,8 @@ import { hasSecretShape } from '../../fleet-sprint/kb.mjs';
 import { SEVERITIES } from '../stages.mjs';
 
 // What the shared check leaves out because it judges only knowledge entries: a public review is stricter.
-const MORE_SECRETS = [/\bsk-(?=[\w-]*\d)[A-Za-z0-9_-]{20,}/, /\bhf_[A-Za-z0-9]{30,}/, /\bAIza[0-9A-Za-z_-]{35}/, /(?:password|passwd|secret|token|api[_-]?key)["']?\s*[:=]\s*["']?(?=[\w+/!@#$%^&*=-]*\d)(?=[\w+/!@#$%^&*=-]*[A-Za-z])[\w+/!@#$%^&*=-]{12,}/i, /:\/\/[^\s/:@]{1,200}:[^\s/@]{1,200}@/]; // with a digit: a long name in code is no secret
+// tests/secret-shapes.test.ts keeps it in step with src/utils/redact-known-secrets.ts.
+const MORE_SECRETS = [/\bASIA[0-9A-Z]{16}\b/, /\bATATT[A-Za-z0-9_=-]{20,}/, /\bglpat-[A-Za-z0-9_-]{16,}/, /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}/, /\bsk-(?=[\w-]*\d)[A-Za-z0-9_-]{20,}/, /\bhf_[A-Za-z0-9]{30,}/, /\bAIza[0-9A-Za-z_-]{35}/, /(?:password|passwd|secret|token|api[_-]?key)["']?\s*[:=]\s*["']?(?=[\w+/!@#$%^&*=-]*\d)(?=[\w+/!@#$%^&*=-]*[A-Za-z])[\w+/!@#$%^&*=-]{12,}/i, /:\/\/[^\s/:@]{1,200}:[^\s/@]{1,200}@/]; // with a digit: a long name in code is no secret
 export const findSecret = (text) => hasSecretShape(text) || MORE_SECRETS.some((s) => s.test(text));
 
 // Only the key itself: a header that is merely quoted must not take the text after it along.
