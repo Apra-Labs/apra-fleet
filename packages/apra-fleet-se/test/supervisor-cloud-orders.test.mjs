@@ -16,6 +16,7 @@ import { createLedger } from '../src/supervisor/ledger.mjs';
 import { findSprintChild } from '../src/supervisor/process-identity.mjs';
 import { createReconciler, isPidAlive, killPid } from '../src/supervisor/reconcile.mjs';
 import { createSpawner } from '../src/supervisor/spawner.mjs';
+import { resolveSprintLogPath } from '../src/supervisor/spawner.mjs';
 import { createSupervisor } from '../src/supervisor/server.mjs';
 import { createProcessTracker } from './helpers/owned-pids.mjs';
 
@@ -264,6 +265,24 @@ describe('a stop', () => {
         const again = await up();
         assert.equal((await again.orders.stopRun('run-1')).ended, true);
         assert.equal(isPidAlive(other), true);
+    });
+
+    test('the file was lost while the sprint ran: not started again, and stopped by the order id the caller knows', async () => {
+        const s = await up();
+        const { storeId } = await s.orders.check(ORDER, request());
+        await s.orders.startSprint(ORDER, { ...request(), storeId });
+        const { childPid } = s.ledger.get(SPRINT);
+        for (const reserved of [true, false]) {
+            fs.rmSync(storeFile(), { force: true });
+            if (!reserved) { await s.ledger.release(SPRINT); fs.mkdirSync(path.dirname(resolveSprintLogPath(dir, SPRINT)), { recursive: true }); fs.closeSync(fs.openSync(resolveSprintLogPath(dir, SPRINT), 'a')); }
+            const again = await up();
+            assert.equal((await again.orders.state(ORDER)).phase, 'running');
+            await assert.rejects(start(again), code('already_started'));
+            if (reserved) { assert.deepEqual(again.orders.overview().strays, [SPRINT]); continue; }
+            assert.equal((await again.orders.stopRun('run-1', [ORDER])).ended, true);
+            assert.equal(isPidAlive(childPid), false);
+        }
+        assert.equal(spawns.length, 1);
     });
 
     test('never touches a local sprint', async () => {

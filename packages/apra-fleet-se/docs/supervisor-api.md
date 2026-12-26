@@ -483,7 +483,8 @@ here is used, and no file is written.
 - `GET /api/cloud-orders/:orderId`: `phase` is `none` (no process was created),
   `starting`, `not_started`, `running`, `ended` (with `end`) or `unknown` (it
   cannot be told now, for example because the processes cannot be listed).
-- `POST /api/cloud-runs/:runId/stop`: remembers the run as stopped, so that a
+- `POST /api/cloud-runs/:runId/stop`, body `{ orderIds? }` (the start orders of
+  the run that the caller knows): remembers the run as stopped, so that a
   start of it that comes later is refused, and force-releases its sprint.
   `ended: false` means that its process may still run. Asking again is harmless.
 

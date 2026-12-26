@@ -195,6 +195,16 @@ export function createCloudOrders(deps) {
     }
 
     const recordOf = (orderId) => (Object.hasOwn(store.orders, orderId) ? store.orders[orderId] : undefined);
+    /**
+     * The same, or a stand-in for an order that is not in the file although its
+     * sprint left a reservation or a run log here: the file was lost.
+     */
+    const traceOf = (orderId) => {
+        const rec = recordOf(orderId);
+        if (rec) return rec;
+        const sprintId = orderSprintId(orderId);
+        return ledger.get(sprintId) || logExists(sprintId) ? { orderId, runId: null, sprintId, phase: 'started', at: null, claim: null } : undefined;
+    };
     const backlogName = () => {
         const st = deps.backlogMember?.get?.();
         return st && st.status === 'ready' && st.member && st.member.name ? st.member.name : null;
@@ -202,14 +212,14 @@ export function createCloudOrders(deps) {
 
     /**
      * What became of an order, never by a guess:
-     *   none         not in the file: nothing was spawned for it
+     *   none         not in the file, and no trace of its sprint: nothing was spawned for it
      *   starting     its launch runs now, in this process
      *   not_started  its launch ended before a process was spawned
      *   running | ended (with `end`, null when nothing says how)
      *   unknown      it cannot be told now
      */
     async function stateOf(orderId) {
-        const rec = recordOf(orderId);
+        const rec = traceOf(orderId);
         if (starting.has(orderId)) return { phase: 'starting', sprintId: orderSprintId(orderId) };
         if (!rec) return { phase: 'none' };
         const { sprintId } = rec;
@@ -241,8 +251,8 @@ export function createCloudOrders(deps) {
         const found = await findChild(sprintId);
         if (!found.ok) return { phase: 'unknown', sprintId };
         if (found.pid == null) return { phase: 'ended', sprintId, end: endOf(readTerminalState(sprintId), []) };
-        await change((s) => { Object.assign(s.orders[orderId], { phase: 'started', pid: found.pid }); });
-        await reserveAgain(recordOf(orderId), found.pid);
+        if (recordOf(orderId)) await change((s) => { Object.assign(s.orders[orderId], { phase: 'started', pid: found.pid }); });
+        await reserveAgain(traceOf(orderId), found.pid);
         return { phase: 'running', sprintId };
     }
 
@@ -317,6 +327,7 @@ export function createCloudOrders(deps) {
         const running = starting.get(orderId);
         if (running) return running;
         if (rec) return stateOf(orderId);
+        if (traceOf(orderId)) throw new OrderRefusedError(409, 'already_started', 'the sprint of the order has a trace here, but no record');
         if (body.storeId !== store.storeId) throw new OrderRefusedError(409, 'orders_unavailable', 'the record of orders is not the one the order was checked with');
         const run = launchOnce(orderId, req).finally(() => starting.delete(orderId));
         starting.set(orderId, run);
@@ -370,13 +381,15 @@ export function createCloudOrders(deps) {
     /**
      * Stops what runs under a run, and remembers the run as stopped, so that a
      * start that comes later is refused. `ended: false`: something may still
-     * run; ask again.
+     * run; ask again. `orderIds`: the starts of the run that the caller knows,
+     * looked for also when the file here has lost them.
      */
-    async function stopRun(runId) {
+    async function stopRun(runId, orderIds = []) {
         usable();
         if (typeof runId !== 'string' || !RUN_ID.test(runId)) throw new OrderRefusedError(400, 'request_invalid', 'the request has no valid run id');
+        if (!Array.isArray(orderIds) || orderIds.length > 100 || !orderIds.every((id) => typeof id === 'string' && ORDER_ID.test(id))) throw new OrderRefusedError(400, 'request_invalid', 'the request has no valid order ids');
         if (!Object.hasOwn(store.stoppedRuns, runId)) await change((s) => { s.stoppedRuns[runId] = now(); });
-        const mine = () => Object.values(store.orders).filter((o) => o.runId === runId);
+        const mine = () => [...Object.values(store.orders).filter((o) => o.runId === runId), ...orderIds.filter((id) => !recordOf(id)).map(traceOf).filter(Boolean)];
         await Promise.all([...starting.values()].map((p) => p.catch(() => {})));
         const sprints = [];
         for (const rec of mine()) {
@@ -384,13 +397,24 @@ export function createCloudOrders(deps) {
             const st = await stateOf(rec.orderId);
             if (st.phase === 'unknown') return { ended: false, sprints };
             if (st.phase === 'not_started') continue;
-            const pid = ledger.get(rec.sprintId)?.childPid ?? recordOf(rec.orderId).pid ?? null;
+            let pid = ledger.get(rec.sprintId)?.childPid ?? recordOf(rec.orderId)?.pid ?? null;
+            if (pid == null && st.phase === 'running') {
+                // eslint-disable-next-line no-await-in-loop
+                const found = await findChild(rec.sprintId);
+                if (!found.ok) return { ended: false, sprints };
+                pid = found.pid;
+            }
+            let stop = recordOf(rec.orderId)?.stop ?? null;
             if (ledger.get(rec.sprintId)) {
                 try {
                     // eslint-disable-next-line no-await-in-loop
                     const audit = await reconciler.forceRelease(rec.sprintId, { by: 'cloud-order', reason: 'stopped by an order of the cloud' });
                     // eslint-disable-next-line no-await-in-loop
-                    if (audit.stop) await change((s) => { s.orders[rec.orderId].stop = audit.stop; });
+                    if (audit.stop) {
+                        stop = audit.stop;
+                        // eslint-disable-next-line no-await-in-loop
+                        if (recordOf(rec.orderId)) await change((s) => { s.orders[rec.orderId].stop = stop; });
+                    }
                 } catch (err) {
                     if (!err || err.code !== 'SPRINT_NOT_FOUND') throw err;
                 }
@@ -398,7 +422,7 @@ export function createCloudOrders(deps) {
             // The release goes on when the kill failed; `ended` must not.
             // eslint-disable-next-line no-await-in-loop
             if (pid != null && !(await gone(pid, rec.sprintId))) return { ended: false, sprints };
-            sprints.push({ orderId: rec.orderId, sprintId: rec.sprintId, stop: recordOf(rec.orderId).stop ?? null });
+            sprints.push({ orderId: rec.orderId, sprintId: rec.sprintId, stop });
         }
         return { ended: true, sprints, strays: strays() };
     }
@@ -450,5 +474,5 @@ export function registerCloudOrderRoutes(supervisor, orders) {
     supervisor.route('GET', '/api/cloud-orders/:orderId', answer(async (req, ctx) => orders.state(ctx.params.orderId)));
     supervisor.route('POST', '/api/cloud-orders/:orderId/check', answer(async (req, ctx) => orders.check(ctx.params.orderId, await readJsonBody(req))));
     supervisor.route('POST', '/api/cloud-orders/:orderId/start', answer(async (req, ctx) => orders.startSprint(ctx.params.orderId, await readJsonBody(req))));
-    supervisor.route('POST', '/api/cloud-runs/:runId/stop', answer(async (req, ctx) => orders.stopRun(ctx.params.runId)));
+    supervisor.route('POST', '/api/cloud-runs/:runId/stop', answer(async (req, ctx) => orders.stopRun(ctx.params.runId, (await readJsonBody(req))?.orderIds)));
 }
