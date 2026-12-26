@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { windowsExecutable } from '../os/windows-executable.js';
 
 export function isPidAlive(pid: number): boolean {
@@ -50,14 +50,8 @@ const NATIVE_CMDLINE_CS = [
 /** The command line of a live Windows pid read without WMI, or null (no such pid, access denied, PowerShell missing). */
 export function processCommandLineNative(pid: number): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  // The pid is interpolated only after the integer check above. The script is
-  // delivered base64 (UTF-16LE) via -EncodedCommand, never as quoted -Command text.
-  const script = `$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition @'
-${NATIVE_CMDLINE_CS}
-'@; $c = [FleetCmd]::Read(${pid}); if ($c) { [Console]::Out.Write($c) }`;
   try {
-    const out = execFileSync(windowsExecutable('powershell.exe'),
-      ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    const out = execFileSync(windowsExecutable('powershell.exe'), nativeArgs(pid),
       { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 15_000 });
     const trimmed = String(out).trim();
     return trimmed === '' ? null : trimmed;
@@ -66,10 +60,39 @@ ${NATIVE_CMDLINE_CS}
   }
 }
 
+/** The pid is interpolated only after an integer check. The script is delivered
+ *  base64 (UTF-16LE) via -EncodedCommand, never as quoted -Command text. */
+function nativeArgs(pid: number): string[] {
+  const script = `$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition @'
+${NATIVE_CMDLINE_CS}
+'@; $c = [FleetCmd]::Read(${pid}); if ($c) { [Console]::Out.Write($c) }`;
+  return ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+}
+
+const wmiArgs = (pid: number): string[] => ['-NoProfile', '-NonInteractive', '-Command',
+  `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`];
+const psArgs = (pid: number): string[] => ['-p', String(pid), '-o', 'command='];
+
+/**
+ * processCommandLine() without blocking the event loop, for callers in a
+ * running server: null when it cannot be read within the time limit.
+ */
+export async function processCommandLineAsync(pid: number): Promise<string | null> {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const run = (file: string, args: string[]) => new Promise<string | null>((resolve) => {
+    try {
+      execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout: 10_000 }, (err, out) => resolve(err ? null : String(out).trim() || null));
+    } catch {
+      resolve(null);
+    }
+  });
+  if (process.platform !== 'win32') return run('ps', psArgs(pid));
+  return await run(windowsExecutable('powershell.exe'), nativeArgs(pid)) ?? run(windowsExecutable('powershell.exe'), wmiArgs(pid));
+}
+
 function processCommandLineWmi(pid: number): string | null {
   try {
-    const out = execFileSync(windowsExecutable('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command',
-      `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+    const out = execFileSync(windowsExecutable('powershell.exe'), wmiArgs(pid),
     { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 10_000 });
     const trimmed = String(out).trim();
     return trimmed === '' ? null : trimmed;
@@ -96,7 +119,7 @@ export function processCommandLine(
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (readers.platform === 'win32') return readers.native(pid) ?? readers.wmi(pid);
   try {
-    const out = execFileSync('ps', ['-p', String(pid), '-o', 'command='],
+    const out = execFileSync('ps', psArgs(pid),
       { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 10_000 });
     const trimmed = String(out).trim();
     return trimmed === '' ? null : trimmed;

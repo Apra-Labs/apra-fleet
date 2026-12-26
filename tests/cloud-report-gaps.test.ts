@@ -13,6 +13,8 @@ import {
   buildSprintView, cleanText, packRun, prepareClean, replyFacts, replyWord, PR_SKIPPED_OTHER, PR_SKIPPED_SENTENCES, type SprintInput,
 } from '../src/services/cloud-sprint-view.js';
 import { collectMemberStatus, type MemberStatusDeps } from '../src/services/cloud-member-status.js';
+import { markBusy, noteDetachedTask, ownWork } from '../src/services/member-busy.js';
+import { inFlightAgents } from '../src/services/in-flight-agents.js';
 import { realHeartbeatDeps, startDeviceHeartbeat, type HeartbeatDeps } from '../src/services/cloud-device.js';
 // @ts-expect-error -- the engine's contracts are plain .mjs
 import { SCHEMAS, FALLBACK_SCHEMAS } from '../packages/apra-fleet-se/fleet-sprint/contracts.mjs';
@@ -231,6 +233,17 @@ describe('finalReview', () => {
     expect(cleanText('https://host.example/opt/x and packages/a/data/b', ctx, 200, { paths: true })).toBe('https://host.example/opt/x and packages/a/data/b');
   });
 
+  it.each([
+    'file:///opt/build/x.mjs', 'file:///app/dist/x.js', 'file:///srv2/x', '/app/build/x', '/__w/repo/build', '/nix/store/x', '/code/x', '/projects/x',
+    'C:\\Users\\Jane Doe', '\\\\nas\\share\\Team Notes', 'D:\\work\\My Old Files 2',
+  ])('a file URL, a container root and a last name with a space go whole: %s', (p) => {
+    expect(cleanText(`at ${p}, then`, prepareClean([], null), 200, { paths: true })).toBe('at [path], then');
+  });
+
+  it('words after a file name are not taken for the path', () => {
+    expect(cleanText('C:\\work\\a.ts Failed here', prepareClean([], null), 200, { paths: true })).toBe('[path] Failed here');
+  });
+
   it.each(['/c/work/repo/x', '/d/w/x', '/mnt/c/work/x', '/root/w', 'file:///C:/work/x', '/runner/_work/x', '$HOME/work/x', '%USERPROFILE%\\work\\x', '${HOME}/work'])('a local path is hidden: %s', (p) => {
     const out = cleanText(`at ${p} now`, prepareClean([], null), 200, { paths: true });
     expect(out).toMatch(/\[(path|home)\]/);
@@ -357,6 +370,14 @@ describe('a step has a result only with an answer', () => {
     expect(step('Final Review C2', [['x1', { verdict: 'PASS' }]], {}, record())).toBe('approved');
   });
 
+  it('the part of a final review before its catch-up review is no step of its own', () => {
+    const run = sampleRun();
+    run.tree[0].phases.at(-1).phaseEndedAt = at(20);
+    run.tree[0].phases.push(phase('Final Review C2', 20, 21, []), phase('Review C2 catch-up', 21, 23, [agent('c1', 21, { label: 'Review' })]), phase('Final Review C2', 23, 25, [agent('x1', 23, { label: 'Final Review' })]));
+    const steps = buildSprintView(input(run, null))!.run.steps;
+    expect(steps.filter((s) => s.kind === 'final-review').map((s) => s.startedAt)).toEqual([at(23)]);
+  });
+
   it('steps that need no answer are done; the engine\'s recorded verdict counts without one', () => {
     for (const title of ['Develop C2 R1', 'Ensure Sprint Branch', 'Harvest C2', 'Publish PR C2']) expect(step(title, []), title).toBe('done');
     expect(step('Final Review C2', [], stopped, record({ verdict: 'FAIL', made: 'engine' }))).toBe('failed');
@@ -374,12 +395,34 @@ describe('memberStatus', () => {
       { id: 'l7' }, { id: 'l8', cloudMember: link('c-twice') }, { id: 'l9', cloudMember: link('c-twice') }, { id: 'l10', cloudMember: link('c-new') },
     ],
     statuses: () => ({ l1: 'busy(02:14)', l2: 'idle', l3: 'unknown', l4: 'offline', l5: 'idle', l7: 'busy' }),
-    inFlight: new Set(['l5']),
+    work: (id) => (id === 'l5' ? 'busy' : 'idle'),
     ...over,
   });
 
   it('is keyed by the cloud id of the members of this device', () => {
     expect(collectMemberStatus('dev-1', deps())).toEqual({ 'c-busy': 'busy', 'c-idle': 'idle', 'c-stalled': 'unknown', 'c-off': 'unknown', 'c-prompt': 'busy', 'c-new': 'unknown' });
+  });
+
+  it('idle is never a guess: only work that this server saw end, with nothing running', () => {
+    const say = (id: string) => collectMemberStatus('dev-1', { listAgents: () => [{ id, cloudMember: link('c') }], statuses: () => ({ [id]: 'idle' }), work: ownWork }).c;
+    // Written idle at a start, or by a status check: nothing was seen to end.
+    expect(say('w-new')).toBe('unknown');
+    const first = markBusy('w-two');
+    const second = markBusy('w-two');
+    // The first to end, or a status check, writes idle while the other still runs.
+    first();
+    first();
+    expect(say('w-two')).toBe('busy');
+    second();
+    expect(say('w-two')).toBe('idle');
+    inFlightAgents.add('w-prompt');
+    expect(say('w-prompt')).toBe('busy');
+    inFlightAgents.delete('w-prompt');
+    expect(say('w-prompt')).toBe('idle');
+    noteDetachedTask('w-two');
+    expect(say('w-two')).toBe('unknown');
+    markBusy('w-two')();
+    expect(say('w-two')).toBe('unknown');
   });
 
   it('says unknown when the state can not be read, and names at most 500', () => {
@@ -442,6 +485,8 @@ describe('memberStatus', () => {
     fs.mkdirSync(dir, { recursive: true });
     const member = (id: string) => ({ id, friendlyName: `name-${id}`, icon: 'x', cloudMember: link(`c-${id}`) });
     fs.writeFileSync(registry, JSON.stringify({ version: '1.0', agents: ['a', 'b', 'c'].map(member) }));
+    // Idle is said only of a member whose work this server saw end.
+    markBusy('b')();
     fs.writeFileSync(state, JSON.stringify({ a: 'busy', b: 'idle', c: 'busy' }));
     fs.writeFileSync(owners, JSON.stringify({ a: process.pid, c: 2 ** 30 }));
     const bodies: Obj[] = [];

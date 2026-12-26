@@ -116,9 +116,14 @@ export interface CleanOptions {
 /** A folder name in a path; a name with spaces (at most four words) counts when a separator follows it. */
 const PATH_NAME = '[^\\\\/\\s"\'`<>|:*?,;()\\[\\]{}]+';
 const PATH_FOLDERS = `(?:${PATH_NAME}(?: ${PATH_NAME}){0,3}[\\\\/]+)*`;
+/** After a drive or a share, the last name goes on over words that start a capital (C:\\Users\\Jane Doe); a file name with an extension ends it. */
+const LAST_WORDS = `(?:(?<!\\.[A-Za-z0-9]{1,5})(?: [A-Z0-9]${PATH_NAME.slice(0, -1)}*)){0,3}`;
 const LOCAL_PATH = new RegExp(
   // C:\..., \\server\share\..., /c/... (Git Bash), /opt/..., ~/..., $HOME/... and %VAR%\...; a repository path (src/a.ts) and a route (/api/x) stay.
-  `(?:(?<![A-Za-z0-9])[A-Za-z]:[\\\\/]+|(?<![\\\\\\w])\\\\\\\\(?=\\w)|(?<![\\w.:/-])(?:/[A-Za-z])?/(?:home|Users|root|opt|tmp|var|etc|srv|usr|mnt|media|private|Volumes|data|workspaces?|builds?|runner|Library|Applications)/|(?<![\\w.:/-])/[a-z]/(?=[^/\\s])|(?<![\\w/])~[\\\\/]+|(?:%[A-Za-z_]+%|\\$\\{?HOME\\}?)[\\\\/]+)`
+  // A file: URL goes whole, and so does a drive or share path with the words of its last name.
+  `(?<![A-Za-z])file:/{2,}(?:[A-Za-z]:[\\\\/]*)?${PATH_FOLDERS}(?:${PATH_NAME})?`
+  + `|(?:(?<![A-Za-z0-9])[A-Za-z]:[\\\\/]+|(?<![\\\\\\w])\\\\\\\\(?=\\w))${PATH_FOLDERS}(?:${PATH_NAME}${LAST_WORDS})?`
+  + `|(?:(?<![\\w.:/-])(?:/[A-Za-z])?/(?:home|Users|root|opt|tmp|var|etc|srv|usr|mnt|media|private|Volumes|data|workspaces?|builds?|runner|Library|Applications|app|__w|nix|code|projects)/|(?<![\\w.:/-])/[a-z]/(?=[^/\\s])|(?<![\\w/])~[\\\\/]+|(?:%[A-Za-z_]+%|\\$\\{?HOME\\}?)[\\\\/]+)`
   + `${PATH_FOLDERS}(?:${PATH_NAME})?`,
   'g',
 );
@@ -797,7 +802,10 @@ function stepRows(b: Built, input: SprintInput, final: FinalOutcome | null, over
   const skipped = prSkippedOf(input.run);
   // A run that ended in the publish step (a failed create, an abort) records no `pushed`.
   const unpublished = over && obj(input.run.result).pushed !== true;
-  return b.phases.slice(-MAX_LIST).map((p) => {
+  // A catch-up review splits the final review's phase: the part before it has no prompt and is no step.
+  const split = (p: Built['phases'][number], i: number): boolean => p.kind === 'final-review' && !!p.endedAt
+    && !p.events.some((a) => a.type === 'agent') && b.phases.slice(i + 1).some((q) => q.kind === p.kind);
+  return b.phases.filter((p, i) => !split(p, i)).slice(-MAX_LIST).map((p) => {
     let result: RunStep['result'] = null;
     if (p.endedAt) {
       const agents = p.events.filter((a) => a.type === 'agent' && a.duration !== undefined);

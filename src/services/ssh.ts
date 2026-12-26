@@ -1,4 +1,5 @@
 import { Client, type ClientChannel, type ConnectConfig } from 'ssh2';
+import { stoppedError } from './stopped-error.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -382,6 +383,9 @@ export async function execCommand(
   return new Promise<SSHExecResult>((resolve, reject) => {
     let settled = false;
     let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
+    // Set by the output handlers; a time limit names them in its error.
+    let stdoutSpillPath: string | null = null;
+    let stderrSpillPath: string | null = null;
     function settle(fn: () => void) {
       if (settled) return;
       settled = true;
@@ -399,7 +403,7 @@ export async function execCommand(
       inactivityTimer = setTimeout(() => {
         killRemoteTree();
         closeStream();
-        settle(() => reject(new Error(`Command timed out after ${timeoutMs}ms of inactivity`)));
+        settle(() => reject(stoppedError(`Command timed out after ${timeoutMs}ms of inactivity`, stdoutSpillPath, stderrSpillPath)));
       }, timeoutMs);
       inactivityTimer.unref();
     }
@@ -411,7 +415,7 @@ export async function execCommand(
       maxTotalTimer = setTimeout(() => {
         killRemoteTree();
         closeStream();
-        settle(() => reject(new Error(`Command exceeded max total time of ${maxTotalMs}ms`)));
+        settle(() => reject(stoppedError(`Command exceeded max total time of ${maxTotalMs}ms`, stdoutSpillPath, stderrSpillPath)));
       }, maxTotalMs);
       maxTotalTimer.unref();
     }
@@ -442,8 +446,6 @@ export async function execCommand(
       let stderrLen = 0;
       let stdoutSpillStream: fs.WriteStream | null = null;
       let stderrSpillStream: fs.WriteStream | null = null;
-      let stdoutSpillPath: string | null = null;
-      let stderrSpillPath: string | null = null;
       const pidMarker = createPidMarkerFilter(command, (pid) => {
         capturedPid = pid;
         onPidCaptured?.(pid);

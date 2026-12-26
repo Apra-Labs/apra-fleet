@@ -13,28 +13,34 @@
  *    running sprint as not live until it knows its port);
  *  - a reservation at this server (member_reservation), which also covers a
  *    launch before its lock exists.
- * The clone is in use when a sprint names one of its members, and by any
- * sprint at all when a sprint can run bd in it without naming it:
- *  - a member of the clone is unreservable, or is the supervisor's backlog
- *    member: every sprint of the supervisor runs its beads commands there, and
- *    none of the three lists it;
- *  - the sprint is not one the supervisor lists (a command line run): its role
- *    map can name members that its lock and reservations do not.
+ * The clone is in use when a sprint names one of its members, and by a sprint
+ * that names none of them when that sprint can still run bd in it:
+ *  - the clone is the supervisor's backlog member's: every sprint of the
+ *    supervisor runs its beads commands there, and none of the three lists it;
+ *  - a member of the clone is unreservable and a sprint holds a lock or is
+ *    listed: it can not be named by a reservation;
+ *  - the sprint holds a lock and the supervisor does not list it (a command
+ *    line run): its role map can name members that its lock does not.
+ * A reservation alone, which may be left behind, counts for the clones of its
+ * member and for the backlog clone only.
  * A caller that follows the end of a sprint asks with `anySprint`: then every
- * live sprint counts for every clone.
+ * sprint with a lock or a listing counts for every clone.
  * Only files, this server's registry and the local supervisor are read, and
  * only when the cloud is about to run bd.
  *
  * Left behind state does not hold a clone back for good: a lock counts while
- * its process lives and only if it was written since this computer started; a
+ * its process lives and is not by its command line another program (the
+ * process id was given out again), and only if it was written since this
+ * computer started; a
  * sprint listed with a dead process does not count; a reservation alone, or a
  * listed sprint without a process id, counts for a day.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { realFleetSeProbes } from '../cli/fleet-se-guard.js';
+import { isFleetSprintCommandLine, realFleetSeProbes } from '../cli/fleet-se-guard.js';
 import { readSupervisorLiveness, type SupervisorLiveness } from '../cli/supervisor-liveness.js';
+import { processCommandLineAsync } from '../utils/process-utils.js';
 import { getAllAgents } from './registry.js';
 import type { Agent } from '../types.js';
 
@@ -43,6 +49,8 @@ export type CloneUse = 'free' | 'in-use' | 'unknown';
 export const RESERVATION_ALONE_MS = 24 * 60 * 60 * 1000;
 /** A file that a running writer replaces or fills at once: older and unreadable is left behind. */
 export const LEFT_BEHIND_MS = 60 * 1000;
+/** How long what a lock's process was found to run is kept. */
+export const COMMAND_LINE_KEPT_MS = 30 * 60 * 1000;
 const SUPERVISOR_TIMEOUT_MS = 10 * 1000;
 
 export interface CloneUseOptions {
@@ -54,6 +62,8 @@ export interface CloneUseDeps {
   listAgents(): Agent[];
   lockDir(): string;
   isPidAlive(pid: number): boolean;
+  /** Command line of a live pid, or null when it can not be read. Never blocks the server. */
+  commandLine(pid: number): Promise<string | null>;
   /** When this computer started, in ms since the epoch. */
   bootedAt(): number;
   now(): number;
@@ -65,6 +75,7 @@ const realDeps = (): CloneUseDeps => ({
   listAgents: getAllAgents,
   lockDir: realFleetSeProbes.lockDir,
   isPidAlive: realFleetSeProbes.isPidAlive,
+  commandLine: processCommandLineAsync,
   bootedAt: () => Date.now() - os.uptime() * 1000,
   now: Date.now,
   supervisor: () => readSupervisorLiveness(),
@@ -75,7 +86,7 @@ function cloneKey(a: Agent): string {
   const machine = a.agentType === 'local' ? 'local' : `${a.username ?? ''}@${a.host ?? ''}:${a.port ?? ''}`;
   const folder = String(a.workFolder ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
   // Windows paths name the same folder in any case.
-  return `${machine}|${/^[A-Za-z]:/.test(folder) ? folder.toLowerCase() : folder}`;
+  return `${machine}|${/^([A-Za-z]:|\/\/)/.test(folder) ? folder.toLowerCase() : folder}`;
 }
 
 /** As sprint-lock.mjs writes a member into a lock file name. */
@@ -97,7 +108,8 @@ interface Seen {
 
 const nothing = (): Seen => ({ named: false, unknown: false, live: [] });
 
-function locks(deps: CloneUseDeps, names: string[]): Seen {
+/** `reused`: the lock's process id is now that of a program that is no sprint. */
+async function locks(deps: CloneUseDeps, names: string[], reused: (file: string, written: number, pid: number) => Promise<boolean>, listed: (number | string)[]): Promise<Seen> {
   const dir = deps.lockDir();
   const seen = nothing();
   let files: string[];
@@ -111,7 +123,8 @@ function locks(deps: CloneUseDeps, names: string[]): Seen {
       if (written < deps.bootedAt()) continue;
       const pid = Number(fs.readFileSync(file, 'utf8').trim());
       if (Number.isInteger(pid) && pid > 0) {
-        if (deps.isPidAlive(pid)) { seen.live.push(pid); seen.named ||= named; }
+        // A live sprint that the supervisor lists needs no look at its process.
+        if (deps.isPidAlive(pid) && (listed.includes(pid) || !await reused(file, written, pid))) { seen.live.push(pid); seen.named ||= named; }
       } else if (deps.now() - written < LEFT_BEHIND_MS) seen.unknown = true;
     } catch (err: any) {
       if (err?.code !== 'ENOENT') seen.unknown = true;
@@ -189,6 +202,23 @@ export function createCloneUseCheck(deps: CloneUseDeps = realDeps()): (agent: Ag
     return deps.now() - seen.get(key)! < RESERVATION_ALONE_MS;
   };
 
+  /** Lock -> what its process's command line said. */
+  const asked = new Map<string, { at: number; pid: number; reused: boolean }>();
+  /** Drops what was found for a process that ended, and what is old. */
+  const forget = (): void => {
+    for (const [k, v] of asked) if (!deps.isPidAlive(v.pid) || deps.now() - v.at >= COMMAND_LINE_KEPT_MS) asked.delete(k);
+  };
+  const reused = async (file: string, written: number, pid: number): Promise<boolean> => {
+    const key = `${file}\n${written}\n${pid}`;
+    const known = asked.get(key);
+    if (known) return known.reused;
+    const cmd = await deps.commandLine(pid);
+    // As the install guard reads it: a line that can not be read counts as a sprint.
+    const answer = cmd !== null && !isFleetSprintCommandLine(cmd);
+    asked.set(key, { at: deps.now(), pid, reused: answer });
+    return answer;
+  };
+
   function reservations(all: Agent[], names: string[]): Seen {
     const held = nothing();
     for (const m of all) {
@@ -211,17 +241,19 @@ export function createCloneUseCheck(deps: CloneUseDeps = realDeps()): (agent: Ag
       // A sprint names its members by name or id.
       const names = members.flatMap((m) => [m.friendlyName, m.id]).filter(Boolean);
       const reserved = reservations(all, names);
-      const locked = locks(deps, names);
       const supervised = await supervisorSprints(deps, names, (id) => withinADay(`sprint\n${id}`));
+      forget();
+      const locked = await locks(deps, names, reused, supervised.live);
       if (reserved.named || locked.named || supervised.named) return 'in-use';
       const unknown = locked.unknown || supervised.unknown;
-      const live = [...reserved.live, ...locked.live, ...supervised.live];
-      if (live.length > 0) {
+      // Sprints seen by a lock or a listing: a reservation alone may be left behind.
+      const running = [...locked.live, ...supervised.live];
+      if (running.length > 0) {
         if (opts.anySprint || members.some((m) => m.unreservable)) return 'in-use';
         // A sprint the supervisor does not list may run bd through a member it names nowhere.
-        if ([...reserved.live, ...locked.live].some((x) => !supervised.listed.has(x))) return 'in-use';
-        if (supervised.port && await isBacklogClone(deps, supervised.port, names)) return 'in-use';
+        if (locked.live.some((x) => !supervised.listed.has(x))) return 'in-use';
       }
+      if ((running.length > 0 || reserved.live.length > 0) && supervised.port && await isBacklogClone(deps, supervised.port, names)) return 'in-use';
       return unknown ? 'unknown' : 'free';
     } catch {
       return 'unknown';

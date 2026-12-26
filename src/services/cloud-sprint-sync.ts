@@ -42,7 +42,6 @@ export const POLL_MS = 15 * 1000;
 export const ROW_MIN_MS = 15 * 1000;
 export const ROW_REPEAT_MS = 5 * 60 * 1000;
 export const RUN_MIN_MS = 60 * 1000;
-export const BACKLOG_MIN_MS = 60 * 1000;
 const LOCAL_TIMEOUT_MS = 10 * 1000;
 const CLOUD_TIMEOUT_MS = 30 * 1000;
 const PUT_TIMEOUT_MS = 100 * 1000;
@@ -161,8 +160,11 @@ export interface CloudSprintSyncDeps {
   secretValues(): string[];
   secretsReady?(): boolean;
   userName(): string | null;
-  /** Asks the beads sync to read device/beads again, which also looks at every backlog. */
-  refreshProjects?(): void;
+  /**
+   * Asks the beads sync to read device/beads again, which also looks at every
+   * backlog. `afterSprint`: a sprint ended; only an export is asked for.
+   */
+  refreshProjects?(afterSprint?: boolean): void;
   endRecord?(runId: string): Obj | null;
   stateFile?: string;
 }
@@ -234,7 +236,6 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
   let clean: { values: string[]; user: string | null; ctx: CleanContext } | null = null;
   /** A sprint ended and the backlogs were not looked at since. */
   let backlogDue = false;
-  let backlogAskedAt = -Infinity;
 
   const once = (key: string, msg: string): void => { if (!said.has(key)) { if (said.size > 1000) said.clear(); said.add(key); deps.log(msg); } };
 
@@ -329,15 +330,13 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
 
   /**
    * A sprint that ended has planned and closed items: its backlog is exported
-   * now instead of at the next periodic pull, at most once a minute. A clone
-   * that a sprint uses is left alone by the beads sync (cloud-clone-use.ts), and
-   * after this ask nothing runs while another sprint is live.
+   * soon instead of at the next periodic pull. Every end is passed on: the
+   * beads sync waits for a quiet time after the last one.
    */
   function askForBacklog(): void {
-    if (!backlogDue || stopped || now() - backlogAskedAt < BACKLOG_MIN_MS) return;
+    if (!backlogDue || stopped) return;
     backlogDue = false;
-    backlogAskedAt = now();
-    deps.refreshProjects?.();
+    deps.refreshProjects?.(true);
   }
 
   /** A final row the cloud never takes (its project is gone) is given up after a while. */

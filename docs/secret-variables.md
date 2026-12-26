@@ -178,9 +178,11 @@ the switch off, is not affected by any failure in the cloud code.
 - The heartbeat of a joined device (with or without `cloud.deviceSync`) carries facts about the
   computer, its health, and `memberStatus`: for each member of this device that is linked to a cloud
   member, `busy`, `idle` or `unknown` under the cloud's member id. It is read from what the server
-  already holds; no member is asked. `idle` is the last recorded end of work of an apra-fleet server
-  with this data folder, so it does not see another program that uses the member; a member with
-  nothing recorded is `unknown`. A device that has not joined sends nothing.
+  already holds; no member is asked. `idle` is said only when this server saw its own work on the
+  member end (a prompt, a command or a transfer) and nothing of it runs; a member it has not worked
+  with since it started, and one it started a `long_running` task on, is `unknown`. It does not see
+  another program that uses the member, nor a task that an earlier server left running. A device
+  that has not joined sends nothing.
 
 - The cloud never pushes. It keeps a change marker for each device and moves it whenever what the
   device is given changes. The server reads it from its cloud heartbeat (every 2 minutes) and from
@@ -210,7 +212,7 @@ the switch off, is not affected by any failure in the cloud code.
   (default 60, kept within 15 to 3600) passed since the last upload; an unchanged backlog is never
   uploaded again. The upload link is never logged. Memories (`bd remember`) are never exported.
   The first export waits for the first complete pull of the cloud secrets. When a sprint that is
-  shown in the cloud ends, the backlogs are looked at again at once (at most once a minute).
+  shown in the cloud ends, the backlogs are exported again soon (see below).
   bd must match the pinned version. A request for a new backlog (seed) is not run by this version: it is reported
   as `unsupported`. When the workspace does not know the prefix of a project's backlog yet, the server
   reads it with `bd config get issue_prefix` in the same work folder and sends that prefix, nothing
@@ -224,29 +226,35 @@ the switch off, is not affected by any failure in the cloud code.
   A clone is one work folder on one machine, with every member registered on it. A sprint is seen in
   a sprint lock of this computer (supervisor or command line), in a sprint that the supervisor does
   not list as over, or in a member reservation at this server. The clone is in use when one of them
-  names one of its members. Every live sprint counts for it, whatever it names, when one of its
-  members is unreservable or is the supervisor's backlog member (which no sprint lists), and every
-  sprint that the supervisor does not list counts for every clone (its role map can name members
-  that nothing else shows). After a sprint ended, nothing runs in any clone while another sprint is
-  live. A clone is also left alone while this can not be told.
-- The work is not dropped: the server looks again every minute and runs it within about two minutes
-  after the clone is free. While sprints that this computer can see follow each other without a
-  gap, nothing forces it through: the cloud's backlog stays as old as the last gap, for as long as
-  that goes on. A
-  lock of a dead process or from before the last start of the computer does not count, nor does a
-  listed sprint whose process is gone; a reservation, or a listed sprint without a process id, with
-  nothing else behind it counts for one day. A sprint run from another computer is not seen, except
-  by its reservation at this server. A command line run takes its lock only after its own start-up
-  checks, and the supervisor lists a sprint only once it is launched: a cloud command can run beside
-  those first beads commands. A launch from the dashboard pulls the supervisor's clone first and is
-  refused when a cloud command holds that lock for longer than the launch waits; launch again.
+  names one of its members. A sprint with a lock or a listing also counts when one of the clone's
+  members is unreservable, and every clone counts for one that the supervisor does not list (its
+  role map can name members that nothing else shows). The supervisor's backlog member, which no
+  sprint lists, is in use during any sprint, also one seen by a reservation only. A clone is also
+  left alone while this can not be told.
+- A pull that a sprint held back is not made up for: it runs at its next normal time (a marker
+  change or the periodic pull, so within about 35 minutes), and so does a setup or a refresh asked
+  in the console meanwhile. The end of a sprint asks for an export only: `bd export` of the backlog
+  clone as it is, with no `bd dolt pull` and no `bd bootstrap` (a refresh asked meanwhile stays
+  open for the next pull), a minute after the last sprint
+  ended. While any sprint is live it waits and looks again every minute. While sprints follow each
+  other without a gap, the cloud's backlog stays as old as the last gap.
+- A lock does not count when its process is dead or runs another program by its command line, or
+  when it is from before the last start of the computer; nor does a listed sprint whose process is
+  gone. A reservation, or a listed sprint without a process id, with nothing else behind it counts
+  for one day, counted again after a restart of the server. A sprint run from another computer is
+  not seen, except by its reservation at this server. A command line run takes its lock only after
+  its own start-up checks, and the supervisor lists a sprint only once it is launched: a cloud
+  command can run beside those first beads commands. A launch from the dashboard pulls the
+  supervisor's clone first and is refused when a cloud command holds that lock for longer than the
+  launch waits; launch again.
 - A command that already runs when a sprint starts goes on, and no further one starts. `bd export`
-  is stopped after 60 seconds, so a sprint's own `bd dolt pull` or push that waits for it goes on. A stopped export is reported as
-  `upload_failed` and tried again after 5 minutes, then after pauses that double up to 6 hours (at
-  once after a refresh or a new request from the console). `bd dolt pull` and `bd bootstrap`
-  write, so they have no such limit (only the 10 minutes without output that stop any of them): on
-  Linux and macOS a sprint that starts while one of them takes longer than about 70 seconds more can
-  fail on the held lock; on Windows it waits.
+  is stopped after 60 seconds, 30 for the export after a sprint, so that a sprint's own `bd dolt
+  pull` or push that waits for it goes on. A stopped export is reported as `upload_failed`, and no
+  export with that limit or a shorter one is tried for 5 minutes, then for pauses that double up to
+  6 hours (a refresh or a new request from the console ends the pause). `bd dolt pull` and `bd
+  bootstrap` write, so they have no such limit (only the 10 minutes without output that stop any of
+  them): on Linux and macOS a sprint that starts while one of them takes longer than about 70
+  seconds more can fail on the held lock; on Windows it waits.
 - Sprint views show the fleet-sprint runs of this device in the cloud. The server reads them from this
   user's running supervisor over its local HTTP API (GET only, every 15 seconds, and only while a
   project this device supervises has a known prefix or a sprint already shown has not ended). It
@@ -270,18 +278,25 @@ the switch off, is not affected by any failure in the cloud code.
     `newItems` (title and priority) and, when the reviewer gave one, `mergeAssessment`. When the
     engine failed a sprint that the reviewer passed, `forced` holds one fixed sentence that says
     why; when the engine made the verdict without any answer, `made` is `engine` and `notes` is
-    null. File paths in these texts become `[path]`. `notes` is cut at 8000 characters, other
-    texts at 500, each list at 50 entries, and `truncated` says so. The replacement below is best
-    effort: a reviewer can quote something that it does not recognise.
+    null. The reviewer's `merge_assessment.recommendation` is left out when it does not fit the
+    result. `reopened` and `newItems` are what the reviewer asked for: the engine leaves a reopen
+    out (an item below the sprint's goal) or may fail to file a finding. `notes` is cut at 8000
+    characters, other texts at 500, each list at 50 entries, and `truncated` says so.
+  - **The final review's texts are free text and can quote commands, error messages, file contents
+    and item descriptions.** What is replaced in them is best effort only. Local absolute paths
+    become `[path]` for drive letters, network shares, `file:` URLs, home folders and common Unix,
+    container and CI roots (`/home`, `/opt`, `/app`, `/__w`, `/nix` and the like); a path under
+    another root stays, as do paths relative to a repository and, after a space in the last name of a
+    Windows path, a word that starts in lower case.
   - A sprint that ended without a confirmed pull request says why with one fixed sentence. The publish
     step is `part_not_run` only where it is certain that none was opened, and has no result where one
-    may exist.
+    may exist. An aborted sprint gives no reason.
   - Titles, names, questions and the final review's texts go through the same best-effort replacement as a snapshot, and e-mail
     addresses, home folders, private network addresses and this OS user's name are replaced too. Of a
     text that was cut, the last word is left out, and so is an end that is the beginning of a known
     secret (from 6 characters on).
   - Never sent: prompts, any other reply or note, commands, logs, error texts, bead descriptions, file
-    contents and work folders. A streak is shown as given out as a whole, never which bead in it is being
+    contents and work folders (apart from what the final review's own texts quote, above). A streak is shown as given out as a whole, never which bead in it is being
     worked on.
   - The last state of an ended sprint is kept in `cloud-sprint-views.json` in the data dir until the
     cloud took it, for at most 30 days. It is sent also after a restart of the server and when no

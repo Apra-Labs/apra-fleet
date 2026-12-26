@@ -1,4 +1,5 @@
 import { spawn, execSync, execFileSync } from 'node:child_process';
+import { stoppedError } from './stopped-error.js';
 import { windowsExecutable } from '../os/windows-executable.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -312,7 +313,7 @@ class LocalStrategy implements AgentStrategy {
         inactivityTimer = setTimeout(() => {
           killTree();
           child.kill('SIGKILL'); // belt-and-suspenders signal to the shell itself
-          settle(() => reject(new Error(`Command timed out after ${timeoutMs}ms of inactivity`)));
+          settle(() => reject(stoppedError(`Command timed out after ${timeoutMs}ms of inactivity`, stdoutSpillPath, stderrSpillPath)));
         }, timeoutMs);
         inactivityTimer.unref();
       }
@@ -324,7 +325,7 @@ class LocalStrategy implements AgentStrategy {
         maxTotalTimer = setTimeout(() => {
           killTree();
           child.kill('SIGKILL'); // belt-and-suspenders signal to the shell itself
-          settle(() => reject(new Error(`Command exceeded max total time of ${maxTotalMs}ms`)));
+          settle(() => reject(stoppedError(`Command exceeded max total time of ${maxTotalMs}ms`, stdoutSpillPath, stderrSpillPath)));
         }, maxTotalMs);
         maxTotalTimer.unref();
       }

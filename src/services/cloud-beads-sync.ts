@@ -13,9 +13,12 @@
  *    hint()). On any difference: one GET device/beads after a 0-5 s jitter,
  *    single flight. The same detection also runs with the periodic manifest
  *    pull (every 25-35 minutes, detect()); there is no poller of its own.
- *  - No command starts in a clone that a sprint uses (cloud-clone-use.ts). The
- *    project is held, looked at again every minute while it is, and run when
- *    the clone is free.
+ *  - No command starts in a clone that a sprint uses (cloud-clone-use.ts). A
+ *    pass held back that way is not made up for: it runs at its next normal
+ *    time (a marker change or a periodic pull).
+ *  - The end of a sprint (detect with afterSprint) asks for an export only: no
+ *    pull and no bootstrap. It runs once, after a quiet time with no sprint
+ *    live, with a shorter time limit.
  *  - GET device/beads -> {beadsSeq, projects: [{projectId,
  *    supervisorMemberId, generation, beadsRepositoryId, prefix,
  *    siblingPrefixes, refreshSeq, setup}]}. The device reports once per pass
@@ -127,6 +130,10 @@ const LONG_COMMAND_TIMEOUT_MS = 600 * 1000;
  * A pull writes and is never cut short.
  */
 export const EXPORT_MAX_MS = 60 * 1000;
+/** The export a sprint's end asks for: well under the time a launch check waits for its clone. */
+export const END_EXPORT_MAX_MS = 30 * 1000;
+/** How long after the last sprint ended that export waits. */
+export const QUIET_AFTER_SPRINT_MS = 60 * 1000;
 /** Part of the message of a command that execCommand stopped at its total limit. */
 const EXPORT_STOPPED = 'max total time';
 export const EXPORT_PAUSE_FIRST_MS = 5 * 60 * 1000;
@@ -274,6 +281,10 @@ export function beadsMemberRunner(execFor: (agent: Agent) => MemberExec): (agent
       r = await (maxTotalMs === undefined ? execFor(agent)(full, timeoutMs)
         : execFor(agent)(getOsCommands(getAgentOS(agent), getAgentShell(agent)).wrapPidCapture(full), timeoutMs, maxTotalMs));
       return { code: r.code ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    } catch (err: any) {
+      // Stopped at a limit: the files are named by the error instead of the output.
+      removeSpillFiles((err?.spillFiles ?? []).map((p: string) => `[OUTPUT TRUNCATED -- full stdout saved to ${p}]`));
+      throw err;
     } finally {
       if (r) removeSpillFiles([r.stdout ?? '', r.stderr ?? '']);
     }
@@ -312,7 +323,7 @@ export interface CloudBeadsSync {
   /** A beadsSeq from a change channel (raw; validated here). */
   hint(beadsSeq: unknown): void;
   /** The periodic detection (runs with the periodic manifest pull). */
-  /** `afterSprint`: a sprint ended. Nothing runs while another one is live, until a pass has run everything. */
+  /** `afterSprint`: a sprint ended. Asks for an export only, after a quiet time with no sprint live. */
   detect(opts?: { afterSprint?: boolean }): void;
   stop(): void;
   /** Resolves when every scheduled and running pass is done (tests). */
@@ -421,10 +432,9 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     }
   }
 
-  /** Ends of sprints asked for, and how many of them a whole pass has followed. */
-  let endsAsked = 0;
-  let endsServed = 0;
-  const cloneUse = (agent: Agent): Promise<CloneUse> => deps.cloneUse(agent, { anySprint: endsAsked !== endsServed });
+  /** Set while the export of a sprint's end runs (passes never overlap). */
+  let endPass = false;
+  const cloneUse = (agent: Agent): Promise<CloneUse> => deps.cloneUse(agent, { anySprint: endPass });
 
   /** Throws unless no sprint uses the member's clone. */
   async function mustBeFree(agent: Agent): Promise<void> {
@@ -474,13 +484,14 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     }
     logged.delete('beads:network');
     const seq = readSeq(r.body.beadsSeq);
-    if (seq !== null) lastSeq = seq;
+    // The export of a sprint's end pulls nothing: a marker change stays due.
+    if (seq !== null && !endPass) lastSeq = seq;
     const out = new Map<string, DeviceBeadsProject>();
     for (const raw of r.body.projects.slice(0, 500)) {
       const p = readProject(raw);
       if (p) out.set(p.projectId, p);
     }
-    try { deps.onProjects?.([...out.values()], lastSeq); } catch { /* the backlog does not depend on it */ }
+    try { deps.onProjects?.([...out.values()], seq ?? lastSeq); } catch { /* the backlog does not depend on it */ }
     return out;
   }
 
@@ -605,7 +616,8 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       ...(requestedAt !== undefined ? { requestedAt } : {}),
       state: ps.state ?? 'ready',
       ...(err ? { error: err.slice(0, 500) } : {}),
-      handledRefreshSeq: refreshSeq,
+      // The export of a sprint's end pulls nothing, so it handles no refresh.
+      handledRefreshSeq: endPass ? ps.handledRefreshSeq ?? 0 : refreshSeq,
       ...(ps.checkedAt !== undefined ? { checkedAt: ps.checkedAt } : {}),
       ...(ps.lastHash ? { contentHash: ps.lastHash } : {}),
       ...extra,
@@ -628,32 +640,42 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     return own.kind === 'prefix' && own.prefix === p.prefix;
   }
 
-  /** Projects whose export was stopped at its limit: tried again after a pause that doubles. */
-  const slow = new Map<string, { pauseMs: number; until: number; timer: unknown }>();
+  /**
+   * Projects whose export was stopped at its limit, by limit and id. No export
+   * with that limit or a shorter one runs for a pause that doubles. No timer
+   * runs: the next pass after the pause tries again.
+   */
+  const slow = new Map<string, { pauseMs: number; until: number }>();
+  const exportLimit = () => (endPass ? END_EXPORT_MAX_MS : EXPORT_MAX_MS);
+  const slowKey = (projectId: string, limitMs: number) => `${limitMs}:${projectId}`;
 
   function pauseExports(projectId: string): void {
-    const pauseMs = Math.min((slow.get(projectId)?.pauseMs ?? EXPORT_PAUSE_FIRST_MS / 2) * 2, EXPORT_PAUSE_MAX_MS);
-    endPause(projectId);
-    slow.set(projectId, { pauseMs, until: now() + pauseMs, timer: deps.setTimeout(() => schedule(0), pauseMs) });
-    deps.log(`cloud beads: project ${logSafe(projectId)}: bd export did not finish within ${EXPORT_MAX_MS / 1000} seconds and was stopped; tried again in ${pauseMs / 60_000} minutes`);
+    const key = slowKey(projectId, exportLimit());
+    const pauseMs = Math.min((slow.get(key)?.pauseMs ?? EXPORT_PAUSE_FIRST_MS / 2) * 2, EXPORT_PAUSE_MAX_MS);
+    slow.set(key, { pauseMs, until: now() + pauseMs });
+    deps.log(`cloud beads: project ${logSafe(projectId)}: bd export did not finish within ${exportLimit() / 1000} seconds and was stopped; no such export for ${pauseMs / 60_000} minutes`);
   }
 
-  /** Drops the timer of a pause; the pause length stays for the next one. */
-  function endPause(projectId: string): void {
-    const was = slow.get(projectId);
-    if (was) deps.clearTimeout(was.timer);
+  /** A stop at the longer limit holds the shorter one back too, not the other way round. */
+  function exportsPaused(projectId: string): boolean {
+    const limits = endPass ? [END_EXPORT_MAX_MS, EXPORT_MAX_MS] : [EXPORT_MAX_MS];
+    return limits.some((ms) => now() < (slow.get(slowKey(projectId, ms))?.until ?? 0));
+  }
+
+  function endPauses(projectId: string): void {
+    for (const ms of [END_EXPORT_MAX_MS, EXPORT_MAX_MS]) slow.delete(slowKey(projectId, ms));
   }
 
   async function exportSnapshot(agent: Agent, p: KnownProject, bdVersion: string): Promise<Exported> {
     let exp: MemberRun;
     try {
-      exp = await runOnMember(agent, BEADS_COMMANDS.export, COMMAND_TIMEOUT_MS, EXPORT_MAX_MS);
+      exp = await runOnMember(agent, BEADS_COMMANDS.export, COMMAND_TIMEOUT_MS, exportLimit());
     } catch (err: any) {
       if (!String(err?.message).includes(EXPORT_STOPPED)) throw err;
       pauseExports(p.projectId);
-      return { ok: false, state: 'upload_failed', error: `bd export did not finish within ${EXPORT_MAX_MS / 1000} seconds on the supervisor member` };
+      return { ok: false, state: 'upload_failed', error: `bd export did not finish within ${exportLimit() / 1000} seconds on the supervisor member` };
     }
-    slow.delete(p.projectId);
+    slow.delete(slowKey(p.projectId, exportLimit()));
     if (exp.code !== 0) return { ok: false, state: 'upload_failed', error: 'bd export failed on the supervisor member' };
     if (exp.stdout.startsWith('[OUTPUT TRUNCATED') || SPILL_RE.test(exp.stdout.slice(0, 4096))) return { ok: false, state: 'too_large', error: 'the export is over the 10 MB command output limit' };
     const parsed = parseExport(exp.stdout);
@@ -800,12 +822,15 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       await report(c, p, beadsReport(ps, answered, p.refreshSeq));
       return;
     }
-    // Every pass pulls: checkedAt says the clone is current, so it moves
-    // only after a pull that succeeded (a failed pull keeps the old one).
-    const pull = await runOnMember(agent, BEADS_COMMANDS.pull, LONG_COMMAND_TIMEOUT_MS);
-    if (pull.code === 0) ps.checkedAt = now();
-    else deps.log(`cloud beads: project ${logSafe(p.projectId)}: bd dolt pull failed on member ${logSafe(agent.friendlyName)}; the local backlog is used and checkedAt is not moved`);
-    ps.handledRefreshSeq = p.refreshSeq;
+    // Every pass but a sprint end's pulls: checkedAt says the clone is current,
+    // so it moves only after a pull that succeeded (a failed pull keeps the old
+    // one). The sprint wrote into the backlog clone itself.
+    if (!endPass) {
+      const pull = await runOnMember(agent, BEADS_COMMANDS.pull, LONG_COMMAND_TIMEOUT_MS);
+      if (pull.code === 0) ps.checkedAt = now();
+      else deps.log(`cloud beads: project ${logSafe(p.projectId)}: bd dolt pull failed on member ${logSafe(agent.friendlyName)}; the local backlog is used and checkedAt is not moved`);
+    }
+    if (!endPass) ps.handledRefreshSeq = p.refreshSeq;
     const exp = await exportSnapshot(agent, p, bd.version);
     if (!exp.ok) {
       ps.state = exp.state;
@@ -846,9 +871,12 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     if (setup.mode !== 'checkout' && setup.mode !== 'seed') return;
     const agent = await memberFor(c, p, pass);
     if (!agent) return;
+    // A sprint's end only exports a backlog that is set up: a checkout and a
+    // seed request wait for a normal pass.
+    if (endPass && !(isKnown(p) && setup.state !== 'queued' && ps.setupDoneFor === setup.requestedAt)) return;
     // A new request or a refresh from the console tries at once.
-    if (ps.handledRefreshSeq !== p.refreshSeq || ps.setupDoneFor !== setup.requestedAt) { endPause(p.projectId); slow.delete(p.projectId); }
-    else if (now() < (slow.get(p.projectId)?.until ?? 0)) return;
+    if (!endPass && (ps.handledRefreshSeq !== p.refreshSeq || ps.setupDoneFor !== setup.requestedAt)) endPauses(p.projectId);
+    else if (exportsPaused(p.projectId)) return;
     if (setup.mode === 'seed' && setup.state !== 'ready') {
       // Answered once per request: the owner then picks checkout or updates apra-fleet.
       if (ps.setupDoneFor === setup.requestedAt && setup.state === 'unsupported') return;
@@ -875,25 +903,36 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     await routine(c, state, p, ps, agent, pass);
   }
 
-  /** Projects whose clone was left alone for a sprint, by id. They are never dropped, only run later. */
+  /**
+   * The export a sprint's end asks for. It runs once, after a quiet time
+   * without another end: the next launch is likeliest right after a sprint.
+   * While a sprint is live it waits, looking again every minute.
+   */
+  let quiet: unknown = null;
+  /** Clones the export of a sprint's end still waits for, by project id. */
   const held = new Map<string, Agent>();
   let recheck: unknown = null;
   let seenFree = false;
+  /** Projects a sprint keeps from their pass, so that each is logged once. */
+  const busy = new Set<string>();
 
-  /**
-   * While something is held back: looks again, and runs one pass when a held
-   * clone was free twice in a row. The second look leaves the end of the
-   * sprint views (cloud-sprint-sync.ts) the time to ask first, so that one
-   * pass follows a sprint.
-   */
+  function afterSprintEnd(): void {
+    if (stopped) return;
+    if (quiet !== null) deps.clearTimeout(quiet);
+    held.clear();
+    dropRecheck();
+    quiet = deps.setTimeout(() => { quiet = null; void serial(() => pass(true)); }, QUIET_AFTER_SPRINT_MS);
+  }
+
+  /** Looks again, and runs the export when a waiting clone was free twice in a row. */
   function lookAgainLater(): void {
-    if (stopped || recheck !== null || held.size === 0) return;
+    if (stopped || recheck !== null || quiet !== null || held.size === 0) return;
     recheck = deps.setTimeout(() => {
       recheck = null;
       void serial(async () => {
         let free = false;
-        for (const agent of held.values()) if (await cloneUse(agent) === 'free') free = true;
-        if (free && seenFree) { seenFree = false; schedule(0); return; }
+        for (const agent of held.values()) if (await deps.cloneUse(agent, { anySprint: true }) === 'free') free = true;
+        if (free && seenFree) { await pass(true); return; }
         seenFree = free;
         lookAgainLater();
       });
@@ -906,9 +945,10 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     seenFree = false;
   }
 
-  async function pass(): Promise<void> {
-    dropRecheck();
-    try { await runPass(); } finally { lookAgainLater(); }
+  async function pass(end = false): Promise<void> {
+    if (end) dropRecheck();
+    endPass = end;
+    try { await runPass(); } finally { endPass = false; lookAgainLater(); }
   }
 
   async function runPass(): Promise<void> {
@@ -924,17 +964,22 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     if (!projects) return;
     const state = load(c);
     const ctx: Pass = { projects, bootstrapRead: false, reread: false };
-    const ends = endsAsked;
+    if (endPass) held.clear();
     for (const pid of [...projects.keys()]) {
       if (stopped) break;
       // From the newest answer: another project may have read device/beads again in this pass.
       const p = ctx.projects.get(pid);
       if (!p) continue;
-      const wasHeld = held.delete(pid);
-      try { await project(c, state, p, ctx); } catch (err: any) {
+      try {
+        await project(c, state, p, ctx);
+        busy.delete(pid);
+        // A normal pass exported it: the end of a sprint has nothing left here.
+        held.delete(pid);
+      } catch (err: any) {
         if (err?.code === 'clone_in_use') {
-          held.set(pid, err.agent);
-          if (!wasHeld) deps.log(`cloud beads: project ${logSafe(pid)}: a sprint uses the backlog clone, or that can not be told; no bd command runs in it until then`);
+          if (endPass) held.set(pid, err.agent);
+          if (!busy.has(pid)) deps.log(`cloud beads: project ${logSafe(pid)}: a sprint uses the backlog clone, or that can not be told; no bd command runs in it until then`);
+          busy.add(pid);
           save(state);
           continue;
         }
@@ -943,7 +988,6 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       save(state);
     }
     for (const pid of [...held.keys()]) if (!ctx.projects.has(pid)) held.delete(pid);
-    if (held.size === 0 && !stopped) endsServed = ends;
     // A project no longer supervised here: forget it and drop its held upload.
     let pruned = false;
     for (const pid of Object.keys(state.projects)) {
@@ -960,15 +1004,16 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       schedule(Math.floor(random() * BEADS_HINT_JITTER_MS));
     },
     detect(opts) {
-      if (opts?.afterSprint) endsAsked++;
-      schedule(0);
+      if (opts?.afterSprint) afterSprintEnd();
+      else schedule(0);
     },
     stop() {
       stopped = true;
       if (scheduled !== null) deps.clearTimeout(scheduled);
       scheduled = null;
+      if (quiet !== null) deps.clearTimeout(quiet);
+      quiet = null;
       dropRecheck();
-      for (const pid of slow.keys()) endPause(pid);
       for (const pid of [...pending.keys()]) cancelPending(pid);
     },
     async idle() {

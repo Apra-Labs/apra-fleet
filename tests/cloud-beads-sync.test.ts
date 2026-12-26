@@ -786,6 +786,20 @@ describe('spill files of a truncated export', () => {
     removeSpillFiles([`[OUTPUT TRUNCATED -- full stdout saved to ${path.join(os.homedir(), 'fleet-stdout-0123abcd.txt')}]`], tmp);
   });
 
+  it('a command stopped at its limit leaves no spill file: the error names it', async () => {
+    const script = path.join(tmp, 'big.cjs');
+    fs.writeFileSync(script, "process.stdout.write('x'.repeat(11 * 1024 * 1024)); setTimeout(() => {}, 60000);");
+    const local = { ...agent, workFolder: os.tmpdir(), os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux' } as Agent;
+    let spilled: string[] = [];
+    const run = beadsMemberRunner((a) => async (...args) => {
+      try { return await getStrategy(a).execCommand(...args); } catch (err: any) { spilled = err.spillFiles; throw err; }
+    });
+    await expect(run(local, `node "${script}"`, 30_000, 8_000)).rejects.toThrow('max total time');
+    expect(spilled).toHaveLength(1);
+    await new Promise((r) => setTimeout(r, 2_500));
+    expect(fs.existsSync(spilled[0])).toBe(false);
+  }, 30_000);
+
   it('a truncated export is too_large and uploads nothing', async () => {
     exportBody = `[OUTPUT TRUNCATED -- full stdout saved to ${path.join(tmp, 'fleet-stdout-0123abcd.txt')}]\n${issue('foo-a1')}`;
     const sync = makeSync();
@@ -984,9 +998,10 @@ describe('beadsSeq hint path', () => {
 /** The real check over a temp lock folder, a fake supervisor and a fake registry. */
 function sprints(members: Agent[] = [agent]) {
   const lockDir = path.join(tmp, 'locks');
-  const state = { members, up: null as null | { sprintId?: string; live: boolean; status?: string | null; childPid?: number | null; members?: string[] }[], down: false, liveness: null as SupervisorLiveness | null, alive: new Set([4242]), booted: 0 };
+  const state = { members, up: null as null | { sprintId?: string; live: boolean; status?: string | null; childPid?: number | null; members?: string[] }[], down: false, liveness: null as SupervisorLiveness | null, alive: new Set([4242]), booted: 0, commandLine: 'node bin/cli.mjs' as string | null, probes: 0 };
   const deps: CloneUseDeps = {
     listAgents: () => state.members, lockDir: () => lockDir, isPidAlive: (pid) => state.alive.has(pid), bootedAt: () => state.booted, now: () => Date.now(),
+    commandLine: async () => { state.probes++; return state.commandLine; },
     supervisor: () => state.liveness ?? (state.up ? { state: 'up', file: 'x', pid: 1, port: 8787, updatedAt: '', ageMs: 0 } : { state: 'never-started', file: 'x' }),
     fetch: (async () => { if (state.down) throw new Error('ECONNREFUSED'); return new Response(JSON.stringify({ sprints: state.up })); }) as typeof fetch,
   };
@@ -1019,7 +1034,7 @@ describe('a clone that a sprint uses', () => {
     sync.stop();
   });
 
-  it('a queued setup waits too, and runs from its start afterwards', async () => {
+  it('a queued setup held by a sprint is not made up for: it runs from its start at the next pull', async () => {
     const u = sprints();
     const file = u.lock(LOCK);
     const sync = makeSync({ cloneUse: u.check });
@@ -1027,29 +1042,12 @@ describe('a clone that a sprint uses', () => {
     await advance(sync, 5 * 60_000);
     expect([commands, cloud.reports]).toEqual([[], []]);
     fs.rmSync(file);
-    await advance(sync, 5 * 60_000);
+    await advance(sync, 20 * 60_000);
+    expect([commands, cloud.reports]).toEqual([[], []]);
+    sync.detect();
+    await advance(sync, 10);
     expect(cloud.reports.map((r) => (r.beads as Record<string, unknown>).state)).toEqual(['checking-tools', 'pulling', 'uploading', 'ready']);
-  });
-
-  it('exactly one export after the end, asked by the end of the sprint or by the second look', async () => {
-    for (const askedAtEnd of [true, false]) {
-      answered();
-      commands = [];
-      const u = sprints();
-      const file = u.lock(LOCK);
-      const sync = makeSync({ cloneUse: u.check });
-      sync.detect();
-      await advance(sync, 3 * 60_000);
-      sync.detect();
-      await advance(sync, 3 * 60_000);
-      expect(exports_()).toBe(0);
-      fs.rmSync(file);
-      if (askedAtEnd) sync.detect();
-      await advance(sync, 20 * 60_000);
-      expect(exports_(), `askedAtEnd ${askedAtEnd}`).toBe(1);
-      expect(timers).toEqual([]);
-      sync.stop();
-    }
+    sync.stop();
   });
 
   it('a sprint that starts between two commands stops the next one', async () => {
@@ -1077,6 +1075,128 @@ describe('a clone that a sprint uses', () => {
     sync.detect();
     await advance(sync, 10);
     expect([...new Set(ran)]).toEqual(['local-2']);
+    sync.stop();
+  });
+});
+
+describe('the end of a sprint asks for an export only', () => {
+  const LOCK = 'feat_x__backlog+oak.lock';
+  const READS = [BEADS_COMMANDS.version, BEADS_COMMANDS.export, BEADS_COMMANDS.tip];
+  const pulls = () => commands.filter((c) => c === BEADS_COMMANDS.pull || c === BEADS_COMMANDS.bootstrap || c === BEADS_COMMANDS.plan).length;
+  const setup = () => {
+    answered();
+    const u = sprints();
+    return { u, sync: makeSync({ cloneUse: u.check }) };
+  };
+
+  it('nothing for a minute, then exactly one export and no pull', async () => {
+    const { sync } = setup();
+    sync.detect({ afterSprint: true });
+    await advance(sync, 59_000);
+    expect([commands, cloud.beadsReads]).toEqual([[], 0]);
+    await advance(sync, 1_000);
+    expect(commands).toEqual(READS);
+    await advance(sync, 24 * 60 * 60_000);
+    expect(commands).toEqual(READS);
+    expect(timers).toEqual([]);
+    expect(cloud.reports.at(-1)!.beads).not.toHaveProperty('checkedAt');
+    sync.stop();
+  });
+
+  it('the minute starts again with every end', async () => {
+    const { sync } = setup();
+    sync.detect({ afterSprint: true });
+    await advance(sync, 40_000);
+    sync.detect({ afterSprint: true });
+    await advance(sync, 59_000);
+    expect(commands).toEqual([]);
+    await advance(sync, 10 * 60_000);
+    expect(commands).toEqual(READS);
+    sync.stop();
+  });
+
+  it.each([true, false])('a sprint launched inside the minute: nothing until it is over (its end is seen: %s)', async (seen) => {
+    const { u, sync } = setup();
+    sync.detect({ afterSprint: true });
+    await advance(sync, 30_000);
+    const file = u.lock(LOCK);
+    await advance(sync, 60 * 60_000);
+    expect(commands).toEqual([]);
+    fs.rmSync(file);
+    if (seen) sync.detect({ afterSprint: true });
+    await advance(sync, 59_000);
+    expect(commands).toEqual([]);
+    await advance(sync, 10 * 60_000);
+    expect(commands).toEqual(READS);
+    expect(timers).toEqual([]);
+    sync.stop();
+  });
+
+  it('a pull held back during the sprint is not made up for; the next periodic one pulls', async () => {
+    const { u, sync } = setup();
+    const file = u.lock(LOCK);
+    sync.detect();
+    await advance(sync, 5 * 60_000);
+    fs.rmSync(file);
+    await advance(sync, 20 * 60_000);
+    expect(commands).toEqual([]);
+    sync.detect({ afterSprint: true });
+    await advance(sync, 10 * 60_000);
+    expect(commands).toEqual(READS);
+    sync.detect();
+    await advance(sync, 10);
+    expect(pulls()).toBe(1);
+    sync.stop();
+  });
+
+  it('a queued setup is left to the next normal pass', async () => {
+    const sync = makeSync();
+    sync.detect({ afterSprint: true });
+    await advance(sync, 10 * 60_000);
+    expect([commands, cloud.reports]).toEqual([[], []]);
+    sync.detect();
+    await advance(sync, 10);
+    expect(pulls()).toBeGreaterThan(0);
+    sync.stop();
+  });
+
+  it('a refresh asked meanwhile is exported without a pull, stays open, and the next pull handles it', async () => {
+    const { sync } = setup();
+    cloud.projects = [{ ...cloud.projects[0], refreshSeq: 1 }];
+    cloud.beadsSeq = 9;
+    sync.detect({ afterSprint: true });
+    await advance(sync, 61_000);
+    expect(commands).toEqual(READS);
+    expect((cloud.reports.at(-1)!.beads as Record<string, unknown>).handledRefreshSeq).toBe(0);
+    // The marker was not used up by the export: it still asks for its pull.
+    sync.hint(9);
+    await advance(sync, 10_000);
+    expect(pulls()).toBe(1);
+    expect((cloud.reports.at(-1)!.beads as Record<string, unknown>).handledRefreshSeq).toBe(1);
+    sync.stop();
+  });
+
+  it('its export has half the time of the others, and a stop holds no normal pass back', async () => {
+    answered();
+    const limits: (number | undefined)[] = [];
+    const sync = makeSync({
+      runOnMember: async (a: Agent, command: string, _t: number, max?: number) => {
+        if (command === BEADS_COMMANDS.export) {
+          limits.push(max);
+          if (max === 30_000) { commands.push(command); throw new Error('Command exceeded max total time of 30000ms'); }
+        }
+        return defaultRun(a, command);
+      },
+    });
+    sync.detect({ afterSprint: true });
+    await advance(sync, 61_000);
+    expect((cloud.reports.at(-1)!.beads as Record<string, unknown>).error).toContain('within 30 seconds');
+    await advance(sync, 60 * 60_000);
+    expect([limits, pulls()]).toEqual([[30_000], 0]);
+    sync.detect();
+    await advance(sync, 10);
+    expect(limits).toEqual([30_000, 60_000]);
+    expect((cloud.reports.at(-1)!.beads as Record<string, unknown>).state).toBe('ready');
     sync.stop();
   });
 });
@@ -1211,9 +1331,56 @@ describe('whether a sprint uses a clone', () => {
     await advance(sync, 60 * 60_000);
     expect(commands).toEqual([]);
     fs.rmSync(u.lockDir);
+    sync.detect();
     await advance(sync, 5 * 60_000);
     expect(exports_()).toBe(1);
     expect(await createCloneUseCheck({ ...u.deps, listAgents: () => { throw new Error('x'); } })(agent)).toBe('unknown');
+  });
+
+  it.each<[string | null, string]>([
+    ['node bin/cli.mjs --members backlog', 'in-use'],
+    ['apra-fleet workflow fleet-sprint', 'in-use'],
+    [null, 'in-use'],
+    ['C:/Windows/notepad.exe', 'free'],
+  ])('a lock whose live process runs %s: %s', async (commandLine, expected) => {
+    const u = sprints();
+    u.lock('b__backlog.lock');
+    u.state.commandLine = commandLine;
+    expect(await u.check(agent)).toBe(expected);
+  });
+
+  it('the process of a sprint that the supervisor lists is not looked at', async () => {
+    const u = sprints();
+    u.lock('b__backlog.lock');
+    u.state.up = [{ sprintId: 's1', live: true, childPid: 4242, members: ['backlog'] }];
+    u.state.commandLine = 'C:/Windows/notepad.exe';
+    expect(await u.check(agent)).toBe('in-use');
+    expect(u.state.probes).toBe(0);
+  });
+
+  it('the process of another lock is looked at once in half an hour, and again after it died', async () => {
+    const u = sprints();
+    u.lock('b__backlog.lock');
+    let later = 0;
+    const check = createCloneUseCheck({ ...u.deps, now: () => Date.now() + later });
+    for (let i = 0; i < 29; i++) { later = i * 60_000; expect(await check(agent)).toBe('in-use'); }
+    expect(u.state.probes).toBe(1);
+    later = 31 * 60_000;
+    await check(agent);
+    expect(u.state.probes).toBe(2);
+    u.state.alive.clear();
+    expect(await check(agent)).toBe('free');
+    u.state.alive.add(4242);
+    await check(agent);
+    expect(u.state.probes).toBe(3);
+  });
+
+  it('one network share in two spellings is one clone', async () => {
+    const one = { ...agent, id: 'l1', friendlyName: 'one', workFolder: '\\\\Nas\\Work\\Shop' } as Agent;
+    const two = { ...agent, id: 'l2', friendlyName: 'two', workFolder: '//nas/work/shop/' } as Agent;
+    const u = sprints([one, two]);
+    u.lock('b__two.lock');
+    expect(await u.check(one)).toBe('in-use');
   });
 
   it('a reservation counts, for a day at most when nothing else shows the sprint', async () => {
@@ -1226,6 +1393,21 @@ describe('whether a sprint uses a clone', () => {
     expect(await check(member)).toBe('free');
     member.reservedBy = 'run-2';
     expect(await check(member)).toBe('in-use');
+  });
+});
+
+describe('a reservation that the supervisor does not list', () => {
+  const oak = { ...agent, id: 'local-oak', friendlyName: 'oak', workFolder: '/work/oak', reservedBy: 'run-1' } as Agent;
+  const other = { ...agent, id: 'local-elm', friendlyName: 'elm', workFolder: '/work/elm', unreservable: true } as Agent;
+  const backlog = { ...agent, unreservable: true } as Agent;
+
+  it.each([false, true])('holds its member and the backlog clone, no other (after a sprint end: %s)', async (anySprint) => {
+    const u = sprints([backlog, oak, other]);
+    u.state.up = [];
+    const check = createCloneUseCheck({ ...u.deps, fetch: (async (url: string) => new Response(JSON.stringify(url.endsWith('/api/health') ? { backlogMember: { name: 'backlog' } } : { sprints: [] }))) as unknown as typeof fetch });
+    expect(await check(oak, { anySprint })).toBe('in-use');
+    expect(await check(backlog, { anySprint })).toBe('in-use');
+    expect(await check(other, { anySprint })).toBe('free');
   });
 });
 
@@ -1296,11 +1478,12 @@ describe('the backlog member of the supervisor, which no sprint names', () => {
     await b.end();
     await advance(sync, 30 * 60_000);
     expect(exports_()).toBe(1);
+    expect(commands).not.toContain(BEADS_COMMANDS.pull);
     expect(timers).toEqual([]);
     sync.stop();
   });
 
-  it('after the end of a sprint no clone is touched while another sprint runs, also one it does not use', async () => {
+  it('the export of a sprint end waits for every sprint, also one that does not use the clone', async () => {
     answered();
     const u = sprints();
     u.lock('b__elm.lock');
@@ -1313,7 +1496,7 @@ describe('the backlog member of the supervisor, which no sprint names', () => {
     fs.rmSync(u.lockDir, { recursive: true, force: true });
     await advance(sync, 10 * 60_000);
     expect(exports_()).toBe(1);
-    // Followed by a whole pass: the next one is judged clone by clone again.
+    // A normal pass is judged clone by clone.
     u.lock('b__elm.lock');
     u.state.up = [{ sprintId: 's2', live: true, childPid: 4242, members: ['elm'] }];
     sync.detect();
@@ -1329,12 +1512,13 @@ describe('the end of a sprint, as the services pass it on', () => {
     return { calls, sync: { hint: () => {}, detect: (o?: unknown) => { calls.push(o); }, stop: () => {}, idle: async () => {} } as unknown as CloudBeadsSync };
   };
 
-  it('the sprint views ask as after a sprint', async () => {
+  it('the sprint views ask as after a sprint only for an end', async () => {
     const { calls, sync } = recording();
-    let ask = () => {};
+    let ask = (_afterSprint?: boolean) => {};
     await withSprintViews(async (refresh) => { ask = refresh; return { projects: () => {}, stop: () => {} } as never; }, () => sync, () => {});
+    ask(true);
     ask();
-    expect(calls).toEqual([{ afterSprint: true }]);
+    expect(calls).toEqual([{ afterSprint: true }, undefined]);
   });
 
   it('also when it arrives while the snapshots still load, beside a plain one', async () => {
@@ -1343,7 +1527,7 @@ describe('the end of a sprint, as the services pass it on', () => {
     lazy.detect({ afterSprint: true });
     lazy.detect();
     await lazy.idle();
-    expect(calls).toEqual([{ afterSprint: true }]);
+    expect(calls).toEqual([undefined, { afterSprint: true }]);
   });
 });
 
@@ -1390,7 +1574,8 @@ describe('an export stopped at its limit', () => {
         return defaultRun(a, command);
       },
     });
-    const periodic = async (minutes: number) => { for (let m = 0; m < minutes; m += 1) { if (m % 30 === 0) sync.detect(); await advance(sync, 60_000); } };
+    // Asked every minute: no timer of its own tries again.
+    const periodic = async (minutes: number) => { for (let m = 0; m < minutes; m += 1) { sync.detect(); await advance(sync, 60_000); } };
     await periodic(120);
     expect(stoppedAt.map((t, i) => (i ? Math.round((t - stoppedAt[i - 1]) / 60_000) : 0)).slice(1, 4)).toEqual([5, 10, 20]);
     expect(stoppedAt.length).toBeLessThan(8);
