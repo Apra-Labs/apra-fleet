@@ -139,7 +139,8 @@ resumed sprint's resync step still runs real git commands against every
   per member is logged before the same-HEAD check (`checkMemberTopology`)
   runs. The launch refuses -- before moving any member -- only for what
   cannot be reconciled: an unreachable member, differing origin URLs, a base
-  missing on origin, a fetch auth failure, or a diverged sprint branch. See
+  missing on origin, a fetch auth failure that one renewal of the member's
+  credential did not repair, or a diverged sprint branch. See
   `fleet-sprint-diagram.md` for the supported-topology notes.
 - A GitHub target needs a GitHub App configured on the fleet
   (`setup_git_app`; see `docs/github-app-setup.md` in the apra-fleet repo),

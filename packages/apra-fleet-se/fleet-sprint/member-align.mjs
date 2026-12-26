@@ -188,10 +188,14 @@ function describeFetchFailure({ ref, originUrl, res, unreachable, isBase }) {
  *   log?: (msg: string) => void,
  *   maxTransientRetries?: number,
  *   sleep?: (ms: number) => Promise<void>,
+ *   onAuthFailure?: Function,
  * }} opts
+ *   `onAuthFailure` is runGitStep's self-heal for the fetches. They run before
+ *   the engine renews any member's VCS credential, so an expired one is
+ *   renewed here, once, and only after a fetch failed on it.
  * @returns {Promise<{ ok: boolean, message: string, aligned: Array<{ member: string, from: string, to: string, startPoint: string|null, reused: boolean, stash: string|null }>, failures?: Array<{ member: string, cause: string, fix: string }> }>}
  */
-export async function alignMembersToBase({ members, baseBranch, branch, runGit, log = () => {}, maxTransientRetries = 1, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) }) {
+export async function alignMembersToBase({ members, baseBranch, branch, runGit, log = () => {}, maxTransientRetries = 1, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), onAuthFailure }) {
     if (!Array.isArray(members) || members.length === 0) {
         return { ok: true, message: `${ALIGN_LOG_PREFIX} No members to align.`, aligned: [] };
     }
@@ -219,7 +223,7 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
     };
     const stepCommand = (cmd, opts) => run(cmd, opts.member_name);
     const step = (member, cmd, label) => runGitStep({
-        command: stepCommand, member, cmd, label, log, maxTransientRetries,
+        command: stepCommand, member, cmd, label, log, maxTransientRetries, onAuthFailure,
     });
 
     // -----------------------------------------------------------------------
@@ -457,13 +461,14 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
  *   getIdentity?: (member: string) => Promise<string>,
  *   getOriginUrl?: (member: string) => Promise<string>,
  *   doltProbe?: (member: string) => Promise<unknown>,
+ *   onAuthFailure?: Function,
  * }} opts
  * @returns {Promise<{ ok: boolean, message: string, singleMember?: boolean, alignment?: object }>}
  */
-export async function prepareLaunchTopology({ members, mode, baseBranch, branch, runGit, log = () => {}, getIdentity, getOriginUrl, doltProbe }) {
+export async function prepareLaunchTopology({ members, mode, baseBranch, branch, runGit, log = () => {}, getIdentity, getOriginUrl, doltProbe, onAuthFailure }) {
     let alignment;
     if (mode === 'legacy' && Array.isArray(members) && members.length > 1) {
-        alignment = await alignMembersToBase({ members, baseBranch, branch, runGit, log });
+        alignment = await alignMembersToBase({ members, baseBranch, branch, runGit, log, onAuthFailure });
         if (!alignment.ok) {
             return { ok: false, singleMember: false, mode, message: alignment.message, alignment };
         }
