@@ -46,6 +46,8 @@ export interface CopyNote {
 export interface Suspension { credential: string; at401?: number }
 
 export interface SecretFileContent {
+  /** Written without the values: storing them failed. */
+  unstored?: true;
   join: SecretFileJoin;
   refused?: Suspension;
   entries: StoredSecret[];
@@ -95,7 +97,7 @@ function whileBusy<T>(fn: () => T): T {
 const isStr = (v: unknown): v is string => typeof v === 'string';
 
 function parse(raw: string): SecretFileContent | null {
-  const f = JSON.parse(raw) as { version?: unknown; join?: SecretFileJoin; refused?: Suspension; entries?: unknown; copies?: unknown } | null;
+  const f = JSON.parse(raw) as { version?: unknown; join?: SecretFileJoin; refused?: Suspension; unstored?: unknown; entries?: unknown; copies?: unknown } | null;
   if (!f || f.version !== FILE_VERSION || !f.join || !isStr(f.join.server) || !isStr(f.join.workspaceId) || !isStr(f.join.deviceId) || !Array.isArray(f.entries)) return null;
   const entries: StoredSecret[] = [];
   for (const e of f.entries as StoredSecret[]) {
@@ -108,6 +110,7 @@ function parse(raw: string): SecretFileContent | null {
   return {
     join: { server: f.join.server, workspaceId: f.join.workspaceId, deviceId: f.join.deviceId },
     ...(f.refused ? { refused: { credential: f.refused.credential, ...(typeof f.refused.at401 === 'number' ? { at401: f.refused.at401 } : {}) } } : {}),
+    ...(f.unstored === true ? { unstored: true as const } : {}),
     entries,
     copies,
   };
@@ -132,6 +135,7 @@ export function secretFileText(c: SecretFileContent): string {
     version: FILE_VERSION,
     join: { server: c.join.server, workspaceId: c.join.workspaceId, deviceId: c.join.deviceId },
     ...(c.refused ? { refused: c.refused } : {}),
+    ...(c.unstored ? { unstored: true } : {}),
     entries: c.entries.map((e) => ({ entry: entryFields(e.entry), ...(e.enc !== undefined ? { enc: e.enc, valueVersion: e.valueVersion } : {}) })),
     copies: c.copies,
   }, null, 2);
@@ -146,16 +150,26 @@ export function writeSecretFile(file: string, text: string, deps: OwnerOnlyDeps 
     fs.writeFileSync(tmp, '', { mode: 0o600, flag: 'wx' });
     const why = restrictToOwner(tmp, 'file', deps);
     if (why) throw new Error('the file could not be restricted to this user');
-    fs.writeFileSync(tmp, text);
+    writeToDisk(tmp, text);
     whileBusy(() => fs.renameSync(tmp, file));
   } finally {
     try { fs.rmSync(tmp, { force: true }); } catch { /* swept at the next start */ }
   }
 }
 
-/** Leaves an empty file, which reads as damaged. Throws when the old content is still there. */
-export function emptySecretFile(file: string): void {
-  whileBusy(() => fs.writeFileSync(file, '', { mode: 0o600 }));
+/** Writes and waits until it is on the disk: a power cut then leaves the old file or the new one. */
+function writeToDisk(file: string, text: string): void {
+  const fd = fs.openSync(file, 'w', 0o600);
+  try { fs.writeFileSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+/**
+ * Puts a text WITHOUT values over the file, in place: it needs no second file
+ * and no permission of its own. When it does not fit either, the file is empty,
+ * which reads as damaged. Throws then, and when the old content is still there.
+ */
+export function overwriteSecretFile(file: string, textWithoutValues: string): void {
+  whileBusy(() => writeToDisk(file, textWithoutValues));
 }
 
 /** Removes the file. Throws when it is still there. */

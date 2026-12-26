@@ -45,7 +45,7 @@ export async function credentialStoreList(): Promise<string> {
   const cloud = cloudSecretList();
   const why = cloudSecretsBlockedWhy();
   const blocked = why === null ? {} : { unavailable: why === 'damaged'
-    ? 'the file with the stored cloud secrets could not be read, so no command can use a secret until the cloud has sent its list again; check the connection'
+    ? 'the file with the stored cloud secrets cannot be read, so no command can use a secret until the cloud has sent its list again; check the connection'
     : 'the sync of the cloud secrets could not start, so no command can use a secret; the fleet log has the reason' };
   const wins = new Map(cloud.map((c) => [c.meta.name, c.wins]));
   const display = [

@@ -37,7 +37,7 @@ import {
 } from './cloud-secret-gate.js';
 import {
   deleteSecretFile,
-  emptySecretFile,
+  overwriteSecretFile,
   readSecretFile,
   sameSecretJoin,
   secretFileText,
@@ -122,6 +122,8 @@ export type MissingWhy =
   | 'refused'
   /** Temporary, and not fetched since the start. */
   | 'temporary'
+  /** Not fetched since the start; the last run could not store it. */
+  | 'not-stored'
   /** Not fetched yet. */
   | 'not-fetched';
 
@@ -187,6 +189,8 @@ export class CloudSecretStore {
   private writeFailed = false;
   /** The file was there and could not be read: the cloud's rules are unknown until it answers. */
   private damaged = false;
+  /** The file was written without the values, because storing them had failed. */
+  private wasUnstored = false;
   private suspended: Suspension | null = null;
   private copies: CopyNote[] = [];
   /** Ids the last manifest listed, also those of entries that were not understood. */
@@ -221,7 +225,7 @@ export class CloudSecretStore {
     if (read.state === 'damaged') {
       this.damaged = true;
       this.onDisk = '';
-      this.note('cloud secret sync: the file with the stored cloud secrets could not be read; no secret is used until the cloud has sent its list again');
+      this.note('cloud secret sync: the file with the stored cloud secrets cannot be read; no secret is used until the cloud has sent its list again');
       return;
     }
     if (!sameSecretJoin(read.content.join, this.join)) {
@@ -234,6 +238,7 @@ export class CloudSecretStore {
     for (const e of read.content.entries) this.byId.set(e.entry.id, isTemporary(e.entry) ? { entry: e.entry } : { ...e });
     this.suspended = read.content.refused ?? null;
     this.copies = read.content.copies;
+    this.wasUnstored = read.content.unstored === true;
     this.onDisk = secretFileText(read.content);
   }
 
@@ -242,11 +247,10 @@ export class CloudSecretStore {
   }
 
   /**
-   * Writes what changed since the last write, in one step. When that fails the
-   * old file is emptied (it may hold a value or a rule that no longer counts)
-   * and the next flush tries again. An empty file reads as damaged, so a start
-   * before that refuses secrets: with no file at all, a local secret that the
-   * cloud limits would be used without its limits. Never throws.
+   * Writes what changed since the last write, in one step. When that fails, the
+   * same list without the values is put over the old file (which may hold a
+   * value or a rule that no longer counts), and the next flush tries again. So
+   * a start before that knows the limits of every name. Never throws.
    */
   flush(): void {
     if (!this.dirty || !this.secretsFile || !this.join) return;
@@ -275,12 +279,16 @@ export class CloudSecretStore {
       }
     } catch {
       complete = false;
-      if (entries.length > 0) {
-        try { emptySecretFile(this.secretsFile); this.onDisk = ''; } catch { /* tried again at the next flush */ }
-      }
+      const text = secretFileText({
+        join: this.join, ...(this.suspended ? { refused: this.suspended } : {}), unstored: true, entries: entries.map(({ entry }) => ({ entry })), copies: this.copies,
+      });
+      try {
+        if (text !== this.onDisk) overwriteSecretFile(this.secretsFile, text);
+        this.onDisk = text;
+      } catch { /* tried again at the next flush */ this.onDisk = ''; }
     }
     this.dirty = !complete;
-    if (!complete && !this.writeFailed) this.note('cloud secret sync: the cloud secrets could not be stored on this computer; they are kept in memory only, and storing them is tried again');
+    if (!complete && !this.writeFailed) this.note('cloud secret sync: the cloud secrets could not be stored on this computer (the disk is full, another program holds the file, or the folder takes no file permissions); until that is fixed they are gone after a restart without a connection. Storing them is tried again');
     this.writeFailed = !complete;
   }
 
@@ -677,7 +685,7 @@ export class CloudSecretStore {
     if (this.stateError) return 'state';
     if (this.suspended) return 'refused';
     if (this.valueOf(h) !== undefined) return null;
-    return isTemporary(h.entry) ? 'temporary' : 'not-fetched';
+    return isTemporary(h.entry) ? 'temporary' : this.wasUnstored && !this.hasManifest ? 'not-stored' : 'not-fetched';
   }
 
   /** A local delete: detaches every attached cloud secret of this name here. True when one was attached. */

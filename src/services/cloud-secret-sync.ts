@@ -134,6 +134,9 @@ export const CONFIRM_REFUSAL_MS = 4 * 60 * 1000;
 export const REFUSAL_RECHECK_MS = 5 * 60 * 1000;
 const REFUSAL_RECHECK_MAX_MS = 30 * 60 * 1000;
 const MAX_ERROR_REPLY_BYTES = 16 * 1024;
+/** After a failed write or removal of the file it is tried again this soon, then at growing intervals up to the second. */
+export const STORE_RETRY_MS = 60 * 1000;
+const STORE_RETRY_MAX_MS = 30 * 60 * 1000;
 const MAX_EXPIRY_TIMER_MS = 6 * 60 * 60 * 1000;
 
 /** Tells one credential from another without keeping it. */
@@ -337,12 +340,24 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     return typeof code === 'string' && CREDENTIAL_401.has(code);
   }
 
+  let storeTimer: unknown = null;
+  let storeTries = 0;
+  /** What could not be stored or deleted is tried again after a minute, then at growing intervals. */
+  function armStore(): void {
+    if (stopped || storeTimer !== null) return;
+    if (!store.storePending()) { storeTries = 0; return; }
+    const ms = Math.min(STORE_RETRY_MAX_MS, STORE_RETRY_MS * 2 ** Math.min(storeTries, 10));
+    storeTries++;
+    storeTimer = deps.setTimeout(() => { storeTimer = null; store.flush(); armStore(); }, ms);
+  }
+
   let expiryTimer: unknown = null;
   /** Deletes expired values, and comes back when the next one expires. */
   function expire(): void {
     if (expiryTimer !== null) { deps.clearTimeout(expiryTimer); expiryTimer = null; }
     if (stopped) return;
     store.dropExpired();
+    armStore();
     const next = store.nextExpiry();
     if (next !== null) expiryTimer = deps.setTimeout(() => { expiryTimer = null; expire(); }, Math.min(MAX_EXPIRY_TIMER_MS, Math.max(0, next - nowMs())));
   }
@@ -623,7 +638,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
 
   const tracker = createChangeTracker({
     pull: async (reason) => {
-      const result = await pullOnce(reason);
+      const result = await pullOnce(reason).finally(armStore);
       // Joined again during the pull: pull with the new credential right after, whether or not a hint says so.
       const c = creds();
       if (!stopped && c && heldFor !== null && c.credential !== heldFor && c.credential !== refusedCredential) void tracker.pullNow('credential');
@@ -719,7 +734,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   function stop(): void {
     stopped = true;
     tracker.stop();
-    for (const t of [recheckTimer, expiryTimer]) if (t !== null) deps.clearTimeout(t);
+    for (const t of [recheckTimer, expiryTimer, storeTimer]) if (t !== null) deps.clearTimeout(t);
     setCloudSignInsListener(null);
     store.onLocalChange = null;
     try { deps.signIns?.stop(); } catch { /* never blocks the stop */ }

@@ -1404,6 +1404,7 @@ function cloudMissingText(why: MissingWhy, kind: string): string {
     case 'state': return 'its limits on this computer could not be read; the server log names the file to repair';
     case 'refused': return 'the cloud refused the credential of this computer; it is asked again within some minutes. If it stays refused, add this computer to the workspace again (apra-fleet join with a new key)';
     case 'temporary': return 'it is a temporary secret, kept in memory only, and it was not fetched since the server started. It is fetched again as soon as this computer reaches the cloud: check the connection';
+    case 'not-stored': return 'its value could not be stored on this computer before the last start (the disk was full, another program held the file, or the folder takes no file permissions). It is fetched again as soon as this computer reaches the cloud: check the connection, and fix the cause so that it lasts';
     default: return 'its value has not been fetched yet. It is fetched again as soon as this computer reaches the cloud: check the connection, and the server log if it stays so';
   }
 }
@@ -1445,9 +1446,9 @@ export function cloudSecretList(): CloudSecretListing[] {
 
 function secretsBlockedText(name: string): string {
   if (cloudSecretsBlockedWhy() === 'damaged') {
-    return `Credential '${name}' is not available: the file with the stored cloud secrets of this computer could not be read, so the limits the cloud sets for this name are unknown. The list is fetched again as soon as this computer reaches the cloud: check the connection. Without one, turn cloud.deviceSync off in config.json and restart the server to use the local secrets.`;
+    return `Credential '${name}' is not available: the file with the stored cloud secrets of this computer cannot be read (it is damaged, or the disk was full when it was written), so the limits the cloud sets for this name are unknown. The list is fetched again as soon as this computer reaches the cloud: check the connection. Without one, you can turn cloud.deviceSync off in config.json and restart the server to use the local secrets; that also removes the git sign-ins made from cloud secrets from the members, and they must be set up again later.`;
   }
-  return `Credential '${name}' is not available: this device takes secrets from its cloud workspace (cloud.deviceSync is on), but the cloud secret sync could not start, so the policy the cloud sets for this name is unknown. The server log has the reason. Restart the server once it is fixed (reinstall apra-fleet if a module failed to load), or turn cloud.deviceSync off in config.json and restart to use the local secrets.`;
+  return `Credential '${name}' is not available: this device takes secrets from its cloud workspace (cloud.deviceSync is on), but the cloud secret sync could not start, so the policy the cloud sets for this name is unknown. The server log has the reason. Restart the server once it is fixed (reinstall apra-fleet if a module failed to load), or turn cloud.deviceSync off in config.json and restart to use the local secrets; that also removes the git sign-ins made from cloud secrets from the members.`;
 }
 
 /**

@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { CONFIRM_REFUSAL_MS, REFUSAL_RECHECK_MS, startCloudSecretSync, type CloudSecretSyncDeps, type CloudSecretSyncHandle } from '../src/services/cloud-secret-sync.js';
+import { CONFIRM_REFUSAL_MS, REFUSAL_RECHECK_MS, STORE_RETRY_MS, startCloudSecretSync, type CloudSecretSyncDeps, type CloudSecretSyncHandle } from '../src/services/cloud-secret-sync.js';
 import { CloudSecretStore, setActiveCloudSecretStore, type CloudSecretEntry, type CloudSecretStoreOptions } from '../src/services/cloud-secret-store.js';
 import { readSecretFile, writeSecretFile } from '../src/services/cloud-secret-file.js';
 import { cloudSecretsBlockedWhy, cloudSecretsPath } from '../src/services/cloud-secret-gate.js';
@@ -147,12 +147,17 @@ describe('stored on the computer', () => {
     let broken = true;
     await start({ writeFile: (f, t) => { if (broken) throw new Error('disk full'); writeSecretFile(f, t); } });
     expect(valueOf()).toBe(`v2-${MARK}`);
-    expect(onDisk()).toBe('');
+    // The list with the limits, without any value.
+    expect(onDisk()).toContain('"networkPolicy": "deny"');
+    expect(onDisk()).not.toContain('"enc"');
     expect(logs.filter((l) => l.includes('could not be stored'))).toHaveLength(1);
     // A start before it is stored again: the older local secret does not lose the cloud's deny.
     online = offline;
     await start();
-    expect(why()).toContain('could not be read');
+    expect(credentialResolve(NAME)).toMatchObject({ plaintext: 'older-local', meta: { network_policy: 'deny' } });
+    credentialSet('LOCAL_ONLY_KEY', 'local', true, 'allow'); names.push('LOCAL_ONLY_KEY');
+    expect(valueOf('LOCAL_ONLY_KEY')).toBe('local');
+    credentialDelete('LOCAL_ONLY_KEY');
     online = null;
     broken = false;
     await handle!.pull();
@@ -175,6 +180,42 @@ describe('stored on the computer', () => {
     online = null;
     await handle!.pull();
     expect(valueOf()).toBe(`v2-${MARK}`);
+  });
+
+  it('a folder that takes no file permissions: no value is written, the list is; a cloud secret then says why it is missing, and it is stored once that works', async () => {
+    secret();
+    let acl = false;
+    const writeFile = (f: string, t: string) => (acl ? writeSecretFile(f, t) : writeSecretFile(f, t, { platform: 'win32', windowsUser: 'u', execFile: () => { throw new Error('no'); } }));
+    await start({ writeFile });
+    expect(valueOf()).toBe(`v1-${MARK}`);
+    expect(onDisk()).toContain('"s1"');
+    expect(onDisk()).not.toContain('"enc"');
+    online = offline;
+    await start({ writeFile });
+    expect(cloudSecretsBlockedWhy()).toBeNull();
+    expect(why()).toContain('its value could not be stored on this computer');
+    online = null;
+    await handle!.pull();
+    expect(valueOf()).toBe(`v1-${MARK}`);
+    acl = true;
+    // Without another pull, after a minute.
+    timers.find((t) => t.ms === STORE_RETRY_MS)!.fn();
+    expect(onDisk()).toContain('"enc"');
+  });
+
+  it('the last secret is withdrawn while another program holds the file: its value goes at once, no local secret is blocked, and the file goes a minute later', async () => {
+    secret();
+    await start();
+    cloud.secrets.delete('s1');
+    const real = fs.rmSync.bind(fs);
+    const spy = vi.spyOn(fs, 'rmSync').mockImplementation((p, o) => { if (String(p) === file) throw Object.assign(new Error('held'), { code: 'EPERM' }); real(p, o); });
+    try {
+      await handle!.pull();
+      expect(readSecretFile(file)).toMatchObject({ state: 'ok', content: { entries: [] } });
+      expect(onDisk()).not.toContain('"enc"');
+    } finally { spy.mockRestore(); }
+    timers.find((t) => t.ms === STORE_RETRY_MS)!.fn();
+    expect(fs.existsSync(file)).toBe(false);
   });
 
   it('the server stops while a value is fetched: what was there stays stored, and a late answer changes nothing', async () => {
@@ -269,9 +310,9 @@ describe('stored on the computer', () => {
       online = offline;
       await start();
       expect(cloudSecretsBlockedWhy()).toBe('damaged');
-      for (const n of [NAME, 'LOCAL_ONLY_KEY']) expect(credentialResolve(n)).toMatchObject({ unavailable: true, denied: expect.stringContaining('could not be read') });
+      for (const n of [NAME, 'LOCAL_ONLY_KEY']) expect(credentialResolve(n)).toMatchObject({ unavailable: true, denied: expect.stringContaining('cannot be read') });
       expect(lookupServerSecret('LOCAL_ONLY_KEY')).toMatchObject({ meta: { network_policy: 'deny', allowedMembers: [] } });
-      expect(JSON.parse(await credentialStoreList()).find((e: any) => e.name === 'LOCAL_ONLY_KEY').unavailable).toContain('could not be read');
+      expect(JSON.parse(await credentialStoreList()).find((e: any) => e.name === 'LOCAL_ONLY_KEY').unavailable).toContain('cannot be read');
       online = null;
       await handle!.pull();
       expect([valueOf(), valueOf('LOCAL_ONLY_KEY')]).toEqual([`v1-${MARK}`, 'local']);
@@ -518,8 +559,13 @@ describe('the cloud refuses the credential', () => {
     await handle.pull();
     expect(onDisk()).toContain('"enc"');
     left = true;
-    await handle.pull();
-    expect(fs.existsSync(file)).toBe(false);
+    // Another program holds the file just then: no value stays in it, and it goes a minute later.
+    const real = fs.rmSync.bind(fs);
+    const spy = vi.spyOn(fs, 'rmSync').mockImplementation((p, o) => { if (String(p) === file) throw Object.assign(new Error('held'), { code: 'EPERM' }); real(p, o); });
+    try { await handle.pull(); } finally { spy.mockRestore(); }
     expect(store.heldValueCount()).toBe(0);
+    expect(onDisk()).not.toContain('"enc"');
+    timers.find((t) => t.ms === STORE_RETRY_MS)!.fn();
+    expect(fs.existsSync(file)).toBe(false);
   });
 });
