@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { build } from 'esbuild';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ORDER_KEEP_MS, OrderLog, OrderLogUnavailableError, cloudOrderLogPath, type OrderLogEntry, type OrderState } from '../src/services/cloud-order-log.js';
 import { writeAtomic } from '../src/services/cloud-command-state.js';
 
@@ -115,9 +115,24 @@ describe('order log', () => {
       await new Promise((r) => setTimeout(r, 5 + round * 17));
       child.kill('SIGKILL');
       await gone;
+      // Killed between making the lock and writing into it: such a lock is only let go by its age.
+      const lock = `${file}.lock`;
+      if (fs.existsSync(lock) && fs.readFileSync(lock, 'utf8') === '') { const old = (Date.now() - 31_000) / 1000; fs.utimesSync(lock, old, old); }
       expect(open().all().length).toBeGreaterThanOrEqual(20);
       expect(open().lostBefore()).toBeNull();
     }
+  });
+
+  it('a lock left by a process that is gone is dropped, also when the first try alone took longer than the wait', () => {
+    const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout;
+    open().put(entry(1));
+    fs.writeFileSync(`${file}.lock`, `${dead} left`);
+    const real = Date.now;
+    let t = real();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (t += 40)); // each look at the clock is 40 ms later
+    try { open().put(entry(2)); } finally { clock.mockRestore(); }
+    expect(open().all()).toHaveLength(2);
+    expect(fs.existsSync(`${file}.lock`)).toBe(false);
   });
 
   it('two processes write at the same time: no entry is lost, and a step with `from` is taken by one of them', async () => {
