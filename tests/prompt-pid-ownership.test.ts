@@ -172,6 +172,7 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     release();
     for (const p of member.procs) p.end(1);
     await new Promise((r) => setTimeout(r, 20));
@@ -179,7 +180,6 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     inFlightAgents.delete(agent.id);
     runningDispatches.delete(agent.id);
     getStallDetector().remove(agent.id);
-    vi.useRealTimers();
     closeAllConnections();
     if (kind === 'local') fs.rmSync(agent.workFolder, { recursive: true, force: true });
     restoreRegistry();
@@ -195,6 +195,20 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     return found;
   }, { timeout: 5000 });
   const reply = (text: string) => JSON.stringify({ type: 'result', result: text, session_id: 's' });
+
+  /**
+   * Time limits run on fake timers. max_total_s also counts the setup before the
+   * launch, so with a real limit of 0.3 s a runner that stalled for that long
+   * ended the run before it launched, or before the test reported its pid.
+   */
+  const LIMIT_S = 10;
+  const atTheLimit = async (run: Promise<unknown>): Promise<any> => {
+    let ended = false;
+    void run.finally(() => { ended = true; });
+    await vi.advanceTimersByTimeAsync(LIMIT_S * 1000);
+    await vi.waitFor(() => expect(ended).toBe(true), { timeout: 5000 });
+    return run;
+  };
 
   /** Starts a prompt run; `nth` counts CLI launches on the member. */
   const startPrompt = async (nth = 0, extra?: any) => {
@@ -320,19 +334,22 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     expect(text).not.toContain('FLEET_PID');
 
     // The captured pid is what a timeout kills on the member.
-    const timed = executeCommand({ member_id: agent.id, command: 'echo user-command', timeout_s: 0.3 } as any);
+    vi.useFakeTimers();
+    const timed = executeCommand({ member_id: agent.id, command: 'echo user-command', timeout_s: LIMIT_S } as any);
     const proc = await waitProc('user-command', 1);
     for (const c of chunks.slice(0, -1)) proc.print(c);
-    await timed;
+    await atTheLimit(timed);
     if (kind === 'ssh') await vi.waitFor(() => expect(killed(COMMAND)).toBe(true));
   });
 
   it('a command that times out during the prompt kills its own process only', async () => {
     const prompt = await startPrompt();
     prompt.proc.report(PROMPT);
-    const cmd = await startCommand(undefined, { max_total_s: 0.3 });
+    vi.useFakeTimers();
+    const cmd = await startCommand(undefined, { max_total_s: LIMIT_S });
     cmd.proc.report(COMMAND);
-    expect(resultText(await cmd.result as any)).toContain('exceeded max total time');
+    expect(resultText(await atTheLimit(cmd.result))).toContain('exceeded max total time');
+    vi.useRealTimers();
     await tick();
     // A local command is killed from its child process, an SSH one by its pid.
     expect(killed(kind === 'ssh' ? COMMAND : 900_000 + member.procs.indexOf(cmd.proc))).toBe(true);
@@ -446,14 +463,37 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
   });
 
   it('a run that timed out before its pid was known has its own process killed when the pid arrives', async () => {
-    const result = executePrompt({ member_id: agent.id, prompt: 'work', resume: false, timeout_s: 60, max_total_s: 0.3 });
+    vi.useFakeTimers();
+    const result = executePrompt({ member_id: agent.id, prompt: 'work', resume: false, timeout_s: 60, max_total_s: LIMIT_S });
     const proc = await waitProc('--session-id');
-    expect((await result as any).structuredContent.isError).toBe(true);
+    expect((await atTheLimit(result)).structuredContent.isError).toBe(true);
     proc.report(PROMPT);
     await vi.waitFor(() => expect(killed(PROMPT)).toBe(true));
     expect(getStoredPid(agent.id)).toBeUndefined();
-    // Output re-armed the SSH strategy's inactivity timer (0.3 s here), whose kill must not reach the next test.
-    await new Promise((r) => setTimeout(r, 400));
+  });
+
+  // A timer can fire while Date.now() still says that 1 ms is left. Output
+  // decides which of the two timers of an attempt ends it at the limit.
+  it.each([
+    ['the total timer', true],
+    ['the inactivity timer, due at the same moment', false],
+  ])('a run that its time limit ended is not launched again when the clock is 1 ms short (%s)', async (_timer, output) => {
+    member.unkillable.add(PROMPT);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] }); // not Date
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const run = executePrompt({ member_id: agent.id, prompt: 'work', resume: false, timeout_s: 60, max_total_s: LIMIT_S });
+      const proc = await waitProc('--session-id');
+      now += LIMIT_S * 900 - 1; // 10% of the limit is kept back from the attempt
+      if (output) proc.report(PROMPT);
+      expect((await atTheLimit(run)).structuredContent.reason).toBe('max_total_time');
+      expect(member.procs.filter((p) => p.command.includes('--session-id')).length).toBe(1);
+      // Still stored, so the next call ends this process before it launches.
+      expect(getStoredPid(agent.id)).toBe(output ? PROMPT : undefined);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   // Local members are checked with a signal on this host, which cannot fail this way.
@@ -531,11 +571,13 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
 
     describe('after a run that its time limit ended', () => {
       const firstAtItsLimit = async () => {
-        const first = executePrompt({ member_id: agent.id, prompt: 'work', resume: false, timeout_s: 60, max_total_s: 0.3 });
+        vi.useFakeTimers();
+        const first = executePrompt({ member_id: agent.id, prompt: 'work', resume: false, timeout_s: 60, max_total_s: LIMIT_S });
         const proc = await waitProc('--session-id');
         proc.report(PROMPT);
-        expect(reasonOf(await first)).toBe('max_total_time');
+        expect(reasonOf(await atTheLimit(first))).toBe('max_total_time');
         await vi.waitFor(() => expect(killed(PROMPT)).toBe(true));
+        vi.useRealTimers();
         expect(proc.ended).toBe(false);
         return proc;
       };
