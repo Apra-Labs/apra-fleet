@@ -26,30 +26,38 @@ export function completeGroups(groups, files) {
     return out;
 }
 
-/** Runs the jobs, one at a time on each member. A job that fails returns null and is tried once more. */
+/** Runs the jobs, one at a time on each member. A job that fails returns null and is tried once more, on the other member if there is one. */
 export async function runJobs({ jobs, members, parallel, log }) {
     const queue = [...jobs];
     const results = new Map(jobs.map((j) => [j.name, null]));
     let fatal = null;
     // Both members finish what they are doing before this returns, so that no session is left running.
-    await parallel(members.slice(0, MAX_PARALLEL), async (member) => {
-        while (queue.length && !fatal) {
-            const job = queue.shift();
+    const working = new Set(members.slice(0, MAX_PARALLEL));
+    await parallel([...working], async (member) => {
+        while (!fatal) {
+            // When the other member is still working, it takes what failed here.
+            const next = queue.findIndex((j) => j.failedOn !== member || working.size === 1);
+            if (next < 0) break;
+            const [job] = queue.splice(next, 1);
             try {
                 results.set(job.name, await job.run(member));
             } catch (err) {
                 if (err instanceof SessionError) { fatal ??= err; return; }
                 log(`${job.name} failed: ${err.message.slice(0, 300)}`);
-                if (!job.again) queue.push({ ...job, again: true });
+                if (!job.failedOn) queue.push({ ...job, failedOn: member });
             }
         }
+        working.delete(member);
     });
     if (fatal) throw fatal;
     return results;
 }
 
-/** @returns {Promise<{ review: object, merge: object|null, parts: object[], dropped: object[], findingsCheck: 'done'|'not-needed'|'failed' }>} */
-export async function reviewPullRequest({ steps, request, layout, members, parallel, log = () => {} }) {
+/**
+ * @param {object[]} [options.concerns] - filled with safety concerns as they are found, for when a later step fails
+ * @returns {Promise<{ review: object, merge: object|null, parts: object[], dropped: object[], findingsCheck: 'done'|'not-needed'|'failed', incomplete: boolean }>}
+ */
+export async function reviewPullRequest({ steps, request, layout, members, parallel, log = () => {}, concerns = [] }) {
     const pr = { title: request.title, description: request.body || '(no description)', author: request.author, commits: request.commits ?? [] };
     const places = { code: layout.code, projectDocs: layout.projectDocs };
     const { prSource } = request;
@@ -59,6 +67,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
     const failedTests = request.failedTests?.length ? { failedTests: request.failedTests.join('\n') } : {};
     const keepFree = steps.limitSeconds * JOIN_SHARE;
     const limits = [];
+    let incomplete = false; // something that should have been looked at was not
 
     // Tries to disprove findings in a session that did not write them.
     async function check(member, label, { diff, findings, openQuestions = [], last = false, ...more }) {
@@ -102,7 +111,8 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
             const { result: found, cutShort } = await steps.step('pr-part-reviewer', `part ${i + 1}`, promptOf('Review this part of a pull request.', { ...places, diff, history: layout.history, prSource, ...known }, {
                 pr, ...failedTests, part: { name: group.name, files: group.files }, otherParts: groups.filter((g) => g !== group).flatMap((g) => g.files).join('\n') || 'none',
             }), { member, schema: schemaOf('pr-part-reviewer'), keepFree, wrapUp: WRAP_UP_S.part });
-            if (cutShort) found.limits.push('The time for this part ran out before everything was looked at.');
+            concerns.push(...found.safety.concerns);
+            if (cutShort) { incomplete = true; found.limits.push('The time for this part ran out before everything was looked at.'); }
             const part = { ...group, ...found, kept: [], dropped: [], answers: [], checked: true };
             if (!found.findings.length && !found.openQuestions.length) return part;
             try {
@@ -120,7 +130,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
             name: 'when merged',
             run: async (member) => {
                 const { result, cutShort } = await steps.step('pr-merge-checker', 'when merged', promptOf('Check what happens when this pull request is merged.', { ...places, diff: layout.diff, ...folders }, { pr, conflicts: conflicts.join('\n') || 'none' }), { member, schema: schemaOf('pr-merge-checker'), keepFree, wrapUp: WRAP_UP_S.part });
-                if (cutShort) result.limits.push('The time ran out before everything about merging was looked at.');
+                if (cutShort) { incomplete = true; result.limits.push('The time ran out before everything about merging was looked at.'); }
                 const findings = result.findings.map((f) => ({ ...f, whenMerged: true }));
                 if (!findings.length) return { ...result, kept: [], dropped: [] };
                 return { ...result, ...(await check(member, 'check of when merged', { diff: layout.diff, merged: folders.merged, targetChanges: folders.targetChanges, findings })) };
@@ -133,7 +143,9 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
     groups.forEach((g, i) => { if (!results.get(`part ${i + 1}`)) limits.push(`This part could not be reviewed: ${g.files.join(', ')}`); });
     const met = results.get('when merged');
     if (layout.merge && !met) limits.push('Whether it still works with the newest target branch was not looked at.');
-    const merge = layout.merge ? { behind: layout.merge.behind, conflicts: layout.merge.conflicts, ...(met ? { outcome: met.outcome, summary: met.summary, resolutions: met.conflicts } : {}) } : null;
+    if (parts.length < groups.length || (layout.merge && !met)) incomplete = true;
+    // The summary was written before the check, so it may tell of a problem that did not hold.
+    const merge = layout.merge ? { behind: layout.merge.behind, conflicts: layout.merge.conflicts, ...(met ? { resolutions: met.conflicts, ...(met.dropped.length ? {} : { outcome: met.outcome, summary: met.summary }) } : {}) } : null;
     if (met) limits.push(...met.limits);
     const checked = [...parts, ...(met ? [met] : [])].flatMap((p) => p.kept);
     const dropped = [...parts, ...(met ? [met] : [])].flatMap((p) => p.dropped);
@@ -150,7 +162,8 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
         ...(dropped.some((d) => d.verdict) ? { disproved: dropped.filter((d) => d.verdict).map(({ file, line, title, verdict }) => ({ file, line, title, why: verdict.evidence })) } : {}),
         ...(request.earlierFindings?.length ? { earlierFindings: request.earlierFindings } : {}),
     }), { member: members[0], schema: schemaOf('pr-reviewer'), keepFree: steps.limitSeconds * 0.05, wrapUp: WRAP_UP_S.review });
-    if (cutShort) limits.push('The time for joining the parts ran out before everything was looked at.');
+    concerns.push(...review.safety.concerns);
+    if (cutShort) { incomplete = true; limits.push('The time for joining the parts ran out before everything was looked at.'); }
 
     // What was checked keeps its facts, and nothing that held disappears without a reason.
     const own = [];
@@ -159,7 +172,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
     for (const { from, ...f } of review.findings) {
         const sources = from.map((n) => checked[n - 1]).filter(Boolean);
         from.forEach((n) => used.add(n));
-        if (sources.length) findings.push({ ...f, causedByPr: sources.some((s) => s.causedByPr) });
+        if (sources.length) findings.push({ ...f, causedByPr: sources.some((s) => s.causedByPr), ...(sources.every((s) => s.onlyInTarget) ? { onlyInTarget: true } : {}) });
         else own.push(f);
     }
     checked.forEach((f, i) => { if (!used.has(i + 1)) { log(`finding ${i + 1} was lost while joining, put back: ${f.title}`); findings.push(f); } });
@@ -176,17 +189,17 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
     }
     const unchecked = dropped.filter((d) => !d.verdict).length;
     if (unchecked) limits.push(`${plural(unchecked, 'possible finding is', 'possible findings are')} not shown, because the check did not get to ${unchecked === 1 ? 'it' : 'them'}.`);
+    if (unchecked) incomplete = true;
     if (unchecked && !findings.length) findingsCheck = 'failed';
     limits.push(...layout.notReviewed.map((f) => `Generated or recorded data, not reviewed: ${f}`));
 
-    const concerns = [...parts, review].flatMap((p) => p.safety.concerns);
     const seen = new Set();
     const safety = { level: concerns.length ? 'suspected' : 'none', concerns: concerns.filter((c) => { const k = `${c.file}:${c.line}`; return !seen.has(k) && seen.add(k); }) };
     // Nobody is told that CI can run on what was not read, or on what looks deliberate. The text does not say which.
-    if (outside && review.beforeCi && (concerns.length || parts.length < groups.length || layout.notReviewed.length)) review.beforeCi.advice = 'look_first';
+    if (outside && review.beforeCi && (concerns.length || incomplete || layout.notReviewed.length)) review.beforeCi.advice = 'look_first';
     findings.sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
     return {
-        review: { ...review, findings, safety, limits: [...review.limits, ...limits] }, merge, dropped, findingsCheck, leftOut: review.leftOut,
+        review: { ...review, findings, safety, limits: [...review.limits, ...limits] }, merge, dropped, findingsCheck, incomplete, leftOut: review.leftOut,
         parts: parts.map(({ name, files, findings: f, kept, dropped: d }) => ({ name, files, suspected: f.length, held: kept.length, dropped: d.length })),
     };
 }

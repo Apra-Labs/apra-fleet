@@ -244,6 +244,9 @@ const COMMON_TOOL_NAMES: Record<string, CommonToolName> = {
   WebFetch: 'use_web', WebSearch: 'use_web',
 };
 
+/** How the claude CLI answers a call that it did not let run. */
+const REFUSED = /^(?:<tool_use_error>)?(?:Error: No such tool available|InputValidationError|File is in a directory that is denied|Claude requested permissions to|Permission to use \S+ .*denied)/;
+
 /** The entries of a session log. A line still being written is skipped. */
 function logEntries(log: string): Record<string, unknown>[] {
   return log.split('\n').flatMap(line => {
@@ -695,7 +698,7 @@ export class ClaudeProvider implements ProviderAdapter {
         if (!isRecord(block)) continue;
         if (block.type === 'tool_use' && !calls.has(String(block.id))) {
           const name = String(block.name).replace(/^mcp__apra-fleet(?:-member)?__/, '');
-          calls.set(String(block.id), { tool: COMMON_TOOL_NAMES[name] ?? name, ok: false, answer: '(no answer)' });
+          calls.set(String(block.id), { tool: COMMON_TOOL_NAMES[name] ?? name, ok: false, refused: false, answer: '(no answer)' });
         }
         const call = block.type === 'tool_result' ? calls.get(String(block.tool_use_id)) : undefined;
         if (!call) continue;
@@ -703,6 +706,7 @@ export class ClaudeProvider implements ProviderAdapter {
         call.answer = Array.isArray(block.content)
           ? block.content.map(part => (isRecord(part) && typeof part.text === 'string' ? part.text : '')).join('')
           : String(block.content ?? '');
+        call.refused = !call.ok && REFUSED.test(call.answer);
       }
     }
     return [...calls.values()];

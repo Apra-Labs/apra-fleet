@@ -732,7 +732,9 @@ per member per dispatch; see [knowledge-layer.md](knowledge-layer.md).
 What one LLM session on a member really did, read from the log its CLI keeps
 (the file stall detection polls). Use it to prove that a session was new or that
 tools worked, instead of asking the model. Returns JSON
-`{ session_id, started_at, tool_calls }`, with one `{ tool, ok, answer }` per call.
+`{ session_id, started_at, tool_calls }`, with one `{ tool, ok, refused, answer }` per call.
+`refused` means that the CLI did not let the tool run; one that ran and failed is only not `ok`.
+The log of a remote member can have at most 10 MB.
 A continued session starts before the dispatch that used it. A provider supports
 it by implementing `sessionStartedAt` and `sessionToolCalls`; only `claude` does so
 far, and the call fails for the others. Not available to member sessions.

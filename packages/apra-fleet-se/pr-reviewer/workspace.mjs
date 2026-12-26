@@ -66,14 +66,20 @@ export function indexedCommit(folder) {
     }
 }
 
+const onBranch = (folder) => { try { return git(folder, ['symbolic-ref', '--quiet', '--short', 'HEAD']).trim(); } catch { return null; } };
+
 /**
  * Moves the member's folder to a commit of the target branch and makes the code index match.
- * Ignored files stay: the index itself, and the member's own settings.
+ * Ignored files stay: the index itself, and the member's own settings. This leaves the folder on no branch,
+ * so changed files in a folder that is on one are somebody's work: they are not touched.
  * @returns {boolean} whether the index was rebuilt
  */
 export function moveTarget({ folder, commit, buildIndex }) {
     requireSha(commit, 'the target commit');
-    if (git(folder, ['rev-parse', 'HEAD^{commit}']).trim() !== commit || git(folder, ['status', '--porcelain', '--untracked-files=all']).trim()) {
+    const changed = git(folder, ['status', '--porcelain', '--untracked-files=all']).trim();
+    const branch = changed && onBranch(folder);
+    if (branch) throw new WorkspaceError(`${folder} is on branch ${branch} and has changed files. The reviewer needs a clone of its own, because it overwrites the folder: ${changed.split('\n').slice(0, 5).join(', ')}`);
+    if (changed || git(folder, ['rev-parse', 'HEAD^{commit}']).trim() !== commit) {
         git(folder, ['checkout', '--quiet', '--force', '--detach', commit]);
         git(folder, ['clean', '-fdq']);
     }

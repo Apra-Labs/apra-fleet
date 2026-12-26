@@ -125,7 +125,8 @@ Nobody has looked at the whole yet. That is your job; do not review the parts ag
    would notice, such as a sibling, a document or a clean-up?
 4. **Questions still open.** An answer that shows a problem becomes a finding.
 5. **Merge** checked findings that share one cause. Give the numbers they came from. Leave one out only
-   for a reason, for example because somebody already raised it, and give that reason.
+   for a reason, for example because `discussion` shows that it was settled, and give that reason. That somebody
+   already raised it is no reason: report it, and say that it was raised before.
 6. **Disproved suspicions** stay out of the whole review: not as a finding, a test gap, a risk or a
    limit. The parts were written before the check, so their text may still contain them.
 7. **Tests.** Make one judgement for the whole change out of those of the parts.
@@ -185,8 +186,7 @@ be kind when the direction is wrong: the contributor has already done the work.
 
 ## Step 6 -- Rank your findings
 
-Read `discussion` only now, so that you look at the code with your own eyes first. Leave out
-what somebody already raised. Check what others claim against the code before you rely on it. When maintainers asked for another approach, take that into account in your opinion on
+Read `discussion` only now, so that you look at the code with your own eyes first. Check what others claim against the code before you rely on it. When maintainers asked for another approach, take that into account in your opinion on
 the bigger picture; say so when you see it differently, and why.
 
 The checked findings have been tested already. Try to disprove the ones you found yourself: open the

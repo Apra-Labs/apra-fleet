@@ -44,11 +44,17 @@ describe('what a Claude session did', () => {
   });
   it('lists every tool call once, with its common name and what it answered', () => {
     expect(claude.sessionToolCalls(LOG)).toEqual([
-      { tool: 'read_file', ok: true, answer: 'line one' },
-      { tool: 'kb_query', ok: false, answer: 'timed out' },
-      { tool: 'run_command', ok: false, answer: '(no answer)' },
-      { tool: 'SomethingNew', ok: true, answer: '' },
+      { tool: 'read_file', ok: true, refused: false, answer: 'line one' },
+      { tool: 'kb_query', ok: false, refused: false, answer: 'timed out' },
+      { tool: 'run_command', ok: false, refused: false, answer: '(no answer)' },
+      { tool: 'SomethingNew', ok: true, refused: false, answer: '' },
     ]);
+  });
+  it('tells a call that was refused from one that ran and failed', () => {
+    const refused = (text: string) => claude.sessionToolCalls([call('1', 'Bash', '2026-01-02T10:00:00.000Z'), answer('1', text, '2026-01-02T10:00:01.000Z', true)].map(e => JSON.stringify(e)).join('\n'))[0].refused;
+    expect(refused('<tool_use_error>Error: No such tool available: Bash. Bash is disabled for this session')).toBe(true);
+    expect(refused("Claude requested permissions to read from /etc/passwd, but you haven't granted it yet.")).toBe(true);
+    expect(refused('Exit code 1\ncat: /etc/shadow: Permission denied')).toBe(false);
   });
 });
 
@@ -71,8 +77,8 @@ describe('session_record', () => {
     store(LOG);
     const short = await read();
     expect(short).toMatchObject({ session_id: ID, started_at: '2026-01-02T10:00:00.000Z' });
-    expect(short.tool_calls[0]).toEqual({ tool: 'read_file', ok: true });
-    expect((await read({ include_answers: true })).tool_calls[0]).toEqual({ tool: 'read_file', ok: true, answer: 'line one' });
+    expect(short.tool_calls[0]).toEqual({ tool: 'read_file', ok: true, refused: false });
+    expect((await read({ include_answers: true })).tool_calls[0]).toEqual({ tool: 'read_file', ok: true, refused: false, answer: 'line one' });
     expect(state.exec).not.toHaveBeenCalled();
   });
   it('reads a remote member through its own shell', async () => {
@@ -82,8 +88,10 @@ describe('session_record', () => {
     expect((state.exec as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe(`cat "/home/someone/.claude/projects/-srv-work/${ID}.jsonl"`);
     state.exec = vi.fn(async () => ({ code: 1, stdout: '', stderr: 'No such file' }));
     await expect(read()).rejects.toThrow(/no record of session .*No such file/);
-    state.exec = vi.fn(async () => ({ code: 0, stdout: `[OUTPUT TRUNCATED -- full stdout saved to x]\n${LOG}`, stderr: '' }));
+    state.exec = vi.fn(async () => ({ code: 0, stdout: `[OUTPUT TRUNCATED -- full stdout saved to ${spilled}]\n${LOG}`, stderr: '' }));
+    const spilled = path.join(os.tmpdir(), `fleet-stdout-${ID.replace(/[^0-9a-f]/g, '0').padEnd(8, '0')}.txt`); fs.writeFileSync(spilled, LOG);
     await expect(read()).rejects.toThrow(/too large/);
+    expect(fs.existsSync(spilled)).toBe(false);
   });
   it('fails, rather than reporting nothing, when there is no proof', async () => {
     await expect(read()).rejects.toThrow(/no record of session/);

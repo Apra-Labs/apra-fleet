@@ -44,16 +44,16 @@ engine. The role files say how to work, never what to return.
 
 | Field | Meaning |
 |---|---|
-| `members` | One or two fleet members that review, each with `member` (its name) and `folder` (its work folder: a plain clone, not a linked worktree, of the repository). They are the only thing that decides which model answers. |
+| `members` | One or two fleet members that review, each with `member` (its name) and `folder` (its work folder: a plain clone, not a linked worktree, of the repository). It must be a clone only for this: every review overwrites it. Changed files in a clone that is on a branch stop the review. They are the only thing that decides which model answers. |
 | `reviewsDir` | Where the folder of each review goes. The members need read access to it. |
 | `branch` | The target branch, for example `main`. |
 | `limitMinutes` | Emergency stop for a review that goes in circles. Default 720. No step has a limit of its own. A review that is stuck ends much sooner: the fleet server stops a session that does nothing for 45 minutes. |
 | `probe` | What the tool check looks up: `symbol`, its `file`, a `query` and a `knowledge` word that must have answers. |
 | `afterIndex` | Command (as a list) to run after an index rebuild, for example a restart of the fleet server. |
-| `requestsDir`, `resultsDir`, `fleetCommand` | Used by the service only. |
+| `requestsDir`, `resultsDir`, `fleetCommand` | Used by the service only. `fleetCommand` starts the workflow, default `apra-fleet`. |
 
 The members must be local to the machine that runs the workflow, because their folders are prepared on its
-disk. Give it a read-only permission list: `Read` for only the member folders and `reviewsDir` (for Claude:
+disk. Their own settings files must be ignored by git, because files that git does not know are removed. Give it a read-only permission list: `Read` for only the member folders and `reviewsDir` (for Claude:
 `Read(//home/me/reviews/**)`, which also covers `Grep` and `Glob`), the reading `kb_*`/`code_*` tools, the DeepWiki tools, and deny `Bash`, `Edit`, `Write` and the tools that write to the knowledge bank or the index. NEVER allow plain `Read`: a pull request could then talk the model into quoting any file
 the account can open. The tool check puts a file outside these folders, and no review starts when a member can read it.
 
@@ -90,9 +90,10 @@ review and to pass the discussion on.
 - CI means the check runs of the commit, without GitHub's own code scan.
 - Drafts wait until they are ready. A push that only moves a pull request to a newer base is not reviewed
   again. A later review also says which of the earlier findings are fixed.
-- `/review` in a comment, by an owner, member or collaborator of the repository, asks for a review, also of a draft. Tests that are still running are waited for.
+- `/review` in a comment, by somebody who can push to the repository, asks for a review, also of a draft. Tests that are still running are waited for.
 - One review runs at a time. The check never blocks. It is grey (neutral) when the review has a critical or high
-  finding, and green otherwise; its title counts the findings by level. "Not reviewed" is grey too.
+  finding, also one that is still open from an earlier review, or when something was not looked at, and green
+  otherwise; its title counts the findings by level. "Not reviewed" is grey too.
 - A review that did not finish is tried once more. Then it waits for a new push or `/review`.
 - Safety concerns and failures of the service go to a private repository (`alertsRepo`), never to the
   pull request.

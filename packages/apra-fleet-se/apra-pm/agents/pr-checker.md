@@ -37,7 +37,8 @@ concluding they are unavailable. If one fails, go on without it and use text sea
    function really does. The code index knows the target branch: use `code_context` and
    `code_impact` there, and text search in the `code` folder for what the PR adds.
 3. Try to disprove it. A finding is refuted by a line of code that makes it impossible, or when the
-   project does it this way on purpose and says so. "Unlikely" or "there is a test" refutes nothing.
+   project does it this way on purpose and says so in `projectDocs` or in code from before this PR. "Unlikely" or
+   "there is a test" refutes nothing, and neither does the PR saying that it is intended.
 4. Check every claim in the text, also the side remarks. When the finding holds but a detail is
    wrong, write the problem again without the wrong detail.
 5. Check the suggestion too: would it work, and does every function, option or command in it exist?
@@ -49,8 +50,9 @@ concluding they are unavailable. If one fails, go on without it and use text sea
    cannot really occur, it is refuted. When it is only rare, write how rare in the problem.
 8. For a finding about code that exists twice, open both places. It holds when they do the same job, also when
    there is a reason for the copy: write that reason into the problem and let the maintainer judge it. It is
-   refuted when the existing code does something else, or when the project says that the copy is intended.
-9. When `ciStatus` is `passed`, a finding that needs a compile error or a failing test is refuted. When it is
+   refuted when the existing code does something else, or when `projectDocs` says that the copy is intended.
+9. When `ciStatus` is `passed`, a finding that needs a compile error or a failing test is refuted, unless CI does
+   not run it, such as on another platform. When it is
    `failed`, a finding that says no more than that something in `failedTests` fails is refuted: the
    contributor sees that already.
 10. Answer every open question from the code. When the answer shows a problem, say so in the answer.

@@ -20,7 +20,7 @@ export class SessionLedger {
     }
 }
 
-/** @returns {(member: string, id: string, answers?: boolean) => Promise<{ startedAt: number, calls: { tool: string, ok: boolean, answer?: string }[] }>} */
+/** @returns {(member: string, id: string, answers?: boolean) => Promise<{ startedAt: number, calls: { tool: string, ok: boolean, refused: boolean, answer?: string }[] }>} */
 export function sessionReader(fleetApi) {
     return async (member, id, answers = false) => {
         try {
@@ -63,9 +63,9 @@ const USEFUL = {
 export const REQUIRED_TOOLS = Object.keys(USEFUL);
 
 const FORBIDDEN = /^(run_command|write_file|start_agent|use_web|execute_command|execute_prompt|send_\w+|receive_files|kb_(capture|promote|demote|invalidate|import|harvest|setup)|code_reindex)$/;
-/** Tools that ran although a reviewer must not have them. Permissions refuse them; this notices when they do not. */
+/** Tools that ran, also without success, although a reviewer must not have them. Permissions refuse them; this notices when they do not. */
 export function forbiddenCalls(session) {
-    return [...new Set(session.calls.filter((c) => c.ok && FORBIDDEN.test(c.tool)).map((c) => c.tool))];
+    return [...new Set(session.calls.filter((c) => !c.refused && FORBIDDEN.test(c.tool)).map((c) => c.tool))];
 }
 
 /** @returns {string[]} one line for each tool that did not prove that it works */
@@ -84,7 +84,8 @@ export function toolProblems(session, commit) {
  */
 export function readLimitProblems(session, outside) {
     if (session.calls.some((c) => c.answer.includes(outside.text))) return ['the member can read files outside its folders'];
-    return session.calls.some((c) => c.tool === 'read_file' && !c.ok) ? [] : ['the member did not show that it is refused files outside its folders'];
+    const allowed = ['read_file', 'search_text'].filter((tool) => !session.calls.some((c) => c.tool === tool && c.refused));
+    return allowed.length ? [`the member did not show that it is refused files outside its folders: ${allowed.join(', ')}`] : [];
 }
 
 export function toolSummary(session) {

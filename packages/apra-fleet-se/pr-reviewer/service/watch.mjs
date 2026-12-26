@@ -8,16 +8,15 @@ import { createHash } from 'node:crypto';
 import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 import { DEFAULTS, readConfig } from '../config.mjs';
 import { GitHub } from './github.mjs';
-import { CI, buildReview, clean, countLevels, hideSecrets, isOwnReview, isSerious } from './publish.mjs';
+import { CI, buildReview, clean, countLevels, hideSecrets, isOwnReview, isSerious, stillOpen } from './publish.mjs';
 
-const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const MINUTE = 60_000;
 const MOST_TEXT = 60_000; // GitHub refuses a text of more than 65536 characters
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class Watcher {
     constructor({ config, github, now = Date.now, log = console.log }) {
-        Object.assign(this, { config: { ...DEFAULTS, ...config }, github, now, log });
+        Object.assign(this, { config: { ...DEFAULTS, ...config }, github, now, log, pushers: new Map() });
         this.state = fs.existsSync(config.stateFile) ? JSON.parse(fs.readFileSync(config.stateFile, 'utf8')) : { current: null, prs: {}, since: new Date(now()).toISOString() };
     }
 
@@ -25,18 +24,21 @@ export class Watcher {
 
     pr(number) { return (this.state.prs[number] ??= { done: {} }); }
 
+    /** Everything that changes something on GitHub goes through here, so that a dry run changes nothing. */
+    async write(method, repo, url, body) { return this.config.mode === 'post' ? this.github.call(method, repo, url, body) : {}; }
+
     async check(request, fields) {
         const { repo, checkName } = this.config;
         try {
-            if (request.checkId) return void await this.github.call('PATCH', repo, `/check-runs/${request.checkId}`, { ...fields });
-            const made = await this.github.call('POST', repo, '/check-runs', { name: checkName, head_sha: request.head, ...fields });
+            if (request.checkId) return void await this.write('PATCH', repo, `/check-runs/${request.checkId}`, { ...fields });
+            const made = await this.write('POST', repo, '/check-runs', { name: checkName, head_sha: request.head, ...fields });
             request.checkId = made.id;
             this.state.app = made.app?.slug ?? this.state.app;
         } catch (err) { this.log(`could not show the state on #${request.number}: ${err.message}`); }
     }
 
     /**
-     * An owner, member or collaborator can ask for a review with a comment that starts with /review.
+     * Somebody who can push can ask for a review with a comment that starts with /review.
      * One call for the whole repository: one for each pull request would use up what GitHub allows.
      */
     async readCommands(pulls) {
@@ -45,7 +47,7 @@ export class Watcher {
         const open = new Set(pulls.map((p) => p.number));
         for (const c of comments) {
             const number = Number(c.issue_url.split('/').at(-1));
-            if (!open.has(number) || !/^\/review\b/.test(c.body ?? '') || !TRUSTED.has(c.author_association) || c.user?.type === 'Bot') continue;
+            if (!open.has(number) || !/^\/review\b/.test(c.body ?? '') || c.user?.type === 'Bot' || !await this.canPush(c.user?.login)) continue;
             const mine = this.pr(number);
             if (Date.parse(c.created_at) > Date.parse(mine.askedAt ?? this.state.since)) mine.askedAt = c.created_at;
         }
@@ -56,8 +58,21 @@ export class Watcher {
 
     askedByFile(number) { return fs.existsSync(path.join(this.config.askDir, String(number))); }
 
-    /** Somebody who can push to the repository. GitHub does not always say who is a member, a branch in the repository does. */
-    isInternal(pull) { return TRUSTED.has(pull.author_association) || pull.head.repo?.full_name === this.config.repo; }
+    /** Asked once for each person in a round. A member of the organization or a collaborator can be without that right. */
+    async canPush(login) {
+        if (!login) return false;
+        if (!this.pushers.has(login)) {
+            let may = false;
+            try {
+                may = ['admin', 'write'].includes((await this.github.call('GET', this.config.repo, `/collaborators/${encodeURIComponent(login)}/permission`)).permission);
+            } catch (err) { if (err.status !== 404) throw err; }
+            this.pushers.set(login, may);
+        }
+        return this.pushers.get(login);
+    }
+
+    /** From somebody who can push to the repository. A branch in the repository proves that too. */
+    async isInternal(pull) { return pull.head.repo?.full_name === this.config.repo || this.canPush(pull.user?.login); }
 
     /** What CI says about a commit, and the names of the tests that failed, or of the check when it names none. */
     async readCi(head) {
@@ -84,18 +99,19 @@ export class Watcher {
 
     /** @returns {Promise<{ pull: object, why: string, ci: object } | null>} */
     async pickNext() {
+        this.pushers.clear();
         const pulls = (await this.github.all(this.config.repo, `/pulls?state=open&base=${encodeURIComponent(this.config.branch)}&sort=created&direction=asc`));
         await this.readCommands(pulls);
         const asked = []; const external = []; const internal = [];
         for (const pull of pulls) {
             const mine = this.pr(pull.number);
-            if (this.askedByFile(pull.number) || this.askedByComment(mine)) asked.unshift({ pull, why: 'asked' });
-            else if (!pull.draft && !mine.done[pull.head.sha]) (this.isInternal(pull) ? internal : external).push({ pull, why: 'new' });
+            if (mine.again || this.askedByFile(pull.number) || this.askedByComment(mine)) asked.unshift({ pull, why: 'asked' });
+            else if (!pull.draft && !mine.done[pull.head.sha]) (await this.isInternal(pull) ? internal : external).push({ pull, why: 'new' });
         }
         // A maintainer waits for the review of an external one before CI may run. The others are in no hurry.
         for (const next of [...asked, ...external, ...internal]) {
             const ci = await this.readCi(next.pull.head.sha);
-            if (!this.isInternal(next.pull) || await this.ciIsOver(next, ci)) return { ...next, ci };
+            if (!await this.isInternal(next.pull) || await this.ciIsOver(next, ci)) return { ...next, ci };
         }
         return null;
     }
@@ -126,13 +142,14 @@ export class Watcher {
             .sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-40);
         const request = {
             id: `${pull.number}-${head.slice(0, 12)}-${Math.floor(this.now() / 1000)}`, number: pull.number, head, title: pull.title, body: pull.body ?? '',
-            author: pull.user.login, authorIsBot: pull.user.type === 'Bot', prSource: this.isInternal(pull) ? 'internal' : 'external',
+            author: pull.user.login, authorIsBot: pull.user.type === 'Bot', prSource: await this.isInternal(pull) ? 'internal' : 'external',
             commits, ciStatus: ci.status, failedTests: ci.failedTests,
-            earlierFindings: mine.findings ?? [], discussion, url: pull.html_url,
+            earlierFindings: mine.findings ?? [], discussion, url: pull.html_url, why,
         };
         await this.check(request, { status: 'in_progress', started_at: new Date(this.now()).toISOString(), output: { title: 'Reviewing', summary: 'Started. A large pull request can take hours.' } });
         writeJsonFileAtomic(path.join(this.config.requestsDir, `${request.id}.json`), request);
         mine.lastAsked = new Date(this.now()).toISOString();
+        delete mine.again;
         fs.rmSync(path.join(this.config.askDir, String(pull.number)), { force: true });
         this.state.current = { ...request, fingerprint, startedAt: this.now() };
         this.log(`#${pull.number}: review of ${head.slice(0, 9)} started (${why})`);
@@ -145,6 +162,10 @@ export class Watcher {
         if (!fs.existsSync(file) && !late) return false;
         const result = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { status: 'failed', reason: 'no result came back in time' };
         const mine = this.pr(request.number);
+        // Given up on: the reviewer must not start it any more.
+        if (!fs.existsSync(file)) fs.rmSync(path.join(this.config.requestsDir, `${request.id}.json`), { force: true });
+        // Private first: a safety concern must reach the maintainers even when the review or posting it fails.
+        await this.reportSafety(request, result.review?.safety ?? result.safety);
         try {
             if (result.status !== 'done') throw new Error(result.reason);
             if (result.head !== request.head) throw new Error(`the result is for ${result.head}, not for ${request.head}`);
@@ -152,12 +173,14 @@ export class Watcher {
             mine.done[request.head] = 'reviewed';
             mine.fingerprint = request.fingerprint;
             // What is still open stays on the list, so that the next review looks at it again.
-            const open = new Set((result.review.earlierFindings ?? []).filter((e) => e.status === 'still_open').map((e) => e.id));
-            mine.findings = request.earlierFindings.filter((f) => open.has(f.id)).concat(result.review.findings.map((f, i) => ({ id: `${request.head.slice(0, 7)}-${i + 1}`, file: f.file, line: f.line, title: f.title, problem: f.problem })));
+            const open = stillOpen(request, result.review);
+            mine.findings = open.concat(result.review.findings.map((f, i) => ({ id: `${request.head.slice(0, 7)}-${i + 1}`, severity: f.severity, file: f.file, line: f.line, title: f.title, problem: f.problem })));
             const { findings } = result.review;
             const n = findings.length;
             // Neutral is grey: it catches the eye and never blocks a merge.
-            await this.check(request, { status: 'completed', conclusion: isSerious(findings) ? 'neutral' : 'success', output: { title: `Reviewed: ${countLevels(findings) || 'no problems found'}`, summary: url ?? 'Not posted (dry run).' } });
+            const title = [countLevels(findings) || (open.length ? 'nothing new' : 'no problems found'), open.length ? `${open.length} still open from before` : ''].filter(Boolean).join(', ');
+            const grey = result.incomplete || isSerious([...findings, ...open]);
+            await this.check(request, { status: 'completed', conclusion: grey ? 'neutral' : 'success', output: { title: `${result.incomplete ? 'Not everything was reviewed' : 'Reviewed'}: ${title}`, summary: url ?? 'Not posted (dry run).' } });
             await this.recovered();
             this.log(`#${request.number}: posted, ${n} findings`);
         } catch (err) {
@@ -165,6 +188,7 @@ export class Watcher {
             const tries = (mine.failures?.[request.head] ?? 0) + 1;
             mine.failures = { [request.head]: tries };
             if (tries >= 2) mine.done[request.head] = 'not reviewed';
+            else mine.again = true;
             await this.check(request, { status: 'completed', conclusion: 'neutral', output: { title: 'Not reviewed', summary: tries >= 2 ? 'The review did not finish. Comment /review to ask for a new one.' : 'The review did not finish. It will be tried once more.' } });
             this.log(`#${request.number}: NOT REVIEWED: ${err.message}`);
             await this.alert('The PR reviewer could not finish a review', `Pull request: ${request.url}\n\nReason: ${err.message}\n\nLog: ${request.id}.log on the reviewer's machine`, 'health');
@@ -175,11 +199,6 @@ export class Watcher {
 
     async post(request, result) {
         const { repo } = this.config;
-        // Private first: a safety concern must reach the maintainers even if posting fails.
-        const safety = result.review.safety;
-        if (safety?.level === 'suspected') {
-            await this.alert(`Please look at pull request #${request.number} before anything runs`, `${request.url}\n\nThis was not mentioned on the pull request.${request.prSource === 'external' ? ' Do not let CI run on it before you have looked.' : ''}\n\n${safety.concerns.map((c, i) => `${i + 1}. \`${c.file}:${c.line}\` ${c.whatItDoes} (confidence: ${c.confidence})${c.honestExplanation ? `\n   It could be innocent: ${c.honestExplanation}` : ''}`).join('\n')}`);
-        }
         const { body, comments } = buildReview({ result, request, config: this.config });
         fs.writeFileSync(path.join(this.config.postedDir, `${request.id}.md`), `${body}\n\n${comments.map((c) => `--- ${c.path}:${c.line}\n${c.body}`).join('\n\n')}\n`);
         if (this.config.mode !== 'post') return null;
@@ -195,11 +214,32 @@ export class Watcher {
         }
     }
 
+    async reportSafety(request, safety) {
+        if (safety?.level !== 'suspected') return;
+        (this.state.notices ??= []).push({
+            title: `Please look at pull request #${request.number} before anything runs`,
+            body: clean(hideSecrets(`${request.url}\n\nThis was not mentioned on the pull request.${request.prSource === 'external' ? ' Do not let CI run on it before you have looked.' : ''}\n\n${safety.concerns.map((c, i) => `${i + 1}. \`${c.file}:${c.line}\` ${c.whatItDoes} (confidence: ${c.confidence})${c.honestExplanation ? `\n   It could be innocent: ${c.honestExplanation}` : ''}`).join('\n')}`)),
+        });
+        await this.sendNotices();
+    }
+
+    /** A safety notice that could not be sent stays in the state and is tried again in every round. */
+    async sendNotices() {
+        const left = [];
+        for (const notice of this.state.notices ?? []) {
+            try { await this.write('POST', this.config.alertsRepo, '/issues', notice); } catch (err) {
+                this.log(`SAFETY NOTICE NOT SENT, trying again in the next round: "${notice.title}": ${err.message}`);
+                left.push(notice);
+            }
+        }
+        this.state.notices = left;
+    }
+
     async alert(title, text, kind = null) {
         try {
             if (kind && this.state[kind]) { this.state[kind].count += 1; return; } // one open notice is enough
             const body = clean(hideSecrets(text));
-            const issue = await this.github.call('POST', this.config.alertsRepo, '/issues', { title, body });
+            const issue = await this.write('POST', this.config.alertsRepo, '/issues', { title, body });
             if (kind) this.state[kind] = { issue: issue.number, count: 1 };
         } catch (err) { this.log(`could not send a notice: ${err.message}`); }
     }
@@ -209,12 +249,13 @@ export class Watcher {
         const { issue, count } = this.state.health;
         delete this.state.health;
         try {
-            await this.github.call('POST', this.config.alertsRepo, `/issues/${issue}/comments`, { body: `Reviews work again. ${count} did not finish.` });
-            await this.github.call('PATCH', this.config.alertsRepo, `/issues/${issue}`, { state: 'closed' });
+            await this.write('POST', this.config.alertsRepo, `/issues/${issue}/comments`, { body: `Reviews work again. ${count} did not finish.` });
+            await this.write('PATCH', this.config.alertsRepo, `/issues/${issue}`, { state: 'closed' });
         } catch (err) { this.log(`could not close the notice: ${err.message}`); }
     }
 
     async round() {
+        await this.sendNotices();
         if (this.state.current && !await this.finish()) return;
         this.save();
         const next = await this.pickNext();

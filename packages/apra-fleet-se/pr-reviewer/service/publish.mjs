@@ -3,7 +3,7 @@ import { hasSecretShape } from '../../fleet-sprint/kb.mjs';
 import { SEVERITIES } from '../stages.mjs';
 
 // What the shared check leaves out because it judges only knowledge entries: a public review is stricter.
-const MORE_SECRETS = [/\bsk-[A-Za-z0-9_-]{20,}/, /\bhf_[A-Za-z0-9]{30,}/, /\bAIza[0-9A-Za-z_-]{35}/, /\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?[A-Za-z0-9+/_-]{24,}/i];
+const MORE_SECRETS = [/\bsk-(?=[\w-]*\d)[A-Za-z0-9_-]{20,}/, /\bhf_[A-Za-z0-9]{30,}/, /\bAIza[0-9A-Za-z_-]{35}/, /\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?(?=[A-Za-z+/_-]*\d)(?=[\d+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{24,}/i]; // with a digit: a long name in code is no secret
 export const findSecret = (text) => hasSecretShape(text) || MORE_SECRETS.some((s) => s.test(text));
 
 /** For a private notice: takes out what looks like a secret and keeps the rest, which says what is wrong and where. */
@@ -22,7 +22,9 @@ const PRIVATE_PLACES = /\/home\/[\w.-]+|\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01
 export function clean(text, reviewFolder = null) {
     let t = String(text ?? '');
     if (reviewFolder) t = t.replaceAll(new RegExp(`${reviewFolder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[\\w.-]+/(?:code|merged|docs-of-target-branch)/`, 'g'), '');
-    return t.replace(/!\[/g, '[').replace(/\]\(\s*https?:[^)]*\)/g, ']').replace(/https?:\/\/(?!github\.com\/)\S+/g, '(link removed)')
+    // A link keeps its target only when that is plainly a path in the repository.
+    return t.replace(/!+\[/g, '[').replace(/\]\(([^)]*)\)/g, (all, to) => (/[:\\&]|\/\//.test(to) ? ']' : all))
+        .replace(/https?:\/\/(?!github\.com\/)\S+/gi, '(link removed)').replace(/\bwww\.\S+/gi, '(link removed)').replace(/^(\s*\[[^\]]+\]:\s*)(?:\\?\/){2}\S*/gm, '$1(link removed)')
         .replace(/<(?=[a-zA-Z!/])/g, '&lt;').replace(/(^|[^\w`/])@(?=[A-Za-z0-9])/g, '$1@\u200b')
         .replace(new RegExp(PRIVATE_PLACES, 'g'), '(local path)');
 }
@@ -41,6 +43,11 @@ const MUST_BE_COMMENT = new Set(['critical', 'high']);
 export const isSerious = (findings) => findings.some((f) => MUST_BE_COMMENT.has(f.severity));
 /** For example: 2 critical, 1 low */
 export const countLevels = (findings) => SEVERITIES.map((s) => [s, findings.filter((f) => f.severity === s).length]).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(', ');
+/** Earlier findings that are not known to be fixed, also when the answer does not mention them. */
+export function stillOpen(request, review) {
+    const fixed = new Set((review.earlierFindings ?? []).filter((e) => e.status === 'fixed').map((e) => e.id));
+    return (request.earlierFindings ?? []).filter((f) => !fixed.has(f.id));
+}
 const FILL_UP_TO = 10; // comments; more only when that many are critical or high
 
 /**
@@ -53,7 +60,7 @@ function placeFindings(findings, lines = {}) {
     const rest = [];
     for (const f of findings) { // sorted, most serious first
         const must = MUST_BE_COMMENT.has(f.severity);
-        const open = lines[f.file] ?? [];
+        const open = f.onlyInTarget ? [] : lines[f.file] ?? []; // that line number is not one of the pull request
         const line = open.includes(f.line) ? f.line : must && open.length ? open.reduce((a, b) => (Math.abs(b - f.line) < Math.abs(a - f.line) ? b : a)) : null;
         if (line && (must || comments.length < FILL_UP_TO)) comments.push({ finding: f, line });
         else rest.push(f);
@@ -80,6 +87,7 @@ export function buildReview({ result, request, config }) {
     const r = result.review;
     const textOf = (f) => `**${LABEL[f.severity]}: ${c(f.title)}**\n\n${c(f.problem)}\n\n**Suggestion:** ${c(f.suggestion)}${f.confidence === 'low' ? '\n\n*Not certain: please check.*' : ''}${f.causedByPr === false ? '\n\n*This was there before this pull request.*' : ''}${f.alsoAt?.length ? `\n\nAlso at: ${f.alsoAt.map((a) => `\`${c(a.file)}:${a.line}\``).join(', ')}` : ''}`;
     const { findings } = r;
+    const open = stillOpen(request, r);
     const { comments: placed, rest } = placeFindings(findings, result.lines);
     // An important finding in a file that the pull request does not change cannot be a comment, so its text goes here.
     const listed = rest.map((f) => `- **${LABEL[f.severity]}:** ${c(f.title)} (\`${c(f.file)}:${f.line}\`)${MUST_BE_COMMENT.has(f.severity) ? `\n\n  ${c(f.problem)}\n\n  **Suggestion:** ${c(f.suggestion)}`.replace(/\n(?=[^\n ])/g, '\n  ') : ''}`);
@@ -88,13 +96,11 @@ export function buildReview({ result, request, config }) {
     parts.push(`**What changes:** ${c(r.changesForUsers)}`);
     if (r.goodPoints.length) parts.push(`**What is good**\n\n${numbered(r.goodPoints.map(c))}`);
     if (result.findingsCheck === 'failed') parts.push('**Findings:** there were possible problems, but they could not be confirmed, so none are shown.');
-    else if (!findings.length) parts.push('**Findings:** no problems found.');
+    else if (!findings.length) parts.push(`**Findings:** no ${open.length ? 'new ' : ''}problems found.`);
     else parts.push(`**Findings:** ${findings.length} (${countLevels(findings)}).${placed.length ? ` ${count(placed.length, 'comment')} on the code.` : ''}${rest.length ? `\n\n${placed.length ? 'Not commented on the code:\n\n' : ''}${listed.join('\n')}` : ''}`);
-    const before = new Map((r.earlierFindings ?? []).map((e) => [e.id, e.status]));
-    const earlier = (request.earlierFindings ?? []).filter((f) => before.has(f.id));
+    const earlier = request.earlierFindings ?? [];
     if (earlier.length) {
-        const fixed = earlier.filter((f) => before.get(f.id) === 'fixed').length;
-        parts.push(`**From the last review:** ${fixed} fixed, ${earlier.length - fixed} still open\n\n${numbered(earlier.map((f) => `${before.get(f.id) === 'fixed' ? 'Fixed' : '**Still open**'}: ${c(f.title)} (\`${c(f.file)}\`)`))}`);
+        parts.push(`**From the last review:** ${earlier.length - open.length} fixed, ${open.length} still open${countLevels(open) ? ` (${countLevels(open)})` : ''}\n\n${numbered(earlier.map((f) => `${open.includes(f) ? '**Still open**' : 'Fixed'}: ${c(f.title)} (\`${c(f.file)}\`)`))}`);
     }
     parts.push(`**Risk: ${r.risk.level}.** ${c(r.risk.reason)}\n\n**Reward: ${r.reward.level}.** ${c(r.reward.reason)}`);
     if (result.merge) parts.push(mergeText(result.merge, c));

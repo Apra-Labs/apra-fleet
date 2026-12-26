@@ -35,7 +35,10 @@ const out = path.join(config.reviewsDir, String(request.id));
 function buildIndex(folder) {
     log('building the code index');
     // The same command the fleet server uses, so that both work with one version of the index.
-    execFileSync('npx', ['-y', 'gitnexus@>=1.6.5', 'analyze', '--index-only', '--force'], {
+    // On Windows npx is a script that only a shell can start. Its own program needs none.
+    const [command, ...first] = process.platform === 'win32' ? [process.execPath, path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js')] : ['npx'];
+    execFileSync(command, [...first, '-y', 'gitnexus@>=1.6.5', 'analyze', '--index-only', '--force'], {
+        windowsHide: true,
         cwd: folder, stdio: 'ignore', timeout: 15 * 60 * 1000,
         // Two copies of one repository would otherwise share an index outside their folders, where fleet does not look.
         env: { ...process.env, GITNEXUS_SHARED_STORE: 'off' },
@@ -44,6 +47,7 @@ function buildIndex(folder) {
 
 let transport;
 let result, outsideDir;
+const concerns = [];
 try {
     const { branch, members } = config;
     if (!members?.length || members.length > MAX_PARALLEL) throw new Error(`the config must name 1 to ${MAX_PARALLEL} members`);
@@ -84,7 +88,7 @@ try {
         if (problems.length) throw new Error(`tool check of ${member} failed: ${problems.join('; ')}`);
     }
 
-    const reviewed = await reviewPullRequest({ steps, request, layout, members: members.map((m) => m.member), parallel, log });
+    const reviewed = await reviewPullRequest({ steps, request, layout, members: members.map((m) => m.member), parallel, log, concerns });
     // Nothing may have moved while the review was running.
     for (const { folder } of members) verifyTarget({ folder, commit: target });
     verifyTree({ repo, commit: request.head, dir: layout.code });
@@ -96,7 +100,7 @@ try {
 } catch (err) {
     const reason = `${err.details?.reason ? `${err.details.reason}: ` : ''}${err.message}`.slice(0, 2000);
     log(`NO REVIEW: ${reason}`);
-    result = { status: 'failed', reason, head: request.head };
+    result = { status: 'failed', reason, head: request.head, ...(concerns.length ? { safety: { level: 'suspected', concerns } } : {}) };
 }
 if (outsideDir) fs.rmSync(outsideDir, { recursive: true, force: true });
 writeJsonFileAtomic(values.result, { id: request.id, number: request.number, finishedAt: new Date().toISOString(), ...result });

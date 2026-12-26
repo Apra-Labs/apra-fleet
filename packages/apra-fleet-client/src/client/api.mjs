@@ -333,7 +333,7 @@
  * @typedef {Object} SessionRecordResult
  * @property {string} session_id - The session that was asked for
  * @property {string} started_at - ISO time of its first entry
- * @property {Array<{ tool: string, ok: boolean, answer?: string }>} tool_calls - Every tool call, in order
+ * @property {Array<{ tool: string, ok: boolean, refused: boolean, answer?: string }>} tool_calls - Every tool call, in order. refused: the CLI did not let it run
  */
 
 /**

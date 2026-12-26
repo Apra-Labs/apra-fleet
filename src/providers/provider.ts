@@ -601,6 +601,8 @@ export interface SessionToolCall {
   tool: CommonToolName | (string & {});
   /** False when the call was refused, failed, or never got an answer. */
   ok: boolean;
+  /** True when the CLI did not let the tool run. A tool that ran and failed is not refused. */
+  refused: boolean;
   /** What the tool answered, or why it failed. */
   answer: string;
 }
