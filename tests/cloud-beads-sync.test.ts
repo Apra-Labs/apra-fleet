@@ -28,6 +28,8 @@ import { beadsSecretValues, startCloudSecretSync } from '../src/services/cloud-s
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { credentialDelete, credentialSet, localSecretValuesForRedaction } from '../src/services/credential-store.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
+import { createCloneUseCheck, LEFT_BEHIND_MS, RESERVATION_ALONE_MS, type CloneUseDeps } from '../src/services/cloud-clone-use.js';
+import type { SupervisorLiveness } from '../src/cli/supervisor-liveness.js';
 import type { Agent } from '../src/types.js';
 
 const SERVER = 'https://cloud.test';
@@ -194,6 +196,7 @@ function makeSync(over: Record<string, unknown> = {}): CloudBeadsSync {
     now: () => clock,
     listAgents: () => [agent],
     runOnMember: defaultRun,
+    cloneUse: async () => 'free',
     secretValues: () => [],
     stateFile,
     ...over,
@@ -966,5 +969,201 @@ describe('beadsSeq hint path', () => {
       handle.stop();
       setActiveCloudSecretStore(null);
     }
+  });
+});
+
+// ------------------------------------------------------------------ sprints
+
+/** The real check over a temp lock folder, a fake supervisor and a fake registry. */
+function sprints(members: Agent[] = [agent]) {
+  const lockDir = path.join(tmp, 'locks');
+  const state = { members, up: null as null | { live: boolean; members?: string[] }[], down: false, liveness: null as SupervisorLiveness | null, alive: new Set([4242]), booted: 0 };
+  const deps: CloneUseDeps = {
+    listAgents: () => state.members, lockDir: () => lockDir, isPidAlive: (pid) => state.alive.has(pid), bootedAt: () => state.booted, now: () => Date.now(),
+    supervisor: () => state.liveness ?? (state.up ? { state: 'up', file: 'x', pid: 1, port: 8787, updatedAt: '', ageMs: 0 } : { state: 'never-started', file: 'x' }),
+    fetch: (async () => { if (state.down) throw new Error('ECONNREFUSED'); return new Response(JSON.stringify({ sprints: state.up })); }) as typeof fetch,
+  };
+  const lock = (name: string, pid = 4242) => { fs.mkdirSync(lockDir, { recursive: true }); fs.writeFileSync(path.join(lockDir, name), String(pid)); return path.join(lockDir, name); };
+  return { state, deps, lock, lockDir, check: createCloneUseCheck(deps) };
+}
+const age = (file: string, ms: number) => fs.utimesSync(file, new Date(Date.now() - ms), new Date(Date.now() - ms));
+const exports_ = () => commands.filter((c) => c === BEADS_COMMANDS.export).length;
+const answered = () => {
+  cloud.projects = [project({ setup: { mode: 'checkout', requestedAt: 2000, state: 'ready' } })];
+  writeBeadsState(stateFile, { version: 1, binding: { deviceId: 'dev-1', workspaceId: 'ws1' }, projects: { p1: { generation: 1, setupDoneFor: 2000, seenRequestedAt: 2000, handledRefreshSeq: 0, state: 'ready' } } });
+};
+
+describe('a clone that a sprint uses', () => {
+  const LOCK = 'feat_x__backlog+oak.lock';
+
+  it.each<[string, (s: CloudBeadsSync) => void]>([
+    ['the periodic pull, the end of a sprint, a stale_generation answer (detect)', (s) => s.detect()],
+    ['a beads marker (hint)', (s) => { cloud.beadsSeq = 9; s.hint(9); }],
+  ])('%s: no bd command, no report', async (_n, trigger) => {
+    answered();
+    const u = sprints();
+    u.lock(LOCK);
+    const sync = makeSync({ cloneUse: u.check });
+    trigger(sync);
+    await advance(sync, 10 * 60_000);
+    expect(commands).toEqual([]);
+    expect(cloud.reports).toEqual([]);
+    expect(logs.filter((l) => l.includes('a sprint uses the backlog clone'))).toHaveLength(1);
+    sync.stop();
+  });
+
+  it('a queued setup waits too, and runs from its start afterwards', async () => {
+    const u = sprints();
+    const file = u.lock(LOCK);
+    const sync = makeSync({ cloneUse: u.check });
+    sync.detect();
+    await advance(sync, 5 * 60_000);
+    expect([commands, cloud.reports]).toEqual([[], []]);
+    fs.rmSync(file);
+    await advance(sync, 5 * 60_000);
+    expect(cloud.reports.map((r) => (r.beads as Record<string, unknown>).state)).toEqual(['checking-tools', 'pulling', 'uploading', 'ready']);
+  });
+
+  it('exactly one export after the end, asked by the end of the sprint or by the second look', async () => {
+    for (const askedAtEnd of [true, false]) {
+      answered();
+      commands = [];
+      const u = sprints();
+      const file = u.lock(LOCK);
+      const sync = makeSync({ cloneUse: u.check });
+      sync.detect();
+      await advance(sync, 3 * 60_000);
+      sync.detect();
+      await advance(sync, 3 * 60_000);
+      expect(exports_()).toBe(0);
+      fs.rmSync(file);
+      if (askedAtEnd) sync.detect();
+      await advance(sync, 20 * 60_000);
+      expect(exports_(), `askedAtEnd ${askedAtEnd}`).toBe(1);
+      expect(timers).toEqual([]);
+      sync.stop();
+    }
+  });
+
+  it('a sprint that starts between two commands stops the next one', async () => {
+    answered();
+    const u = sprints();
+    const sync = makeSync({
+      cloneUse: u.check,
+      runOnMember: async (a: Agent, command: string) => { const r = await defaultRun(a, command); if (command === BEADS_COMMANDS.pull) u.lock(LOCK); return r; },
+    });
+    sync.detect();
+    await advance(sync, 10);
+    expect(commands).toEqual([BEADS_COMMANDS.version, BEADS_COMMANDS.pull]);
+    sync.stop();
+  });
+
+  it('of two clones only the one in use waits', async () => {
+    const other = { ...agent, id: 'local-2', friendlyName: 'second', workFolder: '/work/second', cloudMember: { id: 'm-two', deviceId: 'dev-1' } } as Agent;
+    cloud.projects = [project(), project({ projectId: 'p2', supervisorMemberId: 'm-two' })];
+    const u = sprints([agent, other]);
+    u.lock(LOCK);
+    const ran: string[] = [];
+    const sync = makeSync({ cloneUse: u.check, listAgents: () => [agent, other], runOnMember: async (a: Agent, command: string) => { ran.push(a.id); return defaultRun(a, command); } });
+    sync.detect();
+    await advance(sync, 10);
+    expect([...new Set(ran)]).toEqual(['local-2']);
+    sync.stop();
+  });
+});
+
+describe('the time limit of an export', () => {
+  it('is a total limit of 60 seconds for the export only; a pull is never cut short', async () => {
+    answered();
+    const limits = new Map<string, number | undefined>();
+    const sync = makeSync({ runOnMember: async (a: Agent, command: string, _t: number, max?: number) => { limits.set(command, max); return defaultRun(a, command); } });
+    sync.detect();
+    await advance(sync, 10);
+    expect(limits.get(BEADS_COMMANDS.export)).toBe(60_000);
+    expect(limits.get(BEADS_COMMANDS.pull)).toBeUndefined();
+    const passed: unknown[][] = [];
+    const run = beadsMemberRunner(() => async (...args: unknown[]) => { passed.push(args.slice(1)); return { code: 0, stdout: '', stderr: '' }; });
+    await run(agent, 'bd export', 1000, 60_000);
+    await run(agent, 'bd dolt pull', 1000);
+    expect(passed).toEqual([[1000, 60_000], [1000]]);
+  });
+});
+
+describe('whether a sprint uses a clone', () => {
+  it('a lock of a live sprint that names any member of the same folder', async () => {
+    const same = { ...agent, id: 'local-9', friendlyName: 'doer one', workFolder: '/work/backlog/' } as Agent;
+    for (const name of ['feat__a__doer_one.lock', 'b__x+local-9.lock', 'b__backlog.lock']) {
+      const u = sprints([agent, same]);
+      fs.rmSync(u.lockDir, { recursive: true, force: true });
+      expect(await u.check(agent)).toBe('free');
+      u.lock(name);
+      expect(await u.check(agent), name).toBe('in-use');
+    }
+    const u = sprints();
+    fs.rmSync(u.lockDir, { recursive: true, force: true });
+    u.lock('b__oak.lock');
+    u.lock('backlog__elm.lock');
+    expect(await u.check(agent)).toBe('free');
+  });
+
+  it('left behind locks do not count: a dead process, one from before the start of the computer, an old empty file', async () => {
+    const u = sprints();
+    const file = u.lock('b__backlog.lock', 999);
+    expect(await u.check(agent)).toBe('free');
+    u.lock('b__backlog.lock');
+    u.state.booted = Date.now() + 60_000;
+    expect(await u.check(agent)).toBe('free');
+    u.state.booted = 0;
+    fs.writeFileSync(file, '');
+    expect(await u.check(agent)).toBe('unknown');
+    age(file, 2 * LEFT_BEHIND_MS);
+    expect(await u.check(agent)).toBe('free');
+  });
+
+  it('the supervisor: a live sprint with the member; not running is no sprint; unreadable is unknown', async () => {
+    const u = sprints();
+    u.state.up = [{ live: false, members: ['backlog'] }, { live: true, members: ['oak'] }];
+    expect(await u.check(agent)).toBe('free');
+    u.state.up.push({ live: true, members: ['backlog'] });
+    expect(await u.check(agent)).toBe('in-use');
+    u.state.up = [{ live: true }];
+    expect(await u.check(agent)).toBe('unknown');
+    u.state.down = true;
+    expect(await u.check(agent)).toBe('unknown');
+    u.state.liveness = { state: 'down', file: 'x', pid: 1, updatedAt: '', ageMs: 0, reason: 'pid-dead' };
+    expect(await u.check(agent)).toBe('free');
+    const record = path.join(tmp, 'supervisor.json');
+    fs.writeFileSync(record, '{');
+    u.state.liveness = { state: 'unreadable', file: record, reason: 'x' };
+    expect(await u.check(agent)).toBe('unknown');
+    age(record, 2 * LEFT_BEHIND_MS);
+    expect(await u.check(agent)).toBe('free');
+  });
+
+  it('unreadable lock folder or registry: unknown, and nothing runs until it can be told', async () => {
+    answered();
+    const u = sprints();
+    fs.writeFileSync(u.lockDir, 'not a folder');
+    expect(await u.check(agent)).toBe('unknown');
+    const sync = makeSync({ cloneUse: u.check });
+    sync.detect();
+    await advance(sync, 60 * 60_000);
+    expect(commands).toEqual([]);
+    fs.rmSync(u.lockDir);
+    await advance(sync, 5 * 60_000);
+    expect(exports_()).toBe(1);
+    expect(await createCloneUseCheck({ ...u.deps, listAgents: () => { throw new Error('x'); } })(agent)).toBe('unknown');
+  });
+
+  it('a reservation counts, for a day at most when nothing else shows the sprint', async () => {
+    const member = { ...agent, reservedBy: 'run-1' } as Agent;
+    const u = sprints([member]);
+    let later = 0;
+    const check = createCloneUseCheck({ ...u.deps, now: () => Date.now() + later });
+    expect(await check(member)).toBe('in-use');
+    later = RESERVATION_ALONE_MS + 1;
+    expect(await check(member)).toBe('free');
+    member.reservedBy = 'run-2';
+    expect(await check(member)).toBe('in-use');
   });
 });

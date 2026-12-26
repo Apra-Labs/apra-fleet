@@ -385,18 +385,6 @@ describe('the end', () => {
     expect(asked).toHaveLength(1);
   });
 
-  it('no backlog is asked for while another sprint runs, also one that is not shown', async () => {
-    const asked: number[] = [];
-    const sync = await begun({ refreshProjects: () => asked.push(clock) });
-    ended('success');
-    local.rows.push(listRow({ sprintId: 'other-2', live: true, port: null }));
-    await advance(sync, 10 * 60_000);
-    expect(asked).toEqual([]);
-    local.rows.pop();
-    await advance(sync, 60_000);
-    expect(asked).toHaveLength(1);
-  });
-
   it('two ends inside a minute: the second ask waits until a minute after the first', async () => {
     const asked: number[] = [];
     const sync = await begun({ refreshProjects: () => asked.push(clock) });

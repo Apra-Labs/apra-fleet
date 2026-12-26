@@ -210,10 +210,8 @@ the switch off, is not affected by any failure in the cloud code.
   (default 60, kept within 15 to 3600) passed since the last upload; an unchanged backlog is never
   uploaded again. The upload link is never logged. Memories (`bd remember`) are never exported.
   The first export waits for the first complete pull of the cloud secrets. When a sprint that is
-  shown in the cloud ends, the backlogs are looked at again as soon as the supervisor lists no
-  running sprint (at most once a minute), so what the sprint planned and closed does not have to
-  wait for the next periodic pull. bd must match the
-  pinned version. A request for a new backlog (seed) is not run by this version: it is reported
+  shown in the cloud ends, the backlogs are looked at again at once (at most once a minute).
+  bd must match the pinned version. A request for a new backlog (seed) is not run by this version: it is reported
   as `unsupported`. When the workspace does not know the prefix of a project's backlog yet, the server
   reads it with `bd config get issue_prefix` in the same work folder and sends that prefix, nothing
   else bd prints; join and heartbeat facts say that this device does so
@@ -221,6 +219,18 @@ the switch off, is not affected by any failure in the cloud code.
   usable, nothing uploads and it is tried again at each later pass. A backlog without any issue uploads as empty when bd's own
   prefix is exactly the project's. If the snapshot code cannot load, only the snapshots stop (one fleet log
   line); secrets still resolve.
+- No bd command of the cloud runs in a clone that a sprint uses, whatever asked for it: bd holds
+  the beads lock while it runs, and a sprint fails when another process holds that lock for long.
+  A clone is one work folder on one machine, with every member registered on it. It is in use while
+  a sprint lock of this computer (supervisor or command line), a running sprint of the supervisor or
+  a member reservation at this server names one of those members, and while that can not be told.
+  The work is not dropped: the server looks again every minute and runs it within about two minutes
+  after the sprint ended. So the cloud's backlog of that project does not move while its sprint
+  runs. A lock of a dead process or from before the last start of the computer does not count, and a
+  reservation with no lock and no running sprint behind it counts for one day. A command that
+  already runs when a sprint starts goes on: `bd export` is stopped after 60 seconds, `bd dolt pull`
+  is never cut short. A sprint run from another computer is not seen, except by its reservation at
+  this server.
 - Sprint views show the fleet-sprint runs of this device in the cloud. The server reads them from this
   user's running supervisor over its local HTTP API (GET only, every 15 seconds, and only while a
   project this device supervises has a known prefix or a sprint already shown has not ended). It
