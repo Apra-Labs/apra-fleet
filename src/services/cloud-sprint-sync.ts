@@ -330,7 +330,8 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
   /**
    * A sprint that ended has planned and closed items: its backlog is exported
    * now instead of at the next periodic pull, at most once a minute. A clone
-   * that a sprint uses is left alone by the beads sync (cloud-clone-use.ts).
+   * that a sprint uses is left alone by the beads sync (cloud-clone-use.ts), and
+   * after this ask nothing runs while another sprint is live.
    */
   function askForBacklog(): void {
     if (!backlogDue || stopped || now() - backlogAskedAt < BACKLOG_MIN_MS) return;

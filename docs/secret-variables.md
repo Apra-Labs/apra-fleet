@@ -230,16 +230,18 @@ the switch off, is not affected by any failure in the cloud code.
   that nothing else shows). After a sprint ended, nothing runs in any clone while another sprint is
   live. A clone is also left alone while this can not be told.
 - The work is not dropped: the server looks again every minute and runs it within about two minutes
-  after the clone is free. There is no age at which it runs anyway: while sprints follow each other
-  without a gap, the cloud's backlog stays as old as the last gap, for as long as that goes on. A
+  after the clone is free. While sprints that this computer can see follow each other without a
+  gap, nothing forces it through: the cloud's backlog stays as old as the last gap, for as long as
+  that goes on. A
   lock of a dead process or from before the last start of the computer does not count, nor does a
   listed sprint whose process is gone; a reservation, or a listed sprint without a process id, with
   nothing else behind it counts for one day. A sprint run from another computer is not seen, except
   by its reservation at this server. A command line run takes its lock only after its own start-up
   checks, and the supervisor lists a sprint only once it is launched: a cloud command can run beside
-  those first beads commands.
+  those first beads commands. A launch from the dashboard pulls the supervisor's clone first and is
+  refused when a cloud command holds that lock for longer than the launch waits; launch again.
 - A command that already runs when a sprint starts goes on, and no further one starts. `bd export`
-  is stopped after 60 seconds, so the sprint waits and goes on. A stopped export is reported as
+  is stopped after 60 seconds, so a sprint's own `bd dolt pull` or push that waits for it goes on. A stopped export is reported as
   `upload_failed` and tried again after 5 minutes, then after pauses that double up to 6 hours (at
   once after a refresh or a new request from the console). `bd dolt pull` and `bd bootstrap`
   write, so they have no such limit (only the 10 minutes without output that stop any of them): on

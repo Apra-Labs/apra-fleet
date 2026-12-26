@@ -30,6 +30,7 @@ import { credentialDelete, credentialSet, localSecretValuesForRedaction } from '
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
 import { createCloneUseCheck, LEFT_BEHIND_MS, RESERVATION_ALONE_MS, type CloneUseDeps } from '../src/services/cloud-clone-use.js';
 import type { SupervisorLiveness } from '../src/cli/supervisor-liveness.js';
+import { lazyBeadsSync, withSprintViews } from '../src/services/cloud-secret-sync.js';
 import type { Agent } from '../src/types.js';
 import { getStrategy } from '../src/services/strategy.js';
 import { createLedger } from '../packages/apra-fleet-se/src/supervisor/ledger.mjs';
@@ -1322,7 +1323,63 @@ describe('the backlog member of the supervisor, which no sprint names', () => {
   });
 });
 
+describe('the end of a sprint, as the services pass it on', () => {
+  const recording = () => {
+    const calls: unknown[] = [];
+    return { calls, sync: { hint: () => {}, detect: (o?: unknown) => { calls.push(o); }, stop: () => {}, idle: async () => {} } as unknown as CloudBeadsSync };
+  };
+
+  it('the sprint views ask as after a sprint', async () => {
+    const { calls, sync } = recording();
+    let ask = () => {};
+    await withSprintViews(async (refresh) => { ask = refresh; return { projects: () => {}, stop: () => {} } as never; }, () => sync, () => {});
+    ask();
+    expect(calls).toEqual([{ afterSprint: true }]);
+  });
+
+  it('also when it arrives while the snapshots still load, beside a plain one', async () => {
+    const { calls, sync } = recording();
+    const lazy = lazyBeadsSync(async () => sync, () => {});
+    lazy.detect({ afterSprint: true });
+    lazy.detect();
+    await lazy.idle();
+    expect(calls).toEqual([{ afterSprint: true }]);
+  });
+});
+
+describe('the supervisor\'s health answer, for a sprint that does not name the clone', () => {
+  it.each<[string, () => Response, string]>([
+    ['can not be read', () => new Response('x', { status: 500 }), 'in-use'],
+    ['names no backlog member yet', () => new Response(JSON.stringify({ backlogMember: { name: null } })), 'in-use'],
+    ['names this clone', () => new Response(JSON.stringify({ backlogMember: { name: 'backlog' } })), 'in-use'],
+    ['names another', () => new Response(JSON.stringify({ backlogMember: { name: 'oak' } })), 'free'],
+    ['has no backlog member field', () => new Response('{}'), 'free'],
+  ])('%s: %s', async (_n, health, expected) => {
+    const u = sprints();
+    u.lock('b__elm.lock');
+    u.state.up = [];
+    const rows = [{ sprintId: 's1', live: true, childPid: 4242, members: ['elm'] }];
+    const check = createCloneUseCheck({ ...u.deps, fetch: (async (url: string) => (url.endsWith('/api/health') ? health() : new Response(JSON.stringify({ sprints: rows })))) as unknown as typeof fetch });
+    expect(await check(agent)).toBe(expected);
+  });
+});
+
 describe('an export stopped at its limit', () => {
+  it('is recognised from what the real runner says when it stops a command', async () => {
+    answered();
+    const local = { ...agent, workFolder: tmp, os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux' } as Agent;
+    const run = beadsMemberRunner((a) => getStrategy(a).execCommand.bind(getStrategy(a)));
+    const sync = makeSync({
+      // A real command that outlasts a real limit stands in for the export.
+      runOnMember: async (a: Agent, command: string) => (command === BEADS_COMMANDS.export ? run(local, 'sleep 20', 30_000, 1_000) : defaultRun(a, command)),
+    });
+    sync.detect();
+    await advance(sync, 10);
+    expect(logs.filter((l) => l.includes('did not finish within 60 seconds and was stopped'))).toHaveLength(1);
+    sync.stop();
+  }, 30_000);
+
+
   it('is logged once a time and tried again after pauses that double, not every minute', async () => {
     answered();
     const stoppedAt: number[] = [];
