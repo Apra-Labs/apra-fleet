@@ -88,8 +88,8 @@ export interface CloudOrdersDeps {
 export interface CloudOrders {
   /** An ordersSeq from a heartbeat reply or a pong (raw, validated here): every one, also when it has not changed. `changeSeq`: the marker of the workspace beside it. */
   marker(ordersSeq: unknown, changeSeq?: unknown): void;
-  /** What a heartbeat says about the orders: the sprints they started, and which orders the supervisor here takes. */
-  heartbeat(): { runs?: RunDigest[]; supervisors?: SupervisorFact[] };
+  /** What a heartbeat says about the orders: the sprints they started, and which orders the supervisor here takes. `left`: cloud ids of members where work of a sprint of an order may still run. */
+  heartbeat(): { runs?: RunDigest[]; supervisors?: SupervisorFact[]; left?: string[] };
   /** The run of the cloud that a sprint belongs to, when an order started it here. */
   runOf(sprintId: string): string | null;
   /** The `runs` of a heartbeat answer (raw). */
@@ -492,11 +492,13 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     heartbeat() {
       const c = stopped || !runner ? null : deps.readCredentials();
       if (!c || !runner) return {};
-      let runs: RunDigest[] = [];
+      let entries: OrderLogEntry[] = [];
       // An unreadable log: the runs are not known, which is not the same as none.
-      try { runs = runDigest(new OrderLog(c, { file: logFile, now, log: deps.log }).all()); } catch { /* left out */ }
+      try { entries = new OrderLog(c, { file: logFile, now, log: deps.log }).all(); } catch { /* left out */ }
+      const runs = runDigest(entries);
+      const left = runner.left(c, entries);
       const supervisors = sameJoin(st.creds, c) ? runner.facts() : undefined;
-      return { ...(runs.length ? { runs } : {}), ...(supervisors ? { supervisors } : {}) };
+      return { ...(runs.length ? { runs } : {}), ...(supervisors ? { supervisors } : {}), ...(left.length ? { left } : {}) };
     },
     runOf(sprintId) {
       const c = sprintId.startsWith('cloud-') ? deps.readCredentials() : null;

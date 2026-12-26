@@ -522,6 +522,26 @@ describe('the log line that shows a working connection', () => {
 });
 
 describe('sprint orders in a heartbeat', () => {
+  it('member status and the runs of the orders go in one beat; a member where work was left is not said to be idle', async () => {
+    vi.useRealTimers();
+    const { deps, calls } = ORDERS_DEPS();
+    const runs = [{ runId: 'r', status: 'running' }];
+    let left: string[] | undefined = ['m-idle', 'm-busy', 'm-other'];
+    deps.collectMemberStatus = () => ({ 'm-idle': 'idle', 'm-busy': 'busy', 'm-free': 'idle' });
+    deps.orders = { heartbeat: () => ({ runs, ...(left ? { left } : {}) }), runsHint: () => {} };
+    const { beat, stop } = startDeviceHeartbeat(deps);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 10));
+    left = undefined;
+    await beat();
+    stop();
+    expect(calls.map((b) => [b.runs, b.memberStatus])).toEqual([
+      [runs, { 'm-idle': 'unknown', 'm-busy': 'busy', 'm-free': 'idle' }],
+      [runs, { 'm-idle': 'idle', 'm-busy': 'busy', 'm-free': 'idle' }],
+    ]);
+    expect(calls[0]).not.toHaveProperty('left');
+  });
+
   it('the sprint orders: their runs in every beat, the supervisors as a fact; the runs of the reply come before its markers', async () => {
     vi.useRealTimers();
     const { deps, calls } = ORDERS_DEPS();

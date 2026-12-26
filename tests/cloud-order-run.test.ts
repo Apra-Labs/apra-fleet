@@ -813,11 +813,11 @@ describe('a prompt in an interactive session', () => {
     await ping();
     expect(cloud.of(s).body).toEqual({ state: 'applied', notEnded: ['mem-a'] });
     await ping(3);
-    expect([cloud.runs.get('run-1')!.notEnded, members.killed]).toEqual([['mem-a'], []]);
+    expect([cloud.runs.get('run-1')!.notEnded, members.killed, device.heartbeat().left]).toEqual([['mem-a'], [], ['mem-a']]);
     work.answered('another');
     work.answered('msg-1');
     await ping();
-    expect([cloud.runs.get('run-1')!.notEnded, work.records()]).toEqual([[], []]);
+    expect([cloud.runs.get('run-1')!.notEnded, work.records(), device.heartbeat().left]).toEqual([[], [], undefined]);
   });
   it('stop without a restart, and the call gave up waiting: named until the session is closed', async () => {
     const o = start();

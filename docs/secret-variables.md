@@ -475,6 +475,7 @@ the computer itself work the same with and without orders, and the cloud never e
 - **An interactive session** on a member belongs to a person and is never ended from here. When it
   was asked to work for an order, the member is named as not ended after a stop, also after a restart,
   until the session answers or its process is gone; meanwhile the next start waits with `member_busy`.
+  A member where such work, or work after a stop, may still run is reported as `unknown`, not `idle`.
   For a session that was connected by hand the process is not known: only its answer ends this.
 - Only prompts are recorded, not what `execute_command` runs on a member. A server that is killed in
   the moment between the start of a prompt and the report of its process id has no record of it.

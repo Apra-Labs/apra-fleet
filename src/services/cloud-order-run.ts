@@ -89,6 +89,8 @@ export interface OrderRunner {
   /** What the cloud said about runs in the answer to a heartbeat. True: the orders are worth a look. */
   hint(runs: unknown): boolean;
   facts(): SupervisorFact[] | undefined;
+  /** Cloud ids of the members where work of a sprint may still run after its prompt or its stop is over. Asks nothing. */
+  left(c: DeviceCredentials, entries: OrderLogEntry[]): string[];
   /** Another join: nothing that was known about the one before counts. */
   reset(): void;
 }
@@ -571,6 +573,12 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
       return any;
     },
     facts: () => facts,
+    left(c, entries) {
+      const ids = new Set(entries.flatMap((e) => (e.open ?? []).map((w) => w.memberId)));
+      // Of a prompt with a process only a look can say whether it is over; a session says it.
+      try { for (const w of work.records()) if (w.message !== undefined) ids.add(w.memberId); } catch { /* damaged: said elsewhere */ }
+      return ids.size === 0 ? [] : linked(c).filter((a) => ids.has(a.id)).map((a) => a.cloudMember!.id);
+    },
     reset() { confirmed.clear(); resend.clear(); nextLook.clear(); waits.clear(); nextAsk.clear(); facts = undefined; },
   };
 }

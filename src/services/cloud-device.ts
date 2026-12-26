@@ -335,7 +335,7 @@ export interface HeartbeatDeps {
 }
 
 export interface HeartbeatOrders {
-  heartbeat(): { runs?: unknown[]; supervisors?: unknown[] };
+  heartbeat(): { runs?: unknown[]; supervisors?: unknown[]; left?: string[] };
   runsHint(runs: unknown): void;
 }
 
@@ -465,6 +465,8 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
 
       let orders: ReturnType<HeartbeatOrders['heartbeat']> = {};
       try { orders = deps.orders?.heartbeat() ?? {}; } catch { /* a beat without them */ }
+      // Idle is never a guess: work that a sprint of an order left there may still run.
+      for (const id of orders.left ?? []) if (memberStatus?.[id] === 'idle') memberStatus = { ...memberStatus, [id]: 'unknown' };
       if (facts && orders.supervisors) facts = { ...facts, supervisors: orders.supervisors };
       const factsJson = facts ? JSON.stringify(facts) : null;
       const sendFacts = factsJson !== null && factsJson !== lastSentFacts;

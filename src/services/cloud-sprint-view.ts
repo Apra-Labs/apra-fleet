@@ -536,8 +536,8 @@ function reasonsOf(r: Obj, f: ReplyFacts): RunReason[] {
   const out: RunReason[] = [];
   const add = (kind: ReasonKind, item: unknown, text: string) => { out.push({ kind, item: str(item), text }); };
   for (const x of objs(r.findings)) add('finding', x.id, `The plan review found: ${codeWords(x.kind) ?? 'other'}`);
-  for (const id of f.sentBack) add('sent_back', id, 'Sent back by the review');
-  for (const x of objs(r.newTasks)) add('new_item', null, `The review added an item${/^P[0-4]$/.test(String(x.priority)) ? ` (${String(x.priority)})` : ''}`);
+  for (const id of f.sentBack) add('sent_back', id, 'The review asked to reopen this item');
+  for (const x of objs(r.newTasks)) add('new_item', null, `The review proposed an item${/^P[0-4]$/.test(String(x.priority)) ? ` (${String(x.priority)})` : ''}`);
   if (r.buildFailing === true) add('failed', null, 'The build fails');
   for (const x of objs(r.verifySetLeftOpen)) add('left_open', x.id, 'Left open by the integration test');
   for (const id of strings(r.blockedIds)) add('left_open', id, 'Left open by its streak');
