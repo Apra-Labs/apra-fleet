@@ -455,7 +455,8 @@ describe('red-alert.mjs against a stubbed gh', () => {
     ];
     const page = <T,>(url: string, items: T[]) => {
       const n = Number(/[?&]page=(\d+)/.exec(url)![1]);
-      return items.slice((n - 1) * 100, n * 100);
+      const size = Number(/per_page=(\d+)/.exec(url)![1]);
+      return items.slice((n - 1) * size, n * size);
     };
     const gh = (args: string[]) => {
       if (args[0] === 'label') return '';

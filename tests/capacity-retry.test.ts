@@ -4,7 +4,7 @@ import path from 'node:path';
 // @ts-expect-error -- plain .mjs helper
 import { decide, neverStarted, capacityLost, MAX_ATTEMPTS, sweepCandidate, SWEEP_MAX_ATTEMPTS, verdict, sweepTickAhead, SWEEP_TICK_HOURS, SWEEP_TICK_MINUTE } from '../scripts/ci/capacity-retry.mjs';
 // @ts-expect-error -- plain .mjs helper
-import { retry } from '../scripts/ci/gh-api.mjs';
+import { retry, attemptJobs } from '../scripts/ci/gh-api.mjs';
 // @ts-expect-error -- plain .mjs helper
 import { sweep as runSweep } from '../scripts/ci/nightly-sweep.mjs';
 
@@ -280,6 +280,19 @@ describe('nightly-sweep.mjs against a stubbed gh', () => {
 
   it('does not re-run after a hang, however the attempt concluded', () => {
     expect(go({ jobs: [on(1, cutJob), on(2, lost(NAME))] }).writes).toEqual([]);
+  });
+
+  // GitHub answers 502 to 100 jobs of every attempt of a run with several.
+  it('asks for jobs 50 at a time and reads every page', () => {
+    const many = Array.from({ length: 60 }, (_, i) => on(2, ok(`job ${i}`, ['ubuntu-latest'])));
+    const asked: string[] = [];
+    const jobs = attemptJobs((args: string[]) => {
+      asked.push(args[1]);
+      const n = Number(/&page=(\d+)/.exec(args[1])![1]);
+      return JSON.stringify({ jobs: many.slice((n - 1) * 50, n * 50) });
+    }, 'o/r', 3, 2);
+    expect(jobs).toHaveLength(60);
+    expect(asked).toEqual([1, 2].map((n) => `repos/o/r/actions/runs/3/jobs?filter=all&per_page=50&page=${n}`));
   });
 
   it('ignores jobs of attempts after the run it looked at', () => {
