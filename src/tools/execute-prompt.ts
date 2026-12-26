@@ -2345,8 +2345,10 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       // attempt already consumed the whole max_total_s) -- retrying here would
       // just re-burn a fresh full budget past what the client is waiting for.
       // Let the original exception surface instead of retrying blind.
+      // An attempt that its limit ended is never retried, whatever the clock
+      // says: a timer can fire while Date.now() is still 1 ms short of it.
       const budget = retryBudget();
-      if (budget.exhausted) throw dispatchErr;
+      if (budget.exhausted || isMaxTotalKill(dispatchErr)) throw dispatchErr;
       scope.info(`[${resolvedModel}] retrying -- dispatch exception: ${dispatchErr.message}`);
       await killOwnProcess();
       const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };

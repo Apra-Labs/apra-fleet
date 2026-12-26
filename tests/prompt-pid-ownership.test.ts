@@ -440,6 +440,29 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     await new Promise((r) => setTimeout(r, 400));
   });
 
+  // A timer can fire while Date.now() still says that 1 ms is left. Output
+  // decides which of the two timers of an attempt ends it at the limit.
+  it.each([
+    ['the total timer', true],
+    ['the inactivity timer, due at the same moment', false],
+  ])('a run that its time limit ended is not launched again when the clock is 1 ms short (%s)', async (_timer, output) => {
+    member.unkillable.add(PROMPT);
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const run = executePrompt({ member_id: agent.id, prompt: 'work', resume: false, timeout_s: 60, max_total_s: 0.3 });
+      const proc = await waitProc('--session-id');
+      now += 269; // of the 270 ms the attempt gets: 10% of the limit is kept back
+      if (output) proc.report(PROMPT);
+      expect((await run as any).structuredContent.reason).toBe('max_total_time');
+      expect(member.procs.filter((p) => p.command.includes('--session-id')).length).toBe(1);
+      // Still stored, so the next call ends this process before it launches.
+      expect(getStoredPid(agent.id)).toBe(output ? PROMPT : undefined);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   // Local members are checked with a signal on this host, which cannot fail this way.
   if (kind === 'ssh') describe('a second dispatch while the first run holds the member', () => {
     const second = () => executePrompt({ member_id: agent.id, prompt: 'second', resume: false, timeout_s: 60 });
