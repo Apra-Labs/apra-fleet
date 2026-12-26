@@ -175,6 +175,15 @@ never overrides those.) The refusal and one fleet log line say so. Fix the cause
 `cloud.deviceSync` off and restart to use the local secrets. A device that has not joined, or has
 the switch off, is not affected by any failure in the cloud code.
 
+- The heartbeat of a joined device (with or without `cloud.deviceSync`) carries facts about the
+  computer, its health, and `memberStatus`: for each member of this device that is linked to a cloud
+  member, `busy`, `idle` or `unknown` under the cloud's member id. It is read from what the server
+  already holds; no member is asked. `idle` is said only when this server saw a command or a file
+  transfer of its own on the member end and nothing runs there; a member that it ran none on since
+  it started, and one it started a `long_running` task on, is `unknown`. It does not see another
+  program that uses the member, nor a task that an earlier server left running. A device that has
+  not joined sends nothing.
+
 - The cloud never pushes. It keeps a change marker for each device and moves it whenever what the
   device is given changes. The server reads it from its cloud heartbeat (every 2 minutes) and from
   the answer to a websocket ping (at every connect and every 5 minutes, or every `pingIntervalSec`
@@ -211,6 +220,39 @@ the switch off, is not affected by any failure in the cloud code.
   usable, nothing uploads and it is tried again at each later pass. A backlog without any issue uploads as empty when bd's own
   prefix is exactly the project's. If the snapshot code cannot load, only the snapshots stop (one fleet log
   line); secrets still resolve.
+- No bd command of the cloud starts in a clone that a sprint uses, whatever asked for it: bd holds
+  the beads lock while it runs, and a sprint fails when another process holds that lock for long.
+  A clone is one work folder on one machine, with every member registered on it. A sprint is seen in
+  a sprint lock of this computer (supervisor or command line), in a sprint that the supervisor does
+  not list as over, or in a member reservation at this server. The clone is in use when one of them
+  names one of its members. A sprint with a lock or a listing also counts when one of the clone's
+  members is unreservable, and every clone counts for one that the supervisor does not list (its
+  role map can name members that nothing else shows). The supervisor's backlog member, which no
+  sprint lists, is in use during any sprint, also one seen by a reservation only. A clone is also
+  left alone while this can not be told.
+- A pass that a sprint held back is not made up for, and the end of a sprint starts none: the
+  backlog moves at the next periodic pull (every 25 to 35 minutes) or change marker, and so does a
+  setup or a refresh asked in the console meanwhile. After the last sprint ended the cloud's backlog
+  is therefore usually up to about 35 minutes old. It gets older while every pull finds a sprint
+  running or the clone's state can not be told (no limit), while a reservation or a listed sprint
+  with nothing behind it still counts (one day), and after a stopped export (its pause, up to 6
+  hours, during which the project's whole pass is left out).
+- A lock does not count when its process is dead or runs another program by its command line, or
+  when it is from before the last start of the computer; nor does a listed sprint whose process is
+  gone. A reservation, or a listed sprint without a process id, with nothing else behind it counts
+  for one day, counted again after a restart of the server. A sprint run from another computer is
+  not seen, except by its reservation at this server. A command line run takes its lock only after
+  its own start-up checks, and the supervisor lists a sprint only once it is launched: a cloud
+  command can run beside those first beads commands. A launch from the dashboard pulls the
+  supervisor's clone first and is refused when a cloud command holds that lock for longer than the
+  launch waits; launch again.
+- A command that already runs when a sprint starts goes on, and no further one starts. `bd export`
+  is stopped after 60 seconds, so that a sprint's own `bd dolt pull` or push that waits for it goes
+  on. A stopped export is reported as `upload_failed` and not run again for 5 minutes, then for
+  pauses that double up to 6 hours (a refresh or a new request from the console ends the pause).
+  `bd dolt pull` and `bd bootstrap` write, so they have no such limit (only the 10 minutes without
+  output that stop any of them): on Linux and macOS a sprint that starts while one of them takes
+  longer than about 70 seconds more can fail on the held lock; on Windows it waits.
 - Sprint views show the fleet-sprint runs of this device in the cloud. The server reads them from this
   user's running supervisor over its local HTTP API (GET only, every 15 seconds, and only while a
   project this device supervises has a known prefix or a sprint already shown has not ended). It
@@ -227,12 +269,32 @@ the switch off, is not affected by any failure in the cloud code.
     with their options, recommendation and recorded answer; member names (also of members on other
     machines), their LLM provider and what to fix on them; how often knowledge and code tools were
     used.
-  - Titles, names and questions go through the same best-effort replacement as a snapshot, and e-mail
+  - The final review is the one reply whose own texts are sent: the newest final review of a run,
+    as `finalReview` in the run details (never in the state row or a push message). It holds
+    `result` (approved or failed, by the engine's verdict only; null when the sprint ended before the
+    engine decided, with `forced` saying so), `at`, the reviewer's `notes`, `reopened` (item id and reason),
+    `newItems` (title and priority) and, when the reviewer gave one, `mergeAssessment`. When the
+    engine failed a sprint that the reviewer passed, `forced` holds one fixed sentence that says
+    why; when the engine made the verdict without any answer, `made` is `engine` and `notes` is
+    null. The reviewer's `merge_assessment.recommendation` is left out when it does not fit the
+    result. `reopened` and `newItems` are what the reviewer asked for: the engine leaves a reopen
+    out (an item below the sprint's goal) or may fail to file a finding. `notes` is cut at 8000
+    characters, other texts at 500, each list at 50 entries, and `truncated` says so.
+  - **The final review's texts are free text and can quote commands, error messages, file contents
+    and item descriptions.** What is replaced in them is best effort only. Local absolute paths
+    become `[path]` for drive letters, network shares, `file:` URLs, home folders and common Unix,
+    container and CI roots (`/home`, `/opt`, `/app`, `/__w`, `/nix` and the like); a path under
+    another root stays, as do paths relative to a repository and, after a space in the last name of a
+    Windows path, a word that starts in lower case.
+  - A sprint that ended without a confirmed pull request says why with one fixed sentence. The publish
+    step is `part_not_run` only where it is certain that none was opened, and has no result where one
+    may exist. An aborted sprint gives no reason.
+  - Titles, names, questions and the final review's texts go through the same best-effort replacement as a snapshot, and e-mail
     addresses, home folders, private network addresses and this OS user's name are replaced too. Of a
     text that was cut, the last word is left out, and so is an end that is the beginning of a known
     secret (from 6 characters on).
-  - Never sent: prompts, replies, notes, commands, logs, error texts, bead descriptions, file contents
-    and work folders. A streak is shown as given out as a whole, never which bead in it is being
+  - Never sent: prompts, any other reply or note, commands, logs, error texts, bead descriptions, file
+    contents and work folders (apart from what the final review's own texts quote, above). A streak is shown as given out as a whole, never which bead in it is being
     worked on.
   - The last state of an ended sprint is kept in `cloud-sprint-views.json` in the data dir until the
     cloud took it, for at most 30 days. It is sent also after a restart of the server and when no

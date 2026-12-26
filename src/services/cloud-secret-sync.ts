@@ -706,7 +706,7 @@ export function beadsSecretValues(store: CloudSecretStore, readCreds: () => Devi
 export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore(), secrets = { complete: false }): CloudSecretSyncDeps => ({
   onSecretsComplete: (v) => { secrets.complete = v; },
   beads: lazyBeadsSync(async () => {
-    const { beadsMemberRunner, createCloudBeadsSync } = await import('./cloud-beads-sync.js');
+    const [{ beadsMemberRunner, createCloudBeadsSync }, { createCloneUseCheck }] = await Promise.all([import('./cloud-beads-sync.js'), import('./cloud-clone-use.js')]);
     const secretValues = () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction);
     return withSprintViews(async (refreshProjects) => {
       const [{ createCloudSprintSync }, { readSupervisorLiveness }] = await Promise.all([import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js')]);
@@ -733,6 +733,7 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
       // bd runs in the member's work folder through the member's own shell
       // (POSIX or PowerShell, local or remote), with fixed arguments only.
       runOnMember: beadsMemberRunner((agent) => getStrategy(agent).execCommand.bind(getStrategy(agent))),
+      cloneUse: createCloneUseCheck(),
       secretValues,
       secretsReady: () => secrets.complete,
       minUploadIntervalSec: loadUserConfig().cloud?.beadsMinUploadIntervalSec,

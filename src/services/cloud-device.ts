@@ -8,7 +8,8 @@
  *    -> {workspaceId, device, credential, defaultMember}. Strict: send only
  *    the fact fields below.
  *  - POST {server}/v1/ws/{workspaceId}/device/heartbeat (Bearer credential)
- *    {facts?, health?} -> {serverTime, changeSeq?, ignored?, minAgentVersion?}.
+ *    {facts?, health?, memberStatus?} -> {serverTime, changeSeq?, ignored?,
+ *    minAgentVersion?}. memberStatus: see cloud-member-status.ts.
  *    The channel advertisement (channels?, wsUrl?, pingIntervalSec?) goes to
  *    onAdvert raw on every good reply, absent fields included, so the sync
  *    can fall back to its defaults.
@@ -30,6 +31,7 @@ import { readInstallConfig } from '../cli/config.js';
 import { cloudDeviceSyncSwitchOn } from './user-config.js';
 import { HUB_CREDENTIALS_PATH, INSTALL_ID_PATH, readDeviceCredentials, type DeviceCredentials } from './cloud-joined.js';
 import { logSafe, readRefusal } from './cloud-http.js';
+import { collectMemberStatus, type CloudMemberStatus } from './cloud-member-status.js';
 
 export { HUB_CREDENTIALS_PATH, INSTALL_ID_PATH, readDeviceCredentials, type DeviceCredentials };
 export const DEFAULT_CLOUD_SERVER = 'https://api.fleet.apralabs.com';
@@ -309,6 +311,8 @@ export interface HeartbeatDeps {
   collectFacts(): DeviceFacts;
   /** Health block for this beat; omitted when absent, undefined or it throws. */
   collectHealth?(): Promise<DeviceHealth | undefined>;
+  /** The linked members' busy/idle for this beat; omitted when absent or it throws. */
+  collectMemberStatus?(deviceId: string): Record<string, CloudMemberStatus>;
   log(msg: string): void;
   /** Informational lines (basic-body fallback, ignored fields); defaults to log. */
   logInfo?(msg: string): void;
@@ -441,6 +445,9 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
       let health: DeviceHealth | undefined;
       try { health = deps.collectHealth ? await deps.collectHealth() : undefined; } catch { health = undefined; }
 
+      let memberStatus: Record<string, CloudMemberStatus> | undefined;
+      try { memberStatus = deps.collectMemberStatus?.(creds.deviceId); } catch { memberStatus = undefined; }
+
       // The shape an older, strict cloud accepts: facts with no provider list and no attributes, nothing else.
       const { attributes: _attributes, ...basicFacts } = facts ?? {} as DeviceFacts;
       const legacyFacts = facts ? { ...basicFacts, llmProviders: [] } : undefined;
@@ -452,6 +459,7 @@ function createBeat(deps: HeartbeatDeps, announce = false): { beat(): Promise<vo
       const fullBody = {
         ...(sendFacts ? { facts } : {}),
         ...(health ? { health } : {}),
+        ...(memberStatus ? { memberStatus } : {}),
       };
 
       let legacy = now() < legacyUntil;
@@ -574,6 +582,7 @@ export const realHeartbeatDeps = (
   readCredentials: readDeviceCredentials,
   collectFacts: collectHeartbeatFacts,
   collectHealth: createHealthSampler(),
+  collectMemberStatus,
   log,
   setInterval: (fn, ms) => setInterval(fn, ms),
   clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
