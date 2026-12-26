@@ -5,7 +5,7 @@
  * decides it.
  *
  * A clone is one work folder on one machine; every member registered on it
- * counts. It is in use when one of them is named by
+ * counts. A sprint is seen in
  *  - a sprint lock of this computer (fleet-sprint/sprint-lock.mjs): every
  *    engine run holds one, started by the supervisor or from the command line;
  *  - a sprint of this user's supervisor that is not known to be over: live, or
@@ -13,6 +13,15 @@
  *    running sprint as not live until it knows its port);
  *  - a reservation at this server (member_reservation), which also covers a
  *    launch before its lock exists.
+ * The clone is in use when a sprint names one of its members, and by any
+ * sprint at all when a sprint can run bd in it without naming it:
+ *  - a member of the clone is unreservable, or is the supervisor's backlog
+ *    member: every sprint of the supervisor runs its beads commands there, and
+ *    none of the three lists it;
+ *  - the sprint is not one the supervisor lists (a command line run): its role
+ *    map can name members that its lock and reservations do not.
+ * A caller that follows the end of a sprint asks with `anySprint`: then every
+ * live sprint counts for every clone.
  * Only files, this server's registry and the local supervisor are read, and
  * only when the cloud is about to run bd.
  *
@@ -35,6 +44,11 @@ export const RESERVATION_ALONE_MS = 24 * 60 * 60 * 1000;
 /** A file that a running writer replaces or fills at once: older and unreadable is left behind. */
 export const LEFT_BEHIND_MS = 60 * 1000;
 const SUPERVISOR_TIMEOUT_MS = 10 * 1000;
+
+export interface CloneUseOptions {
+  /** Every live sprint counts, whatever it names. */
+  anySprint?: boolean;
+}
 
 export interface CloneUseDeps {
   listAgents(): Agent[];
@@ -73,26 +87,37 @@ function lockNames(file: string, name: string): boolean {
   return parts.slice(1).some((_, i) => parts.slice(i + 1).join('__').split('+').includes(name));
 }
 
-function locks(deps: CloneUseDeps, names: string[]): CloneUse {
+/** What one source shows: whether a sprint names the clone, and the live sprints it lists. */
+interface Seen {
+  named: boolean;
+  unknown: boolean;
+  /** One entry per live sprint: what tells it apart (a process id, a sprint id or a holder). */
+  live: (number | string)[];
+}
+
+const nothing = (): Seen => ({ named: false, unknown: false, live: [] });
+
+function locks(deps: CloneUseDeps, names: string[]): Seen {
   const dir = deps.lockDir();
+  const seen = nothing();
   let files: string[];
-  try { files = fs.readdirSync(dir); } catch (err: any) { return err?.code === 'ENOENT' ? 'free' : 'unknown'; }
-  let result: CloneUse = 'free';
+  try { files = fs.readdirSync(dir); } catch (err: any) { seen.unknown = err?.code !== 'ENOENT'; return seen; }
   for (const f of files) {
-    if (!f.endsWith('.lock') || !names.some((n) => lockNames(f, lockName(n)))) continue;
+    if (!f.endsWith('.lock')) continue;
+    const named = names.some((n) => lockNames(f, lockName(n)));
     try {
       const file = path.join(dir, f);
       const written = fs.statSync(file).mtimeMs;
       if (written < deps.bootedAt()) continue;
       const pid = Number(fs.readFileSync(file, 'utf8').trim());
       if (Number.isInteger(pid) && pid > 0) {
-        if (deps.isPidAlive(pid)) return 'in-use';
-      } else if (deps.now() - written < LEFT_BEHIND_MS) result = 'unknown';
+        if (deps.isPidAlive(pid)) { seen.live.push(pid); seen.named ||= named; }
+      } else if (deps.now() - written < LEFT_BEHIND_MS) seen.unknown = true;
     } catch (err: any) {
-      if (err?.code !== 'ENOENT') result = 'unknown';
+      if (err?.code !== 'ENOENT') seen.unknown = true;
     }
   }
-  return result;
+  return seen;
 }
 
 interface SprintRow { sprintId?: unknown; live?: unknown; status?: unknown; childPid?: unknown; members?: unknown }
@@ -106,31 +131,57 @@ function mayRun(deps: CloneUseDeps, row: SprintRow, recorded: (sprintId: string)
   return recorded(String(row.sprintId));
 }
 
-async function supervisorSprints(deps: CloneUseDeps, names: string[], recorded: (sprintId: string) => boolean): Promise<CloneUse> {
-  const l = deps.supervisor();
-  if (l.state === 'unreadable') {
-    // A running supervisor rewrites its record every few seconds.
-    try { return deps.now() - fs.statSync(l.file).mtimeMs < LEFT_BEHIND_MS ? 'unknown' : 'free'; } catch { return 'unknown'; }
-  }
-  if (l.state !== 'up') return 'free';
-  if (!l.port) return 'unknown';
+interface SupervisorSeen extends Seen {
+  /** Process ids and sprint ids of everything the supervisor lists. */
+  listed: Set<number | string>;
+  port?: number;
+}
+
+async function getJson(deps: CloneUseDeps, port: number, route: string): Promise<Record<string, unknown> | null> {
   try {
-    const res = await deps.fetch(`http://127.0.0.1:${l.port}/api/sprints`, { redirect: 'error', signal: AbortSignal.timeout(SUPERVISOR_TIMEOUT_MS) });
-    const body = res.status === 200 ? await res.json() as { sprints?: unknown } : null;
-    if (!Array.isArray(body?.sprints)) return 'unknown';
-    let result: CloneUse = 'free';
-    for (const row of body.sprints as SprintRow[]) {
-      if (!row || !mayRun(deps, row, recorded)) continue;
-      if (!Array.isArray(row.members)) result = 'unknown';
-      else if (row.members.some((m) => names.includes(String(m)))) return 'in-use';
-    }
-    return result;
+    const res = await deps.fetch(`http://127.0.0.1:${port}${route}`, { redirect: 'error', signal: AbortSignal.timeout(SUPERVISOR_TIMEOUT_MS) });
+    const body = res.status === 200 ? await res.json() as unknown : null;
+    return body && typeof body === 'object' ? body as Record<string, unknown> : null;
   } catch {
-    return 'unknown';
+    return null;
   }
 }
 
-export function createCloneUseCheck(deps: CloneUseDeps = realDeps()): (agent: Agent) => Promise<CloneUse> {
+async function supervisorSprints(deps: CloneUseDeps, names: string[], recorded: (sprintId: string) => boolean): Promise<SupervisorSeen> {
+  const seen: SupervisorSeen = { ...nothing(), listed: new Set() };
+  const l = deps.supervisor();
+  if (l.state === 'unreadable') {
+    // A running supervisor rewrites its record every few seconds.
+    try { seen.unknown = deps.now() - fs.statSync(l.file).mtimeMs < LEFT_BEHIND_MS; } catch { seen.unknown = true; }
+    return seen;
+  }
+  if (l.state !== 'up') return seen;
+  seen.port = l.port;
+  const body = l.port ? await getJson(deps, l.port, '/api/sprints') : null;
+  if (!Array.isArray(body?.sprints)) { seen.unknown = true; return seen; }
+  for (const row of body.sprints as SprintRow[]) {
+    if (!row) continue;
+    const ids = [row.childPid, row.sprintId].filter((x): x is number | string => typeof x === 'number' || typeof x === 'string');
+    for (const x of ids) seen.listed.add(x);
+    if (!mayRun(deps, row, recorded)) continue;
+    seen.live.push(ids[0] ?? '');
+    if (!Array.isArray(row.members)) seen.unknown = true;
+    else seen.named ||= row.members.some((m) => names.includes(String(m)));
+  }
+  return seen;
+}
+
+/** True when the clone is the supervisor's backlog member, or that can not be told. */
+async function isBacklogClone(deps: CloneUseDeps, port: number, names: string[]): Promise<boolean> {
+  const health = await getJson(deps, port, '/api/health');
+  if (!health) return true;
+  // No such field: this supervisor has no backlog member of its own.
+  if (health.backlogMember === undefined) return false;
+  const name = (health.backlogMember as { name?: unknown } | null)?.name;
+  return typeof name !== 'string' || name === '' || names.includes(name);
+}
+
+export function createCloneUseCheck(deps: CloneUseDeps = realDeps()): (agent: Agent, opts?: CloneUseOptions) => Promise<CloneUse> {
   /** A member's holder, or a listed sprint without a process -> when first seen. */
   const seen = new Map<string, number>();
   const withinADay = (key: string): boolean => {
@@ -138,29 +189,40 @@ export function createCloneUseCheck(deps: CloneUseDeps = realDeps()): (agent: Ag
     return deps.now() - seen.get(key)! < RESERVATION_ALONE_MS;
   };
 
-  function reserved(members: Agent[]): boolean {
-    let held = false;
-    for (const m of members) {
+  function reservations(all: Agent[], names: string[]): Seen {
+    const held = nothing();
+    for (const m of all) {
       const prefix = `${m.id}\n`;
       const key = `${prefix}${m.reservedBy}`;
       for (const k of seen.keys()) if (k.startsWith(prefix) && k !== key) seen.delete(k);
-      if (m.reservedBy && withinADay(key)) held = true;
+      if (!m.reservedBy || !withinADay(key)) continue;
+      held.live.push(m.reservedBy);
+      held.named ||= names.includes(m.id);
     }
     return held;
   }
 
-  return async (agent) => {
+  return async (agent, opts = {}) => {
     try {
       const clone = cloneKey(agent);
-      const members = deps.listAgents().filter((a) => cloneKey(a) === clone);
+      const all = deps.listAgents();
+      const members = all.filter((a) => cloneKey(a) === clone);
       if (members.length === 0) members.push(agent);
       // A sprint names its members by name or id.
       const names = members.flatMap((m) => [m.friendlyName, m.id]).filter(Boolean);
-      const isReserved = reserved(members);
+      const reserved = reservations(all, names);
       const locked = locks(deps, names);
-      if (locked === 'in-use' || isReserved) return 'in-use';
       const supervised = await supervisorSprints(deps, names, (id) => withinADay(`sprint\n${id}`));
-      return supervised === 'free' ? locked : supervised;
+      if (reserved.named || locked.named || supervised.named) return 'in-use';
+      const unknown = locked.unknown || supervised.unknown;
+      const live = [...reserved.live, ...locked.live, ...supervised.live];
+      if (live.length > 0) {
+        if (opts.anySprint || members.some((m) => m.unreservable)) return 'in-use';
+        // A sprint the supervisor does not list may run bd through a member it names nowhere.
+        if ([...reserved.live, ...locked.live].some((x) => !supervised.listed.has(x))) return 'in-use';
+        if (supervised.port && await isBacklogClone(deps, supervised.port, names)) return 'in-use';
+      }
+      return unknown ? 'unknown' : 'free';
     } catch {
       return 'unknown';
     }

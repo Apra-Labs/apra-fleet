@@ -82,7 +82,7 @@ import path from 'node:path';
 import type { Agent } from '../types.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { getOsCommands } from '../os/index.js';
-import type { CloneUse } from './cloud-clone-use.js';
+import type { CloneUse, CloneUseOptions } from './cloud-clone-use.js';
 import type { DeviceCredentials } from './cloud-device.js';
 import { FLEET_DIR } from '../paths.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
@@ -127,6 +127,10 @@ const LONG_COMMAND_TIMEOUT_MS = 600 * 1000;
  * A pull writes and is never cut short.
  */
 export const EXPORT_MAX_MS = 60 * 1000;
+/** Part of the message of a command that execCommand stopped at its total limit. */
+const EXPORT_STOPPED = 'max total time';
+export const EXPORT_PAUSE_FIRST_MS = 5 * 60 * 1000;
+export const EXPORT_PAUSE_MAX_MS = 6 * 60 * 60 * 1000;
 /** How often a clone that was held back for a sprint is looked at again. */
 export const HELD_RECHECK_MS = 60 * 1000;
 
@@ -288,7 +292,7 @@ export interface CloudBeadsDeps {
   /** Runs a fixed command in the member's work folder, in the member's own shell. */
   runOnMember(agent: Agent, command: string, timeoutMs: number, maxTotalMs?: number): Promise<MemberRun>;
   /** Whether a sprint uses the member's clone (cloud-clone-use.ts). No command runs in it unless it is 'free'. */
-  cloneUse(agent: Agent): Promise<CloneUse>;
+  cloneUse(agent: Agent, opts?: CloneUseOptions): Promise<CloneUse>;
   /** Known secret values to replace in the snapshot (in memory only). Best effort. */
   secretValues(): string[];
   /**
@@ -308,7 +312,8 @@ export interface CloudBeadsSync {
   /** A beadsSeq from a change channel (raw; validated here). */
   hint(beadsSeq: unknown): void;
   /** The periodic detection (runs with the periodic manifest pull). */
-  detect(): void;
+  /** `afterSprint`: a sprint ended. Nothing runs while another one is live, until a pass has run everything. */
+  detect(opts?: { afterSprint?: boolean }): void;
   stop(): void;
   /** Resolves when every scheduled and running pass is done (tests). */
   idle(): Promise<void>;
@@ -416,9 +421,14 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     }
   }
 
+  /** Ends of sprints asked for, and how many of them a whole pass has followed. */
+  let endsAsked = 0;
+  let endsServed = 0;
+  const cloneUse = (agent: Agent): Promise<CloneUse> => deps.cloneUse(agent, { anySprint: endsAsked !== endsServed });
+
   /** Throws unless no sprint uses the member's clone. */
   async function mustBeFree(agent: Agent): Promise<void> {
-    if (await deps.cloneUse(agent) !== 'free') throw Object.assign(new Error('a sprint may use the clone'), { code: 'clone_in_use', agent });
+    if (await cloneUse(agent) !== 'free') throw Object.assign(new Error('a sprint may use the clone'), { code: 'clone_in_use', agent });
   }
 
   /** Every command in a member's clone, checked right before it runs. */
@@ -618,8 +628,32 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     return own.kind === 'prefix' && own.prefix === p.prefix;
   }
 
+  /** Projects whose export was stopped at its limit: tried again after a pause that doubles. */
+  const slow = new Map<string, { pauseMs: number; until: number; timer: unknown }>();
+
+  function pauseExports(projectId: string): void {
+    const pauseMs = Math.min((slow.get(projectId)?.pauseMs ?? EXPORT_PAUSE_FIRST_MS / 2) * 2, EXPORT_PAUSE_MAX_MS);
+    endPause(projectId);
+    slow.set(projectId, { pauseMs, until: now() + pauseMs, timer: deps.setTimeout(() => schedule(0), pauseMs) });
+    deps.log(`cloud beads: project ${logSafe(projectId)}: bd export did not finish within ${EXPORT_MAX_MS / 1000} seconds and was stopped; tried again in ${pauseMs / 60_000} minutes`);
+  }
+
+  /** Drops the timer of a pause; the pause length stays for the next one. */
+  function endPause(projectId: string): void {
+    const was = slow.get(projectId);
+    if (was) deps.clearTimeout(was.timer);
+  }
+
   async function exportSnapshot(agent: Agent, p: KnownProject, bdVersion: string): Promise<Exported> {
-    const exp = await runOnMember(agent, BEADS_COMMANDS.export, COMMAND_TIMEOUT_MS, EXPORT_MAX_MS);
+    let exp: MemberRun;
+    try {
+      exp = await runOnMember(agent, BEADS_COMMANDS.export, COMMAND_TIMEOUT_MS, EXPORT_MAX_MS);
+    } catch (err: any) {
+      if (!String(err?.message).includes(EXPORT_STOPPED)) throw err;
+      pauseExports(p.projectId);
+      return { ok: false, state: 'upload_failed', error: `bd export did not finish within ${EXPORT_MAX_MS / 1000} seconds on the supervisor member` };
+    }
+    slow.delete(p.projectId);
     if (exp.code !== 0) return { ok: false, state: 'upload_failed', error: 'bd export failed on the supervisor member' };
     if (exp.stdout.startsWith('[OUTPUT TRUNCATED') || SPILL_RE.test(exp.stdout.slice(0, 4096))) return { ok: false, state: 'too_large', error: 'the export is over the 10 MB command output limit' };
     const parsed = parseExport(exp.stdout);
@@ -812,6 +846,9 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     if (setup.mode !== 'checkout' && setup.mode !== 'seed') return;
     const agent = await memberFor(c, p, pass);
     if (!agent) return;
+    // A new request or a refresh from the console tries at once.
+    if (ps.handledRefreshSeq !== p.refreshSeq || ps.setupDoneFor !== setup.requestedAt) { endPause(p.projectId); slow.delete(p.projectId); }
+    else if (now() < (slow.get(p.projectId)?.until ?? 0)) return;
     if (setup.mode === 'seed' && setup.state !== 'ready') {
       // Answered once per request: the owner then picks checkout or updates apra-fleet.
       if (ps.setupDoneFor === setup.requestedAt && setup.state === 'unsupported') return;
@@ -855,7 +892,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       recheck = null;
       void serial(async () => {
         let free = false;
-        for (const agent of held.values()) if (await deps.cloneUse(agent) === 'free') free = true;
+        for (const agent of held.values()) if (await cloneUse(agent) === 'free') free = true;
         if (free && seenFree) { seenFree = false; schedule(0); return; }
         seenFree = free;
         lookAgainLater();
@@ -887,6 +924,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     if (!projects) return;
     const state = load(c);
     const ctx: Pass = { projects, bootstrapRead: false, reread: false };
+    const ends = endsAsked;
     for (const pid of [...projects.keys()]) {
       if (stopped) break;
       // From the newest answer: another project may have read device/beads again in this pass.
@@ -905,6 +943,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       save(state);
     }
     for (const pid of [...held.keys()]) if (!ctx.projects.has(pid)) held.delete(pid);
+    if (held.size === 0 && !stopped) endsServed = ends;
     // A project no longer supervised here: forget it and drop its held upload.
     let pruned = false;
     for (const pid of Object.keys(state.projects)) {
@@ -920,12 +959,16 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       if (lastSeq !== null && seq === lastSeq) return;
       schedule(Math.floor(random() * BEADS_HINT_JITTER_MS));
     },
-    detect() { schedule(0); },
+    detect(opts) {
+      if (opts?.afterSprint) endsAsked++;
+      schedule(0);
+    },
     stop() {
       stopped = true;
       if (scheduled !== null) deps.clearTimeout(scheduled);
       scheduled = null;
       dropRecheck();
+      for (const pid of slow.keys()) endPause(pid);
       for (const pid of [...pending.keys()]) cancelPending(pid);
     },
     async idle() {

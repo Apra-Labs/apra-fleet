@@ -33,7 +33,10 @@ import type { SupervisorLiveness } from '../src/cli/supervisor-liveness.js';
 import type { Agent } from '../src/types.js';
 import { getStrategy } from '../src/services/strategy.js';
 import { createLedger } from '../packages/apra-fleet-se/src/supervisor/ledger.mjs';
-import { createSprintController } from '../packages/apra-fleet-se/src/supervisor/api.mjs';
+import { createSprintController, registerSprintRoutes } from '../packages/apra-fleet-se/src/supervisor/api.mjs';
+import { createHistory } from '../packages/apra-fleet-se/src/supervisor/history.mjs';
+import { createSupervisor } from '../packages/apra-fleet-se/src/supervisor/server.mjs';
+import { acquireSprintLock } from '../packages/apra-fleet-se/fleet-sprint/sprint-lock.mjs';
 
 const SERVER = 'https://cloud.test';
 const PUT_URL = 'https://bucket.test/ws1/p1/beads.json.gz?sig=SIGNATURE-SECRET-123';
@@ -1065,7 +1068,9 @@ describe('a clone that a sprint uses', () => {
     const other = { ...agent, id: 'local-2', friendlyName: 'second', workFolder: '/work/second', cloudMember: { id: 'm-two', deviceId: 'dev-1' } } as Agent;
     cloud.projects = [project(), project({ projectId: 'p2', supervisorMemberId: 'm-two' })];
     const u = sprints([agent, other]);
+    // The supervisor lists the sprint whose process holds the lock: only its members' clones wait.
     u.lock(LOCK);
+    u.state.up = [{ sprintId: 's1', live: true, childPid: 4242, members: ['backlog', 'oak'] }];
     const ran: string[] = [];
     const sync = makeSync({ cloneUse: u.check, listAgents: () => [agent, other], runOnMember: async (a: Agent, command: string) => { ran.push(a.id); return defaultRun(a, command); } });
     sync.detect();
@@ -1119,7 +1124,12 @@ describe('whether a sprint uses a clone', () => {
     fs.rmSync(u.lockDir, { recursive: true, force: true });
     u.lock('b__oak.lock');
     u.lock('backlog__elm.lock');
+    u.state.up = [{ sprintId: 's1', live: true, childPid: 4242, members: ['oak'] }];
     expect(await u.check(agent)).toBe('free');
+    expect(await u.check(agent, { anySprint: true })).toBe('in-use');
+    // A sprint the supervisor does not list (command line) may name this member in its role map only.
+    u.state.up = [];
+    expect(await u.check(agent)).toBe('in-use');
   });
 
   it('left behind locks do not count: a dead process, one from before the start of the computer, an old empty file', async () => {
@@ -1215,5 +1225,123 @@ describe('whether a sprint uses a clone', () => {
     expect(await check(member)).toBe('free');
     member.reservedBy = 'run-2';
     expect(await check(member)).toBe('in-use');
+  });
+});
+
+describe('the backlog member of the supervisor, which no sprint names', () => {
+  /** The real launch, ledger, routes and engine lock; only the spawned process and bd are fakes. */
+  async function supervised(unreservable: boolean) {
+    const oak = { ...agent, id: 'local-oak', friendlyName: 'oak', workFolder: '/work/oak', cloudMember: undefined } as Agent;
+    const u = sprints([{ ...agent, unreservable } as Agent, oak]);
+    const ledger = createLedger({ filePath: path.join(tmp, 'ledger.json') });
+    await ledger.start();
+    const history = createHistory({ filePath: path.join(tmp, 'history.jsonl') });
+    await history.start();
+    const backlogMember = { get: () => ({ status: 'ready', reason: null, member: { name: 'backlog' } }) };
+    const ended = new Set<string>();
+    const spawned: { pid: number; branch: string; members: string; roleMap: Record<string, string[]> }[] = [];
+    let pid = 5000;
+    const api = createSprintController({
+      ledger, history, backlogMember, getBacklog: () => ({}),
+      listMembers: () => ({ members: [{ name: 'backlog', unreservable: true }, { name: 'oak' }, { name: 'elm' }] }),
+      spawner: {
+        spawnSprint: async (o: any) => { spawned.push({ ...o, pid: ++pid }); return { pid, logPath: 'x' }; },
+        getLiveEntry: () => ({ port: 9100 }),
+      },
+      hasTerminalState: (id: string) => (ended.has(id) ? { status: 'succeeded' } : null),
+    });
+    const supervisor = createSupervisor({ backlogMember, logger: { log() {}, warn() {}, error() {} } });
+    registerSprintRoutes(supervisor, api);
+    u.state.up = [];
+    const fetchImpl = (async (url: string) => {
+      const res = { statusCode: 0, body: '', headersSent: false, writeHead(st: number) { this.statusCode = st; this.headersSent = true; }, setHeader() {}, end(b: string) { this.body = b; } };
+      await supervisor.handleRequest({ method: 'GET', url: new URL(url).pathname, headers: { host: '127.0.0.1:8787' }, on() { return this; } }, res);
+      return new Response(res.body, { status: res.statusCode });
+    }) as unknown as typeof fetch;
+    const check = createCloneUseCheck({ ...u.deps, fetch: fetchImpl });
+    const launch = async (member: string, issue: string) => {
+      const r = await api.launch({ issue, members: [member], branch: `feat/${issue}`, base: 'main' });
+      const child = spawned.at(-1)!;
+      u.state.alive.add(child.pid);
+      const lock = acquireSprintLock({ branch: child.branch, members: child.members.split(','), pid: child.pid, lockDir: u.lockDir });
+      return {
+        child,
+        end: async () => { lock.release(); ended.add(r.sprintId); u.state.alive.delete(child.pid); await ledger.release(r.sprintId); },
+      };
+    };
+    return { check, launch };
+  }
+
+  it.each([true, false])('sprint live: no bd command in its clone for any trigger; one ends while another runs: none; the last ends: one export (flag %s)', async (unreservable) => {
+    answered();
+    const { check, launch } = await supervised(unreservable);
+    const a = await launch('oak', 'foo-1');
+    // As the engine gets it: the backlog member in the role map, not in --members.
+    expect([a.child.roleMap.backlog, a.child.members]).toEqual([['backlog'], 'oak']);
+    const sync = makeSync({ cloneUse: check });
+    sync.detect();
+    await advance(sync, 5 * 60_000);
+    cloud.beadsSeq = 9;
+    sync.hint(9);
+    await advance(sync, 5 * 60_000);
+    expect(commands).toEqual([]);
+    const b = await launch('elm', 'foo-2');
+    await a.end();
+    sync.detect({ afterSprint: true });
+    await advance(sync, 5 * 60_000);
+    sync.detect();
+    await advance(sync, 30 * 60_000);
+    expect(commands).toEqual([]);
+    await b.end();
+    await advance(sync, 30 * 60_000);
+    expect(exports_()).toBe(1);
+    expect(timers).toEqual([]);
+    sync.stop();
+  });
+
+  it('after the end of a sprint no clone is touched while another sprint runs, also one it does not use', async () => {
+    answered();
+    const u = sprints();
+    u.lock('b__elm.lock');
+    u.state.up = [{ sprintId: 's1', live: true, childPid: 4242, members: ['elm'] }];
+    const sync = makeSync({ cloneUse: u.check });
+    sync.detect({ afterSprint: true });
+    await advance(sync, 10 * 60_000);
+    expect(commands).toEqual([]);
+    u.state.up = [];
+    fs.rmSync(u.lockDir, { recursive: true, force: true });
+    await advance(sync, 10 * 60_000);
+    expect(exports_()).toBe(1);
+    // Followed by a whole pass: the next one is judged clone by clone again.
+    u.lock('b__elm.lock');
+    u.state.up = [{ sprintId: 's2', live: true, childPid: 4242, members: ['elm'] }];
+    sync.detect();
+    await advance(sync, 10);
+    expect(exports_()).toBe(2);
+    sync.stop();
+  });
+});
+
+describe('an export stopped at its limit', () => {
+  it('is logged once a time and tried again after pauses that double, not every minute', async () => {
+    answered();
+    const stoppedAt: number[] = [];
+    let slow = true;
+    const sync = makeSync({
+      runOnMember: async (a: Agent, command: string) => {
+        if (command === BEADS_COMMANDS.export && slow) { commands.push(command); stoppedAt.push(clock); throw new Error('Command exceeded max total time of 60000ms'); }
+        return defaultRun(a, command);
+      },
+    });
+    const periodic = async (minutes: number) => { for (let m = 0; m < minutes; m += 1) { if (m % 30 === 0) sync.detect(); await advance(sync, 60_000); } };
+    await periodic(120);
+    expect(stoppedAt.map((t, i) => (i ? Math.round((t - stoppedAt[i - 1]) / 60_000) : 0)).slice(1, 4)).toEqual([5, 10, 20]);
+    expect(stoppedAt.length).toBeLessThan(8);
+    expect(logs.filter((l) => l.includes('did not finish within 60 seconds and was stopped'))).toHaveLength(stoppedAt.length);
+    expect(cloud.reports.at(-1)!.beads).toMatchObject({ state: 'upload_failed' });
+    slow = false;
+    await periodic(6 * 60);
+    expect(cloud.reports.at(-1)!.beads).toMatchObject({ state: 'ready' });
+    sync.stop();
   });
 });
