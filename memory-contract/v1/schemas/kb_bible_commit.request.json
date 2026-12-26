@@ -84,6 +84,9 @@
         },
         "repo_remote_url": {
           "description": "REMOVED -- do not pass. A call carrying it fails with E-SCOPE-KEY-REMOVED; the KB is always the calling session's own."
+        },
+        "repo_folder": {
+          "description": "Not supported on this tool -- do not pass. A call carrying it fails with E-REPO-FOLDER-UNSUPPORTED; open the client inside the repository and run the tool there."
         }
       },
       "required": [

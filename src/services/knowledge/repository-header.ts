@@ -293,15 +293,19 @@ export function headBranchReader(folder: string, ttlMs = HEAD_COMMIT_TTL_MS): ()
  * the identity is that remote and the commit and branch are unknown (git
  * cannot run there). Otherwise the identity is the local folder's origin
  * remote, the commit is its HEAD and the branch its checked-out branch.
+ * `knownOrigin`, when given, is used as the local folder's origin instead of
+ * reading it again.
  */
 export async function resolveRepositoryIdentity(
-  folder: string, remoteUrl?: string, ttlMs = HEAD_COMMIT_TTL_MS,
+  folder: string, remoteUrl?: string, ttlMs = HEAD_COMMIT_TTL_MS, knownOrigin?: string,
 ): Promise<RepositoryIdentity | undefined> {
   if (remoteUrl && remoteUrl.trim()) {
     const remote = normaliseRepositoryRemote(remoteUrl);
     return remote ? { remote } : undefined;
   }
-  const origin = await gitOut(folder, ['remote', 'get-url', 'origin']);
+  // knownOrigin: the origin the running call already read (call-origin.ts), so
+  // the header names the same repository as the store and is not read twice.
+  const origin = knownOrigin ?? await gitOut(folder, ['remote', 'get-url', 'origin']);
   const remote = origin ? normaliseRepositoryRemote(origin) : undefined;
   if (!remote) return undefined;
   // The origin is re-read on the same TTL as HEAD, seeded with the value just
@@ -319,4 +323,19 @@ export async function resolveRepositoryIdentity(
       return next !== undefined && next !== remote ? (url as string) : undefined;
     },
   };
+}
+
+/**
+ * The repository a call was about, for the reply line and the call log:
+ * `repository` is the normalised origin (host/path, never user info or
+ * credentials) and is undefined when the origin is missing or not a network URL.
+ */
+export function describeRepository(folder: string, originUrl: string | undefined): { folder: string; repository?: string } {
+  const repository = originUrl ? normaliseRepositoryRemote(originUrl) : undefined;
+  return repository ? { folder, repository } : { folder };
+}
+
+/** `Repository: <host/path> (<folder>)`, or `Repository: <folder>` without a network origin. */
+export function repositoryReplyLine(info: { folder: string; repository?: string }): string {
+  return info.repository ? `Repository: ${info.repository} (${info.folder})` : `Repository: ${info.folder}`;
 }

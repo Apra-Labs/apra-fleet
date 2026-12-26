@@ -14,6 +14,7 @@
 // number. callerKind() is the small helper a usage-counting change can reuse.
 import { getAgent } from '../registry.js';
 import { logLine, logWarn } from '../../utils/log-helpers.js';
+import { redactRepoFolder } from './repo-folder-redact.js';
 
 /** Longest query text / filter text logged. */
 export const KB_LOG_QUERY_MAX = 80;
@@ -35,7 +36,8 @@ const ROW_LISTS = ['l1_results', 'results', 'top_entries', 'entries'];
 
 function clip(text: unknown, max: number): string {
   const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
-  const ascii = flat.replace(/[^\x20-\x7e]/g, '?');
+  // A double quote would close the quoted field and let a value forge another.
+  const ascii = flat.replace(/[^\x20-\x7e]/g, '?').replace(/"/g, "'");
   return ascii.length > max ? `${ascii.slice(0, Math.max(0, max - 3))}...` : ascii;
 }
 
@@ -51,6 +53,7 @@ function queryPart(input: unknown): string {
   if (Array.isArray(a.files) && a.files.length) parts.push(`files="${clip(listText(a.files), KB_LOG_QUERY_MAX)}"`);
   if (Array.isArray(a.symbols) && a.symbols.length) parts.push(`symbols="${clip(listText(a.symbols), KB_LOG_QUERY_MAX)}"`);
   if (typeof a.tag === 'string' && a.tag) parts.push(`tag="${clip(a.tag, KB_LOG_QUERY_MAX)}"`);
+  if (typeof a.repo_folder === 'string' && a.repo_folder) parts.push(`repo_folder="${clip(redactRepoFolder(a.repo_folder), KB_LOG_QUERY_MAX)}"`);
   return parts.join(' ');
 }
 
@@ -92,6 +95,8 @@ export interface KbCallRecord {
   resultText?: string;
   /** Set when the call failed: a thrown error or an isError result's text. */
   error?: unknown;
+  /** Normalised origin (host/path) of the repository a repo_folder call resolved to; absent otherwise. */
+  repository?: string;
   elapsedMs: number;
 }
 
@@ -105,6 +110,7 @@ export function formatKbCallLine(r: KbCallRecord, memberName?: string): string {
   ];
   const q = queryPart(r.input);
   if (q) parts.push(q);
+  if (r.repository) parts.push(`repository="${clip(r.repository, 200)}"`);
   if (r.error !== undefined) {
     parts.push(`error=${errorCodeOf(r.error)}`);
   } else {

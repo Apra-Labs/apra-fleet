@@ -647,6 +647,69 @@ continues or throws.
 
 ---
 
+## Repository selection from a parent folder
+
+When the client is opened in a folder that is not itself a git repository (or
+holds multiple repositories), the optional `repo_folder` input lets a session
+choose the repository per call. Six kb tools and all nine code tools accept it.
+
+**Scope:** a FULL session only. Member sessions always use their registered work
+folder and refuse `repo_folder` with `E-REPO-FOLDER-UNSUPPORTED`.
+
+**Validation:** the input must name a folder (absolute or relative to an opened
+folder) that exists and lies inside an opened root (resolved with `path.resolve`
+and `path.relative`, ignoring case on Windows). A subfolder of a repository is
+accepted and resolves to the repository top level. Links that lead outside the
+root are caught by comparing real paths (`fs.realpathSync.native`). Result table:
+
+| Case | Result |
+|---|---|
+| Omitted | Exactly today's behaviour |
+| A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
+| The opened folder itself, in a repository with an origin | Allowed; same repository as omitting it |
+| Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
+| A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
+| In no git repository | `E-SELF-NOT-A-REPO` |
+| Repository without an origin | kb tools: `E-SELF-NO-REMOTE`. code tools: allowed |
+| Member session, or any other kb tool | `E-REPO-FOLDER-UNSUPPORTED` |
+| The client offers no usable roots (none, or none on this host) | `E-REPO-FOLDER-UNSUPPORTED`; the server's working folder is never used instead |
+
+**How it changes scope:** instead of using the first root with an origin (or the
+server folder when no roots qualify), the call is scoped to the requested
+repository's top level. All file paths in the same call are resolved relative to
+that repository. A successful call that passed `repo_folder` gains one extra text
+item: `Repository: <host/path> (<folder>)`.
+
+**What is not forwarded:** fleet removes `repo_folder` before handlers run, so it
+never reaches the remote knowledge server or code index provider.
+
+**Base case unchanged:** a session opened inside a single repository behaves
+exactly as before when the input is left out. When roots are offered and none
+qualifies, the same refusals apply (`E-SELF-NOT-A-REPO`, `E-SELF-NO-REMOTE` for kb).
+
+**KB and code from different repositories:** kb and code are still scoped to the
+same repository per call. A call cannot mix their scope: the second plane (code
+or kb) honors the same repo resolved from the input.
+
+**Background:** The old keys `repo_path` and `repo_remote_url` (and `repo`
+on `kb_stats`/`kb_import`) were removed for two reasons. (1) Scope
+should come from who is calling, not untrusted input, so a sprint member cannot
+read another repository's KB. (2) An MCP schema that drops undeclared keys
+silently would let an old caller switch repositories without knowing. The new
+input works differently -- it is scoped (session identity gates it), validated
+out loud, and optional (the base rule applies when omitted). The old keys stay
+refused with `E-SCOPE-KEY-REMOVED`.
+
+**Remaining risk:** if Claude Code offers folders added with `--add-dir` as roots,
+a session in a plain parent folder that forgets `repo_folder` reads from or writes
+to the added repository, because fleet takes the first root with an origin. The
+`Repository` line does not appear then (the input was left out), so a wrong pick
+is silent. This is today's behaviour and stays, since nothing changes without the
+input. The plugin's rule to always pass `repo_folder` from a parent folder is what
+guards against it.
+
+---
+
 ## Known Limitations (v1)
 
 - **FTS5 dedup gap:** two entries that cover the same topic with zero keyword

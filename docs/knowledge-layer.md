@@ -89,8 +89,9 @@ git hook), even though each repo's entries stay in their own KB -- see below.
 
 The fleet server is one long-lived process that serves many members working
 in many different repos, so nothing about the server's own working directory
-can identify which repo a given tool call is about. No `kb_*` tool takes a
-scope argument. Instead the KB a call reads or writes is derived from **who
+can identify which repo a given tool call is about. Apart from the
+optional `repo_folder` input [below](#optional-repo_folder-input-scope-from-a-parent-folder),
+no `kb_*` tool takes a scope argument. Instead the KB a call reads or writes is derived from **who
 is calling** -- the calling session's "self" (below).
 
 **The removed scope keys are refused, not ignored.** Before the redesign every
@@ -103,7 +104,7 @@ schema still declares the three keys, described as `REMOVED`
 and the `kb_*` tool wrapper in `src/services/tool-registry.ts` refuses any call
 carrying one (any value but absent/undefined) with `E-SCOPE-KEY-REMOVED`
 before any KB is resolved or opened. The message names every removed key
-present and what replaces it (nothing: drop it -- a member session acts on
+present and what replaces it (drop it, or use `repo_folder` where it is supported -- a member session acts on
 its registered work folder, a remote member's KB identity is its registered
 origin remote, and a FULL session acts on its first client root inside a git
 repository with an origin, or the server's working folder when the client offers
@@ -189,6 +190,87 @@ not part of any tool input schema, so no MCP client can supply it.
 Every `kb_*` tool description carries a shared note (`KB_SELF_NOTE`) stating
 that scope is the calling session's own KB, that the removed scope keys fail
 with `E-SCOPE-KEY-REMOVED`, and listing the three self-resolution error codes.
+
+### Optional `repo_folder` input (scope from a parent folder)
+
+A session opened in a folder holding several repositories cannot use the `kb_*`
+or `code_*` tools without additional information. Six kb tools and all nine
+code tools accept an optional `repo_folder` input to specify which repository
+to work with per call.
+
+**When to use:** when the client is opened in a folder that is not itself a git
+repository, or when multiple repositories exist under opened folders. The input
+names a folder (absolute or relative to an opened folder); fleet resolves it and
+scopes the call to that repository's top level.
+
+**Supported tools** (15 total): `kb_query`, `kb_context`, `kb_session_prime`,
+`kb_capture`, `kb_feedback`, `kb_capabilities`, and all nine code tools:
+`code_graph`, `code_impact`, `code_query`, `code_context`, `code_map`,
+`code_flow`, `code_tests`, `code_reindex`, `code_status`. The other 13 kb
+tools refuse `repo_folder` with `E-REPO-FOLDER-UNSUPPORTED`.
+
+**What it accepts:** a folder path, absolute or relative to a folder the client
+opened (via `roots/list`). Relative paths are resolved against each opened root
+in turn; a path that exists under exactly one root is accepted; ambiguity
+(found under two different roots) or resolution failure returns `E-REPO-FOLDER-INVALID`.
+Links that lead outside the root or to outside any root are refused.
+
+**Result table:**
+
+| Case | Result |
+|---|---|
+| Omitted | Exactly today's behaviour |
+| A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
+| The opened folder itself, in a repository with an origin | Allowed; the same repository as omitting it when only that folder is open |
+| Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
+| A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
+| In no git repository | `E-SELF-NOT-A-REPO` |
+| Repository without an origin | kb tools: `E-SELF-NO-REMOTE`. code tools: allowed |
+| Member session, or any other kb tool | `E-REPO-FOLDER-UNSUPPORTED` |
+| The client offers no usable roots (none, or none on this host) | `E-REPO-FOLDER-UNSUPPORTED`; the server's working folder is never used instead |
+
+`E-REPO-FOLDER-UNSUPPORTED` carries a different fix for each of its causes: a
+member session uses its registered work folder; a client with no usable roots
+must be opened inside the repository (or a folder containing it); the other 13
+kb tools do not take the input. `server.json` carries `kb_repo_folder: true`;
+there is no off switch.
+
+**How paths are resolved:** all file paths in the same call (`files`, `source_files`,
+`source_file`, `session_files`, `file_path`) are resolved relative to the chosen
+repository's top level, not the opened folder.
+
+**Reply line:** a successful call that passed `repo_folder` gains one extra text
+item: `Repository: <host/path> (<folder>)`, showing the repository's remote URL
+and the resolved folder. Calls without the input carry no such line. The line is
+added only on success; refusals carry the error code and advice instead.
+
+**What is not forwarded:** fleet removes `repo_folder` before any handler runs, so
+it never reaches the remote knowledge server or code index provider -- the server
+only sees the repository resolved from it and the other call fields.
+
+**Call log:** only kb tools write call log lines (code tools do not). Lines carry a
+`repository=` field and refused `repo_folder` calls are logged too. Logged values
+are clipped and double quotes become single quotes, so a caller-supplied value
+cannot forge another log field. The repository's origin is re-read on every
+`repo_folder` call, so a changed remote is picked up without a restart; the
+cost is a few synchronous git spawns per call.
+
+**Background:** The old `repo_path` and `repo_remote_url` keys were removed
+for two reasons. (1) Scope should come from who is calling, not from
+untrusted input, so a sprint member cannot read another repository's KB. (2) An MCP
+server built from a schema drops undeclared keys silently, so an old caller using
+removed keys would switch repositories without knowing. The new `repo_folder` key
+works differently: it is scoped (only inside folders the session opened, never for
+member sessions), validated out loud, and optional (the base rule applies when
+omitted). The old keys stay refused with `E-SCOPE-KEY-REMOVED`.
+
+**Remaining risk:** if Claude Code offers folders added with `--add-dir` as roots,
+a session in a plain parent folder that forgets `repo_folder` reads from or writes
+to the added repository, because fleet takes the first root with an origin. The
+`Repository` line does not appear then (the input was left out), so a wrong pick
+is silent. This is today's behaviour and stays, since nothing changes without the
+input. Fleet cannot detect it, so a session in a parent folder should pass
+`repo_folder` on every call.
 
 **Provider caching is keyed by (slug, repoPath), not slug alone.** Two callers
 that resolve to the same project slug but different anchors get distinct

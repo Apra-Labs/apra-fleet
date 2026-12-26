@@ -82,8 +82,82 @@
           "source": "src/services/knowledge/kb-removed-scope-keys.ts (assertNoRemovedKbScopeKeys), called by the kb_* tool wrapper in src/services/tool-registry.ts",
           "surfaced": "thrown",
           "retryable": false,
-          "remediation": "Drop the key: a member session acts on its registered work folder (a remote member's KB identity is its registered origin remote), a FULL session on its first MCP client root inside a git repository with an origin remote, or the fleet server's working folder when the client offers no roots. The thrown message names every removed key present and what replaces it.",
+          "remediation": "Drop the key: a member session acts on its registered work folder (a remote member's KB identity is its registered origin remote), a FULL session on its first MCP client root inside a git repository with an origin remote, or the fleet server's working folder when the client offers no roots. To act on another repository, a session that is not a member session can pass repo_folder on kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback or kb_capabilities. The thrown message names every removed key present and what replaces it.",
           "note": "The three keys stay declared on every kb_* input schema (described as REMOVED) only so the MCP layer does not strip them before the wrapper can refuse them. Raised for every kb_* tool, including kb_setup, which reaches no provider method and so is not listed in raising_methods."
+        },
+        {
+          "$anchor": "E-REPO-FOLDER-INVALID",
+          "code": "E-REPO-FOLDER-INVALID",
+          "meaning": "The repo_folder of a kb_* or code_* call is not a non-empty string, or does not name a folder inside a folder the client opened (a URL or clone address, a path outside every MCP root, a folder that does not exist, one found under two roots, or one that is only part of the repository around the opened folder). A folder in no git repository is E-SELF-NOT-A-REPO instead. Nothing is resolved, opened or changed.",
+          "raising_methods": [
+            { "method_id": "P-2", "member": "capture", "tool": "kb_capture", "position": "pre-provider" },
+            { "method_id": "P-3", "member": "query", "tool": "kb_query", "position": "pre-provider" },
+            { "method_id": "P-3", "member": "query", "tool": "kb_session_prime", "position": "pre-provider" },
+            { "method_id": "P-4", "member": "context", "tool": "kb_context", "position": "pre-provider" },
+            { "method_id": "P-7", "member": "prime", "tool": "kb_session_prime", "position": "pre-provider" },
+            { "method_id": "P-11", "member": "touch", "tool": "kb_session_prime", "position": "pre-provider" },
+            { "method_id": "P-12", "member": "relatedClaims", "tool": "kb_query", "position": "pre-provider" },
+            { "method_id": "X-2", "member": "feedback", "tool": "kb_feedback", "position": "pre-provider" },
+            { "method_id": "X-12", "member": "capabilitiesBody", "tool": "kb_capabilities", "position": "pre-provider" },
+            { "method_id": "C-1", "member": "graph", "tool": "code_graph", "position": "pre-provider" },
+            { "method_id": "C-2", "member": "impact", "tool": "code_impact", "position": "pre-provider" },
+            { "method_id": "C-3", "member": "query", "tool": "code_query", "position": "pre-provider" },
+            { "method_id": "C-4", "member": "context", "tool": "code_context", "position": "pre-provider" },
+            { "method_id": "C-5", "member": "map", "tool": "code_map", "position": "pre-provider" },
+            { "method_id": "C-6", "member": "flow", "tool": "code_flow", "position": "pre-provider" },
+            { "method_id": "C-7", "member": "tests", "tool": "code_tests", "position": "pre-provider" },
+            { "method_id": "C-8", "member": "reindex", "tool": "code_reindex", "position": "pre-provider" },
+            { "method_id": "C-9", "member": "status", "tool": "code_status", "position": "pre-provider" }
+          ],
+          "source": "src/services/knowledge/kb-repo-folder-input.ts (requestedRepoFolder), src/services/knowledge/repo-folder-selection.ts (selectRepoFolder), called by the tool wrapper in src/services/tool-registry.ts",
+          "surfaced": "thrown",
+          "retryable": false,
+          "remediation": "Pass the repository folder as a path relative to the folder the client opened (for example 'widgets'), or an absolute path inside it.",
+          "note": "Raised only by the 15 tools that take repo_folder: kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback, kb_capabilities and the nine code_* tools. Decided before any KB or code index is opened."
+        },
+        {
+          "$anchor": "E-REPO-FOLDER-UNSUPPORTED",
+          "code": "E-REPO-FOLDER-UNSUPPORTED",
+          "meaning": "A call carries repo_folder where it cannot be honoured: from a member session (a member's KB and code are its work folder's), from a client that offers no usable MCP roots to resolve it under, or on a kb_* tool that does not take it (all kb_* tools other than kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback and kb_capabilities). The call is not run and nothing is changed.",
+          "raising_methods": [
+            { "method_id": "P-2", "member": "capture", "tool": "kb_capture", "position": "pre-provider" },
+            { "method_id": "P-2", "member": "capture", "tool": "kb_harvest", "position": "pre-provider" },
+            { "method_id": "P-2", "member": "capture", "tool": "kb_import", "position": "pre-provider" },
+            { "method_id": "P-3", "member": "query", "tool": "kb_query", "position": "pre-provider" },
+            { "method_id": "P-3", "member": "query", "tool": "kb_session_prime", "position": "pre-provider" },
+            { "method_id": "P-4", "member": "context", "tool": "kb_context", "position": "pre-provider" },
+            { "method_id": "P-5", "member": "invalidate", "tool": "kb_invalidate", "position": "pre-provider" },
+            { "method_id": "P-7", "member": "prime", "tool": "kb_session_prime", "position": "pre-provider" },
+            { "method_id": "P-8", "member": "promote", "tool": "kb_promote", "position": "pre-provider" },
+            { "method_id": "P-10", "member": "stats", "tool": "kb_stats", "position": "pre-provider" },
+            { "method_id": "P-11", "member": "touch", "tool": "kb_session_prime", "position": "pre-provider" },
+            { "method_id": "P-12", "member": "relatedClaims", "tool": "kb_query", "position": "pre-provider" },
+            { "method_id": "X-1", "member": "list", "tool": "kb_list", "position": "pre-provider" },
+            { "method_id": "X-1", "member": "list", "tool": "kb_stats", "position": "pre-provider" },
+            { "method_id": "X-1", "member": "list", "tool": "kb_export", "position": "pre-provider" },
+            { "method_id": "X-1", "member": "list", "tool": "kb_bible_commit", "position": "pre-provider" },
+            { "method_id": "X-2", "member": "feedback", "tool": "kb_feedback", "position": "pre-provider" },
+            { "method_id": "X-12", "member": "capabilitiesBody", "tool": "kb_capabilities", "position": "pre-provider" },
+            { "method_id": "X-3", "member": "freshnessSweep", "tool": "kb_freshness_sweep", "position": "pre-provider" },
+            { "method_id": "X-3", "member": "freshnessSweep", "tool": "kb_import", "position": "pre-provider" },
+            { "method_id": "X-4", "member": "resolveContradiction", "tool": "kb_resolve_contradiction", "position": "pre-provider" },
+            { "method_id": "X-5", "member": "reconcilePrefilter", "tool": "kb_reconcile_prefilter", "position": "pre-provider" },
+            { "method_id": "X-6", "member": "hasEntry", "tool": "kb_import", "position": "pre-provider" },
+            { "method_id": "C-1", "member": "graph", "tool": "code_graph", "position": "pre-provider" },
+            { "method_id": "C-2", "member": "impact", "tool": "code_impact", "position": "pre-provider" },
+            { "method_id": "C-3", "member": "query", "tool": "code_query", "position": "pre-provider" },
+            { "method_id": "C-4", "member": "context", "tool": "code_context", "position": "pre-provider" },
+            { "method_id": "C-5", "member": "map", "tool": "code_map", "position": "pre-provider" },
+            { "method_id": "C-6", "member": "flow", "tool": "code_flow", "position": "pre-provider" },
+            { "method_id": "C-7", "member": "tests", "tool": "code_tests", "position": "pre-provider" },
+            { "method_id": "C-8", "member": "reindex", "tool": "code_reindex", "position": "pre-provider" },
+            { "method_id": "C-9", "member": "status", "tool": "code_status", "position": "pre-provider" }
+          ],
+          "source": "src/services/knowledge/kb-repo-folder-input.ts (requestedRepoFolder), src/services/knowledge/kb-self.ts (selectRequestedFolder), called by the tool wrapper in src/services/tool-registry.ts",
+          "surfaced": "thrown",
+          "retryable": false,
+          "remediation": "Member session: drop repo_folder. No usable roots, or a kb_* tool that does not take it: open the client inside that repository and run the tool there.",
+          "note": "Every kb_* input schema declares repo_folder (as not supported on the 13 tools that do not take it) so the MCP layer does not strip it before the wrapper can refuse it."
         },
         {
           "$anchor": "E-PATH-TRAVERSAL",
@@ -585,7 +659,7 @@
           "surfaced": "thrown",
           "retryable": false,
           "remediation": "Create the folder or re-register the member with an existing work folder (register_member / update_member).",
-          "group_decision": "PROVIDER_INTERNAL, not validation: no request field is wrong -- kb_* and code_* requests carry no scope argument. The configuration the session resolves to (its member registration or the server's working folder) cannot serve the call at all. Thrown before getKbProviders on every kb_* route, and before getProvider on every code_* route (position pre-provider). The thrown message carries a one-line 'Remediation:' clause."
+          "group_decision": "PROVIDER_INTERNAL, not validation: the fault is in the folder the call resolved to, not in the shape of a request field. The configuration the session resolves to (its member registration or the server's working folder) cannot serve the call at all. Thrown before getKbProviders on every kb_* route, and before getProvider on every code_* route (position pre-provider). The thrown message carries a one-line 'Remediation:' clause."
         },
         {
           "$anchor": "E-SELF-NOT-A-REPO",
@@ -629,7 +703,7 @@
           "surfaced": "thrown",
           "retryable": false,
           "remediation": "Run 'git init' (or clone the project) in the folder and add an origin remote.",
-          "group_decision": "PROVIDER_INTERNAL, not validation: no request field is wrong -- kb_* and code_* requests carry no scope argument. The configuration the session resolves to (its member registration or the server's working folder) cannot serve the call at all. Thrown before getKbProviders on every kb_* route, and before getProvider on every code_* route (position pre-provider). The thrown message carries a one-line 'Remediation:' clause."
+          "group_decision": "PROVIDER_INTERNAL, not validation: the fault is in the folder the call resolved to, not in the shape of a request field. The configuration the session resolves to (its member registration or the server's working folder) cannot serve the call at all. Thrown before getKbProviders on every kb_* route, and before getProvider on every code_* route (position pre-provider). The thrown message carries a one-line 'Remediation:' clause."
         },
         {
           "$anchor": "E-SELF-NO-REMOTE",
@@ -664,7 +738,7 @@
           "surfaced": "thrown",
           "retryable": false,
           "remediation": "Run 'git remote add origin <url>' in the folder (remote member: record the origin URL on the member's git_repos).",
-          "group_decision": "PROVIDER_INTERNAL, not validation: no request field is wrong -- kb_* requests carry no scope argument. The KB configuration the session resolves to (its member registration or the server's working folder) cannot serve the call at all. Thrown before getKbProviders, on every kb_* route (position pre-provider). The thrown message carries a one-line 'Remediation:' clause."
+          "group_decision": "PROVIDER_INTERNAL, not validation: the fault is in the folder the call resolved to, not in the shape of a request field. The KB configuration the session resolves to (its member registration or the server's working folder) cannot serve the call at all. Thrown before getKbProviders, on every kb_* route (position pre-provider). The thrown message carries a one-line 'Remediation:' clause."
         },
         {
           "$anchor": "E-MEMBER-VIEW-READ-ONLY",

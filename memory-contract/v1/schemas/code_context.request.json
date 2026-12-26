@@ -9,6 +9,11 @@
         "name": {
           "type": "string",
           "description": "Symbol name to retrieve callers, callees, and execution flows for, e.g. \"validateUser\""
+        },
+        "repo_folder": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Folder of the repository this call is about, absolute or relative to the opened folder. Needed when the session was opened in a folder that holds several repositories; use the checkout you are working in. All other paths in the call are relative to that repository. Must be inside a folder the client opened. Pass it again on follow-up calls such as code_reindex and code_status. Not for member sessions."
         }
       },
       "required": [

@@ -20,7 +20,7 @@ export type KbRemovedScopeKey = 'repo_path' | 'repo' | 'repo_remote_url';
 /** What replaces each removed key, phrased as the caller's fix. */
 export const KB_REMOVED_SCOPE_KEY_REPLACEMENTS: Readonly<Record<KbRemovedScopeKey, string>> = Object.freeze({
   repo_path:
-    "nothing -- drop it: every kb_* call acts on the calling session's own KB (a member session's registered work folder; a FULL session's first MCP client root inside a git repository with an origin remote, or the fleet server working folder when the client offers no roots). To act on another repository, call from a member session registered on that folder.",
+    "nothing -- drop it: every kb_* call acts on the calling session's own KB (a member session's registered work folder; a FULL session's first MCP client root inside a git repository with an origin remote, or the fleet server working folder when the client offers no roots). To act on another repository, a session that is not a member session can pass repo_folder on kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback or kb_capabilities; otherwise open the client in that repository, or call from a member session of a member registered on it.",
   repo:
     "nothing -- drop it: same as repo_path, the KB (and kb_stats' bible drift check) is the calling session's own repository. kb_import names a bible file with path, which is unchanged.",
   repo_remote_url:
@@ -30,6 +30,8 @@ export const KB_REMOVED_SCOPE_KEY_REPLACEMENTS: Readonly<Record<KbRemovedScopeKe
 export const KB_REMOVED_SCOPE_KEYS = Object.keys(KB_REMOVED_SCOPE_KEY_REPLACEMENTS) as KbRemovedScopeKey[];
 
 const removedDescription = 'REMOVED -- do not pass. A call carrying it fails with E-SCOPE-KEY-REMOVED; the KB is always the calling session\'s own.';
+const repoFolderNotSupportedDescription =
+  'Not supported on this tool -- do not pass. A call carrying it fails with E-REPO-FOLDER-UNSUPPORTED; open the client inside the repository and run the tool there.';
 
 /**
  * Spread into every kb_* input schema (last, after the tool's own keys) so a
@@ -40,6 +42,12 @@ export const KB_REMOVED_SCOPE_KEYS_SHAPE = {
   repo_path: z.unknown().optional().describe(removedDescription),
   repo: z.unknown().optional().describe(removedDescription),
   repo_remote_url: z.unknown().optional().describe(removedDescription),
+  // Not a removed key: declared on every kb_* tool so a caller passing it to a
+  // tool that does not support it is refused (E-REPO-FOLDER-UNSUPPORTED, by
+  // requestedRepoFolder in kb-repo-folder-input.ts) instead of having it
+  // stripped silently. The six kb_* tools that support it redeclare it after
+  // this spread (REPO_FOLDER_SHAPE), so their own key wins.
+  repo_folder: z.unknown().optional().describe(repoFolderNotSupportedDescription),
 };
 
 export class KbScopeKeyRemovedError extends Error {

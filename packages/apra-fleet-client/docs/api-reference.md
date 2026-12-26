@@ -915,12 +915,27 @@ absent; an id the file ends up tombstoning loses its entry, and one already
 tombstoned is listed in `removed` with reason `tombstoned`) and `committed` may
 be true.
 
+#### `repo_folder` (kbQuery, kbCapabilities, codeReindex, codeStatus)
+
+Optional string on `kbQuery`, `kbCapabilities`, `codeReindex` and `codeStatus` (and on the
+other `kb_*` and `code_*` tools it is accepted on server-side: `kb_context`, `kb_session_prime`,
+`kb_capture`, `kb_feedback` and the other seven `code_*` tools). The folder of the repository the
+call is about, absolute or relative to the folder the client opened; needed when the session was
+opened in a folder that holds several repositories. All other paths in the call are relative to
+that repository. A folder outside every opened folder fails with `E-REPO-FOLDER-INVALID`; a member
+session, a client that offers no MCP roots, or a `kb_*` tool that does not take it fails with
+`E-REPO-FOLDER-UNSUPPORTED`. This package's own connect helpers declare no MCP roots, so on their
+connection `repo_folder` always fails with `E-REPO-FOLDER-UNSUPPORTED`: to use it, connect with an MCP
+client that declares the `roots` capability and answers `roots/list`. A successful call that used it also returns a text item
+`Repository: <host/path> (<folder>)`. Pass the same `repo_folder` on `codeReindex()` and the
+following `codeStatus()`.
+
 #### `kbQuery(options: KbQueryOptions)`
 
 Calls `kb_query` -- the two-level knowledge bank search. Options (`KbQueryOptions`,
 one field per `kb_query` request field): `query`, `type`, `tag`, `limit`,
 `include_stale`, `files`, `symbols`, `flagged_only`, `expand_related`,
-`confidence`, `exclude_disputed`, `own_scope`. At least one of `query`, `files`,
+`confidence`, `exclude_disputed`, `own_scope`, `repo_folder`. At least one of `query`, `files`,
 `symbols`, `tag` or `flagged_only` is required (`E-QUERY-NO-SELECTOR`).
 
 Look up by file with `files` (repo-relative paths; a directory matches the
@@ -989,7 +1004,7 @@ committed in its checkout (a call from such a member session records nothing).
 #### `kbCapabilities(options?: KbCapabilitiesOptions)`
 
 Calls `kb_capabilities` -- reports what the calling session's project KB
-serves. Takes no fields; the removed scope keys (`repo_path`, `repo`,
+serves. Takes the optional `repo_folder` (below); the removed scope keys (`repo_path`, `repo`,
 `repo_remote_url`) are refused client-side with `E-SCOPE-KEY-REMOVED` before
 anything is sent. Read-only.
 
@@ -1134,11 +1149,11 @@ it with `parseToolJson()`). `credentialStoreDelete({ name })` removes one.
 `credentialStoreUpdate({ name, members?, ttl_seconds?, network_policy? })`
 changes metadata without re-entering the secret.
 
-#### `codeReindex()` / `codeStatus()`
+#### `codeReindex(options?)` / `codeStatus(options?)`
 
 Calls `code_reindex` / `code_status` -- index maintenance for the calling
 session's own repo (a member session's registered work folder, otherwise
-the first MCP client root (roots/list) inside a git repository with an origin remote, or the server working folder when the client offers no roots; neither takes arguments). `codeReindex()` starts a
+the first MCP client root (roots/list) inside a git repository with an origin remote, or the server working folder when the client offers no roots; each takes an optional options object, with `repo_folder` only, and still works with no argument). `codeReindex()` starts a
 detached `gitnexus analyze`, captures its output to
 `<data>/code-index/<slug>/analyze.log`, and returns after the first tick; its
 `outcome` is `started`, `up-to-date`, `starting`, `already-running` or

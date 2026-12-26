@@ -26,7 +26,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { getSelfMemoSlot, getSessionMemberId, getSessionRoots, type SessionRoots } from '../tool-scope.js';
+import { getRequestedRepoFolder, getSelfMemoSlot, isRepoFolderSupported, getSessionMemberId, getSessionRoots, type SessionRoots } from '../tool-scope.js';
+import { RepoFolderError, selectRepoFolder } from './repo-folder-selection.js';
+import { redactRepoFolder } from './repo-folder-redact.js';
+import { readOrigin, requestedFolderOrigin, unreadableOriginMessage } from './call-origin.js';
 import { getAgent } from '../registry.js';
 import type { Agent } from '../../types.js';
 import { knownRepoRemoteUrl } from '../member-remote-url.js';
@@ -95,18 +98,47 @@ function noWorkFolder(folder: string, memberLabel?: string): KbSelfError {
   );
 }
 
-function gitOut(folder: string, args: string[], opts: { ceiling?: boolean } = {}): string | null {
+/** The outcome of one git read: its output, or why there is none. */
+export type GitRead =
+  | { kind: 'ok'; out: string }
+  /** git ran and reported that the folder is in no git repository. */
+  | { kind: 'not-a-repo'; reason: string }
+  /** git failed for another reason or timed out: the answer is unknown. */
+  | { kind: 'failed'; reason: string };
+
+/**
+ * Run git in `folder` and tell a folder in no repository apart from a git that
+ * could not answer. git's own message is matched, never quoted: it can echo a
+ * configured URL, which may carry credentials.
+ */
+export function readGit(folder: string, args: string[], opts: { ceiling?: boolean } = {}): GitRead {
   // Same ceiling as resolveProjectSlug: the folder itself must be the repo, so a
   // temp folder that merely sits inside some other checkout is not mistaken
   // for that checkout.
-  const env = opts.ceiling === false ? process.env : { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(folder) };
+  // LC_ALL=C: the message is matched below, so it must not be translated.
+  const env = { ...process.env, LC_ALL: 'C', ...(opts.ceiling === false ? {} : { GIT_CEILING_DIRECTORIES: path.dirname(folder) }) };
   try {
-    return execFileSync(gitExecutable(), args, {
-      cwd: folder, env, encoding: 'utf-8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
+    const out = execFileSync(gitExecutable(), args, {
+      cwd: folder, env, encoding: 'utf-8', timeout: 3000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     }).trim();
-  } catch {
-    return null;
+    return { kind: 'ok', out };
+  } catch (err) {
+    const e = err as { status?: number | null; code?: string; signal?: string | null; stderr?: string };
+    const stderr = String(e.stderr ?? '');
+    if (/not a git repository/i.test(stderr)) return { kind: 'not-a-repo', reason: 'not a git repository' };
+    if (e.code === 'ETIMEDOUT' || e.signal) return { kind: 'failed', reason: 'git did not answer within 3 seconds' };
+    if (/dubious ownership|safe\.directory/i.test(stderr)) {
+      return { kind: 'failed', reason: 'git refuses the repository because another user owns it (safe.directory)' };
+    }
+    if (typeof e.status === 'number') return { kind: 'failed', reason: `'git ${args.join(' ')}' exited with status ${e.status}` };
+    return { kind: 'failed', reason: `git could not be run${e.code ? ` (${e.code})` : ''}` };
   }
+}
+
+/** The output of readGit, or null whatever the reason there is none. */
+function gitOut(folder: string, args: string[], opts: { ceiling?: boolean } = {}): string | null {
+  const read = readGit(folder, args, opts);
+  return read.kind === 'ok' ? read.out : null;
 }
 
 /**
@@ -181,9 +213,17 @@ export interface SelfSession {
   rootWithoutOrigin?: boolean;
   /** FULL session only: the client roots this resolution saw. */
   roots?: SessionRoots;
+  /**
+   * FULL session only: true when the call asked for a repository folder
+   * (repo_folder) and `folder` is that repository's top level, as a real path
+   * (selectRepoFolder). Its origin is not checked yet: kb_* tools refuse a
+   * folder without one (resolveSelfAnchor), code_* tools do not need it.
+   */
+  requested?: boolean;
 }
 
-function hasOriginRemote(folder: string): boolean {
+/** True when `folder` has an origin remote. */
+export function hasOriginRemote(folder: string): boolean {
   return !!gitOut(folder, ['remote', 'get-url', 'origin']);
 }
 
@@ -195,7 +235,7 @@ function hasOriginRemote(folder: string): boolean {
  * symlinks, short names expanded and forward slashes), so it names the same
  * index and KB folder as before.
  */
-function rootRepoTopLevel(root: string): string | null {
+export function rootRepoTopLevel(root: string): string | null {
   const top = gitOut(root, ['rev-parse', '--show-toplevel'], { ceiling: false });
   if (!top) return null;
   try {
@@ -239,6 +279,10 @@ function isFleetDataDir(folder: string): boolean {
   }
 }
 
+/** Remediation for offered roots with no usable repository, for tools that accept repo_folder. */
+const REPO_FOLDER_FIX =
+  'Pass repo_folder naming a repository inside the opened folder, or open the client inside one.';
+
 function selectFullSessionFolder(): SelfSession {
   const roots = getSessionRoots();
   if (roots?.fetchError !== undefined) {
@@ -249,6 +293,8 @@ function selectFullSessionFolder(): SelfSession {
       'Retry the same call: each call asks the client again. If it keeps failing, restart the client or check that it answers roots/list.',
     );
   }
+  const requested = getRequestedRepoFolder();
+  if (requested !== undefined) return selectRequestedFolder(roots, requested);
   if (!roots || roots.offered.length === 0) {
     const cwd = process.cwd();
     // 'apra-fleet start' runs the server with its data dir as working folder
@@ -286,8 +332,30 @@ function selectFullSessionFolder(): SelfSession {
     'E-SELF-NOT-A-REPO',
     roots.folders[0],
     `This is a FULL session (no member identity) and the client offered MCP roots, but none of them (${listForError(roots.folders)}) is in a git repository, so the session has no KB or code scope.`,
-    `Open the client in a git repository with an origin remote (or add one as a root), or run 'git init' and 'git remote add origin <url>' in '${roots.folders[0]}'.`,
+    isRepoFolderSupported()
+      ? REPO_FOLDER_FIX
+      : 'Open the client in a git repository with an origin remote (or add one as a root).',
   );
+}
+
+/**
+ * A FULL session's call that asked for a repository folder: resolve it under
+ * the client roots (selectRepoFolder). Never falls back to the server working
+ * folder: without usable roots there is nothing to resolve it against.
+ */
+function selectRequestedFolder(roots: SessionRoots | undefined, requested: string): SelfSession {
+  if (!roots || roots.folders.length === 0) {
+    const why = !roots || roots.offered.length === 0
+      ? 'the client offered no MCP roots'
+      : `none of the client's MCP roots (${listForError(roots.offered)}) is a folder on this host`;
+    throw new RepoFolderError(
+      'E-REPO-FOLDER-UNSUPPORTED',
+      `The call asked for the repository folder '${redactRepoFolder(requested)}', but ${why}, so there is no opened folder to resolve it under; the server's working folder was not used in its place.`,
+      'Open the client inside the repository (or in a folder that contains it) on this host, so it offers MCP roots.',
+    );
+  }
+  const folder = selectRepoFolder(roots.folders, requested);
+  return { folder, source: 'root', roots, requested: true };
 }
 
 /**
@@ -331,12 +399,36 @@ export function resolveSelfAnchor(): KbAnchor {
   const self = resolveSelfSession();
   const { agent, folder, memberLabel: label, memberId } = self;
   if (!agent) {
+    if (self.requested) {
+      // One origin read per call (call-origin.ts), shared with the store
+      // choice, the X-Repository header, the Repository line and the call log.
+      const origin = requestedFolderOrigin(folder) ?? readOrigin(folder);
+      if (origin.kind === 'failed') {
+        throw new KbSelfError(
+          'E-SELF-NO-REMOTE',
+          folder,
+          unreadableOriginMessage(folder, origin.reason),
+          `Retry the call; if it keeps failing, run 'git remote get-url origin' in '${folder}' and fix what it reports.`,
+        );
+      }
+      if (origin.kind === 'none') {
+        throw new KbSelfError(
+          'E-SELF-NO-REMOTE',
+          folder,
+          `The requested repository folder '${folder}' has no origin remote, so it has no KB identity (code tools can still use it).`,
+          'Pass the folder of a repository that has an origin remote.',
+        );
+      }
+      return { folder };
+    }
     if (self.rootWithoutOrigin) {
       throw new KbSelfError(
         'E-SELF-NO-REMOTE',
         folder,
         `This is a FULL session (no member identity) and none of the client's MCP roots (${listForError(self.roots?.folders ?? [folder])}) is in a git repository with an origin remote, so the session has no KB identity (code tools use the first offered git repository, '${folder}').`,
-        `Run 'git remote add origin <url>' in '${folder}', or open the client in a repository that has an origin remote.`,
+        isRepoFolderSupported()
+          ? `${REPO_FOLDER_FIX} If '${folder}' is the repository you mean, kb tools need it to have an origin remote.`
+          : 'Use a client that opens in a repository with an origin, or open the client in a repository that has an origin remote.',
       );
     }
     return validateSelfFolder(folder);
@@ -582,4 +674,4 @@ export function mergeSplitById<T extends { id: string }>(
 
 /** Appended to every kb_* tool description so callers know there is no scope argument. */
 export const KB_SELF_NOTE =
-  ' Scope: always the calling session\'s own KB -- a member session uses its registered work folder; any other session uses the first MCP client root (roots/list) inside a git repository with an origin remote, as that repository\'s top level, or the fleet server\'s working folder when the client offers no roots; there is no repo/path scope argument (the removed repo_path, repo and repo_remote_url keys fail with E-SCOPE-KEY-REMOVED). Fails with E-SELF-NO-WORKFOLDER, E-SELF-NOT-A-REPO or E-SELF-NO-REMOTE (each with a one-line remediation) when that folder cannot carry a KB identity (it must be a git repository with an origin remote).';
+  ' Scope: always the calling session\'s own KB -- a member session uses its registered work folder; any other session uses the first MCP client root (roots/list) inside a git repository with an origin remote, as that repository\'s top level, or the fleet server\'s working folder when the client offers no roots. A session opened in a folder that holds several repositories passes repo_folder (on kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback and kb_capabilities) to name the repository the call is about; other paths in the call are then relative to that repository. There is no other repo/path scope argument (the removed repo_path, repo and repo_remote_url keys fail with E-SCOPE-KEY-REMOVED). Fails with E-SELF-NO-WORKFOLDER, E-SELF-NOT-A-REPO or E-SELF-NO-REMOTE (each with a one-line remediation) when that folder cannot carry a KB identity (it must be a git repository with an origin remote).';

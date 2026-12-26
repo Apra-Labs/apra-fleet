@@ -363,11 +363,11 @@ describe('apra-fleet-client typedef vs server zod schema parity', () => {
         assertFieldParity('ToolErrorsReport vs src/services/member-error-query.ts', report, extractTypedefProperties(apiMjsSrc, 'ToolErrorsReport'));
     });
 
-    test('KbCapabilitiesOptions matches kbCapabilitiesSchema (no fields besides the removed scope keys)', () => {
+    test('KbCapabilitiesOptions matches kbCapabilitiesSchema (repo_folder besides the removed scope keys)', () => {
         const block = extractBlock(kbCapabilitiesSrc, 'export const kbCapabilitiesSchema = z.object({', '\n});');
         const schemaFields = extractTopLevelKeys(block, 2);
-        assert.deepStrictEqual([...schemaFields], [], 'kb_capabilities request schema must declare no own fields');
-        assert.deepStrictEqual([...extractTypedefProperties(apiMjsSrc, 'KbCapabilitiesOptions')], []);
+        assert.deepStrictEqual([...schemaFields], ['repo_folder'], 'kb_capabilities request schema must declare only repo_folder');
+        assert.deepStrictEqual([...extractTypedefProperties(apiMjsSrc, 'KbCapabilitiesOptions')], ['repo_folder']);
     });
 
     test('KbCapabilitiesResult matches the kb_capabilities contract response schema parsed body', () => {

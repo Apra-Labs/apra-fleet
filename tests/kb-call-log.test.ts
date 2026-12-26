@@ -142,3 +142,33 @@ describe('formatKbCallLine', () => {
     expect(errorCodeOf('plain')).toBe('error');
   });
 });
+
+describe('formatKbCallLine double quotes', () => {
+  const caller = { session: 'full', origin: 'agent' } as const;
+
+  it('a quoted repo_folder value cannot forge a repository field', () => {
+    const line = formatKbCallLine({
+      toolName: 'kb_query',
+      input: { query: 'q', repo_folder: 'x" repository="evil' },
+      caller,
+      resultText: '{"l1_results":[]}',
+      elapsedMs: 1,
+    });
+    expect(line).not.toContain('repository="');
+    expect(line).toContain(`repo_folder="x' repository='evil"`);
+  });
+
+  it('a resolved repository is the only repository field even when a value carries one', () => {
+    const line = formatKbCallLine({
+      toolName: 'kb_query',
+      input: { query: 'a" repository="evil', files: ['f" repository="evil'], symbols: ['s"x'], tag: 't"x' },
+      caller,
+      resultText: '{"l1_results":[]}',
+      repository: 'example.test/real',
+      elapsedMs: 1,
+    });
+    expect(line.match(/repository="/g)).toHaveLength(1);
+    expect(line).toContain('repository="example.test/real"');
+    expect(line.match(/"/g)).toHaveLength(10);
+  });
+});

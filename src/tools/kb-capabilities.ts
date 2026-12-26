@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { KB_REMOVED_SCOPE_KEYS_SHAPE } from '../services/knowledge/kb-removed-scope-keys.js';
+import { REPO_FOLDER_SHAPE } from '../services/knowledge/kb-repo-folder-input.js';
 import { getSelfKbProviders, type KbAnchor } from '../services/knowledge/kb-self.js';
 import { HttpKbProvider } from '../services/knowledge/http-provider.js';
 import { isSqliteProject } from '../services/knowledge/require-sqlite-project.js';
@@ -29,6 +30,8 @@ export const kbCapabilitiesSchema = z.object({
   // Removed pre-redesign scope keys: declared only so a caller still passing one
   // is refused with E-SCOPE-KEY-REMOVED instead of silently re-scoped.
   ...KB_REMOVED_SCOPE_KEYS_SHAPE,
+  // Its own key, after the spread so it wins over the shared refused one.
+  repo_folder: REPO_FOLDER_SHAPE.repo_folder,
 });
 
 export type KbCapabilitiesInput = z.infer<typeof kbCapabilitiesSchema>;
