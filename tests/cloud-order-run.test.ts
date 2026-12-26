@@ -156,6 +156,9 @@ class Members {
   renewable: (a: Agent, url: string | null) => boolean = () => false;
   /** `git ls-remote` fails, and origin/HEAD is not set: these are the branches of the last fetch. */
   fetched: string[] | null = null;
+  specs = '+refs/heads/*:refs/remotes/origin/*\n';
+  /** Members that give no answer at all. */
+  silent = new Set<string>();
   /** What `git symbolic-ref` answers all the same. */
   head: string | null = null;
   /** What a shell profile writes to stderr at each command. */
@@ -178,12 +181,13 @@ class Members {
   run = async (agent: Agent, command: string) => {
     this.git.push(command);
     this.asked.push(`${agent.id} ${command}`);
+    if (this.silent.has(agent.id)) throw new Error('timed out');
     const bad = this.broken[agent.id];
     if (bad && command === 'git remote') return bad.remotes === undefined ? { code: 128, stdout: '', stderr: bad.stderr } : { code: 0, stdout: bad.remotes, stderr: '' };
     if (bad && command.includes('get-url')) return { code: 2, stdout: '', stderr: bad.stderr };
     if (this.head !== null && command.includes('symbolic-ref')) return { code: 0, stdout: this.head, stderr: '' };
     if (this.fetched && /ls-remote|symbolic-ref/.test(command)) return { code: 128, stdout: '', stderr: 'fatal: Authentication failed' };
-    if (this.fetched && command.startsWith('git config')) return { code: 0, stdout: '+refs/heads/*:refs/remotes/origin/*\n', stderr: '' };
+    if (this.fetched && command.startsWith('git config')) return { code: 0, stdout: this.specs, stderr: '' };
     if (this.fetched && command.startsWith('git branch')) return { code: 0, stdout: this.fetched.map((b) => `  origin/${b}\n`).join(''), stderr: '' };
     if (command.includes('ls-remote')) return { code: 0, stdout: 'ref: refs/heads/main\tHEAD\nabc\tHEAD\n' };
     if (command === 'echo fleet-here') return bad?.gone ? { code: 1, stdout: '', stderr: bad.stderr } : { code: 0, stdout: 'fleet-here\n', stderr: this.noise };
@@ -1163,6 +1167,7 @@ describe('what a person is told', () => {
     ['a clone without origin, and one whose origin is a folder', () => { members.broken['L-a'] = { stderr: "error: No such remote 'origin'", remotes: 'upstream\n' }; members.origins['L-b'] = '/srv/git/shop.git'; }, { code: 'origin_missing', message: 'the clone of "builder" has no git remote "origin"; the git remote "origin" of "checker" is not an address on a git server', members: ['mem-a'] }],
     ['origin is a folder', () => { members.origins['L-b'] = 'C:/git/shop.git'; }, { code: 'origin_not_on_server', message: 'the git remote "origin" of "checker" is not an address on a git server', members: ['mem-b'] }],
     ['origin cannot be read', () => { members.broken['L-a'] = { stderr: 'fatal: bad config line 3 in file /w/.git/config' }; }, { code: 'origin_unknown', message: 'the address of the git remote "origin" could not be read on "builder"', members: ['mem-a'] }],
+    ['a member that does not answer', () => { members.silent.add('L-a'); }, { code: 'member_offline', message: '"builder" does not answer, or its work folder is missing', members: ['mem-a'] }],
     ['the folder is gone', () => { members.broken['L-a'] = { stderr: 'sh: 1: cd: can\'t cd to /w/builder', gone: true }; }, { code: 'member_offline', message: '"builder" does not answer, or its work folder is missing', members: ['mem-a'] }],
     ['two members cannot ask the repository: a warning for a local start, a wait for an order', () => { sup.findings = [{ level: 'warning', code: 'base_branch_unverified', members: ['Builder', 'checker', 'not registered'], sentence: "builder: fatal: could not read from https://me:fc_secret@git.example/x" }]; }, { code: 'repository_unreadable', message: '"Builder", "checker" could not ask the repository for the base branch', members: ['mem-a', 'mem-b'] }],
   ])('waiting: %s; the same text is not told again, also after a restart', async (_n, set, why) => {
@@ -1220,6 +1225,14 @@ describe('what a person is told', () => {
       const o = start();
       await ping();
       expect(cloud.says(o)).toBe('applied');
+      // A clone that leaves branches out may have left out the default one.
+      members.specs = '+refs/heads/*:refs/remotes/origin/*\n^refs/heads/feat/*\n';
+      const n = start({ runId: 'run-9' });
+      sup.sprints.clear();
+      await ping();
+      expect(cloud.says(n)).toBe('received:default_branch_unknown');
+      cloud.of(n).end = 'expired';
+      members.specs = '+refs/heads/*:refs/remotes/origin/*\n';
       members.fetched = ['main', 'feat/x'];
       const p = start({ runId: 'run-2' });
       await ping();
@@ -1269,6 +1282,31 @@ describe('what a person is told', () => {
     const p = start({ runId: 'run-2' });
     await ping();
     expect(cloud.says(p)).toBe('received:origin_missing');
+  });
+
+  it('a member that answers, but not so that it is understood: the address is not known', async () => {
+    const run = members.run;
+    members.run = async (a, c) => { if (a.id === 'L-a') throw Object.assign(new Error('x'), { answered: true }); return run(a, c); };
+    boot();
+    const o = start();
+    await ping();
+    expect(cloud.says(o)).toBe('received:origin_unknown');
+  });
+  it('a member that gives no answer is in no problem of a heartbeat', async () => {
+    members.online = { 'L-a': true };
+    members.silent.add('L-a');
+    await ping(1, 1000);
+    await expect.poll(() => members.asked.length).toBeGreaterThan(0);
+    await device.idle();
+    expect(device.heartbeat().problems).toBeUndefined();
+  });
+  it('the fleet log has the whole of a long finding, in one line', async () => {
+    const o = start();
+    sup.findings = [{ level: 'warning', code: 'base_branch_unverified', members: ['builder'], sentence: `Not every member could ask: ${'x'.repeat(600)}\nfatal: https://me:fc_secret@git.example/x: the end` }];
+    await ping();
+    expect(cloud.says(o)).toBe('received:repository_unreadable');
+    const line = lines.filter((l) => l.includes('the set-up check found'));
+    expect(line).toEqual([expect.stringMatching(/x{600}\?fatal: https:\/\/git\.example\/x: the end$/)]);
   });
 
   it('the fleet log has the answer of git to a member, without the login; the cloud does not', async () => {
@@ -1475,6 +1513,21 @@ describe('the problems of a heartbeat', () => {
     await ping();
     expect(codes()).toEqual([]);
     expect(log().get(o.orderId)).toBeDefined();
+  }, 30_000);
+  it('the log was locked and works again, and the round fails for another reason: no problem of the log any more', async () => {
+    start();
+    await ping();
+    const o = start({ runId: 'run-2' });
+    const lock = path.join(dir, 'cloud-orders.json.lock');
+    fs.writeFileSync(lock, `${process.pid} other`);
+    const later = new Date(Date.now() + 60_000);
+    fs.utimesSync(lock, later, later);
+    await ping(2);
+    expect(codes()).toEqual(['order_log_unusable']);
+    fs.rmSync(lock);
+    cloud.fault = (w) => (w.includes(o.orderId) ? err(401, 'device.invalid') : undefined);
+    await ping();
+    expect([log().get(o.orderId)!.state, codes()]).toEqual(['received', []]);
   }, 30_000);
   it('the supervisor has no trace of ten sprints: eight entries, one for each run', async () => {
     for (let i = 0; i < 10; i++) { const runId = `many-${i}`; cloud.runs.set(runId, { status: 'waiting' }); start({ runId }); await ping(); sup.sprints.clear(); }

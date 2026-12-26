@@ -18,7 +18,8 @@
  *    version of this format, is left alone: the log is unavailable then.
  *  - The file appears with the first order, never before.
  *  - Never in it: the signature, the claim token (the same claim again gives
- *    the same one), any credential, any text of an item, any name.
+ *    the same one), any credential, any text of an item. The reasons in it may
+ *    name members, items, sprints and this computer.
  *
  * All states of the contract are here. An entry with a state or a command that
  * this version does not know is kept and never misread.
@@ -155,6 +156,8 @@ export interface OrderLogDeps {
   now?(): number;
   /** Told once per damage found. */
   log?(msg: string): void;
+  /** After each write that went well. */
+  written?(): void;
   /** The write of the whole file (tests stop it). */
   write?(file: string, data: unknown): void;
 }
@@ -243,6 +246,7 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
 
   private save(data: LogFile): void {
     try { this.write(this.file, data); } catch (err: any) { throw new OrderLogUnavailableError(String(err?.code ?? 'error'), 'it cannot be written'); }
+    this.deps.written?.();
   }
 
   private keepAside(name: 'damaged' | 'other-join'): void {

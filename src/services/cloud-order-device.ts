@@ -60,7 +60,7 @@ export async function runOnMember(agent: Agent, command: string, timeoutMs: numb
   const mark = `fleet-order-${crypto.randomBytes(8).toString('hex')}`;
   const r = await getStrategy(agent).execCommand(orderCommandLine(agent, command, mark), timeoutMs);
   const answer = orderAnswer(r.stdout ?? '', mark);
-  if (!answer && r.code === 0) throw new Error('the answer of the command was not found');
+  if (!answer && r.code === 0) throw Object.assign(new Error('the answer of the command was not found'), { answered: true });
   return { ...(answer ?? { code: r.code ?? 1, stdout: '' }), stderr: r.stderr ?? '' };
 }
 

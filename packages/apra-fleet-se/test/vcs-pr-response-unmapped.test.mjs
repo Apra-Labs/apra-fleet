@@ -192,4 +192,6 @@ test('a secret of the cloud is no remedy: it cannot be provisioned to a member',
     const none = await said([]);
     assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'persistent' }]), none);
     assert.equal(await said([{ name: 'bitbucket_api_token', scope: 'cloud' }]), none);
+    assert.equal(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'cloud' }]), none);
+    assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'local' }]), none);
 });

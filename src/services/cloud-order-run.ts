@@ -38,7 +38,7 @@ import type { OrderLog, OrderLogEntry, OpenWork } from './cloud-order-log.js';
 import type { OrderBody, StartSprintArgs } from './cloud-command-verify.js';
 import type { OrderSupervisor, SprintEnd, SupervisorAnswer, SupervisorFinding, SupervisorOverview } from './cloud-order-supervisor.js';
 import type { DeviceCredentials } from './cloud-joined.js';
-import { logSafe } from './cloud-http.js';
+import { logLine, logSafe } from './cloud-http.js';
 
 /** What one round of cloud-orders.ts gives. */
 export interface OrderRound {
@@ -259,7 +259,9 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     if (kept !== null) return kept.match(/^origin\/(\S+)\s*$/m)?.[1] ?? null;
     // A clone that fetches every branch has the default one, so a branch it does not have is another.
     const fetches = await git(agent, 'git config --get-all remote.origin.fetch');
-    if (!fetches?.split(/\r?\n/).some((l) => /^\+?refs\/heads\/\*:refs\/remotes\/origin\/\*$/.test(l.trim()))) return null;
+    const specs = fetches?.split(/\r?\n/).map((l) => l.trim()) ?? [];
+    // One that starts with ^ leaves branches out, and that may be the default one.
+    if (specs.some((l) => l.startsWith('^')) || !specs.some((l) => /^\+?refs\/heads\/\*:refs\/remotes\/origin\/\*$/.test(l))) return null;
     const has = [...((await git(agent, 'git branch -r --no-color')) ?? '').matchAll(/^\s*origin\/(\S+)/gm)].map((m) => m[1].toLowerCase());
     return has.length && !has.includes(ordered.toLowerCase()) ? '' : null;
   }
@@ -288,7 +290,8 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
 
   /** The address of `origin`, and what is wrong with it. */
   async function readOrigin(a: Agent): Promise<{ url: string | null; code: OriginCode | null }> {
-    const run = async (command: string) => { try { return await deps.runOnMember(a, command, GIT_MS); } catch { return null; } };
+    let answered = false;
+    const run = async (command: string) => { try { const x = await deps.runOnMember(a, command, GIT_MS); answered = true; return x; } catch (err: any) { answered ||= err?.answered === true; return null; } };
     const folder = a.workFolder;
     const got = await run('git remote get-url origin');
     const lines = got?.code === 0 ? got.stdout.trim().split(/\r?\n/) : [];
@@ -298,6 +301,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     const gone = there !== null && !(there.code === 0 && there.stdout.includes('fleet-here'));
     let code: OriginCode | null = null;
     if (url !== null) code = remoteKey(url) === null ? 'origin_not_on_server' : null;
+    else if (!answered) code = 'member_offline';
     else if (!got || lines.length > 1) code = 'origin_unknown';
     else if (gone) code = 'member_offline';
     else if (/not a git repository/i.test(got.stderr ?? '')) code = 'origin_unreadable';
@@ -305,7 +309,8 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
       const list = await run('git remote');
       code = list?.code === 0 && !list.stdout.split(/\r?\n/).some((l) => l.trim() === 'origin') ? 'origin_missing' : 'origin_unknown';
     }
-    origins.set(a.id, { folder, url, at: deps.monotonic(), code: code === 'origin_unknown' ? null : code });
+    // A member that may only be switched off is no problem of a heartbeat.
+    origins.set(a.id, { folder, url, at: deps.monotonic(), code: code === 'origin_unknown' || !answered ? null : code });
     return { url, code };
   }
   /** One reason for each code, with all of its members. */
@@ -391,7 +396,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     const v = judgeFindings(findings, idsOf(r.creds));
     if (!v) return { kind: 'go' };
     // The whole of it stays on this computer.
-    for (const f of holding(findings)) if (f.sentence) once(`cloud orders: order ${e.orderId}: the set-up check found ${logSafe(f.code)}: ${logSafe(f.sentence.replace(/\/\/[^\s/@]*@/g, '//'))}`);
+    for (const f of holding(findings)) if (f.sentence) once(`cloud orders: order ${e.orderId}: the set-up check found ${logSafe(f.code)}: ${logLine(f.sentence.replace(/\/\/[^\s/@]*@/g, '//'), 4000)}`);
     return v;
   }
 

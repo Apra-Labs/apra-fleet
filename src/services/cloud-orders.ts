@@ -160,7 +160,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     members: [] as string[],
     /** What the last list of orders showed. */
     problems: [] as Problem[],
-    /** The order log failed in the last round; how often in a row it was only locked. */
+    /** The order log could not be written in the last round that tried; how often in a row it was only locked. */
     logProblem: null as Reason | null,
     locked: 0,
   });
@@ -181,7 +181,9 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
 
   /** One round. Returns the marker of the fetch (null: `fetch` was false), whether to ask again at the next marker, and whether to wait longer. */
   async function work(c: DeviceCredentials, fetchOrders: boolean): Promise<{ seq: number | null; open: boolean; failed: boolean; problems: Problem[] }> {
-    const log = new OrderLog(c, { file: logFile, now, log: deps.log });
+    const mine = st;
+    // The rest of the round may fail for another reason: a write shows that the log works.
+    const log = new OrderLog(c, { file: logFile, now, log: deps.log, written: () => { mine.logProblem = null; mine.locked = 0; } });
     let failures = 0;
     let failed = false;
     let open = false;
@@ -508,7 +510,8 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       if (err instanceof OrderLogUnavailableError) {
         // Another process holds the lock for a moment: that is worth a word only when it lasts.
         at.locked = err.code === 'locked' ? at.locked + 1 : 0;
-        at.logProblem = at.locked === 1 ? null : logUnusable(err);
+        // One that cannot be read is found by each heartbeat itself.
+        at.logProblem = at.locked === 1 || !new OrderLog(c, { file: logFile, now }).available() ? null : logUnusable(err);
       }
       if (err instanceof OrderLogUnavailableError) once('log', `cloud orders: the order log ${logFile} cannot be used: ${err.why} (${err.code}); no order is taken until it can. ${err.code === 'locked' ? 'It is tried again.' : 'Make it readable and writable for this user, or update apra-fleet on this computer when a newer version wrote it.'}`);
       else if (!(err instanceof RoundFailed)) once('error', `cloud orders: a round failed (${logSafe((err as Error)?.name ?? 'error')}); tried again later`);

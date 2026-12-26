@@ -464,7 +464,11 @@ the computer itself work the same with and without orders, and the cloud never e
   It waits with `default_branch_unknown` when nothing says that the ordered branch is not the default
   one: the member of the supervisor cannot ask the repository, no GitHub App of this server answers
   for it, its clone has no `origin/HEAD`, and that clone has the ordered branch from an earlier fetch
-  or does not fetch every branch. An answer that is not understood counts as none. That ends when the git access of this member works again. It is
+  or does not fetch every branch. An answer that is not understood counts as none. That ends when the
+  git access of this member works again. When only the clone can be asked, its answer may be old: a
+  default branch that was renamed is not noticed when it was renamed after the last fetch, or when
+  `origin/HEAD` still names the old one (`git fetch` does not change it; `git remote set-head origin -a`
+  does). It is
   refused with a code when the reason stays. A waiting start is looked at in full more and more
   rarely, at least every 5 minutes, and at once when something it may wait for has changed. A sprint
   that is started on this computer in the meantime goes first.
@@ -475,11 +479,13 @@ the computer itself work the same with and without orders, and the cloud never e
   finding of the set-up check that may hold one is sent with a fixed text, and the fleet log has the
   whole of it. The same reason is told once.
 - **The heartbeat says what stands in the way** before anybody starts something (`problems`, at most 8, only
-  what holds now; a change is sent within 30 seconds): `device_sync_off`, a supervisor that is off, not ready or runs for another member,
-  damaged records, orders that cannot be checked, and a sprint that the supervisor has no trace of.
+  what holds now; a change is sent within 30 seconds after it was noticed): `device_sync_off`,
+  `supervisor_off`, `supervisor_other`, `backlog_member_not_ready`, `clock_wrong`, `order_log_unusable`,
+  `work_record_damaged`, `order_record_damaged`, `orders_unchecked`, `order_left_open` (another version
+  of apra-fleet began the order) and `sprint_lost` (the supervisor has no trace of the sprint).
   For the members of a project whose supervisor is on this computer also `member_offline`,
-  `origin_unreadable`, `origin_missing` and `origin_not_on_server`: git is asked for the address at most once an hour (every 10 minutes while there is a problem) and after a
-  change of the work folder, only on local members and over a connection that is open already, never on
+  `origin_unreadable`, `origin_missing` and `origin_not_on_server`: git is asked for the address at most once an hour (every
+  10 minutes while there is a problem) and after a change of the work folder, only on local members and over a connection that is open already, never on
   a cloud machine.
 - **After a failed start** of an item, also one where no process could be created, an order is refused with `last_start_failed` until a person
   confirms the next start in the cloud. A failed start by an order never makes a start on this
