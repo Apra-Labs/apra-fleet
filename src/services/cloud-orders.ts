@@ -487,14 +487,14 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       if (!c || !runner) return {};
       let runs: RunDigest[] = [];
       // An unreadable log: the runs are not known, which is not the same as none.
-      try { runs = runDigest(new OrderLog(c, { file: logFile, now }).all()); } catch { /* left out */ }
+      try { runs = runDigest(new OrderLog(c, { file: logFile, now, log: deps.log }).all()); } catch { /* left out */ }
       const supervisors = sameJoin(st.creds, c) ? runner.facts() : undefined;
       return { ...(runs.length ? { runs } : {}), ...(supervisors ? { supervisors } : {}) };
     },
     runOf(sprintId) {
       const c = sprintId.startsWith('cloud-') ? deps.readCredentials() : null;
       if (!c) return null;
-      try { return new OrderLog(c, { file: logFile, now }).get(sprintId.slice('cloud-'.length))?.runId ?? null; } catch { return null; }
+      try { return new OrderLog(c, { file: logFile, now, log: deps.log }).get(sprintId.slice('cloud-'.length))?.runId ?? null; } catch { return null; }
     },
     runsHint(runs) {
       if (stopped || !runner?.hint(runs)) return;

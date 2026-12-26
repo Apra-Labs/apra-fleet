@@ -736,6 +736,14 @@ describe('what must not hold up or lose anything', () => {
     await ping();
     expect([log().get(o.orderId)!.state, sup.spawned.length]).toEqual(['applied', 1]);
   });
+  it('a damaged order log that the heartbeat reads first: the fleet log still says so', async () => {
+    start();
+    await ping();
+    fs.appendFileSync(path.join(dir, 'cloud-orders.json'), 'x');
+    device.heartbeat();
+    await ping();
+    expect(lines.filter((l) => l.includes('was damaged; a copy is kept'))).toHaveLength(1);
+  });
   it('members that are left are asked again ever more rarely', async () => {
     const o = start();
     await ping();
