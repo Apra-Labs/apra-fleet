@@ -19,6 +19,9 @@
  *    change at most every 15 s, else every 5 minutes. Run file: at most every
  *    60 s. At the end both at once; the final row stays on disk until it is
  *    answered 200. Always the newest state, never a queue.
+ *  - A sprint that ended asks once for the backlogs to be looked at, so what
+ *    it planned and closed is exported soon; never while a sprint runs, whose
+ *    writes must not meet an extra export.
  *  - Every failure is contained here: one log line, tried again later.
  *
  * What the pieces hold and what never leaves the device: cloud-sprint-view.ts.
@@ -40,6 +43,7 @@ export const POLL_MS = 15 * 1000;
 export const ROW_MIN_MS = 15 * 1000;
 export const ROW_REPEAT_MS = 5 * 60 * 1000;
 export const RUN_MIN_MS = 60 * 1000;
+export const BACKLOG_MIN_MS = 60 * 1000;
 const LOCAL_TIMEOUT_MS = 10 * 1000;
 const CLOUD_TIMEOUT_MS = 30 * 1000;
 const PUT_TIMEOUT_MS = 100 * 1000;
@@ -158,7 +162,7 @@ export interface CloudSprintSyncDeps {
   secretValues(): string[];
   secretsReady?(): boolean;
   userName(): string | null;
-  /** Asks the beads sync to read device/beads again. */
+  /** Asks the beads sync to read device/beads again, which also looks at every backlog. */
   refreshProjects?(): void;
   endRecord?(runId: string): Obj | null;
   stateFile?: string;
@@ -229,6 +233,9 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
   const repos = new Map<string, string>();
   let reposReadAt = -Infinity;
   let clean: { values: string[]; user: string | null; ctx: CleanContext } | null = null;
+  /** A sprint ended and the backlogs were not looked at since. */
+  let backlogDue = false;
+  let backlogAskedAt = -Infinity;
 
   const once = (key: string, msg: string): void => { if (!said.has(key)) { if (said.size > 1000) said.clear(); said.add(key); deps.log(msg); } };
 
@@ -302,6 +309,7 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       }
     }
     giveUpOld(st, (id) => rows.has(id));
+    askForBacklog();
     for (const id of live.keys()) if (!rows.has(id) && !st.sprints[id]) live.delete(id);
   }
 
@@ -317,6 +325,20 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       }
     }
     giveUpOld(st, () => false);
+    askForBacklog();
+  }
+
+  /**
+   * A sprint that ended has planned and closed items: its backlog is exported
+   * now instead of at the next periodic pull, at most once a minute. Not while
+   * it runs: a pull of the backlog holds its lock, and a sprint fails when
+   * another process holds that lock.
+   */
+  function askForBacklog(): void {
+    if (!backlogDue || stopped || now() - backlogAskedAt < BACKLOG_MIN_MS) return;
+    backlogDue = false;
+    backlogAskedAt = now();
+    deps.refreshProjects?.();
   }
 
   /** A final row the cloud never takes (its project is gone) is given up after a while. */
@@ -407,18 +429,18 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
   /** Replies that are in the state itself (an end record has them whole). */
   function readInline(l: Live): void {
     if (!l.run) return;
-    for (const p of finishedPrompts(l.run)) if (p.output !== null) l.replies.set(p.id, replyFacts(p.output));
+    for (const p of finishedPrompts(l.run)) if (p.output !== null) l.replies.set(p.id, replyFacts(p.output, p.kind));
   }
 
-  /** Replies of finished prompts from the sprint's own process: each is read once, reduced to its facts and dropped. */
+  /** Replies of finished prompts from the sprint's own process: each is read once, reduced to its facts (the final review's keep its texts, in memory) and dropped. */
   async function readReplies(row: Obj, l: Live): Promise<void> {
     if (!l.run || row.live !== true || !Number.isInteger(row.port)) return;
     let n = 0;
-    for (const { id } of finishedPrompts(l.run)) {
+    for (const { id, kind } of finishedPrompts(l.run)) {
       if (l.replies.has(id) || (l.unread.get(id) ?? 0) >= 3) continue;
       if (++n > MAX_REPLIES || stopped) return;
       const r = await local(row.port as number, `/activities/${encodeURIComponent(id)}/output`);
-      if (typeof r?.body?.output === 'string') l.replies.set(id, replyFacts(r.body.output));
+      if (typeof r?.body?.output === 'string') l.replies.set(id, replyFacts(r.body.output, kind));
       else { l.unread.set(id, (l.unread.get(id) ?? 0) + 1); if (!r) return; }
     }
   }
@@ -484,7 +506,7 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       // Only the last row is known (the server was restarted): it ends without an end record.
       rec.row = { ...rec.row, state: l.ended, now: null, pause: null, questions: 0, endedAt: null };
     }
-    if (rec.row && ENDED.has(rec.row.state)) rec.final = true;
+    if (rec.row && ENDED.has(rec.row.state) && !rec.final) { rec.final = true; backlogDue = true; }
   }
 
   // ---------------------------------------------------------------- sending

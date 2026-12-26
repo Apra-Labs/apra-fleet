@@ -372,6 +372,31 @@ describe('pace', () => {
 });
 
 describe('the end', () => {
+  it('a sprint that ended asks for the backlogs once, never while it runs, at most once a minute', async () => {
+    const asked: number[] = [];
+    const sync = await begun({ refreshProjects: () => asked.push(clock) });
+    // An item closed while the sprint runs: nothing is asked for.
+    local.runs[ID].state.extensions.beads.sprintTasks[2].status = 'closed';
+    local.rows[0].cost = 3;
+    await advance(sync, 10 * 60_000);
+    expect(asked).toEqual([]);
+    ended('success');
+    await advance(sync, 3_600_000);
+    expect(asked).toHaveLength(1);
+  });
+
+  it('the final review is in the run file only: not in a row, not on disk', async () => {
+    const sync = await begun();
+    ended('success');
+    const run = local.runs[ID].state;
+    run.tree[0].phases.push({ title: 'Final Review C1', phaseStartedAt: at(30), phaseEndedAt: at(35), events: [{ type: 'activity', id: 'f1', data: { id: 'f1', type: 'agent', label: 'Final Review', member: 'elm', startTime: Date.parse(at(30)), duration: 1000, success: true, output: JSON.stringify({ verdict: 'PASS', notes: 'REVIEW-NOTES-42' }) } }] });
+    run.extensions.finalReview = { verdict: 'PASS', at: at(35) };
+    await advance(sync, 15_000);
+    expect(stored.files.at(-1)!.finalReview).toMatchObject({ result: 'approved', notes: 'REVIEW-NOTES-42' });
+    expect(JSON.stringify(stored.rows)).not.toContain('REVIEW-NOTES-42');
+    expect(fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf-8') : '').not.toContain('REVIEW-NOTES-42');
+  });
+
   it.each([['success', 'succeeded'], ['failed', 'failed'], ['cancelled', 'stopped']])('%s while still listed: run file and final row at once, then nothing more', async (status, word) => {
     const sync = await begun();
     ended(status);
