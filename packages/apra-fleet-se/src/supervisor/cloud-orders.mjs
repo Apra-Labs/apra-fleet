@@ -169,7 +169,8 @@ export function createCloudOrders(deps) {
         try {
             const doc = JSON.parse(await fs.readFile(filePath, 'utf-8'));
             const isMap = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
-            if (!isMap(doc) || doc.version !== FORMAT || typeof doc.storeId !== 'string' || !isMap(doc.orders) || !isMap(doc.stoppedRuns)) throw new Error('it is damaged, or a newer version wrote it');
+            if (!isMap(doc) || doc.version !== FORMAT || typeof doc.storeId !== 'string' || !isMap(doc.orders) || !isMap(doc.stoppedRuns)
+                || !Object.values(doc.orders).every((o) => isMap(o) && typeof o.sprintId === 'string' && typeof o.runId === 'string')) throw new Error('it is damaged, or a newer version wrote it');
             store = doc;
         } catch (err) {
             if (err && err.code === 'ENOENT') problem = null;
