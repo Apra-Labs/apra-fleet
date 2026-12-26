@@ -554,8 +554,30 @@ async function provisionVcsAuthForMember({ fleetApi, command, member, log = () =
     // structuredContent.ok === false (apra-fleet-3swo.13; see
     // provisionOutcome above). A failed provision must never be allowed to
     // report success: doing so burns the one-shot self-heal and logs a lie.
-    if (!provisionOutcome(provisionRes, provisionText).ok) {
-        throw new Error(`provision_vcs_auth failed for member '${member}': ${provisionText || '(no detail)'}`);
+    const outcome = provisionOutcome(provisionRes, provisionText);
+    // No provider app exists on this fleet server, so nothing can be minted: a
+    // credential of this provider the member already has is used as it is (the
+    // server picks it by URL and refuses one that does not cover the repo).
+    // ONLY this reason -- a failed mint never falls back to another credential.
+    let remedy = '';
+    if (!outcome.ok && outcome.reason === 'app_not_configured') {
+        let record = null;
+        try {
+            record = await readMemberRecord(member, fleetApi);
+        } catch { /* unknown: reported like a member with no credential */ }
+        const deployed = (record && Array.isArray(record.vcsCredentials) ? record.vcsCredentials : [])
+            .filter((c) => c && c.provider === provider && !(Date.parse(c.expiresAt) <= Date.now()));
+        if (deployed.length > 0) {
+            const existingCredential = deployed.map((c) => `label '${c.label}'`).join(', ');
+            log(`${logPrefix}: no '${provider}' app is configured on the fleet server; going on with the credential recorded on member '${member}' (${existingCredential}), as far as its scope covers the repository.`);
+            const expiries = deployed.map((c) => Date.parse(c.expiresAt)).filter((t) => !Number.isNaN(t));
+            return { expiresAt: expiries.length > 0 ? new Date(Math.min(...expiries)) : null, repo: derivedRepo, provider, provisionSkipped: true, existingCredential };
+        }
+        const impl = getVcsProvider(provider);
+        if (impl && impl.existingCredentialRemedy) remedy = ` -- ${impl.existingCredentialRemedy.setup}`;
+    }
+    if (!outcome.ok) {
+        throw new Error(`provision_vcs_auth failed for member '${member}': ${provisionText || '(no detail)'}${remedy}`);
     }
 
     // (apra-fleet-3swo.7.5) Credential expiry comes from the STRUCTURED half of
@@ -876,15 +898,38 @@ function isPrAuthFailure(status, errorText) {
  * @param {{ fleetApi: object, command: Function, member: string, base: string, head: string, title: string, body?: string|Function, log?: Function, logPrefix: string, updateExisting?: Function }} opts
  * @returns {Promise<{ ok: boolean, alreadyExists: boolean, prUrl: string|null, error: string|null, authFailure: boolean, updated?: boolean, updateError?: string|null }>}
  */
-export async function raiseVcsPrForMember({ fleetApi, command, member, base, head, title, body, log = () => {}, logPrefix, remoteUrlOverride, updateExisting }) {
+export async function raiseVcsPrForMember(opts) {
+    // Without a provider app the call runs on the member's own credential,
+    // which nobody vouched for: a pull request that cannot be opened with it,
+    // whatever the cause and whether returned or thrown, is a SKIPPED one
+    // (`skipPr`), never the end of a sprint that already has its verdict.
+    const used = { existingCredential: false };
+    let result;
+    try {
+        result = await attemptVcsPr({ ...opts, used });
+    } catch (err) {
+        if (!used.existingCredential) throw err;
+        result = { ok: false, alreadyExists: false, prUrl: null, error: (err && err.message) || String(err), authFailure: false };
+    }
+    if (result.ok || !used.existingCredential) return result;
+    return { ...result, error: redactUrlUserinfo(result.error), skipPr: true };
+}
+
+/** The body of raiseVcsPrForMember; sets `used.existingCredential`. */
+async function attemptVcsPr({ fleetApi, command, member, base, head, title, body, log = () => {}, logPrefix, remoteUrlOverride, updateExisting, used }) {
     let repo;
     // Set when the provider's buildProvisionArgs hook answered `skip` (its
     // credential is deployed out of band only -- see provisionVcsAuthForMember).
     let skippedProvider = null;
+    // Set when the skip is "no app configured, using the member's own deployed
+    // credential": its permissions are unknown, so a refusal is explained.
+    let existingCredential = false;
     try {
         const provisioned = await provisionPrCapableAuthForMember({ fleetApi, command, member, log, logPrefix, remoteUrlOverride });
         repo = provisioned.repo;
         if (provisioned.provisionSkipped && provisioned.provider) skippedProvider = provisioned.provider;
+        existingCredential = !!provisioned.existingCredential;
+        used.existingCredential = existingCredential;
     } catch (provisionErr) {
         // apra-fleet-5co8.15: provisionPrCapableAuthForMember has no failSoft
         // of its own (by design -- see its doc comment above), so a
@@ -1004,8 +1049,11 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
     // (authFailure) outcome below when the credential is out-of-band only.
     const skippedRemedy = () => {
         const impl = getVcsProvider(provider);
+        if (existingCredential && impl && impl.existingCredentialRemedy) return ` -- ${impl.existingCredentialRemedy.setup}`;
         return impl && impl.authRemedy && impl.authRemedy.hint ? ` -- ${impl.authRemedy.hint}` : '';
     };
+    // A token that may not see the repository is answered with a bare 404.
+    const isRefusal = (status, text) => isPrAuthFailure(status, text) || (existingCredential && status === 404);
     // Provider-owned explanation of an HTTP failure (e.g. Bitbucket 410/403),
     // appended to failure messages. The hook gets the whole parsed response
     // ({ status, body, headers }) plus what this caller knows (credential
@@ -1018,6 +1066,12 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
     let storeNames;
     const statusHint = async (parsed) => {
         const impl = getVcsProvider(provider);
+        if (existingCredential && impl && impl.existingCredentialRemedy) {
+            // The answer's own explanation stands alone: the generic remedy
+            // (deploy a token) is only for a failure it says nothing about.
+            const why = impl.existingCredentialRemedy.explain({ status: parsed.status, headers: parsed.headers || {}, body: parsed.body });
+            return why ? { hint: ` -- ${why.text}`, remedy: '', rateLimited: why.rateLimited === true } : { hint: '', remedy: null };
+        }
         if (!impl || typeof impl.httpFailureHint !== 'function') return { hint: '', remedy: null };
         const { status } = parsed;
         if (storeNames === undefined && typeof status === 'number' && status >= 400 && status < 500) {
@@ -1081,7 +1135,14 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
     let lastHandoff = null;
     let credentialLogged = false;
     const execVcs = async (b) => {
-        const res = await execVcsWithPayload({ fleetApi, command, member, label: credentialLabel, url: targetUrl || undefined, built: b, target: { os, shell }, log, logPrefix });
+        const send = (built) => execVcsWithPayload({ fleetApi, command, member, label: credentialLabel, url: targetUrl || undefined, built, target: { os, shell }, log, logPrefix });
+        // The member's own credential: ask curl for the response headers too
+        // (parseVcsCurlOutput reads them), they tell the causes of a refusal
+        // apart; and a call that throws is a failed call, so one made after
+        // the pull request was opened never hides that it was.
+        const res = !existingCredential ? await send(b) : await send({ ...b, command: `${b.command} -D -` }).catch((err) => ({
+            content: [], structuredContent: { ok: false, reason: 'dispatch_failed', exitCode: null, stdout: '', stderr: (err && err.message) || String(err) },
+        }));
         const h = (res && res.structuredContent) || null;
         if (h) lastHandoff = h;
         if (h && h.ok && !credentialLogged) {
@@ -1401,7 +1462,7 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
                 // credentialAbsent: no PR was possible at all (nothing is
                 // deployed), as opposed to a deployed credential that failed.
                 // Publish PR keeps the pre-PR-support behaviour for it.
-                return { ok: false, alreadyExists: false, prUrl: null, error: message, authFailure: true, credentialAbsent: true };
+                return { ok: false, alreadyExists: false, prUrl: null, error: message, authFailure: true, ...(existingCredential ? {} : { credentialAbsent: true }) };
             }
             throw new Error(
                 `Failed to read VCS credential token for member '${member}' from the `
@@ -1465,12 +1526,12 @@ export async function raiseVcsPrForMember({ fleetApi, command, member, base, hea
             return { ...existing, prUrl: upd.prUrl || existingUrl, updated: upd.updated, updateError: upd.updateError, ...(upd.overflow ? { overflow: upd.overflow } : {}) };
         }
 
-        const authFailed = isPrAuthFailure(status, errorText);
+        const authFailed = isRefusal(status, errorText);
         if (authFailed && skippedProvider) {
             // Nothing to re-provision (the provider skipped it), so a retry
             // would resend the same credential: report it with the remedy.
             const why = await statusHint(parsedResponse);
-            return { ok: false, alreadyExists: false, prUrl: null, error: `HTTP ${status ?? '(unknown)'}: ${errorText}${why.hint} [credential used: ${credentialDesc()}]${credentialFixSuffix(lastHandoff)}${why.remedy ?? skippedRemedy()}`, authFailure: true };
+            return { ok: false, alreadyExists: false, prUrl: null, error: `HTTP ${status ?? '(unknown)'}: ${errorText}${why.hint} [credential used: ${credentialDesc()}]${existingCredential && why.hint ? '' : credentialFixSuffix(lastHandoff)}${why.remedy ?? skippedRemedy()}`, authFailure: !why.rateLimited };
         }
 
         // A provider whose duplicate-PR response is unverified declares
@@ -1669,7 +1730,13 @@ export function createVcsAuthSelfHealCallback(opts = {}) {
         // When the provider could not be resolved above, the local check has
         // not run yet: provisionVcsAuthForMember runs it once its own lookup
         // has named the provider.
-        await provisionVcsAuthForMember({ fleetApi, command, member, log, logPrefix: '[Sync] self-heal', azdevopsPatSecretName, resolvedProvider: resolved, refuseLocalNonReMintable: !resolved });
+        const { provider, existingCredential } = await provisionVcsAuthForMember({ fleetApi, command, member, log, logPrefix: '[Sync] self-heal', azdevopsPatSecretName, resolvedProvider: resolved, refuseLocalNonReMintable: !resolved });
+        if (existingCredential) {
+            // The failed command already ran with it: nothing was healed.
+            const impl = getVcsProvider(provider);
+            const setup = impl && impl.existingCredentialRemedy ? ` ${impl.existingCredentialRemedy.setup}` : '';
+            throw new Error(`nothing was re-provisioned for member '${member}': the only credential is the one already deployed (${existingCredential}); if it was refused, renew it.${setup}`);
+        }
 
         log(`[Sync] self-heal: credentials re-provisioned for member '${member}' (${label}); the failed command will be retried once.`);
     }
@@ -2259,9 +2326,10 @@ export function createVcsAuthPreflightCallback(opts = {}) {
         }
         log(`[Sync] preflight: ensuring member '${member}' has a fresh VCS credential before dispatch; calling provision_vcs_auth.`);
         try {
-            const { expiresAt, repo, scopeRepos } = await provisionVcsAuthForMember({ fleetApi, command, member, log, logPrefix: '[Sync] preflight', azdevopsPatSecretName, refuseLocalNonReMintable: true });
+            const { expiresAt, repo, scopeRepos, existingCredential } = await provisionVcsAuthForMember({ fleetApi, command, member, log, logPrefix: '[Sync] preflight', azdevopsPatSecretName, refuseLocalNonReMintable: true });
             knownGoodUntil.set(member, expiresAt);
             knownScope.set(member, { repo: repo || null, scopeRepos: scopeRepos || null });
+            if (existingCredential) return; // already logged; nothing was provisioned
             log(`[Sync] preflight: provision_vcs_auth succeeded for member '${member}'${expiresAt ? ` (expires ${expiresAt.toISOString()})` : ''}.`);
         } catch (err) {
             log(`[Sync] preflight: provision_vcs_auth failed for member '${member}' (continuing -- the existing credential may still be valid; the reactive self-heal will fire if a git/dolt command actually fails): ${err.message}`);

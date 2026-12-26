@@ -700,6 +700,44 @@ const githubCiGate = Object.freeze({
     },
 });
 
+/**
+ * Why GitHub refused a call made with a member's own token, and the fix that
+ * fits, from the status, the response headers and the body fields. The
+ * X-GitHub-SSO value carries a sign-in link, so it is never quoted.
+ * https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api
+ * @param {{ status: number|null, headers: Record<string, string>, body: any }} answer
+ * @returns {{ text: string, rateLimited?: boolean }|null} null: nothing to add
+ */
+function explainTokenFailure({ status, headers = {}, body }) {
+    if ([301, 302, 307, 308].includes(status)) {
+        return { text: 'the repository was renamed or moved: point the origin remote at its current address.' };
+    }
+    if (status !== 403 && status !== 404 && status !== 429) return null;
+    const header = (name) => String(headers[name] ?? '').trim();
+    const docs = String((body && body.documentation_url) || '');
+    const message = String((body && body.message) || '');
+    if (status !== 404) {
+        const wait = /^\d+$/.test(header('retry-after')) ? ` Retry after ${header('retry-after')} seconds.` : '';
+        if (header('x-ratelimit-remaining') === '0') {
+            const reset = /^\d{1,11}$/.test(header('x-ratelimit-reset')) ? ` It resets at ${new Date(Number(header('x-ratelimit-reset')) * 1000).toISOString()}.` : '';
+            return { rateLimited: true, text: `the hourly API rate limit of this token is used up; the token itself is fine.${reset || wait}` };
+        }
+        if (status === 429 || wait || /rate-limit/i.test(docs) || /secondary rate limit/i.test(message)) {
+            return { rateLimited: true, text: `GitHub's secondary rate limit was hit (too many requests in a short time); the token itself is fine.${wait || ' Wait a few minutes before the next try.'}` };
+        }
+    }
+    if (/^required\b/i.test(header('x-github-sso')) || /saml|single-sign-on/i.test(docs)) {
+        return { text: 'the organization requires single sign-on and this token is not approved for it: authorize the existing token for the organization in the GitHub token settings ("Configure SSO").' };
+    }
+    const list = (name) => header(name).split(',').map((s) => s.trim()).filter(Boolean);
+    const accepted = list('x-accepted-oauth-scopes');
+    const classicLacks = 'x-oauth-scopes' in headers && accepted.length > 0 && !accepted.some((s) => list('x-oauth-scopes').includes(s));
+    if (status === 403 && (classicLacks || /not accessible by personal access token/i.test(message))) {
+        return { text: 'the token needs permission for pull requests on that repository (fine-grained token: access to the repository and "Pull requests: Read and write"; classic token: the "repo" scope).' };
+    }
+    return { text: `possible causes: the token has no permission for pull requests on that repository, it cannot see the repository, or the organization has not approved it (single sign-on or its token policy)${status === 404 ? '; or the origin address is wrong' : ''}.` };
+}
+
 export const GitHubVCS = Object.freeze({
     name: 'github',
     extends: 'generic-git',
@@ -726,6 +764,11 @@ export const GitHubVCS = Object.freeze({
     // makes a provider part of resolveProvider()'s/buildVcsCommand()'s known
     // vocabulary -- see ./index.mjs's isAuthBackend().
     defaultAuthMode: 'github-app',
+    // Used only when the fleet server has no GitHub App (see ./index.mjs).
+    existingCredentialRemedy: Object.freeze({
+        setup: 'Fix: configure a GitHub App with setup_git_app, or deploy a personal access token on the member with provision_vcs_auth (provider github, github_mode pat); a personal access token needs permission to push and to open pull requests.',
+        explain: explainTokenFailure,
+    }),
     // apra-fleet-lzfv.4: GitHub's create-pull-request response dialect, stated
     // explicitly instead of left implicit in a caller (see above).
     pullRequestResponse,

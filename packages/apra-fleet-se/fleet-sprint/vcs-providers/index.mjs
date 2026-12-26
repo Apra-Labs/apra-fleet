@@ -315,6 +315,12 @@
  *                                          //   re-mintable" -- the
  *                                          //   pre-existing GitHub/generic
  *                                          //   behavior, unchanged.
+ *     existingCredentialRemedy: {         // OPTIONAL; texts for a server with
+ *       setup: string,                     //   no provider app, where a member's
+ *       explain: (answer) =>               //   own deployed credential is used:
+ *         { text, rateLimited? }|null      //   how to set one up, and why the
+ *     }                                    //   provider refused a call, from
+ *                                          //   { status, headers, body }.
  *     permissionScope: {                  // OPTIONAL; permission-scope axis.
  *       rules: RegExp[],                  //   Patterns whose match means "the
  *       describe?: (raw) => string        //   identity was understood and the

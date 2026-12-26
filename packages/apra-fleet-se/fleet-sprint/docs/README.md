@@ -142,10 +142,10 @@ resumed sprint's resync step still runs real git commands against every
   missing on origin, a fetch auth failure, or a diverged sprint branch. See
   `fleet-sprint-diagram.md` for the supported-topology notes.
 - A GitHub target needs a GitHub App configured on the fleet
-  (`setup_git_app`; see `docs/github-app-setup.md` in the apra-fleet repo):
-  the publish step mints its own `push+pr` credential through it. With only
-  a PAT the sprint still pushes the branch, but logs `[Publish PR Skipped]
-  ... GitHub App not configured` and opens no PR.
+  (`setup_git_app`; see `docs/github-app-setup.md` in the apra-fleet repo),
+  through which the publish step mints its own `push+pr` credential, or,
+  with no App configured, a personal access token deployed on the member
+  (`provision_vcs_auth`, `github_mode: pat`) that may open pull requests.
 - If a member's LLM session is stale or unauthenticated (dispatch fails with
   `empty_response`, or "member CLI likely died"), re-run `provision_llm_auth`
   for that member before retrying.

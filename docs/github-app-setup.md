@@ -179,7 +179,8 @@ A repo in `repos` is not in the installation's repository selection. Add it
 under the installation's **Repository access** (Step 3).
 
 **`GitHub App not configured. Run setup_git_app first.`** -- Step 4 not done
-on this fleet server (or a different data dir).
+on this fleet server (or a different data dir). Without an App, deploy a
+personal access token instead (`provision_vcs_auth`, `github_mode: pat`).
 
 **`No git_access level specified and none on agent config.`** -- pass
 `git_access`, or set it with `update_member`.
