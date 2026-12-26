@@ -2,10 +2,9 @@
 // Decides what main-guard.yml does with a finished, failed run on main of
 // "CI - Build & Test" (push) or of a watched nightly (schedule): nothing, one
 // re-run of the failed jobs, dispatch the autofix agent (and on which
-// GitHub-hosted runner), or alert that a nightly keeps getting no Mac.
-// decide(), previousScheduledRun(), streakLength(), capacityStreak() and
-// capacityAlert() are pure so they are unit-testable
-// (tests/main-guard-route.test.ts).
+// GitHub-hosted runner), or alert that a nightly stays red. decide(),
+// previousScheduledRun(), streakLength(), redStreak() and redAlert() are pure
+// so they are unit-testable (tests/main-guard-route.test.ts).
 //
 // Rules:
 // - A job lost to macOS runner capacity (cancelled before any step started)
@@ -13,9 +12,12 @@
 //   same definitions as macos-capacity-retry.yml (scripts/ci/capacity-retry.mjs),
 //   which owns re-runs for capacity loss; a run whose only problems are those
 //   is never re-run or dispatched here.
-// - A scheduled run lost only to capacity, whose previous scheduled run was
-//   too, is alerted (capacity-alert) once no immediate re-run of it is pending.
-//   It is not a code failure: no agent, nothing counted against the caps.
+// - A nightly red for 2 or more consecutive scheduled runs always ends in a
+//   dispatch or an alert, whatever the mix of causes: where this would do
+//   nothing and no immediate re-run is pending, it raises red-alert. No agent,
+//   nothing counted against the caps.
+// - A scheduled run that did not conclude failure (cancelled, timed_out, ...)
+//   is never re-run or dispatched; it can only raise that alert.
 // - regression-macos-retry.yml re-runs a first attempt of REGRESSION_WORKFLOW
 //   whose failed jobs all ran on macOS; such a run is not re-run here too.
 // - A scheduled (nightly) run whose real failure also failed for real in that
@@ -30,7 +32,7 @@
 //   (self-hosted, missing labels) falls back to ubuntu-latest.
 //
 // Usage:
-//   node scripts/ci/main-guard-route.mjs --attempt N --event E --workflow W < input.json
+//   node scripts/ci/main-guard-route.mjs --attempt N --event E --workflow W [--conclusion C] [--streak S] < input.json
 // where input.json is {"jobs": [...], "prevJobs": [...], "prevScheduledJobs": [...]}:
 // jobs of GET /repos/O/R/actions/runs/ID/attempts/N/jobs, prevJobs: attempt
 // N-1 (or []), prevScheduledJobs: the latest attempt of the workflow's
@@ -41,10 +43,11 @@
 // where runs.json is the workflow_runs array of the workflow's completed
 // scheduled runs on main. Writes prev_run_id and streak to $GITHUB_OUTPUT.
 //
-//   node scripts/ci/main-guard-route.mjs capacity-alert --workflow W --run-url U [--notify LOGIN] < history.json
-// where history.json is [{"id", "created_at", "jobs": [...]}], newest (the
-// current run, with every attempt's jobs) first. Prints the alert comment, or nothing without a capacity
-// streak; writes since, since_date and truncated to $GITHUB_OUTPUT.
+//   node scripts/ci/main-guard-route.mjs red-alert --workflow W --run-url U [--notify LOGIN] < history.json
+// where history.json is the red streak, newest (the current run, with every
+// attempt's jobs) first: [{"id", "created_at", "conclusion", "url", "jobs"}].
+// Prints the alert comment, or nothing below 2 runs; writes since and
+// since_date to $GITHUB_OUTPUT.
 import { readFileSync, appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { capacityLost, onMacos, AGGREGATOR, classify, latestJobs, maskedFailures, decide as capacityDecide } from './capacity-retry.mjs';
@@ -61,8 +64,8 @@ export const REGRESSION_WORKFLOW = 'Regression - install/upgrade proof';
 /** The nightly whose capacity losses macos-capacity-retry.yml re-runs at once. */
 export const ARM_WORKFLOW = 'macOS Apple silicon - full lane nightly';
 
-/** Scheduled runs, newest first, read to find where a capacity streak began. */
-export const CAPACITY_HISTORY = 14;
+/** Scheduled runs the alert reads; a streak that fills them is "at least" that long. */
+export const ALERT_HISTORY = 30;
 
 const HOSTED = /^(ubuntu|windows|macos)-[a-z0-9.-]+$/i;
 const FAMILY_ORDER = ['ubuntu', 'windows', 'macos'];
@@ -99,26 +102,28 @@ export function pickRunner(realJobs) {
 }
 
 /**
- * @param {{jobs: Array<object>, prevJobs?: Array<object>, prevScheduledJobs?: Array<object>, attempt: number, event?: string, workflow?: string}} input
- * @returns {{action: 'none'|'rerun'|'dispatch'|'capacity-alert', reason: string, runner: string, failedJobs: string[]}}
+ * @param {{jobs: Array<object>, prevJobs?: Array<object>, prevScheduledJobs?: Array<object>, attempt: number, event?: string, workflow?: string, conclusion?: string, streak?: number}} input
+ * @returns {{action: 'none'|'rerun'|'dispatch'|'red-alert', reason: string, runner: string, failedJobs: string[]}}
  */
-export function decide({ jobs, prevJobs = [], prevScheduledJobs = [], attempt, event = 'push', workflow = '' }) {
+export function decide({ jobs, prevJobs = [], prevScheduledJobs = [], attempt, event = 'push', workflow = '', conclusion = 'failure', streak = 1 }) {
   const none = (reason) => ({ action: 'none', reason, runner: '', failedJobs: [] });
   if (!(attempt >= 1)) return none(`bad attempt ${attempt}`);
   if (event !== 'push' && event !== 'schedule') return none(`event ${event} is not handled`);
   const bad = jobs.filter(isBad);
-  if (bad.length === 0) return none('no job failed');
+  // Another workflow is about to re-run this attempt, which wakes this one again.
+  const retryPending =
+    (workflow === REGRESSION_WORKFLOW && attempt === 1 && bad.length > 0 && bad.every(onMacos)) ||
+    (workflow === ARM_WORKFLOW && capacityDecide(jobs, attempt).rerun);
+  // Nothing to re-run or dispatch. A nightly that stays red must still be seen.
+  const quiet = (reason) =>
+    event === 'schedule' && streak >= 2 && !retryPending
+      ? { action: 'red-alert', reason: `${reason}; red ${streak} scheduled runs running`, runner: '', failedJobs: [] }
+      : none(reason);
+  if (conclusion !== 'failure') return quiet(`the run concluded ${conclusion}, which is not routed`);
+  if (bad.length === 0) return quiet('no job failed');
   const real = bad.filter(isReal);
   if (real.length === 0) {
-    const repeatedLoss = event === 'schedule' && classify(jobs).only && classify(prevScheduledJobs).only;
-    // Wait for the immediate re-run of this attempt: it may still get a Mac.
-    const retryPending =
-      (workflow === REGRESSION_WORKFLOW && attempt === 1 && bad.every(onMacos)) ||
-      (workflow === ARM_WORKFLOW && capacityDecide(jobs, attempt).rerun);
-    if (repeatedLoss && !retryPending) {
-      return { action: 'capacity-alert', reason: 'no macOS runner capacity in this and the previous scheduled run; not a code failure', runner: '', failedJobs: [] };
-    }
-    return none('only macOS runner capacity loss (and the aggregators it failed); macos-capacity-retry.yml owns re-runs, not a code failure');
+    return quiet('only macOS runner capacity loss (and the aggregators it failed); macos-capacity-retry.yml owns re-runs, not a code failure');
   }
   const failedJobs = real.map((j) => j.name);
   const dispatch = (why) => ({ action: 'dispatch', reason: `${why}: ${failedJobs.join(', ')}`, runner: pickRunner(real), failedJobs });
@@ -173,15 +178,12 @@ export function streakLength(runs, current) {
 }
 
 /**
- * The consecutive scheduled runs, ending with the current one, that are red
- * only because of macOS runner capacity, and what did not run in them.
- * @param {Array<{id: number, created_at: string, jobs: Array<object>}>} history newest first
+ * What a red streak of a nightly is made of.
+ * @param {Array<{id: number, created_at: string, conclusion: string, url?: string, jobs: Array<object>}>} history
+ *   the red scheduled runs, newest first
  */
-export function capacityStreak(history) {
-  const capacityOnly = (run) => classify(latestJobs(run.jobs)).only && maskedFailures(run.jobs).length === 0;
-  let length = 0;
-  while (length < history.length && capacityOnly(history[length])) length += 1;
-  const streak = history.slice(0, length);
+export function redStreak(history) {
+  const length = history.length;
   // A matrix job skipped as a whole keeps its unexpanded name, which stands for
   // every one of its legs.
   const plain = (name) => name.replace(/(, )?[^,()]*\$\{\{[^}]*\}\}/g, '');
@@ -191,41 +193,63 @@ export function capacityStreak(history) {
   const day = (run) => run.created_at.slice(0, 10);
   // The first run of the unbroken stretch, ending now, that missed this job.
   const since = (name) => {
-    let from = day(streak[0]);
-    for (const run of streak) {
+    let from = day(history[0]);
+    for (const run of history) {
       const same = latestJobs(run.jobs).filter((j) => j.name === name || covers(j.name, name) || covers(name, j.name));
       if (same.length === 0 || !same.every((j) => capacityLost(j) || j.conclusion === 'skipped')) break;
       from = day(run);
     }
     return from;
   };
-  const latest = length > 0 ? latestJobs(streak[0].jobs) : [];
   const listed = (jobs) => jobs.map((j) => ({ name: plain(j.name), since: since(j.name) }));
+  const realNames = (run) => [...maskedFailures(run.jobs), ...classify(latestJobs(run.jobs)).real].map((j) => j.name);
+  const jobs = length > 0 ? history[0].jobs : [];
+  const latest = latestJobs(jobs);
+  const masked = maskedFailures(jobs);
+  const hidden = new Set(masked.map((j) => j.name));
   return {
     length,
-    id: length > 0 ? streak[length - 1].id : null,
-    since: length > 0 ? day(streak[length - 1]) : '',
-    truncated: length >= CAPACITY_HISTORY,
-    notRun: listed(latest.filter(capacityLost)),
+    id: length > 0 ? history[length - 1].id : null,
+    since: length > 0 ? day(history[length - 1]) : '',
+    truncated: length >= ALERT_HISTORY,
+    conclusion: history[0]?.conclusion ?? '',
+    onlyCapacity: history.every((run) => classify(latestJobs(run.jobs)).only && maskedFailures(run.jobs).length === 0),
+    notRun: listed(latest.filter((j) => capacityLost(j) && !hidden.has(j.name))),
     // Skipped jobs carry no runner labels, so the name says which are macOS.
     skipped: listed(latest.filter((j) => j.conclusion === 'skipped' && /macos/i.test(j.name))),
+    // Failed in its steps, then its re-run got no Mac.
+    masked: masked.map((now) => {
+      const failed = jobs.filter((j) => j.name === now.name && isReal(j)).at(-1);
+      return { name: now.name, attempt: failed.run_attempt, url: failed.html_url ?? '' };
+    }),
+    other: classify(latest).real.map((j) => ({ name: j.name, conclusion: j.conclusion })),
+    earlier: history
+      .slice(1)
+      .map((run) => ({ day: day(run), url: run.url ?? '', names: realNames(run).map(plain) }))
+      .filter((run) => run.names.length > 0),
   };
 }
 
-/** The alert comment for a capacity streak of 2 or more runs, else ''. */
-export function capacityAlert(streak, { workflow, runUrl, notify = '' }) {
+/** The alert comment for a red streak of 2 or more scheduled runs, else ''. */
+export function redAlert(streak, { workflow, runUrl, notify = '' }) {
   if (streak.length < 2) return '';
-  const list = (jobs) => jobs.map((j) => `- \`${j.name}\`: first missed in the run of ${j.since}`);
+  const section = (title, items, line) => (items.length > 0 ? ['', title, ...items.map(line)] : []);
+  const missed = (j) => `- \`${j.name}\`: first missed in the run of ${j.since}`;
+  const count = `${streak.truncated ? 'at least ' : ''}${streak.length} consecutive scheduled runs on main, since ${streak.since}`;
+  const headline = streak.onlyCapacity
+    ? `GitHub had no Mac free: \`${workflow}\` is red only for that reason in ${count}.`
+    : `\`${workflow}\` is red in ${count}. This is not only a Mac shortage: read the whole list below.`;
   return [
     // Names the streak by its first run; main-guard.yml matches this line.
-    `<!-- main-guard:capacity-alert since=${streak.id} -->`,
-    `${notify ? `@${notify} ` : ''}GitHub had no Mac free: \`${workflow}\` is red only for that reason in ${streak.truncated ? 'at least ' : ''}${streak.length} consecutive scheduled runs on main, since ${streak.since}.`,
+    `<!-- main-guard:red-alert since=${streak.id} -->`,
+    `${notify ? `@${notify} ` : ''}${headline}`,
+    ...section('**Failed in its steps, and the re-run then got no Mac.** The failure has not been disproved:', streak.masked, (j) => `- \`${j.name}\`: failed in attempt ${j.attempt} (${j.url})`),
+    ...section('GitHub had no Mac free for these jobs, which have not run:', streak.notRun, missed),
+    ...section('Skipped because a job they need did not run:', streak.skipped, missed),
+    ...section(`Also unsuccessful in the latest run (concluded \`${streak.conclusion}\`):`, streak.other, (j) => `- \`${j.name}\` (${j.conclusion})`),
+    ...section('Earlier runs of this streak had failures that were not a shortage:', streak.earlier, (r) => `- ${r.day}: ${r.names.map((n) => `\`${n}\``).join(', ')} (${r.url})`),
     '',
-    'Jobs that have not run:',
-    ...list(streak.notRun),
-    ...(streak.skipped.length > 0 ? ['', 'Skipped because a job they need did not run:', ...list(streak.skipped)] : []),
-    '',
-    `No job failed in its steps in the latest attempt of these runs, so no autofix agent is dispatched. The failed jobs are re-run a limited number of times; a green run closes this issue. Latest run: ${runUrl}`,
+    `No autofix agent is dispatched for the latest run${streak.onlyCapacity ? ', and no job failed in its steps in the latest attempt of these runs' : ''}. Jobs lost to a shortage are re-run a limited number of times; a green run closes this issue. Latest run: ${runUrl}`,
   ].join('\n');
 }
 
@@ -250,16 +274,16 @@ function runsMain() {
 }
 
 function alertMain() {
-  const streak = capacityStreak(JSON.parse(readFileSync(0, 'utf8')));
-  const text = capacityAlert(streak, { workflow: arg('--workflow') ?? '', runUrl: arg('--run-url') ?? '', notify: arg('--notify') ?? '' });
-  console.error(`capacity streak: ${streak.length}`);
+  const streak = redStreak(JSON.parse(readFileSync(0, 'utf8')));
+  const text = redAlert(streak, { workflow: arg('--workflow') ?? '', runUrl: arg('--run-url') ?? '', notify: arg('--notify') ?? '' });
+  console.error(`red streak: ${streak.length}`);
   if (text) console.log(text);
-  output([`since=${streak.id ?? ''}`, `since_date=${streak.since}`, `truncated=${streak.truncated}`]);
+  output([`since=${streak.id ?? ''}`, `since_date=${streak.since}`]);
 }
 
 function main() {
   if (process.argv[2] === 'runs') return runsMain();
-  if (process.argv[2] === 'capacity-alert') return alertMain();
+  if (process.argv[2] === 'red-alert') return alertMain();
   const attempt = Number(arg('--attempt') ?? NaN);
   const input = JSON.parse(readFileSync(0, 'utf8'));
   const d = decide({
@@ -269,6 +293,8 @@ function main() {
     attempt,
     event: arg('--event') ?? 'push',
     workflow: arg('--workflow') ?? '',
+    conclusion: arg('--conclusion') ?? 'failure',
+    streak: Number(arg('--streak') || 1),
   });
   console.log(`action=${d.action} runner=${d.runner || '-'}: ${d.reason}`);
   output([`action=${d.action}`, `runner=${d.runner}`, `failed_jobs=${d.failedJobs.join(', ')}`, `reason=${d.reason}`]);

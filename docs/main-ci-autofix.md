@@ -20,8 +20,8 @@ test lane and the installer build; each is judged by its own job name).
      ran, plus the `build-and-test (<os>)` aggregators it failed): do nothing.
      `macos-capacity-retry.yml` owns those re-runs, with the same definitions
      (`scripts/ci/capacity-retry.mjs`), so the two never both re-run a run.
-     A nightly lost that way in two consecutive scheduled runs gets the
-     capacity alert (see "When GitHub has no Mac");
+     A nightly that stays red and would end here gets the red-streak alert (see
+     "A nightly that stays red");
    - a first attempt of `Regression - install/upgrade proof` whose failed jobs
      all ran on macOS: do nothing; `regression-macos-retry.yml` re-runs it;
    - a nightly whose real failure also failed for real (same job name) in that
@@ -102,7 +102,8 @@ test lane and the installer build; each is judged by its own job name).
 
 Streak alert: when a nightly has failed 2 or more consecutive scheduled runs
 on main and no fix PR for it is open, `claim` @mentions `MAIN_AUTOFIX_NOTIFY`
-on its issue, once per issue (so once per streak; the issue closes on green).
+on its issue, once per issue (so once per streak; the issue closes on green),
+unless the red-streak alert below already did.
 The alert is posted before the skip rules, so it fires even when the dispatch
 is skipped.
 
@@ -127,16 +128,32 @@ run of that workflow on main is queued or running. A real failure is never
 re-run by the sweep, including one from an earlier attempt whose re-run then
 got no Mac; such a run stays red and is not alerted.
 
-Alert (`capacity-alert` in main-guard.yml): when a nightly's scheduled run is
-red only for that reason, the previous scheduled run was too, and no immediate
-re-run is pending, the nightly's one `main-red` + `nightly` issue (opened if
-needed) gets a comment that @mentions `MAIN_AUTOFIX_NOTIFY`, says GitHub had
-no Mac free, and lists the jobs that have not run and since which run. There is
-one such comment, and one mention, per streak; later attempts and nights edit
-it. A green run closes the issue like any other.
+See "A nightly that stays red" for the alert.
 
 A real failure that first shows at attempt 3 or later (after capacity re-runs)
 is dispatched without a flake re-run.
+
+## A nightly that stays red
+
+A nightly red for 2 or more consecutive scheduled runs on main always ends in
+an autofix dispatch or one visible alert, whatever the mix of causes.
+
+`red-alert` (main-guard.yml) covers the runs that would otherwise end in
+nothing: capacity loss, a run with no failed job, and a run that concluded
+other than `failure` (cancelled, timed out), which is never re-run or
+dispatched. It waits while an immediate re-run of the attempt is pending, but
+not for the sweep's later ones. The nightly's one `main-red` + `nightly`
+issue (opened if needed) gets a comment that @mentions
+`MAIN_AUTOFIX_NOTIFY` and lists:
+
+- jobs that got no Mac, and the first run each missed;
+- jobs that failed in their steps and whose re-run then got no Mac (job,
+  attempt, link), stated as not disproved;
+- other unsuccessful jobs, and earlier runs of the streak whose failures were
+  not a shortage.
+
+There is one such comment per streak; later attempts and nights edit it. It and
+the streak alert of `claim` count for each other, so a streak mentions you once.
 
 ## What needs you
 
@@ -150,7 +167,7 @@ is dispatched without a flake re-run.
 | Nightly red 2+ nights, no fix PR | Issue comment @mentioning you, once per streak | Look at the issue |
 | Skipped (cap, open fix PR, assigned, main moved, newer green nightly) | Issue comment with the reason | Depends on the reason |
 | Only macOS capacity loss, one night (or CI) | Nothing from main-guard | None (`macos-capacity-retry.yml` re-runs) |
-| Nightly without a Mac 2+ scheduled runs | Issue comment @mentioning you, once per streak | None required; run the listed jobs yourself if you need their result |
+| Nightly red 2+ scheduled runs, nothing dispatched | Issue comment @mentioning you, once per streak | Read the list; check any job that failed before its re-run was lost |
 
 ## Safety model
 
@@ -218,7 +235,7 @@ wrong or, through text in logs, code or commit messages, manipulated.
    defused, so it can neither ping anyone nor close issues.
    The secret scan is pattern-based and best-effort; it is a second line
    behind keeping secrets away from the agent in the first place.
-6. Claim, daily-cap, streak-alert and capacity-alert markers, and the issues themselves, only
+6. Claim, daily-cap, streak-alert and red-alert markers, and the issues themselves, only
    count when posted by `github-actions[bot]`, so a comment or issue from
    anyone else cannot block or exhaust autofix.
 7. Secrets live in GitHub Environments restricted to the `main` branch:

@@ -56,7 +56,7 @@ packaging change, dispatch the nightly on your branch
 `macos-capacity-retry.yml` re-runs the failed jobs of that run, or of a
 push-to-main CI run, when a macOS job in it was cancelled before any step
 started (no runner) and nothing else really failed. It also sweeps the watched
-nightlies hours later, and main-guard raises an issue when a nightly gets no Mac
+nightlies hours later, and main-guard raises an issue when a nightly stays red
 two scheduled runs in a row (docs/main-ci-autofix.md).
 
 A vitest test or hook may take 30 s (`vitest.config.ts`). That limit only ends a
