@@ -394,6 +394,7 @@ describe('a nightly that stays red', () => {
     const again = { ...nightly, jobs: [failed(WIN, ['windows-2022'])], prevJobs: [cut], attempt: 2 };
     expect(decide({ ...again, prevConclusion: 'cancelled' }).action).toBe('rerun');
     expect(decide({ ...again, prevConclusion: 'failure' }).action).toBe('dispatch');
+    expect(decide({ ...again, event: 'push', prevConclusion: 'cancelled' }).action).toBe('dispatch');
   });
 });
 

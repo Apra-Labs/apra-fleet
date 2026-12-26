@@ -124,7 +124,8 @@ export function decide({ jobs, prevJobs = [], prevScheduledJobs = [], attempt, e
     const lastNight = new Set(markCut(prevScheduledJobs, prevScheduledConclusion).filter(isReal).map((j) => j.name));
     if (real.some((j) => lastNight.has(j.name))) return dispatch('also failed in the previous scheduled run');
   }
-  const prevReal = new Set(markCut(prevJobs, prevConclusion).filter(isReal).map((j) => j.name));
+  // Push routing takes the previous attempt as it is.
+  const prevReal = new Set(markCut(prevJobs, event === 'schedule' ? prevConclusion : '').filter(isReal).map((j) => j.name));
   const repeated = real.filter((j) => prevReal.has(j.name));
   if (repeated.length === 0 && attempt <= MAX_RERUN_ATTEMPT) {
     if (workflow === REGRESSION_WORKFLOW && attempt === 1 && bad.every(onMacos)) {
