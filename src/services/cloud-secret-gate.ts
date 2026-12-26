@@ -121,6 +121,11 @@ export function setCloudSignInsListener(fn: (() => void) | null): void {
 }
 
 /** A git sign-in was made from a cloud secret (provision_vcs_auth). Never throws. */
+/** True while cloud secrets are in use on this computer. */
+export function cloudSecretsInUse(): boolean {
+  return activeCloudSecretStore() !== null;
+}
+
 export function cloudSignInsChanged(): void {
   try { signInsChanged?.(); } catch { /* looked at again after the next pull */ }
 }

@@ -69,7 +69,7 @@ export function usableVcsCredentials(agent: Agent): VcsCredentialEntry[] {
 
 /** True when any member has a sign-in made from a cloud secret. Changes no file. */
 export function anyCloudSignIn(): boolean {
-  try { return peekAgents().some((a) => Object.values(a.vcsCredentials ?? {}).some((r) => r.cloudSecret)); } catch { return false; }
+  try { return peekAgents().some((a) => Object.values(a.vcsCredentials ?? {}).some((r) => r.cloudSecret || r.unsettled)); } catch { return false; }
 }
 
 /**
@@ -78,11 +78,17 @@ export function anyCloudSignIn(): boolean {
  * now. The order of the labels stays. Returns whether it was still that one.
  */
 export function updateCloudSignIn(agentId: string, label: string, id: string, change: (r: VcsCredentialRecord & { cloudSecret: CloudSignIn }) => VcsCredentialRecord | null): boolean {
+  return changeVcsRecord(agentId, label, (r) => (r.cloudSecret?.id === id ? change(r as VcsCredentialRecord & { cloudSecret: CloudSignIn }) : undefined));
+}
+
+/** Changes the record of a label in place; null drops it. False when there is none, or `change` returns undefined. */
+export function changeVcsRecord(agentId: string, label: string, change: (r: VcsCredentialRecord) => VcsCredentialRecord | null | undefined): boolean {
   const fresh = getAgent(agentId);
   const rec = fresh?.vcsCredentials?.[label];
-  if (!fresh || rec?.cloudSecret?.id !== id) return false;
+  if (!fresh || !rec) return false;
+  const next = change(rec);
+  if (next === undefined) return false;
   const map = getVcsCredentials(fresh);
-  const next = change(rec as VcsCredentialRecord & { cloudSecret: CloudSignIn });
   if (next) map[label] = next; else delete map[label];
   updateAgent(agentId, { vcsCredentials: map, ...mirrorFields(map) });
   return true;

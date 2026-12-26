@@ -13,17 +13,24 @@
  *    restart. From the mark on no command gets the sign-in.
  *  - Removing needs evidence: a list the cloud sent, a local delete, the expiry,
  *    another join. What is merely unknown changes nothing.
+ *  - A renewal counts only once the member confirmed, by a digest, that git gets
+ *    the new value there.
+ *  - A deploy from a cloud secret over a sign-in of another kind that broke off
+ *    leaves a note (`unsettled`). The file is taken for a cloud one only when
+ *    its digest is that of the cloud value; else the note is dropped.
+ *  - Each member is worked on by itself: one that hangs holds up no other.
  *  - A member that cannot be reached is tried again, first after a minute, then
  *    at growing intervals up to half an hour. The log names the member.
  *
  * No text here quotes what a member or a transport answered: it could hold the
  * value that was sent.
  */
-import type { Agent, CloudSignIn, CloudSignInEnd, VcsCredentialRecord } from '../types.js';
+import type { Agent, CloudSignIn, CloudSignInEnd, UnsettledCloudDeploy, VcsCredentialRecord } from '../types.js';
 import type { CloudSecretStore } from './cloud-secret-store.js';
 import { getOsCommands } from '../os/index.js';
-import { GIT_HELPER_GONE } from '../os/os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_SHA256 } from '../os/os-commands.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
+import { decryptPassword, sha256Hex } from '../utils/crypto.js';
 import { logSafe } from './cloud-http.js';
 import { cancelCredentialCleanup } from './credential-cleanup.js';
 import { cloudSidePolicy } from './credential-store.js';
@@ -31,13 +38,14 @@ import { deleteSecretFile, sweepSecretTemp } from './cloud-secret-file.js';
 import { cloudSecretsPath } from './cloud-secret-gate.js';
 import { getAgent, getAllAgents } from './registry.js';
 import { getStrategy } from './strategy.js';
-import { cloudSignInEndText, updateCloudSignIn } from './vcs-credential-record.js';
-import { vcsProviderServices } from './vcs-credential-revoke.js';
-import { PROVIDER_HOSTS } from './vcs/constants.js';
+import { changeVcsRecord, cloudSignInEndText, updateCloudSignIn } from './vcs-credential-record.js';
+import { removeCloudSignInFile, vcsProviderServices } from './vcs-credential-revoke.js';
 import { asVcsUpkeep } from './vcs-sign-in-guard.js';
 
 export const RETRY_FIRST_MS = 60_000;
 export const RETRY_MAX_MS = 30 * 60_000;
+/** A command whose answer was lost can still run on the member for this long. */
+export const SETTLE_AFTER_MS = 2 * 60_000;
 const COMMAND_TIMEOUT_MS = 15_000;
 const MAX_TIMER_MS = 6 * 60 * 60_000;
 
@@ -59,13 +67,16 @@ export interface CloudSignIns {
   endAll(why: CloudSignInEnd): void;
   /** True while a removal or a renewal is still to be done. */
   open(): boolean;
-  /** Resolves when no pass is running (tests). */
+  /** Resolves when no work is running (tests). */
   idle(): Promise<void>;
   stop(): void;
 }
 
 type CloudRecord = VcsCredentialRecord & { cloudSecret: CloudSignIn };
-interface Job { agent: Agent; label: string; rec: CloudRecord; what: 'remove' | 'renew' }
+type NotedRecord = VcsCredentialRecord & { unsettled: UnsettledCloudDeploy };
+interface Job { agent: Agent; label: string; name: string; what: 'remove' | 'renew' | 'settle' }
+
+const COULD_NOT = { remove: 'could not be removed', renew: 'could not be written again with the new value', settle: 'could not be checked after a deploy from this secret broke off' };
 
 function cloudRecords(agents: Agent[]): { agent: Agent; label: string; rec: CloudRecord }[] {
   return agents.flatMap((agent) => Object.entries(agent.vcsCredentials ?? {})
@@ -73,16 +84,23 @@ function cloudRecords(agents: Agent[]): { agent: Agent; label: string; rec: Clou
     .map(([label, rec]) => ({ agent, label, rec })));
 }
 
+function notedRecords(agents: Agent[]): { agent: Agent; label: string; rec: NotedRecord }[] {
+  return agents.flatMap((agent) => Object.entries(agent.vcsCredentials ?? {})
+    .filter((e): e is [string, NotedRecord] => !!e[1].unsettled)
+    .map(([label, rec]) => ({ agent, label, rec })));
+}
+
 export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
   const now = deps.now ?? (() => Date.now());
   const store = deps.store;
   let stopped = false;
-  let running: Promise<void> | null = null;
-  let again = false;
-  let attempt = 0;
-  let retryTimer: unknown = null;
+  /** Members that are worked on now, and those that need another turn after it. */
+  const running = new Map<string, Promise<void>>();
+  const again = new Set<string>();
+  /** Members with open work, and their next try. */
+  const open = new Set<string>();
+  const retries = new Map<string, { attempt: number; timer: unknown }>();
   let expiryTimer: unknown = null;
-  let left = 0;
   const failing = new Set<string>();
 
   function agents(): Agent[] {
@@ -119,6 +137,11 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
     return members === '*' || members.includes(agent.friendlyName) ? now_ : null;
   }
 
+  function markNote(agentId: string, label: string, why: CloudSignInEnd): void {
+    changeVcsRecord(agentId, label, (r) => (!r.unsettled || r.unsettled.cloudSecret.removal ? undefined
+      : { ...r, unsettled: { ...r.unsettled, cloudSecret: { ...r.unsettled.cloudSecret, removal: { why, since: new Date(now()).toISOString() } } } }));
+  }
+
   function mark(agentId: string, label: string, cs: CloudSignIn, why: CloudSignInEnd): void {
     updateCloudSignIn(agentId, label, cs.id, (r) => (r.cloudSecret.removal ? r : { ...r, cloudSecret: { ...r.cloudSecret, removal: { why, since: new Date(now()).toISOString() } } }));
   }
@@ -139,15 +162,24 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
         });
       }
     }
-    return cloudRecords(agents()).flatMap(({ agent, label, rec }): Job[] => {
-      if (rec.cloudSecret.removal) return [{ agent, label, rec, what: 'remove' }];
-      return renewal(agent, rec.cloudSecret) ? [{ agent, label, rec, what: 'renew' }] : [];
-    });
+    for (const { agent, label, rec } of notedRecords(agents())) {
+      const why = rec.unsettled.cloudSecret.removal ? null : endOf(agent, rec.unsettled.cloudSecret);
+      if (why) markNote(agent.id, label, why);
+    }
+    const fresh = agents();
+    return [
+      ...notedRecords(fresh).map(({ agent, label, rec }): Job => ({ agent, label, name: rec.unsettled.cloudSecret.name, what: 'settle' })),
+      ...cloudRecords(fresh).flatMap(({ agent, label, rec }): Job[] => {
+        const { name } = rec.cloudSecret;
+        if (rec.cloudSecret.removal) return [{ agent, label, name, what: 'remove' }];
+        return renewal(agent, rec.cloudSecret) ? [{ agent, label, name, what: 'renew' }] : [];
+      }),
+    ];
   }
 
-  async function sendJob(job: Job): Promise<boolean> {
+  /** True: done. False: to be tried again. 'wait': it is too early to tell. */
+  async function sendJob(job: Job): Promise<boolean | 'wait'> {
     const { agent, label } = job;
-    const id = job.rec.cloudSecret.id;
     const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
     const strategy = getStrategy(agent);
     const exec = async (cmd: string): Promise<string> => {
@@ -155,13 +187,33 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
       if (r.code !== 0) throw new Error('the command failed on the member');
       return r.stdout;
     };
-    const removeFile = async (): Promise<boolean> => {
-      await exec(cmds.gitCredentialHelperRemove(PROVIDER_HOSTS[job.rec.provider], label, job.rec.scopeUrl, agent.id)).catch(() => {});
-      return (await exec(cmds.gitCredentialHelperCheck(label, agent.id))).includes(GIT_HELPER_GONE);
-    };
     // The record now, not the one the plan saw.
     const rec = getAgent(agent.id)?.vcsCredentials?.[label];
-    if (rec?.cloudSecret?.id !== id) return true;
+    const removeFile = (): Promise<boolean> => removeCloudSignInFile(agent, { provider: rec!.provider, label, scopeUrl: rec!.scopeUrl, memberScoped: true }, cmds, exec);
+    /** Whether git gets the value with this digest on the member. */
+    const holds = async (digest: string): Promise<boolean> => (await exec(cmds.gitCredentialHelperDigest(label, agent.id))).includes(GIT_HELPER_SHA256 + digest);
+    if (rec?.unsettled) {
+      const note = rec.unsettled;
+      const drop = (): boolean => changeVcsRecord(agent.id, label, (r) => { const { unsettled: _done, ...rest } = r; return rest; });
+      if (await holds(decryptPassword(note.digest))) {
+        if (!rec.memberScoped) {
+          // The recorded sign-in is the shared file of an older release; the member's own file is only the cloud one.
+          if (!await removeFile()) return false;
+          drop();
+          return true;
+        }
+        changeVcsRecord(agent.id, label, () => ({ provider: note.provider, scopeUrl: note.scopeUrl, memberScoped: true, cloudSecret: note.cloudSecret }));
+        cancelCredentialCleanup(agent.id, label);
+        again.add(agent.id);
+        deps.log(`cloud secret ${logSafe(note.cloudSecret.name)}: the git sign-in "${label}" of member ${logSafe(agent.friendlyName)} holds its value, although the deploy was reported as failed; it now follows this secret`);
+        return true;
+      }
+      if (now() - Date.parse(note.since) < SETTLE_AFTER_MS) return 'wait';
+      drop();
+      return true;
+    }
+    if (!rec?.cloudSecret) return true;
+    const id = rec.cloudSecret.id;
     if (rec.cloudSecret.removal) {
       const { why } = rec.cloudSecret.removal;
       if (!await removeFile()) return false;
@@ -177,7 +229,7 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
       // One field per provider; the others only end up in the metadata, which is dropped here.
       type: 'pat', token: next.value, api_token: next.value, pat: next.value, workspace: '', org_url: rec.scopeUrl, ghLogin: 'cloud-secret',
     }, label, rec.scopeUrl);
-    if (!deployed.success) return false;
+    if (!deployed.success || !await holds(sha256Hex(next.value))) return false;
     const still = updateCloudSignIn(agent.id, label, id, (r) => {
       // The expiry the person gave was the old token's.
       const { expiresAt: _old, ...rest } = r;
@@ -194,35 +246,25 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
 
   /** The jobs of one member, one after the other. Returns how many are still open. */
   async function forMember(jobs: Job[]): Promise<number> {
+    if (jobs.length === 0) return 0;
     const { agent } = jobs[0];
     let reachable = false;
     try { reachable = (await getStrategy(agent).testConnection()).ok; } catch { /* not reachable */ }
-    let open = 0;
+    let left = 0;
     for (const job of jobs) {
-      if (stopped) return open + 1;
-      let done = false;
-      let busy = false;
+      if (stopped) return left + 1;
+      let r: boolean | 'busy' | 'wait' = false;
       if (reachable) {
-        try {
-          const r = await asVcsUpkeep(agent.id, job.label, () => sendJob(job));
-          busy = r === 'busy';
-          done = r === true;
-        } catch { /* tried again */ }
+        try { r = await asVcsUpkeep(agent.id, job.label, () => sendJob(job)); } catch { /* tried again */ }
       }
       const key = `${agent.id}|${job.label}|${job.what}`;
-      if (done) { failing.delete(key); continue; }
-      open++;
-      if (busy || failing.has(key)) continue;
+      if (r === true) { failing.delete(key); continue; }
+      left++;
+      if (r !== false || failing.has(key)) continue;
       failing.add(key);
-      deps.log(`cloud secret ${logSafe(job.rec.cloudSecret.name)}: the git sign-in "${job.label}" of member ${logSafe(agent.friendlyName)} could not be ${job.what === 'remove' ? 'removed' : 'written again with the new value'} (${reachable ? 'the command did not work there' : 'the member cannot be reached'}); it is tried again until it works`);
+      deps.log(`cloud secret ${logSafe(job.name)}: the git sign-in "${job.label}" of member ${logSafe(agent.friendlyName)} ${COULD_NOT[job.what]} (${reachable ? 'the command did not work there' : 'the member cannot be reached'}); it is tried again until it works`);
     }
-    return open;
-  }
-
-  async function pass(): Promise<void> {
-    const byMember = new Map<string, Job[]>();
-    for (const j of plan()) byMember.set(j.agent.id, [...(byMember.get(j.agent.id) ?? []), j]);
-    left = byMember.size === 0 ? 0 : (await Promise.all([...byMember.values()].map(forMember))).reduce((a, b) => a + b, 0);
+    return left;
   }
 
   function armExpiry(): void {
@@ -233,34 +275,50 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
     expiryTimer = deps.setTimeout(() => { expiryTimer = null; reconcile(); }, Math.min(MAX_TIMER_MS, Math.max(0, Math.min(...next) - now())));
   }
 
+  /** The work of one member, by the records as they are when it starts. */
+  function work(id: string): void {
+    if (stopped) return;
+    if (running.has(id)) { again.add(id); return; }
+    const before = retries.get(id);
+    if (before) deps.clearTimeout(before.timer);
+    const run = (async () => {
+      let left = 1;
+      try { left = await forMember(plan().filter((j) => j.agent.id === id)); } catch { /* tried again */ }
+      if (left > 0) open.add(id); else open.delete(id);
+    })().finally(() => {
+      running.delete(id);
+      if (stopped) return;
+      if (again.delete(id)) { work(id); return; }
+      armExpiry();
+      if (!open.has(id)) { retries.delete(id); return; }
+      const attempt = retries.get(id)?.attempt ?? 0;
+      retries.set(id, { attempt: attempt + 1, timer: deps.setTimeout(() => work(id), Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** Math.min(attempt, 10))) });
+    });
+    running.set(id, run);
+  }
+
   function reconcile(): void {
     if (stopped) return;
-    if (running) { again = true; return; }
-    if (retryTimer !== null) { deps.clearTimeout(retryTimer); retryTimer = null; }
-    running = (async () => {
-      try { await pass(); } catch { left = Math.max(left, 1); }
-    })().finally(() => {
-      running = null;
-      if (stopped) return;
-      if (again) { again = false; reconcile(); return; }
-      armExpiry();
-      if (left === 0) { attempt = 0; return; }
-      retryTimer = deps.setTimeout(() => { retryTimer = null; reconcile(); }, Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** Math.min(attempt, 10)));
-      attempt++;
-    });
+    let ids: string[];
+    // The records could not be written: each member with one is looked at (and tried again) by itself.
+    try { ids = plan().map((j) => j.agent.id); } catch { ids = [...cloudRecords(agents()), ...notedRecords(agents())].map((r) => r.agent.id); }
+    for (const id of new Set([...ids, ...open])) work(id);
+    armExpiry();
   }
 
   return {
     reconcile,
     endAll(why) {
       for (const { agent, label, rec } of cloudRecords(agents())) mark(agent.id, label, rec.cloudSecret, why);
+      for (const { agent, label } of notedRecords(agents())) markNote(agent.id, label, why);
       reconcile();
     },
-    open: () => left > 0 || running !== null,
-    async idle() { while (running) await running; },
+    open: () => open.size > 0 || running.size > 0,
+    async idle() { while (running.size > 0) await Promise.all(running.values()); },
     stop() {
       stopped = true;
-      for (const t of [retryTimer, expiryTimer]) if (t !== null) deps.clearTimeout(t);
+      for (const r of retries.values()) deps.clearTimeout(r.timer);
+      if (expiryTimer !== null) deps.clearTimeout(expiryTimer);
     },
   };
 }

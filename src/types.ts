@@ -24,6 +24,18 @@ export interface VcsCredentialRecord {
   /** Set when the token came from a cloud secret (cloud device sync): the
    *  sign-in is renewed and removed with it (cloud-secret-signins.ts). */
   cloudSecret?: CloudSignIn;
+  /** A deploy from a cloud secret over this sign-in began and its end is not
+   *  known: the file may hold the cloud value. Settled by the digest. */
+  unsettled?: UnsettledCloudDeploy;
+}
+
+export interface UnsettledCloudDeploy {
+  provider: 'github' | 'bitbucket' | 'azure-devops';
+  scopeUrl: string;
+  cloudSecret: CloudSignIn;
+  /** SHA-256 of the value, encrypted. */
+  digest: string;
+  since: string;
 }
 
 /** The cloud secret a git sign-in was made from. Names, ids and times only, never a value. */

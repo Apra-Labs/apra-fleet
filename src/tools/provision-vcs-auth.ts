@@ -4,16 +4,16 @@ import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell, touchAgent, checkVcsTokenExpiry } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { getAgent } from '../services/registry.js';
-import { getVcsCredentials, listVcsCredentials, recordVcsCredential } from '../services/vcs-credential-record.js';
-import { revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
+import { changeVcsRecord, forgetVcsCredential, getVcsCredentials, listVcsCredentials, recordVcsCredential } from '../services/vcs-credential-record.js';
+import { removeCloudSignInFile, revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
 import type { VcsCredentialRevokeResult } from '../services/vcs-credential-revoke.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import { isSafeGitCredentialScope } from '../os/os-commands.js';
 import { credentialResolve, tryRememberGitSecretNames, type CredentialMeta } from '../services/credential-store.js';
-import { cloudSignInsChanged } from '../services/cloud-secret-gate.js';
+import { cloudSecretsInUse, cloudSignInsChanged } from '../services/cloud-secret-gate.js';
 import { asPersonsVcsChange } from '../services/vcs-sign-in-guard.js';
 import { collectOobApiKey } from '../services/auth-socket.js';
-import { decryptPassword } from '../utils/crypto.js';
+import { decryptPassword, encryptPassword, sha256Hex } from '../utils/crypto.js';
 import { githubProvider } from '../services/vcs/github.js';
 import { mapAccessLevel } from '../services/github-app.js';
 import { bitbucketProvider } from '../services/vcs/bitbucket.js';
@@ -43,7 +43,7 @@ function resolveSecretField(value: string, callingMember: string): { resolved: s
   const localNames: string[] = [];
   for (const name of tokenNames) {
     const entry = credentialResolve(name, callingMember);
-    if (!entry) return { error: `Credential "${name}" not found. Run credential_store_set first.`, code: 'secret_variable_not_found' };
+    if (!entry) return { error: `Credential "${name}" not found. Run credential_store_set first${cloudSecretsInUse() ? ', or give this computer the secret in the cloud console' : ''}.`, code: 'secret_variable_not_found' };
     if ('denied' in entry) return { error: entry.denied, code: 'secret_variable_denied' };
     if ('expired' in entry) return { error: entry.expired, code: 'secret_variable_expired' };
     if (entry.meta.cloud) {
@@ -462,10 +462,11 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
 
   // The cloud secret whose value goes to the member, if one does: a field this
   // provider or mode does not use (a token next to the GitHub App) is none.
-  const cloud = [service.missingCredential?.field, ...cloudFields.keys()]
+  const cloudField = [service.missingCredential?.field, ...cloudFields.keys()]
     .filter((f): f is 'token' | 'api_token' | 'pat' => f !== undefined && cloudFields.has(f))
     .filter((f) => Object.values(creds as object).includes(resolvedInput[f]))
-    .map((f) => cloudFields.get(f)!)[0];
+    [0];
+  const cloud = cloudField && cloudFields.get(cloudField);
   if (cloud && 'ghLogin' in (creds as object)) (creds as { ghLogin?: unknown }).ghLogin = 'cloud-secret';
 
   const host = PROVIDER_HOSTS[input.provider];
@@ -546,8 +547,10 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
   } : undefined;
   // A sign-in from a cloud secret is known before its file is written, marked
   // for removal until it is complete: a failure or a crash leaves no file that
-  // nobody takes back. One the label already held stays recorded instead.
-  const announced = cloudSecret !== undefined && previous === undefined;
+  // nobody takes back. The same over a sign-in from another cloud secret. One
+  // made by hand, from a local secret or by the App stays recorded, with a note:
+  // its file is only ever touched when it is found to hold the cloud value.
+  const announced = cloudSecret !== undefined && (previous === undefined || (previous.cloudSecret !== undefined && previous.cloudSecret.id !== cloudSecret.id));
   if (announced) {
     recordVcsCredential(agent.id, label, {
       provider: input.provider, scopeUrl, memberScoped: true,
@@ -555,9 +558,28 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
     });
   }
 
+  // The other way round: a sign-in made from a cloud secret is taken away, file
+  // and record, right before the new one is written. So what the new one leaves
+  // is never taken for a cloud one, and a token that cannot be minted changes nothing.
+  let takeAway = cloudSecret === undefined && previous?.cloudSecret !== undefined;
+  const deployExec = async (cmd: string): Promise<string> => {
+    if (takeAway) {
+      if (!await removeCloudSignInFile(agent, { provider: previous!.provider, label, scopeUrl: previous!.scopeUrl, memberScoped: true }, cmds, exec)) {
+        throw new Error('the sign-in of this label was made from a cloud secret, and its file could not be removed from the member (another program may hold it). Nothing was changed. Try again.');
+      }
+      takeAway = false;
+      forgetVcsCredential(agent.id, label);
+    }
+    return exec(cmd);
+  };
+
   let deployResult;
   try {
-    deployResult = await service.deploy(agent, cmds, exec, creds, label, scopeUrl);
+    if (cloudSecret && previous && !previous.cloudSecret) {
+      const unsettled = { provider: input.provider, scopeUrl, cloudSecret, digest: encryptPassword(sha256Hex(resolvedInput[cloudField!]!)), since: new Date().toISOString() };
+      changeVcsRecord(agent.id, label, (r) => ({ ...r, unsettled }));
+    }
+    deployResult = await service.deploy(agent, cmds, deployExec, creds, label, scopeUrl);
   } catch (err: any) {
     return vcsResult(`[FAIL] Failed to deploy ${input.provider} credentials on "${agent.friendlyName}": ${err.message}`,
       { ...who, reason: 'deploy_threw', scopeUrl });

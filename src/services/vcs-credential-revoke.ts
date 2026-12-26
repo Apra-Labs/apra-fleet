@@ -18,6 +18,7 @@
  */
 import type { Agent } from '../types.js';
 import type { OsCommands, LegacyHelperReport } from '../os/os-commands.js';
+import { GIT_HELPER_GONE } from '../os/os-commands.js';
 import { parseLegacyHelperReport } from '../os/os-commands.js';
 import type { VcsDeployResult, VcsProviderService } from './vcs/types.js';
 import type { VcsCredentialEntry } from './vcs-credential-record.js';
@@ -69,6 +70,28 @@ async function removeLegacyGlobal(
   const host = PROVIDER_HOSTS[entry.provider];
   const out = await exec(cmds.gitCredentialHelperRemoveLegacyGlobal(host, entry.label, entry.scopeUrl));
   return { scopeUrl: entry.scopeUrl ?? `https://${host}`, report: parseLegacyHelperReport(out) };
+}
+
+const REMOVE_TRIES = 3;
+const REMOVE_WAIT_MS = 300;
+
+/**
+ * Removes the member's own file of a sign-in made from a cloud secret. True
+ * once the member confirmed that it is gone; another program can hold it for a
+ * moment, so it is tried a few times.
+ */
+export async function removeCloudSignInFile(
+  agent: Agent,
+  entry: Pick<VcsCredentialEntry, 'provider' | 'scopeUrl'> & { label: string; memberScoped: true },
+  cmds: OsCommands,
+  exec: (cmd: string) => Promise<string>,
+): Promise<boolean> {
+  for (let i = 1; ; i++) {
+    await revokeVcsCredential(agent, entry, cmds, exec).catch(() => null);
+    if ((await exec(cmds.gitCredentialHelperCheck(entry.label, agent.id))).includes(GIT_HELPER_GONE)) return true;
+    if (i >= REMOVE_TRIES) return false;
+    await new Promise((r) => setTimeout(r, REMOVE_WAIT_MS));
+  }
 }
 
 export async function revokeVcsCredential(
