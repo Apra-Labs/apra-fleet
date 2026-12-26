@@ -155,11 +155,12 @@ describe('finalReview', () => {
     expect(v.finalReview!.notes).toContain('Line one.');
     expect(v.finalReview!.mergeAssessment).not.toHaveProperty('recommendation');
     expect(v.steps.at(-1)!.result).toBeNull();
+    expect(v.activity.at(-1)!.outcome).toBeNull();
   });
 
   it('a run that goes on with no verdict of the engine sends no final review and no result', () => {
     const v = view(finalRun(null)).run;
-    expect([v.finalReview, v.steps.at(-1)!.result]).toEqual([undefined, null]);
+    expect([v.finalReview, v.steps.at(-1)!.result, v.activity.at(-1)!.outcome]).toEqual([undefined, null, null]);
   });
 
   it.each<[string, string, string]>([
@@ -263,7 +264,10 @@ describe('a publish step without a pull request', () => {
     if (result) Object.assign(run, { status: 'success', endedAt: at(30), result });
     const v = view(run).run;
     const step = v.steps.at(-1)!;
-    return { result: step.result, problems: v.problems.filter((p) => p.step === step.id).map((p) => p.text) };
+    const rows = v.problems.filter((p) => p.step === step.id);
+    // Not a failed command: the console tells the two apart by the kind.
+    for (const row of rows) expect(row.kind).toBe('pull_request');
+    return { result: step.result, problems: rows.map((p) => p.text) };
   };
 
   it.each<[string, 'part_not_run' | null]>([
@@ -313,7 +317,8 @@ describe('a step has a result only with an answer', () => {
     const m = new Map(prompts.filter(([, out]) => out !== null).map(([id, out]) => [id, replyFacts(typeof out === 'string' ? out : JSON.stringify(out), kind)]));
     return buildSprintView(input(run, null, { replies: m }))!.run.steps.at(-1)!.result;
   };
-  const stopped = { status: 'cancelled', endedAt: at(30), result: { verdict: 'FAIL' } };
+  // A stop records no verdict of its own: the run is cancelled and has no result.
+  const stopped = { status: 'cancelled', endedAt: at(30) };
 
   it.each(ANSWER)('%s: no prompt, an open prompt, a reply that is not read or not JSON: null', (title) => {
     expect(step(title, [])).toBeNull();
@@ -346,8 +351,8 @@ describe('a step has a result only with an answer', () => {
 
   it('the final reviewer\'s answer alone is no result, whether the run goes on or ended', () => {
     for (const over of [{}, stopped, { status: 'failed', endedAt: at(30), result: { verdict: 'ABORTED' } }]) {
-      expect(step('Final Review C2', [['x1', { verdict: 'PASS', notes: 'n' }]], over)).toBe(over === stopped ? 'failed' : null);
-      expect(step('Final Review C2', [['x1', { verdict: 'FAIL', notes: 'n' }]], over)).toBe(over === stopped ? 'failed' : null);
+      expect(step('Final Review C2', [['x1', { verdict: 'PASS', notes: 'n' }]], over)).toBeNull();
+      expect(step('Final Review C2', [['x1', { verdict: 'FAIL', notes: 'n' }]], over)).toBeNull();
     }
     expect(step('Final Review C2', [['x1', { verdict: 'PASS' }]], {}, record())).toBe('approved');
   });

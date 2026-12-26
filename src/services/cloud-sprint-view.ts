@@ -667,7 +667,9 @@ function activityRows(input: SprintInput, b: Built, over: boolean, final: FinalO
         ms: waiting ? null : count(a.duration),
         ok,
         // The final review shows what the engine made of it, not only what the reviewer said.
-        outcome: waiting ? null : !ok ? 'failed' : a === final?.activity && final.result ? final.result : facts?.outcome ?? 'done',
+        outcome: waiting ? null : !ok ? 'failed'
+          : p.kind === 'final-review' && facts?.final ? (a === final?.activity ? final.result : null)
+            : facts?.outcome ?? 'done',
         asked: 1,
         costUsd: cost,
         tokens: tokensOf(obj(a.usage)),
@@ -845,7 +847,7 @@ function problemRows(input: SprintInput, b: Built): RunContent['problems'] {
   const skipped = prSkippedOf(input.run);
   for (const p of b.phases) {
     // First of its step: the console shows the first problem of a step as its reason.
-    if (skipped && p.kind === 'publish-pr' && p.endedAt) out.push({ step: p.id, at: p.endedAt, kind: 'command', text: skipped.text });
+    if (skipped && p.kind === 'publish-pr' && p.endedAt) out.push({ step: p.id, at: p.endedAt, kind: 'pull_request', text: skipped.text });
     for (const a of p.events) {
     if (a.success !== false || a.failSoft === true || a.cancelled === true) continue;
     if (a.type !== 'agent' && a.type !== 'command') continue;
