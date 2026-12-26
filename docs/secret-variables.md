@@ -175,6 +175,11 @@ never overrides those.) The refusal and one fleet log line say so. Fix the cause
 `cloud.deviceSync` off and restart to use the local secrets. A device that has not joined, or has
 the switch off, is not affected by any failure in the cloud code.
 
+- The heartbeat of a joined device (with or without `cloud.deviceSync`) carries facts about the
+  computer, its health, and `memberStatus`: for each member of this device that is linked to a cloud
+  member, `busy`, `idle` or `unknown` under the cloud's member id. It is read from what the server
+  already holds; no member is asked. A device that has not joined sends nothing.
+
 - The cloud never pushes. It keeps a change marker for each device and moves it whenever what the
   device is given changes. The server reads it from its cloud heartbeat (every 2 minutes) and from
   the answer to a websocket ping (at every connect and every 5 minutes, or every `pingIntervalSec`
@@ -202,7 +207,9 @@ the switch off, is not affected by any failure in the cloud code.
   changed around the time of the export), and what it misses is uploaded in clear text. It uploads only when the content changed AND at least `cloud.beadsMinUploadIntervalSec` seconds
   (default 60, kept within 15 to 3600) passed since the last upload; an unchanged backlog is never
   uploaded again. The upload link is never logged. Memories (`bd remember`) are never exported.
-  The first export waits for the first complete pull of the cloud secrets. bd must match the
+  The first export waits for the first complete pull of the cloud secrets. When a sprint that is
+  shown in the cloud ends, the backlogs are looked at again at once (at most once a minute), so what
+  the sprint planned and closed does not wait for the next periodic pull. bd must match the
   pinned version. A request for a new backlog (seed) is not run by this version: it is reported
   as `unsupported`. When the workspace does not know the prefix of a project's backlog yet, the server
   reads it with `bd config get issue_prefix` in the same work folder and sends that prefix, nothing
@@ -227,12 +234,22 @@ the switch off, is not affected by any failure in the cloud code.
     with their options, recommendation and recorded answer; member names (also of members on other
     machines), their LLM provider and what to fix on them; how often knowledge and code tools were
     used.
-  - Titles, names and questions go through the same best-effort replacement as a snapshot, and e-mail
+  - The final review is the one reply whose own texts are sent: the newest final review of a run,
+    as `finalReview` in the run details (never in the state row or a push message). It holds
+    `result` (approved or failed), `at`, the reviewer's `notes`, `reopened` (item id and reason),
+    `newItems` (title and priority) and, when the reviewer gave one, `mergeAssessment`. When the
+    engine failed a sprint that the reviewer passed, `forced` holds one fixed sentence that says
+    why; when the engine made the verdict without any answer, `made` is `engine` and `notes` is
+    null. File paths in these texts become `[path]`. `notes` is cut at 8000 characters, other
+    texts at 500, each list at 50 entries, and `truncated` says so. The replacement below is best
+    effort: a reviewer can quote something that it does not recognise.
+  - A sprint that ended without a pull request says why with one fixed sentence.
+  - Titles, names, questions and the final review's texts go through the same best-effort replacement as a snapshot, and e-mail
     addresses, home folders, private network addresses and this OS user's name are replaced too. Of a
     text that was cut, the last word is left out, and so is an end that is the beginning of a known
     secret (from 6 characters on).
-  - Never sent: prompts, replies, notes, commands, logs, error texts, bead descriptions, file contents
-    and work folders. A streak is shown as given out as a whole, never which bead in it is being
+  - Never sent: prompts, any other reply or note, commands, logs, error texts, bead descriptions, file
+    contents and work folders. A streak is shown as given out as a whole, never which bead in it is being
     worked on.
   - The last state of an ended sprint is kept in `cloud-sprint-views.json` in the data dir until the
     cloud took it, for at most 30 days. It is sent also after a restart of the server and when no
