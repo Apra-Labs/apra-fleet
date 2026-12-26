@@ -1,6 +1,6 @@
 import { execSync } from 'node:child_process';
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
-import { GIT_HELPER_GONE, GIT_HELPER_THERE, escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
 import { escapeShellArg, escapeForDoubleQuotes } from '../utils/shell-escape.js';
 import { assertAuthorizedKeyMatch } from './ssh-key-match.js';
@@ -369,7 +369,10 @@ export class LinuxCommands implements OsCommands {
     // The file is per member AND label and is registered nowhere in git
     // config: git finds it through gitCredentialEnvPrefix() at dispatch time.
     const credFile = `$HOME/${gitCredentialHelperStem(label, memberId)}`;
-    return `printf '#!/bin/sh\\necho "protocol=https"\\necho "host=${escapedHost}"\\necho "username=${escapedUser}"\\necho "password=${escapedToken}"\\n' > "${credFile}" && chmod 600 "${credFile}" && chmod +x "${credFile}"`;
+    // Written to a restricted temp file and moved over the old one: git never
+    // reads a half written file, and a failure leaves the old one and says so.
+    const tmp = `${credFile}.tmp`;
+    return `( umask 077; rm -f "${tmp}"; printf '#!/bin/sh\\necho "protocol=https"\\necho "host=${escapedHost}"\\necho "username=${escapedUser}"\\necho "password=${escapedToken}"\\n' > "${tmp}" && chmod 600 "${tmp}" && chmod +x "${tmp}" && mv -f "${tmp}" "${credFile}" ) || { rm -f "${tmp}"; echo '${GIT_HELPER_NOT_WRITTEN}' >&2; false; }`;
   }
 
   gitCredentialHelperRemoveLegacyFile(): string {
@@ -390,11 +393,20 @@ export class LinuxCommands implements OsCommands {
   }
 
   gitCredentialHelperRemove(_host: string, label?: string, _scopeUrl?: string, memberId?: string): string {
-    return `rm -f "$HOME/${gitCredentialHelperStem(label, memberId)}"`;
+    const file = `$HOME/${gitCredentialHelperStem(label, memberId)}`;
+    return `rm -f "${file}" "${file}.tmp"`;
+  }
+
+  gitCredentialHelperDigest(label: string | undefined, memberId: string): string {
+    const file = `"$HOME/${gitCredentialHelperStem(label, memberId)}${this.gitHelperSuffix()}"`;
+    return `if [ -e ${file} ]; then ${file} | sed -n 's/^password=//p' | tr -d '\\r\\n' `
+      + `| { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null || openssl dgst -sha256 -r 2>/dev/null; } `
+      + `| { read -r _fleet_h _fleet_r; echo "${GIT_HELPER_SHA256}$_fleet_h"; }; else echo ${GIT_HELPER_GONE}; fi`;
   }
 
   gitCredentialHelperCheck(label: string | undefined, memberId: string): string {
-    return `if [ -e "$HOME/${gitCredentialHelperStem(label, memberId)}${this.gitHelperSuffix()}" ]; then echo ${GIT_HELPER_THERE}; else echo ${GIT_HELPER_GONE}; fi`;
+    const file = `$HOME/${gitCredentialHelperStem(label, memberId)}${this.gitHelperSuffix()}`;
+    return `if [ -e "${file}" ] || [ -e "${file}.tmp" ]; then echo ${GIT_HELPER_THERE}; else echo ${GIT_HELPER_GONE}; fi`;
   }
 
   gitCredentialHelperRemoveLegacyGlobal(host: string, label?: string, scopeUrl?: string): string {

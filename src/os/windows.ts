@@ -2,7 +2,7 @@ import { defaultWindowsPidWrapper } from './windows-wrapper.js';
 export { defaultWindowsPidWrapper as pidWrapWindows };
 ﻿import { execFileSync } from 'node:child_process';
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
-import { GIT_HELPER_GONE, GIT_HELPER_THERE, escapeWindowsArg, sanitizeSessionId, FLEET_TASK_PROMPT_FILE, GIT_LS_REMOTE_OK_MARKER, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, escapeWindowsArg, sanitizeSessionId, FLEET_TASK_PROMPT_FILE, GIT_LS_REMOTE_OK_MARKER, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
 import { escapeBatchMetachars, escapePowerShellArgInner } from '../utils/shell-escape.js';
 import { taskInstruction } from '../utils/task-instruction.js';
@@ -423,8 +423,17 @@ $merged | ConvertTo-Json -Depth 99 | Set-Content -Path $p -NoNewline;
     const credFileName = gitCredentialHelperStem(label, memberId);
     return [
       `$script = ('@echo off','echo protocol=https','echo host=${escapedHost}','echo username=${escapedUser}','echo password=${escapedToken}') -join [Environment]::NewLine`,
-      `Set-Content -LiteralPath "$env:USERPROFILE\\${credFileName}.bat" -Value $script -NoNewline`,
-      `$gcFile = "$env:USERPROFILE\\${credFileName}.bat"; $u = $env:USERNAME; icacls $gcFile /inheritance:r /grant:r "\${u}:F"`,
+      `$gcFile = "$env:USERPROFILE\\${credFileName}.bat"; $gcTmp = "$gcFile.tmp"; $u = $env:USERNAME; $gcs = $null`,
+      // Restricted while it is empty, then filled through the open handle, then
+      // put in place of the old file in one step. git can hold that one for a
+      // moment, so this is tried for two seconds. Replace() keeps the
+      // permissions of the old file: it is restricted (again) first.
+      `try { [IO.File]::Delete($gcTmp)`,
+      `$gcs = [IO.File]::Open($gcTmp, 'CreateNew', 'Write', 'ReadWrite, Delete')`,
+      `icacls $gcTmp /inheritance:r /grant:r "\${u}:F" | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'acl' }`,
+      `$gcb = [Text.Encoding]::Default.GetBytes($script); $gcs.Write($gcb, 0, $gcb.Length); $gcs.Flush(); $gcs.Dispose(); $gcs = $null`,
+      `for ($n = 1; ; $n++) { try { if ([IO.File]::Exists($gcFile)) { icacls $gcFile /inheritance:r /grant:r "\${u}:F" | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'acl' }; [IO.File]::Replace($gcTmp, $gcFile, [NullString]::Value) } else { [IO.File]::Move($gcTmp, $gcFile) }; break } catch { if ($n -ge 20) { throw }; Start-Sleep -Milliseconds 100 } } } `
+        + `catch { if ($gcs) { $gcs.Dispose() }; Remove-Item -LiteralPath $gcTmp -Force -ErrorAction SilentlyContinue; [Console]::Error.WriteLine('${GIT_HELPER_NOT_WRITTEN}'); exit 1 }`,
     ].join('; ');
   }
 
@@ -444,11 +453,21 @@ $merged | ConvertTo-Json -Depth 99 | Set-Content -Path $p -NoNewline;
   }
 
   gitCredentialHelperRemove(_host: string, label?: string, _scopeUrl?: string, memberId?: string): string {
-    return `Remove-Item -LiteralPath "$env:USERPROFILE\\${gitCredentialHelperStem(label, memberId)}.bat" -Force -ErrorAction SilentlyContinue`;
+    const file = `$env:USERPROFILE\\${gitCredentialHelperStem(label, memberId)}.bat`;
+    // Two commands: the exit code is that of the file itself, as for one that is not there.
+    return `Remove-Item -LiteralPath "${file}.tmp" -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath "${file}" -Force -ErrorAction SilentlyContinue`;
+  }
+
+  gitCredentialHelperDigest(label: string | undefined, memberId: string): string {
+    return `$f = "$env:USERPROFILE\\${gitCredentialHelperStem(label, memberId)}.bat"; if (Test-Path -LiteralPath $f) { `
+      + `$p = [string](& $f | Where-Object { $_ -like 'password=*' } | Select-Object -First 1); if ($p.Length -gt 9) { $p = $p.Substring(9) } else { $p = '' }; `
+      + `$h = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($p)); `
+      + `Write-Output ('${GIT_HELPER_SHA256}' + ([BitConverter]::ToString($h) -replace '-', '').ToLower()) } else { Write-Output '${GIT_HELPER_GONE}' }`;
   }
 
   gitCredentialHelperCheck(label: string | undefined, memberId: string): string {
-    return `if (Test-Path -LiteralPath "$env:USERPROFILE\\${gitCredentialHelperStem(label, memberId)}.bat") { Write-Output '${GIT_HELPER_THERE}' } else { Write-Output '${GIT_HELPER_GONE}' }`;
+    const file = `$env:USERPROFILE\\${gitCredentialHelperStem(label, memberId)}.bat`;
+    return `if ((Test-Path -LiteralPath "${file}") -or (Test-Path -LiteralPath "${file}.tmp")) { Write-Output '${GIT_HELPER_THERE}' } else { Write-Output '${GIT_HELPER_GONE}' }`;
   }
 
   gitCredentialHelperRemoveLegacyGlobal(host: string, label?: string, scopeUrl?: string): string {

@@ -5,7 +5,7 @@ import { wrapPowerShellEncoded, fleetProcessCheckPs } from './windows.js';
 import { escapeDoubleQuoted, escapeShellArg, escapeBatchMetachars } from '../utils/shell-escape.js';
 import { isWindowsPosixUname } from '../utils/platform.js';
 import { gitBashCandidates } from './git-bash-candidates.js';
-import { gitCredentialHelperStem } from './os-commands.js';
+import { GIT_HELPER_NOT_WRITTEN, gitCredentialHelperStem } from './os-commands.js';
 import { assertAuthorizedKeyMatch } from './ssh-key-match.js';
 import { boundChildEnv, describeBoundedEnv } from './child-env-bound.js';
 import { defaultIsFile, envValue, searchWindowsPath } from './windows-executable.js';
@@ -352,11 +352,15 @@ export class WindowsGitBashCommands extends LinuxCommands {
     // writes and windows-credential-helper.test.ts pins. Per member AND label,
     // registered nowhere in git config (see gitCredentialEnvPrefix).
     const batch = (s: string) => escapeShellArg(escapeBatchMetachars(s));
+    // Restricted while it is empty, then filled, then moved over the old file.
+    // git can hold that one for a moment, so the move is tried for two seconds.
     return [
-      `_fleet_gc="$HOME/${gitCredentialHelperStem(label, memberId)}.bat"`,
-      `printf '@echo off\\r\\necho protocol=https\\r\\necho host=%s\\r\\necho username=%s\\r\\necho password=%s\\r\\n' ${batch(host)} ${batch(username)} ${batch(token)} > "$_fleet_gc"`,
-      `icacls "$(cygpath -w "$_fleet_gc")" /inheritance:r /grant:r "$USERNAME:F" >/dev/null`,
-    ].join('; ');
+      `_fleet_gc="$HOME/${gitCredentialHelperStem(label, memberId)}.bat"; _fleet_gt="$_fleet_gc.tmp"; rm -f "$_fleet_gt"; _fleet_n=0`,
+      `{ : > "$_fleet_gt" && icacls "$(cygpath -w "$_fleet_gt")" /inheritance:r /grant:r "$USERNAME:F" >/dev/null`,
+      `printf '@echo off\\r\\necho protocol=https\\r\\necho host=%s\\r\\necho username=%s\\r\\necho password=%s\\r\\n' ${batch(host)} ${batch(username)} ${batch(token)} > "$_fleet_gt"`,
+      `until mv -f "$_fleet_gt" "$_fleet_gc" 2>/dev/null; do _fleet_n=$((_fleet_n+1)); [ $_fleet_n -lt 20 ] || break; sleep 0.1; done`,
+      `[ $_fleet_n -lt 20 ]; } || { rm -f "$_fleet_gt"; echo '${GIT_HELPER_NOT_WRITTEN}' >&2; false; }`,
+    ].join(' && ');
   }
 
   override gitCredentialHelperRemoveLegacyFile(): string {
@@ -376,7 +380,8 @@ export class WindowsGitBashCommands extends LinuxCommands {
   }
 
   override gitCredentialHelperRemove(_host: string, label?: string, _scopeUrl?: string, memberId?: string): string {
-    return `rm -f "$HOME/${gitCredentialHelperStem(label, memberId)}.bat"`;
+    const file = `$HOME/${gitCredentialHelperStem(label, memberId)}.bat`;
+    return `rm -f "${file}" "${file}.tmp"`;
   }
 
   override gitCredentialHelperRemoveLegacyGlobal(host: string, label?: string, scopeUrl?: string): string {

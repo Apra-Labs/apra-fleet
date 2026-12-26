@@ -194,6 +194,11 @@ export interface OsCommands {
    */
   gitCredentialHelperCheck(label: string | undefined, memberId: string): string;
   /**
+   * Prints GIT_HELPER_SHA256 and the SHA-256 of the password the helper of
+   * (label, memberId) gives to git, or GIT_HELPER_GONE. Never the password.
+   */
+  gitCredentialHelperDigest(label: string | undefined, memberId: string): string;
+  /**
    * Remove a LEGACY helper registered by releases that wrote the per-OS-user
    * global git config: the shared `.fleet-git-credential-<label>` file and, on
    * its `credential.<scope>.helper` key in the global config, ONLY the values
@@ -377,6 +382,10 @@ const HELPER_MEMBER_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 /** What gitCredentialHelperCheck() prints. */
 export const GIT_HELPER_GONE = 'FLEET_GIT_HELPER=gone';
 export const GIT_HELPER_THERE = 'FLEET_GIT_HELPER=there';
+/** What gitCredentialHelperDigest() prints before the digest. */
+export const GIT_HELPER_SHA256 = 'FLEET_GIT_HELPER_SHA256=';
+/** What gitCredentialHelperWrite() prints on stderr, with exit code 1, when the file was not written. */
+export const GIT_HELPER_NOT_WRITTEN = 'the git sign-in file could not be written on the member (another program may hold it, or the disk is full or takes no file permissions); an earlier file is unchanged';
 
 /**
  * File name (no directory, no extension) of the helper deployed for one member

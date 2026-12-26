@@ -15,7 +15,8 @@ describe('Windows gitCredentialHelperWrite', () => {
     expect(cmd).toContain('ghu_test123');
     expect(cmd).not.toContain('git config');
     expect(cmd).toContain('fleet-git-credential');
-    expect(cmd).toContain('Set-Content');
+    // Put in place in one step; what the command really does is in vcs-helper-write.test.ts.
+    expect(cmd).toContain('[IO.File]::Replace(');
   });
 
   it('handles tokens with single quotes', () => {

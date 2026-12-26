@@ -466,7 +466,7 @@ describe('provisionVcsAuth', () => {
     // No `rm -f`/`Remove-Item` style revoke command targeting stable-label's
     // own file should appear -- only the legacy-migration remove (unlabeled)
     // and the fresh write.
-    expect(execCmds.filter(cmd => cmd.includes('fleet-git-credential-stable-label') && (cmd.includes('rm -f') || cmd.includes('Remove-Item'))).length).toBe(0);
+    expect(execCmds.filter(cmd => cmd.includes('fleet-git-credential-stable-label') && (cmd.startsWith('rm -f') || cmd.startsWith('Remove-Item'))).length).toBe(0);
   });
 
   // --- legacy-migration step must never drop a live credential registration ---
