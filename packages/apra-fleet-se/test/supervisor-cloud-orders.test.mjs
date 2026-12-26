@@ -43,6 +43,7 @@ async function boot({ ledger: overLedger = {}, orders: over = {}, controller: ov
     await history.start();
     Object.assign(ledger, overLedger(ledger));
     const spawner = createSpawner({
+        basePort: 19781, // not the default: other test files probe it at the same time
         command: process.execPath, cliPath: path.join(dir, 'sleeper.mjs'), dataDir: dir, logger: quiet,
         spawn: (cmd, args, opts) => { spawns.push(args); if (spawnFails) throw new Error('no process'); const child = spawn(cmd, args, opts); procs.track(child); return child; },
     });
