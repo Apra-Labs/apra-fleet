@@ -436,6 +436,8 @@ export async function runPublishPrPhase({
             // throws below -- only the callTool-absent case is degraded.
             log(`[Publish PR Skipped] no MCP callTool available to mint a push+pr credential for member '${backlogMember}' -- branch '${validated.branch}' is pushed but the PR was not raised.`);
         } else {
+            // Any failure that escapes from here may have left a pull request
+            // behind (a lost answer to the create call), so it is recorded.
             const prResult = await raiseVcsPrForMember({
                 fleetApi: fleetApiForPr,
                 command,
@@ -460,7 +462,7 @@ export async function runPublishPrPhase({
                 // Fleet rewrites only its own block of the description, and the
                 // title only when fleet wrote it (a human title is kept).
                 updateExisting: ({ title: oldTitle, body: oldBody }, limits) => ({ title: sprintPrTitleFor(oldTitle, prTitle), body: buildBody(oldBody, limits) }),
-            });
+            }).catch((err) => { recordSkip('create-failed'); throw err; });
             if (lastBody && lastBody.overflow) {
                 log(`[Publish PR] reviewer notes are ${lastBody.notes.length} characters; ${lastBody.overflow.length} did not fit the PR description and continue in ${lastBody.comments.length} PR comment(s)${lastBody.notPosted ? ` (${lastBody.notPosted} characters past the comment ceiling are not posted)` : ''}. Full reviewer notes:\n${lastBody.notes}`);
             }
@@ -500,6 +502,7 @@ export async function runPublishPrPhase({
                     log(`[Publish PR Skipped] could not confirm a PR for branch '${validated.branch}' -> '${validated.baseBranch}' (branch is pushed): ${prResult.error}`);
                     prSkipped = { reason: PR_RESPONSE_UNMAPPED, message: 'PR not opened: unexpected PR response' };
                 } else {
+                    recordSkip('create-failed');
                     throw new CommandError(
                         `[Publish PR Failed] VCSModule create-pull-request failed for branch '${validated.branch}' -> '${validated.baseBranch}': ${prResult.error}`,
                         { details: { branch: validated.branch, baseBranch: validated.baseBranch, error: prResult.error } }

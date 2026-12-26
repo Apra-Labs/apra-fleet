@@ -8,7 +8,9 @@
  * counts. It is in use when one of them is named by
  *  - a sprint lock of this computer (fleet-sprint/sprint-lock.mjs): every
  *    engine run holds one, started by the supervisor or from the command line;
- *  - a running sprint of this user's supervisor;
+ *  - a sprint of this user's supervisor that is not known to be over: live, or
+ *    without a status and with a process (a supervisor that restarted lists a
+ *    running sprint as not live until it knows its port);
  *  - a reservation at this server (member_reservation), which also covers a
  *    launch before its lock exists.
  * Only files, this server's registry and the local supervisor are read, and
@@ -16,7 +18,8 @@
  *
  * Left behind state does not hold a clone back for good: a lock counts while
  * its process lives and only if it was written since this computer started; a
- * reservation alone counts for a day.
+ * sprint listed with a dead process does not count; a reservation alone, or a
+ * listed sprint without a process id, counts for a day.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -92,7 +95,18 @@ function locks(deps: CloneUseDeps, names: string[]): CloneUse {
   return result;
 }
 
-async function supervisorSprints(deps: CloneUseDeps, names: string[]): Promise<CloneUse> {
+interface SprintRow { sprintId?: unknown; live?: unknown; status?: unknown; childPid?: unknown; members?: unknown }
+
+/** `recorded` answers for a row with no process to ask: does it still count? */
+function mayRun(deps: CloneUseDeps, row: SprintRow, recorded: (sprintId: string) => boolean): boolean {
+  if (row.live === true) return true;
+  // An ended sprint carries the status of its persisted run state.
+  if (row.status !== null && row.status !== undefined) return false;
+  if (typeof row.childPid === 'number') return deps.isPidAlive(row.childPid);
+  return recorded(String(row.sprintId));
+}
+
+async function supervisorSprints(deps: CloneUseDeps, names: string[], recorded: (sprintId: string) => boolean): Promise<CloneUse> {
   const l = deps.supervisor();
   if (l.state === 'unreadable') {
     // A running supervisor rewrites its record every few seconds.
@@ -105,8 +119,8 @@ async function supervisorSprints(deps: CloneUseDeps, names: string[]): Promise<C
     const body = res.status === 200 ? await res.json() as { sprints?: unknown } : null;
     if (!Array.isArray(body?.sprints)) return 'unknown';
     let result: CloneUse = 'free';
-    for (const row of body.sprints as { live?: unknown; members?: unknown }[]) {
-      if (row?.live !== true) continue;
+    for (const row of body.sprints as SprintRow[]) {
+      if (!row || !mayRun(deps, row, recorded)) continue;
       if (!Array.isArray(row.members)) result = 'unknown';
       else if (row.members.some((m) => names.includes(String(m)))) return 'in-use';
     }
@@ -117,8 +131,12 @@ async function supervisorSprints(deps: CloneUseDeps, names: string[]): Promise<C
 }
 
 export function createCloneUseCheck(deps: CloneUseDeps = realDeps()): (agent: Agent) => Promise<CloneUse> {
-  /** Member id and holder -> when the reservation was first seen. */
+  /** A member's holder, or a listed sprint without a process -> when first seen. */
   const seen = new Map<string, number>();
+  const withinADay = (key: string): boolean => {
+    if (!seen.has(key)) seen.set(key, deps.now());
+    return deps.now() - seen.get(key)! < RESERVATION_ALONE_MS;
+  };
 
   function reserved(members: Agent[]): boolean {
     let held = false;
@@ -126,9 +144,7 @@ export function createCloneUseCheck(deps: CloneUseDeps = realDeps()): (agent: Ag
       const prefix = `${m.id}\n`;
       const key = `${prefix}${m.reservedBy}`;
       for (const k of seen.keys()) if (k.startsWith(prefix) && k !== key) seen.delete(k);
-      if (!m.reservedBy) continue;
-      if (!seen.has(key)) seen.set(key, deps.now());
-      if (deps.now() - seen.get(key)! < RESERVATION_ALONE_MS) held = true;
+      if (m.reservedBy && withinADay(key)) held = true;
     }
     return held;
   }
@@ -143,7 +159,7 @@ export function createCloneUseCheck(deps: CloneUseDeps = realDeps()): (agent: Ag
       const isReserved = reserved(members);
       const locked = locks(deps, names);
       if (locked === 'in-use' || isReserved) return 'in-use';
-      const supervised = await supervisorSprints(deps, names);
+      const supervised = await supervisorSprints(deps, names, (id) => withinADay(`sprint\n${id}`));
       return supervised === 'free' ? locked : supervised;
     } catch {
       return 'unknown';

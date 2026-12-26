@@ -9,7 +9,7 @@ import { AgentDispatchError } from '@apralabs/apra-fleet-workflow';
 import { runFinalReviewPhase } from '../fleet-sprint/phases/final-review.mjs';
 import { runPublishPrPhase } from '../fleet-sprint/phases/publish-pr.mjs';
 
-function finalReview({ reviewer = { verdict: 'PASS', notes: 'Reviewer notes.' }, openAtGoal = [], fail = false } = {}) {
+function finalReview({ reviewer = { verdict: 'PASS', notes: 'Reviewer notes.' }, openAtGoal = [], fail = false, lastDeployFailure = null } = {}) {
     const records = [];
     const noop = async () => ({ ok: true, output: '' });
     const state = {
@@ -25,7 +25,7 @@ function finalReview({ reviewer = { verdict: 'PASS', notes: 'Reviewer notes.' },
         },
         validated: { baseBranch: 'main', branch: 'feat/thing', goal: 'P1' }, targetIssues: ['BD-1'], backlogMember: 'backlog',
         finalCycleLabel: 1, sprintState: {}, gitSync: { syncBeadsBefore: async () => {}, pushBeadsAfter: async () => {} },
-        deployFailures: [], integFailures: [], rejectedNewTasks: [], verifyEverIds: new Set(),
+        deployFailures: [], lastDeployFailure, integFailures: [], rejectedNewTasks: [], verifyEverIds: new Set(),
         bdListScoped: async (q) => (q.includes('--status=closed') ? [] : openAtGoal), decomposedParentIds: async () => new Set(),
         goalMax: 2, NOT_DONE_STATUSES: 'open,in_progress', kbPriming: { knowledgeOf: () => undefined }, kbInjection: null, kbSprintContext: {},
         kbWork: { promotionCandidates: async () => [], demotionCandidates: async () => [], commitRound: async () => ({}), warnPending: () => {}, seal: () => {} },
@@ -54,6 +54,11 @@ describe('final verdict record', () => {
         const { state, records } = finalReview({ openAtGoal: [{ id: 'OPEN-1' }] });
         await runFinalReviewPhase(state);
         assert.deepEqual(only(records), { verdict: 'FAIL', forcedBy: 'open-work' });
+    });
+    test('a failed last deployment fails a sprint the reviewer passed: its code', async () => {
+        const { state, records } = finalReview({ lastDeployFailure: { cycle: 1, notes: 'x' } });
+        await runFinalReviewPhase(state);
+        assert.deepEqual(only(records), { verdict: 'FAIL', forcedBy: 'deploy' });
     });
     test('a reviewer FAIL is not called forced', async () => {
         const { state, records } = finalReview({ reviewer: { verdict: 'FAIL', notes: 'n' }, openAtGoal: [{ id: 'OPEN-1' }] });

@@ -80,6 +80,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Agent } from '../types.js';
+import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
+import { getOsCommands } from '../os/index.js';
 import type { CloneUse } from './cloud-clone-use.js';
 import type { DeviceCredentials } from './cloud-device.js';
 import { FLEET_DIR } from '../paths.js';
@@ -263,7 +265,10 @@ export function beadsMemberRunner(execFor: (agent: Agent) => MemberExec): (agent
     let r: { code: number | null; stdout: string; stderr: string } | undefined;
     try {
       const full = commandInWorkFolder(resolveCommandShell(agent), agent.workFolder, command);
-      r = await (maxTotalMs === undefined ? execFor(agent)(full, timeoutMs) : execFor(agent)(full, timeoutMs, maxTotalMs));
+      // A time limit ends the process only when the command says its pid: over
+      // SSH, closing the channel leaves it running. execCommand takes the line out.
+      r = await (maxTotalMs === undefined ? execFor(agent)(full, timeoutMs)
+        : execFor(agent)(getOsCommands(getAgentOS(agent), getAgentShell(agent)).wrapPidCapture(full), timeoutMs, maxTotalMs));
       return { code: r.code ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
     } finally {
       if (r) removeSpillFiles([r.stdout ?? '', r.stderr ?? '']);

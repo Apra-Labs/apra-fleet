@@ -144,6 +144,36 @@ describe('finalReview', () => {
     expect(ended.run.finalReview).toMatchObject({ result: 'failed', forced: 'The engine marked the sprint failed although the final review passed it' });
   });
 
+  it.each<[string, Obj]>([
+    ['aborted before the gates', { status: 'failed', endedAt: at(30), result: { verdict: 'ABORTED' }, extensions: { terminal: { verdict: 'ABORTED' } } }],
+    ['stopped without a verdict', { status: 'cancelled', endedAt: at(30) }],
+  ])('%s after a PASS of the reviewer: result null, the notes kept, a fixed sentence', (_n, over) => {
+    const run = finalRun(null);
+    Object.assign(run, over, { extensions: { ...run.extensions, ...over.extensions } });
+    const v = view(run).run;
+    expect(v.finalReview).toMatchObject({ result: null, forced: 'The sprint ended before the result of the final review was decided', mergeAssessment: { value: 'v' } });
+    expect(v.finalReview!.notes).toContain('Line one.');
+    expect(v.finalReview!.mergeAssessment).not.toHaveProperty('recommendation');
+    expect(v.steps.at(-1)!.result).toBeNull();
+  });
+
+  it('a run that goes on with no verdict of the engine sends no final review and no result', () => {
+    const v = view(finalRun(null)).run;
+    expect([v.finalReview, v.steps.at(-1)!.result]).toEqual([undefined, null]);
+  });
+
+  it.each<[string, string, string]>([
+    ['stored with CRLF, quoted with LF', 'first-line-of-key\r\nsecond-line-of-key', 'first-line-of-key\nsecond-line-of-key'],
+    ['stored with LF, quoted with CRLF', 'first-line-of-key\nsecond-line-of-key', 'first-line-of-key\r\nsecond-line-of-key'],
+    ['stored with a line break at the end', 'known-token-value-1\n', 'known-token-value-1'],
+    ['of one line, broken over lines', 'known-token-value-1', 'known-tok\nen-va\r\nlue-1'],
+  ])('a known secret %s does not leave, in the notes and in a one-line text', (_n, stored, quoted) => {
+    const clean = prepareClean([stored], null);
+    for (const lines of [true, false]) {
+      expect(cleanText(`before ${quoted} after`, clean, 500, { lines, paths: true }), `lines ${lines}`).toBe('before [redacted] after');
+    }
+  });
+
   it('the newest final review counts', () => {
     const run = finalRun(record({ verdict: 'FAIL' }));
     run.tree[0].phases.push(phase('Final Review C2', 30, 35, [agent('f2', 30, { label: 'Final Review' })]));
@@ -217,6 +247,9 @@ describe('finalReview', () => {
     expect(kept.truncated).toBe(true);
     const dropped = open(packRun(run, 1, at(1), without.gz.length - 1000)!.gz);
     expect(dropped.finalReview).toBeUndefined();
+    expect(dropped.truncated).toBe(true);
+    const bare = { ...run, truncated: false, activity: run.activity.map((a) => ({ ...a, reasons: [] })) };
+    expect(open(packRun(bare, 1, at(1), packRun(bare, 1, at(1))!.gz.length - 1)!.gz).truncated).toBe(true);
     expect(dropped.activity.every((a: Obj) => a.reasons.length === 0)).toBe(true);
     expect(packRun(run, 1, at(1), 100)).toBeNull();
   });
@@ -233,8 +266,22 @@ describe('a publish step without a pull request', () => {
     return { result: step.result, problems: v.problems.filter((p) => p.step === step.id).map((p) => p.text) };
   };
 
-  it.each(Object.entries(PR_SKIPPED_SENTENCES))('%s: part_not_run with its own fixed sentence', (code, sentence) => {
-    expect(published({ skipped: code }, null)).toEqual({ result: 'part_not_run', problems: [sentence] });
+  it.each<[string, 'part_not_run' | null]>([
+    ['host', 'part_not_run'], ['remote', 'part_not_run'], ['push', 'part_not_run'], ['no-service', 'part_not_run'],
+    ['no-credential', 'part_not_run'], ['auth', 'part_not_run'], ['response', null], ['create-failed', null],
+  ])('%s: %s, with its own fixed sentence', (code, result) => {
+    expect(published({ skipped: code }, null)).toEqual({ result, problems: [PR_SKIPPED_SENTENCES[code]] });
+  });
+
+  it('every sentence has a code here, and none of the uncertain ones says that nothing was opened', () => {
+    expect(Object.keys(PR_SKIPPED_SENTENCES).sort()).toEqual(['auth', 'create-failed', 'host', 'no-credential', 'no-service', 'push', 'remote', 'response']);
+    for (const s of [PR_SKIPPED_SENTENCES.response, PR_SKIPPED_SENTENCES['create-failed'], PR_SKIPPED_OTHER]) expect(s).not.toMatch(/no pull request|was not opened/i);
+  });
+
+  it('a code of a newer engine, or a run that ended without saying that it published: null', () => {
+    expect(published({ skipped: 'something-new' }, null)).toEqual({ result: null, problems: [PR_SKIPPED_OTHER] });
+    expect(published(null, { pushed: true, prSkipped: { reason: 'something-new' } })).toEqual({ result: null, problems: [PR_SKIPPED_OTHER] });
+    expect(published(null, { verdict: 'ABORTED' })).toEqual({ result: null, problems: [] });
   });
 
   it('read from the result when nothing else was recorded; a code of a newer engine gets the general sentence', () => {
@@ -242,6 +289,7 @@ describe('a publish step without a pull request', () => {
     expect(published(null, { pushed: true, prSkipped: { reason: 'auth-failure', message: PRIVATE } }).problems).toEqual([PR_SKIPPED_SENTENCES.auth]);
     expect(published(null, { pushed: true, prSkipped: { reason: 'pr-response-unmapped', message: PRIVATE } }).problems).toEqual([PR_SKIPPED_SENTENCES.response]);
     expect(published({ skipped: PRIVATE }, null).problems).toEqual([PR_SKIPPED_OTHER]);
+    expect(published(null, { pushed: true, prSkipped: { reason: 'pr-response-unmapped' } }).result).toBeNull();
   });
 
   it('a pull request without a link in the result is done', () => {
@@ -291,10 +339,17 @@ describe('a step has a result only with an answer', () => {
     ['Regression Test C2', { verdict: 'INCONCLUSIVE', passed: false }, 'part_not_run'],
     ['Deploy C2', { deployed: true }, 'done'],
     ['Deploy C2', { deployed: false }, 'failed'],
-    ['Final Review C2', { verdict: 'PASS', notes: 'n' }, 'approved'],
     ['Harvest C2', { status: 'OK' }, 'done'],
   ])('%s that finished with %j is %s', (title, reply, result) => {
     expect(step(title, [['x1', reply]])).toBe(result);
+  });
+
+  it('the final reviewer\'s answer alone is no result, whether the run goes on or ended', () => {
+    for (const over of [{}, stopped, { status: 'failed', endedAt: at(30), result: { verdict: 'ABORTED' } }]) {
+      expect(step('Final Review C2', [['x1', { verdict: 'PASS', notes: 'n' }]], over)).toBe(over === stopped ? 'failed' : null);
+      expect(step('Final Review C2', [['x1', { verdict: 'FAIL', notes: 'n' }]], over)).toBe(over === stopped ? 'failed' : null);
+    }
+    expect(step('Final Review C2', [['x1', { verdict: 'PASS' }]], {}, record())).toBe('approved');
   });
 
   it('steps that need no answer are done; the engine\'s recorded verdict counts without one', () => {

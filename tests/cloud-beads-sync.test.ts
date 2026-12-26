@@ -31,6 +31,9 @@ import type { DeviceCredentials } from '../src/services/cloud-device.js';
 import { createCloneUseCheck, LEFT_BEHIND_MS, RESERVATION_ALONE_MS, type CloneUseDeps } from '../src/services/cloud-clone-use.js';
 import type { SupervisorLiveness } from '../src/cli/supervisor-liveness.js';
 import type { Agent } from '../src/types.js';
+import { getStrategy } from '../src/services/strategy.js';
+import { createLedger } from '../packages/apra-fleet-se/src/supervisor/ledger.mjs';
+import { createSprintController } from '../packages/apra-fleet-se/src/supervisor/api.mjs';
 
 const SERVER = 'https://cloud.test';
 const PUT_URL = 'https://bucket.test/ws1/p1/beads.json.gz?sig=SIGNATURE-SECRET-123';
@@ -977,7 +980,7 @@ describe('beadsSeq hint path', () => {
 /** The real check over a temp lock folder, a fake supervisor and a fake registry. */
 function sprints(members: Agent[] = [agent]) {
   const lockDir = path.join(tmp, 'locks');
-  const state = { members, up: null as null | { live: boolean; members?: string[] }[], down: false, liveness: null as SupervisorLiveness | null, alive: new Set([4242]), booted: 0 };
+  const state = { members, up: null as null | { sprintId?: string; live: boolean; status?: string | null; childPid?: number | null; members?: string[] }[], down: false, liveness: null as SupervisorLiveness | null, alive: new Set([4242]), booted: 0 };
   const deps: CloneUseDeps = {
     listAgents: () => state.members, lockDir: () => lockDir, isPidAlive: (pid) => state.alive.has(pid), bootedAt: () => state.booted, now: () => Date.now(),
     supervisor: () => state.liveness ?? (state.up ? { state: 'up', file: 'x', pid: 1, port: 8787, updatedAt: '', ageMs: 0 } : { state: 'never-started', file: 'x' }),
@@ -1086,6 +1089,19 @@ describe('the time limit of an export', () => {
     await run(agent, 'bd export', 1000, 60_000);
     await run(agent, 'bd dolt pull', 1000);
     expect(passed).toEqual([[1000, 60_000], [1000]]);
+    // The command says its process id, so that the limit can end it over SSH too.
+    const sent: string[] = [];
+    const wrapped = beadsMemberRunner(() => async (command: string) => { sent.push(command); return { code: 0, stdout: '', stderr: '' }; });
+    await wrapped(agent, 'bd export', 1000, 60_000);
+    await wrapped(agent, 'bd dolt pull', 1000);
+    expect([sent[0].includes('FLEET_PID:'), sent[1].includes('FLEET_PID:')]).toEqual([true, false]);
+  });
+
+  it('the line with the process id is not part of the export', async () => {
+    const local = { ...agent, workFolder: tmp, os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux' } as Agent;
+    const run = beadsMemberRunner((a) => getStrategy(a).execCommand.bind(getStrategy(a)));
+    const r = await run(local, 'echo exported', 30_000, 30_000);
+    expect([r.code, r.stdout.trim()]).toEqual([0, 'exported']);
   });
 });
 
@@ -1122,7 +1138,7 @@ describe('whether a sprint uses a clone', () => {
 
   it('the supervisor: a live sprint with the member; not running is no sprint; unreadable is unknown', async () => {
     const u = sprints();
-    u.state.up = [{ live: false, members: ['backlog'] }, { live: true, members: ['oak'] }];
+    u.state.up = [{ live: false, status: 'succeeded', members: ['backlog'] }, { live: true, members: ['oak'] }];
     expect(await u.check(agent)).toBe('free');
     u.state.up.push({ live: true, members: ['backlog'] });
     expect(await u.check(agent)).toBe('in-use');
@@ -1138,6 +1154,40 @@ describe('whether a sprint uses a clone', () => {
     expect(await u.check(agent)).toBe('unknown');
     age(record, 2 * LEFT_BEHIND_MS);
     expect(await u.check(agent)).toBe('free');
+  });
+
+  it('the rows of the real supervisor: no port yet, ended, live, a dead process', async () => {
+    const ledger = createLedger({ filePath: path.join(tmp, 'ledger.json') });
+    await ledger.start();
+    let port: number | undefined;
+    let terminal: object | null = null;
+    const api = createSprintController({
+      ledger, history: { forSprint: () => [] }, spawner: { spawnSprint: () => { throw new Error('not here'); } }, listMembers: () => ({}), getBacklog: () => ({}),
+      resolvePort: () => port, hasTerminalState: () => terminal,
+    });
+    const u = sprints();
+    const check = createCloneUseCheck({ ...u.deps, fetch: (async () => new Response(JSON.stringify(await api.listSprints()))) as typeof fetch });
+    u.state.up = [];
+    await ledger.claim('b', { members: ['backlog'], issueRoots: ['foo-1'], childPid: 4242 });
+    // After a restart of the supervisor: running, listed as not live and without a status.
+    expect((await api.listSprints()).sprints[0]).toMatchObject({ live: false, status: null, childPid: 4242 });
+    expect(await check(agent)).toBe('in-use');
+    port = 9100;
+    expect((await api.listSprints()).sprints[0]).toMatchObject({ live: true });
+    expect(await check(agent)).toBe('in-use');
+    terminal = { status: 'succeeded' };
+    expect(await check(agent)).toBe('free');
+    terminal = null;
+    port = undefined;
+    u.state.alive.clear();
+    expect(await check(agent)).toBe('free');
+    await ledger.release('b');
+    let later = 0;
+    const bounded = createCloneUseCheck({ ...u.deps, now: () => Date.now() + later, fetch: (async () => new Response(JSON.stringify(await api.listSprints()))) as typeof fetch });
+    await ledger.claim('c', { members: ['backlog'], issueRoots: ['foo-2'] });
+    expect(await bounded(agent)).toBe('in-use');
+    later = RESERVATION_ALONE_MS + 1;
+    expect(await bounded(agent)).toBe('free');
   });
 
   it('unreadable lock folder or registry: unknown, and nothing runs until it can be told', async () => {
