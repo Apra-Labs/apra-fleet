@@ -113,13 +113,14 @@ export function removeRetiredPrAgents(agentsDir: string, dryRun = false): string
 
 /** Removes the old workflow when .installed.json lists it as built-in, but no file that the user changed or added. */
 export function removeRetiredPrWorkflow(workflowsDir: string, dryRun = false): string[] {
+  const dir = path.join(workflowsDir, RETIRED_WORKFLOW);
   try {
+    if (!fs.lstatSync(dir).isDirectory()) return []; // a link: the files are somewhere else, and not ours to remove
     const { builtin } = JSON.parse(fs.readFileSync(path.join(workflowsDir, '.installed.json'), 'utf-8')) as { builtin?: unknown };
     if (!Array.isArray(builtin) || !builtin.includes(RETIRED_WORKFLOW)) return [];
   } catch {
     return [];
   }
-  const dir = path.join(workflowsDir, RETIRED_WORKFLOW);
   const removed = removeUnchanged(dir, WORKFLOW_FILES, dryRun);
   try {
     if (!dryRun && fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);

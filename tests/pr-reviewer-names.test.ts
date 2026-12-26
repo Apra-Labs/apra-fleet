@@ -88,6 +88,17 @@ describe('a user\'s own files with the names that the reviewer had before', () =
     expect(fs.readFileSync(path.join(oldWorkflow, 'notes.txt'), 'utf-8')).toBe('notes');
   });
 
+  it('a link to another folder is left alone, and so is what it points to', () => {
+    const target = path.join(home, 'checkout');
+    for (const f of ['main.mjs', 'workflow.json']) write(path.join(target, f), shipped(f));
+    listBuiltin([...BUILTIN_WORKFLOW_NAMES, 'pr-reviewer']);
+    fs.symlinkSync(target, oldWorkflow, 'junction');
+    installWorkflows();
+    listBuiltin([...BUILTIN_WORKFLOW_NAMES, 'pr-reviewer']);
+    cleanupWorkflows(false);
+    expect(fs.readdirSync(target).sort()).toEqual(['main.mjs', 'workflow.json']);
+  });
+
   it('our old workflow goes at install and at uninstall, but what the user added to it stays', () => {
     const put = () => { listBuiltin([...BUILTIN_WORKFLOW_NAMES, 'pr-reviewer']); for (const f of ['main.mjs', 'workflow.json']) write(path.join(oldWorkflow, f), shipped(f)); };
     put();
