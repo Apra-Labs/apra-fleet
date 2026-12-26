@@ -246,7 +246,7 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
                 failures.push({
                     member,
                     cause: `no 'origin' remote could be read (${firstLine(originRes.error)})`,
-                    fix: "add an 'origin' remote pointing at the sprint's repository on the member",
+                    fix: "if the work folder belongs to the sprint's repository, add its address as the 'origin' remote; otherwise use another member, or make a new clone in a new folder",
                 });
             }
             continue;
@@ -264,7 +264,7 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
             failures.push({
                 member: p.member,
                 cause: `origin URL '${p.originUrl}' differs from the other members (${perMember})`,
-                fix: "point every member's 'origin' remote at the same repository, then relaunch",
+                fix: "for clones of the same repository, write the address of 'origin' the same way on every member; for a clone of another repository, do not change its address: use another member, or make a new clone in a new folder; then relaunch",
             });
         }
     }

@@ -338,7 +338,7 @@ function judgeOrigins(plan, factsOf) {
     const distinct = (list) => new Set(list.map(([, u]) => u)).size > 1;
     if (distinct(urls)) {
         out.push(finding(distinct(urls.filter(([m]) => plan.aligned.includes(m))) ? 'error' : 'warning', 'origin_differs',
-            `The members do not have the same git 'origin': ${urls.map(([m, u]) => `${m} = ${plainText(u)}`).join(', ')}. Set the same URL, written the same way, on every member.`, undefined, urls.map(([m]) => m)));
+            `The members do not have the same git 'origin': ${urls.map(([m, u]) => `${m} = ${plainText(u)}`).join(', ')}. For clones of the same repository, write the address the same way on every member. For a clone of another repository, do not change its address: use another member, or make a new clone in a new folder.`, undefined, urls.map(([m]) => m)));
     }
     return out;
 }
