@@ -125,6 +125,14 @@ describe('what a member answers', () => {
     expect(await w.end(SPRINT, 'm1')).toBe('ended');
   });
 
+  it('a new prompt drops a record whose pid is another process now, and keeps one that runs or cannot be read', async () => {
+    seed(rec(), rec({ pid: 78 }), rec({ pid: 79 }));
+    const w = make({ exec: async () => ({ stdout: 'fleet-work 77 l-boot-9;\nfleet-work 78 l-boot-5;\nfleet-work 79 unknown;\nfleet-work 80 l-boot-8;' }), currentPid: () => 80 });
+    w.note({ memberId: 'm1', sprintId: SPRINT, pid: 80 });
+    await w.idle();
+    expect(w.records().map((r) => [r.pid, r.mark])).toEqual([[78, 'l-boot-5'], [79, 'l-boot-5'], [80, 'l-boot-8']]);
+  });
+
   it('a member that is not registered any more: cannot be told', async () => {
     seed(rec({ memberId: 'other' }));
     expect(await make().end(SPRINT, 'other')).toBe('unknown');
