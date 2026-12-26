@@ -221,17 +221,27 @@ the switch off, is not affected by any failure in the cloud code.
   line); secrets still resolve.
 - No bd command of the cloud starts in a clone that a sprint uses, whatever asked for it: bd holds
   the beads lock while it runs, and a sprint fails when another process holds that lock for long.
-  A clone is one work folder on one machine, with every member registered on it. It is in use while
-  a sprint lock of this computer (supervisor or command line), a sprint that the supervisor does not
-  list as over, or a member reservation at this server names one of those members, and while that can
-  not be told. The work is not dropped: the server looks again every minute and runs it within about
-  two minutes after the sprint ended. So the cloud's backlog of that project does not move while its
-  sprint runs. A lock of a dead process or from before the last start of the computer does not count,
-  nor does a listed sprint whose process is gone; a reservation, or a listed sprint without a process
-  id, with nothing else behind it counts for one day. A sprint run from another computer is not seen,
-  except by its reservation at this server.
+  A clone is one work folder on one machine, with every member registered on it. A sprint is seen in
+  a sprint lock of this computer (supervisor or command line), in a sprint that the supervisor does
+  not list as over, or in a member reservation at this server. The clone is in use when one of them
+  names one of its members. Every live sprint counts for it, whatever it names, when one of its
+  members is unreservable or is the supervisor's backlog member (which no sprint lists), and every
+  sprint that the supervisor does not list counts for every clone (its role map can name members
+  that nothing else shows). After a sprint ended, nothing runs in any clone while another sprint is
+  live. A clone is also left alone while this can not be told.
+- The work is not dropped: the server looks again every minute and runs it within about two minutes
+  after the clone is free. There is no age at which it runs anyway: while sprints follow each other
+  without a gap, the cloud's backlog stays as old as the last gap, for as long as that goes on. A
+  lock of a dead process or from before the last start of the computer does not count, nor does a
+  listed sprint whose process is gone; a reservation, or a listed sprint without a process id, with
+  nothing else behind it counts for one day. A sprint run from another computer is not seen, except
+  by its reservation at this server. A command line run takes its lock only after its own start-up
+  checks, and the supervisor lists a sprint only once it is launched: a cloud command can run beside
+  those first beads commands.
 - A command that already runs when a sprint starts goes on, and no further one starts. `bd export`
-  is stopped after 60 seconds, so the sprint waits and goes on. `bd dolt pull` and `bd bootstrap`
+  is stopped after 60 seconds, so the sprint waits and goes on. A stopped export is reported as
+  `upload_failed` and tried again after 5 minutes, then after pauses that double up to 6 hours (at
+  once after a refresh or a new request from the console). `bd dolt pull` and `bd bootstrap`
   write, so they have no such limit (only the 10 minutes without output that stop any of them): on
   Linux and macOS a sprint that starts while one of them takes longer than about 70 seconds more can
   fail on the held lock; on Windows it waits.
