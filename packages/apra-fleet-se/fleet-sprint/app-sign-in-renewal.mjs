@@ -21,11 +21,18 @@ function isPlainHttps(url) {
     }
 }
 
+/** Is it the label a renewal writes, for all of github.com? */
+function coversGithub({ label, scopeUrl }) {
+    return label === LABEL && isPlainHttps(scopeUrl) && new URL(scopeUrl).pathname === '/';
+}
+
 /**
  * Why the member's refused sign-in is NOT certain to be the App's, or null
  * when it is. The record has no field that names the App. The certain sign is
  * a recorded expiry on a GitHub credential: the server records one for a
- * minted App token and never for a personal access token.
+ * minted App token and never for a personal access token. When that token
+ * expires the server removes it and leaves a mark (expiredAppSignIns); the
+ * mark counts only while no GitHub credential is recorded.
  * @param {string} originUrl
  * @param {object|null} record member_detail, parsed
  * @returns {string|null}
@@ -34,12 +41,16 @@ export function whyNotAppSignIn(originUrl, record) {
     if (!isPlainHttps(originUrl)) return `origin is not a plain https address on ${HOST}`;
     if (!record || !Array.isArray(record.vcsCredentials)) return 'the fleet server did not report its credentials';
     const github = record.vcsCredentials.filter((c) => c && c.provider === 'github');
-    if (github.length === 0) return 'no GitHub credential is recorded for it';
+    if (github.length === 0) {
+        const marks = Array.isArray(record.expiredAppSignIns) ? record.expiredAppSignIns : [];
+        return marks.some((m) => m && m.provider === 'github' && m.madeBy === 'github-app' && coversGithub(m))
+            ? null
+            : 'no GitHub credential is recorded for it';
+    }
     if (!github.every((c) => c.memberScoped === true && !Number.isNaN(Date.parse(c.expiresAt)))) {
         return 'a recorded GitHub credential has no expiry or is an older shared one, so a person may have deployed it';
     }
-    const own = github.find((c) => c.label === LABEL);
-    if (!own || !isPlainHttps(own.scopeUrl) || new URL(own.scopeUrl).pathname !== '/') {
+    if (!github.some(coversGithub)) {
         return `no credential with label '${LABEL}' is recorded for all of ${HOST}`;
     }
     return null;

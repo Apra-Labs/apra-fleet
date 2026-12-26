@@ -72,6 +72,10 @@ export async function memberDetail(input: MemberDetailInput): Promise<string> {
     vcsCredentials: listVcsCredentials(agent)
       .filter(e => e.label !== undefined)
       .map(e => ({ label: e.label!, provider: e.provider, scopeUrl: e.scopeUrl ?? null, expiresAt: e.expiresAt ?? null, memberScoped: e.memberScoped === true })),
+    // Sign-ins the GitHub App made that expired and were removed; not
+    // credentials. The fleet-sprint engine may renew one of these.
+    expiredAppSignIns: (agent.expiredAppSignIns ?? [])
+      .map(m => ({ provider: m.provider, label: m.label, scopeUrl: m.scopeUrl, expiredAt: m.expiredAt, madeBy: m.madeBy })),
     // The git access level this member's VCS credentials are minted at
     // (register_member/update_member's git_access, stored as Agent.gitAccess).
     // Surfaced for the same reason as repo_remote_url above: the fleet-sprint

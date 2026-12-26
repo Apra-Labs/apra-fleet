@@ -25,8 +25,12 @@
  * member_detail) keep working. `vcsProvider` is never cleared here: it also
  * records the provider declared at registration, not only a deployed
  * credential.
+ *
+ * A GitHub App sign-in removed because it expired leaves a mark
+ * (Agent.expiredAppSignIns, expireVcsCredential). A new sign-in for the same
+ * provider and scope or label removes it, and so does revoke_vcs_auth.
  */
-import type { Agent, VcsCredentialRecord } from '../types.js';
+import type { Agent, ExpiredAppSignIn, VcsCredentialRecord } from '../types.js';
 import { getAgent, updateAgent } from './registry.js';
 import { PROVIDER_HOSTS } from './vcs/constants.js';
 
@@ -79,6 +83,19 @@ function mirrorFields(map: Record<string, VcsCredentialRecord>): Partial<Agent> 
   return { vcsCredentialLabel: last, vcsCredentialScopeUrl: r.scopeUrl, vcsTokenExpiresAt: r.expiresAt };
 }
 
+/** The update that keeps only the marks `keep` accepts; nothing for a member without marks. */
+function keepMarks(agent: Agent, keep: (m: ExpiredAppSignIn) => boolean): Partial<Agent> {
+  if (!agent.expiredAppSignIns) return {};
+  const left = agent.expiredAppSignIns.filter(keep);
+  return { expiredAppSignIns: left.length > 0 ? left : undefined };
+}
+
+/** A scope URL as compared between marks and records. */
+function sameScope(a: string, b: string): boolean {
+  const norm = (u: string) => u.toLowerCase().replace(/\/+$/, '');
+  return norm(a) === norm(b);
+}
+
 /** Record (or replace) the credential of one label; other labels are kept. */
 export function recordVcsCredential(agentId: string, label: string, record: VcsCredentialRecord): Agent | undefined {
   const fresh = getAgent(agentId);
@@ -86,7 +103,41 @@ export function recordVcsCredential(agentId: string, label: string, record: VcsC
   const map = getVcsCredentials(fresh);
   delete map[label];
   map[label] = record;
-  return updateAgent(agentId, { vcsCredentials: map, vcsProvider: record.provider, ...mirrorFields(map) });
+  return updateAgent(agentId, {
+    vcsCredentials: map, vcsProvider: record.provider, ...mirrorFields(map),
+    ...keepMarks(fresh, m => m.provider !== record.provider || (m.label !== label && !sameScope(m.scopeUrl, record.scopeUrl))),
+  });
+}
+
+/**
+ * Drop the credential of one label because it EXPIRED and was removed from the
+ * member. One that the GitHub App certainly made leaves a mark: a GitHub
+ * credential with an expiry (recorded for a minted App token only, never for a
+ * personal access token), deployed as the member's own file. When the label
+ * was provisioned again meanwhile, that newer record is kept and no mark is
+ * left.
+ */
+export function expireVcsCredential(agentId: string, label: string | undefined, expiresAt: string): Agent | undefined {
+  const fresh = getAgent(agentId);
+  if (!fresh) return undefined;
+  const entry = listVcsCredentials(fresh).find(e => e.label === label);
+  if (!entry || entry.expiresAt !== expiresAt) return fresh;
+  const map = getVcsCredentials(fresh);
+  if (label !== undefined) delete map[label];
+  const update: Partial<Agent> = { vcsCredentials: map, ...mirrorFields(map) };
+  if (label !== undefined && entry.provider === 'github' && entry.memberScoped && entry.scopeUrl) {
+    update.expiredAppSignIns = [
+      ...(fresh.expiredAppSignIns ?? []).filter(m => m.label !== label),
+      { provider: 'github', label, scopeUrl: entry.scopeUrl, expiredAt: expiresAt, madeBy: 'github-app' },
+    ];
+  }
+  return updateAgent(agentId, update);
+}
+
+/** A person revoked a sign-in of `provider`: none of its marks is left. */
+export function forgetExpiredAppSignIns(agentId: string, provider: VcsCredentialRecord['provider']): void {
+  const fresh = getAgent(agentId);
+  if (fresh?.expiredAppSignIns) updateAgent(agentId, keepMarks(fresh, m => m.provider !== provider));
 }
 
 /**

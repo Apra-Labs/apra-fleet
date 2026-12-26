@@ -210,6 +210,11 @@ git config --global credential.helper ~/.fleet-git-credential`);
 > member's helpers per scope URL, so every git it starts -- in the clone, a worktree,
 > or bd/dolt's own cache repository -- finds them. See `src/services/vcs-git-env.ts`.
 >
+> When a token's recorded expiry passes, the server removes the helper and its record. A
+> GitHub App token leaves a mark on the member (`expiredAppSignIns`: label, scope, expiry; no
+> token), so a sprint launch can tell it from a token a person deployed and mint a new one.
+> The mark is not a credential; a new sign-in for that scope or label, or a revoke, removes it.
+>
 > The `gh` CLI is different: it keeps one login per OS user, so a GitHub deploy
 > runs `gh auth login` only for label `github` on a remote member no other
 > registered member shares, unless the caller passes `gh_login: true` (or never,

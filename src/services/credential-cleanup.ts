@@ -1,5 +1,5 @@
 import { getAllAgents } from './registry.js';
-import { listVcsCredentials, forgetVcsCredential } from './vcs-credential-record.js';
+import { listVcsCredentials, expireVcsCredential } from './vcs-credential-record.js';
 import { revokeVcsCredential, describeLegacyGlobalKey } from './vcs-credential-revoke.js';
 import { logWarn } from '../utils/log-helpers.js';
 import { getStrategy } from './strategy.js';
@@ -100,7 +100,7 @@ export function scheduleCredentialCleanup(agentId: string, label: string | undef
       const result = await revokeVcsCredential(agent, entry, cmds, exec);
       const notice = describeLegacyGlobalKey(result);
       if (notice) logWarn('credential_cleanup', notice, agent);
-      if (result.success) forgetVcsCredential(agentId, entry.label);
+      if (result.success) expireVcsCredential(agentId, entry.label, expiresAt);
     } catch { /* silent -- best-effort cleanup */ }
   }, delayMs);
 
