@@ -178,7 +178,9 @@ the switch off, is not affected by any failure in the cloud code.
 - The heartbeat of a joined device (with or without `cloud.deviceSync`) carries facts about the
   computer, its health, and `memberStatus`: for each member of this device that is linked to a cloud
   member, `busy`, `idle` or `unknown` under the cloud's member id. It is read from what the server
-  already holds; no member is asked. A device that has not joined sends nothing.
+  already holds; no member is asked. `idle` is the last recorded end of work of an apra-fleet server
+  with this data folder, so it does not see another program that uses the member; a member with
+  nothing recorded is `unknown`. A device that has not joined sends nothing.
 
 - The cloud never pushes. It keeps a change marker for each device and moves it whenever what the
   device is given changes. The server reads it from its cloud heartbeat (every 2 minutes) and from

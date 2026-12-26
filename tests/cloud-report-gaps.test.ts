@@ -114,13 +114,21 @@ describe('finalReview', () => {
     ['verify-carry-over', 'waiting for verification'], ['red-build', 'failing build'], ['a-newer-gate', 'although the final review passed it'],
   ])('the engine forced FAIL (%s): failed, the notes stay, one fixed sentence', (forcedBy, words) => {
     const v = view(finalRun(record({ verdict: 'FAIL', forcedBy })));
-    expect(v.run.finalReview).toMatchObject({ result: 'failed', forced: expect.stringContaining(words), mergeAssessment: { recommendation: 'do_not_merge' } });
+    expect(v.run.finalReview).toMatchObject({ result: 'failed', forced: expect.stringContaining(words), mergeAssessment: { value: 'v', reason: 'why' } });
+    expect(v.run.finalReview!.mergeAssessment).not.toHaveProperty('recommendation');
     expect(v.run.finalReview!.notes).toContain('Line one.');
     expect(v.run.finalReview).not.toHaveProperty('made');
     expect(v.run.steps.at(-1)!.result).toBe('failed');
     expect(v.run.activity.at(-1)!.outcome).toBe('failed');
     expect(v.run.items.find((i) => i.id === 'shop-a2')!.marks).toContain('sent_back');
   });
+
+  it.each([['merge', undefined], ['merge_after_proof', 'merge_after_proof'], ['do_not_merge', 'do_not_merge']])(
+    'the reviewer said FAIL and recommended %s: sent as %s, never rewritten', (said, sent) => {
+      const v = view(finalRun(record({ verdict: 'FAIL' })), { verdict: 'FAIL', notes: 'n', merge_assessment: { value: 'v', recommendation: said } });
+      expect(v.run.finalReview!.result).toBe('failed');
+      expect(v.run.finalReview!.mergeAssessment).toEqual({ value: 'v', ...(sent ? { recommendation: sent } : {}) });
+    });
 
   it('no answer of a reviewer: made by the engine, no notes', () => {
     const v = view(finalRun(record({ verdict: 'FAIL', made: 'engine' })), null);
@@ -257,7 +265,7 @@ describe('memberStatus', () => {
   });
 
   it('is keyed by the cloud id of the members of this device', () => {
-    expect(collectMemberStatus('dev-1', deps())).toEqual({ 'c-busy': 'busy', 'c-idle': 'idle', 'c-stalled': 'unknown', 'c-off': 'unknown', 'c-prompt': 'busy', 'c-new': 'idle' });
+    expect(collectMemberStatus('dev-1', deps())).toEqual({ 'c-busy': 'busy', 'c-idle': 'idle', 'c-stalled': 'unknown', 'c-off': 'unknown', 'c-prompt': 'busy', 'c-new': 'unknown' });
   });
 
   it('says unknown when the state can not be read, and names at most 500', () => {

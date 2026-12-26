@@ -28,8 +28,9 @@ const realDeps: MemberStatusDeps = { listAgents: peekAgents, statuses: readLiveS
 function statusWord(recorded: string | undefined): CloudMemberStatus {
   // The stall detector appends the silent time: busy(02:14).
   const word = recorded?.replace(/\(.*\)$/, '');
-  // A member with nothing recorded has had no work: idle, as the statusline shows it.
-  return word === undefined || word === 'idle' ? 'idle' : word === 'busy' ? 'busy' : 'unknown';
+  // idle only when a server recorded that a member's work ended. Nothing
+  // recorded says nothing: another program may be using the member.
+  return word === 'idle' ? 'idle' : word === 'busy' ? 'busy' : 'unknown';
 }
 
 /** The whole map for one beat; {} when no member of this device is linked. */

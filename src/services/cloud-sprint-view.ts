@@ -726,8 +726,11 @@ function finalReviewOf(input: SprintInput, f: FinalOutcome | null, known: Readon
   const assessment: NonNullable<RunFinalReview['mergeAssessment']> = {};
   for (const [, key] of MERGE_KEYS) {
     const v = reply.assessment[key];
-    // The engine's own rule: a failed sprint is never recommended for merging.
-    if (v !== undefined) assessment[key] = key === 'recommendation' ? (f.result === 'failed' && v === 'merge' ? 'do_not_merge' : v) : text(v, MAX_FINAL_TEXT) ?? undefined;
+    // The reviewer's recommendation is never rewritten. It is left out when it
+    // does not belong to the result: the engine forced the failure, or the
+    // reviewer failed the sprint and still recommended merging it.
+    if (key === 'recommendation' && (f.forced || (f.result === 'failed' && v === 'merge'))) continue;
+    if (v !== undefined) assessment[key] = key === 'recommendation' ? v : text(v, MAX_FINAL_TEXT) ?? undefined;
   }
   const out: RunFinalReview = {
     result: f.result,
