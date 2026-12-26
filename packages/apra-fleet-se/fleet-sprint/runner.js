@@ -3088,7 +3088,7 @@ async function runSprintCycle(context) {
     // closing over the locals above.
     await runEnsureSprintBranchPhase({
         command, log, group, phase, endGroup, publishState,
-        branchEnsureMembers, validated,
+        branchEnsureMembers, validated, onAuthFailure,
     });
 
     // NON-DESTRUCTIVE re-ensure of the sprint branch on every member: an agent

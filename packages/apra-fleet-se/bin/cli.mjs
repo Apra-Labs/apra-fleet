@@ -1241,6 +1241,13 @@ async function main() {
             });
     };
     process.once('SIGINT', onLaunchSigint);
+    // The same self-heal the run uses, for the fetches outside it (launch
+    // alignment, resume). Nothing is asked or renewed unless a fetch fails.
+    const onAuthFailure = createVcsAuthSelfHealCallback({
+        callTool: (name, args) => mcpClient.callTool(name, args),
+        command: (cmd, { member_name }) => runAlignGit(cmd, member_name),
+        log: (msg) => console.log(msg),
+    });
     const topology = await reserveThenAlign({ sprintReservation, serviceUrl, align: () => prepareLaunchTopology({
         members: topologyMembers,
         mode: syncedMode ? 'synced' : 'legacy',
@@ -1251,13 +1258,7 @@ async function main() {
         getIdentity: (member) => runCommand('git rev-parse HEAD', member),
         getOriginUrl: (member) => runCommand('git remote get-url origin', member),
         doltProbe: (member) => runCommand('bd dolt pull', member),
-        // The same self-heal the run uses. Nothing is asked or renewed unless
-        // a fetch fails.
-        onAuthFailure: createVcsAuthSelfHealCallback({
-            callTool: (name, args) => mcpClient.callTool(name, args),
-            command: (cmd, { member_name }) => runAlignGit(cmd, member_name),
-            log: (msg) => console.log(msg),
-        }),
+        onAuthFailure,
     }) });
     if (!topology.ok) {
         console.error(`Error: ${topology.message}`);
@@ -1409,6 +1410,7 @@ async function main() {
                 runGit: (cmd) => runGitSoft(cmd, member),
                 doltPull: (m) => runCommand('bd dolt pull', m),
                 log: (msg) => console.log(msg),
+                onAuthFailure,
             }),
             requestPause: (reason) => workflow.requestPause(reason),
             log: (msg) => console.error(msg),
