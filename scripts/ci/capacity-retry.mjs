@@ -11,25 +11,28 @@
 // (build-and-test (<os>)), which fails only because a job it needs did not
 // succeed. A job that failed, timed out, or was cancelled after a step started
 // (a test step included) is never re-run, so a real failure always stays red.
+// isBad() and isReal() are the one statement of those rules; main-guard-route.mjs
+// uses them too. A job cancelled after it started counts as a failure: a job
+// over its timeout-minutes concludes `cancelled`, the same as one a person
+// cancelled.
 //
-// The sweep passes every attempt's jobs (filter=all), so a job that failed for
-// real and then got no runner is not re-run; a later pass clears the failure.
+// The sweep passes every attempt's jobs (filter=all). For a job lost now, the
+// newest attempt in which it ran to a verdict decides: if it failed there the
+// job is not re-run, if it passed there it is.
 //
-// The sweep looks only at the newest scheduled run of a nightly on main, and
-// only when that run failed, has been idle for SWEEP_MIN_IDLE_HOURS (so the
-// immediate retries have acted and re-runs are hours apart), is younger than
-// SWEEP_MAX_AGE_HOURS (so a re-run does not run into the next night), and no
-// run of that workflow on main, of any event, is still going (a re-run joins
-// the workflow's concurrency group and could cancel it).
+// The sweep (nightly-sweep.mjs) looks only at the newest scheduled run of a
+// nightly on main, and only when that run failed, has been idle for
+// SWEEP_MIN_IDLE_HOURS (so the immediate retries have acted and re-runs are
+// hours apart), is younger than SWEEP_MAX_AGE_HOURS (so a stale night is left
+// alone), and no run of that workflow on main, of any event, is queued, pending
+// or running. A re-run can still be going when the next night starts:
+// regression.yml's scheduled runs do not cancel one another, so the new one
+// waits for it.
 //
 // Usage:
 //   gh api --paginate repos/O/R/actions/runs/ID/jobs?filter=latest --jq '.jobs[]' \
 //     | jq -s . | node scripts/ci/capacity-retry.mjs --attempt N [--max-attempts M]
 // Prints the reason and writes rerun=true|false to $GITHUB_OUTPUT when set.
-//   node scripts/ci/capacity-retry.mjs sweep-candidate < runs.json
-// where runs.json is the workflow_runs array of the workflow's runs on main.
-// Prints "<run id> <attempt>" for the run the sweep may re-run, or nothing; the
-// reason goes to stderr.
 import { readFileSync, appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -40,6 +43,25 @@ export const MAX_ATTEMPTS = 3;
 export const SWEEP_MAX_ATTEMPTS = 6;
 export const SWEEP_MIN_IDLE_HOURS = 2;
 export const SWEEP_MAX_AGE_HOURS = 20;
+/** The sweep's cron in macos-capacity-retry.yml (UTC). */
+export const SWEEP_TICK_HOURS = [0, 3, 15, 18, 21];
+export const SWEEP_TICK_MINUTE = 37;
+
+/**
+ * True when a sweep tick falls where the sweep would still re-run a run created
+ * at `createdAt` that finishes now: after the idle time, before it is too old.
+ */
+export function sweepTickAhead(createdAt, now) {
+  const from = now + SWEEP_MIN_IDLE_HOURS * 3_600_000;
+  const until = Date.parse(createdAt) + SWEEP_MAX_AGE_HOURS * 3_600_000;
+  const day = new Date(from).setUTCHours(0, 0, 0, 0);
+  return [0, 1].some((d) =>
+    SWEEP_TICK_HOURS.some((h) => {
+      const tick = day + d * 86_400_000 + (h * 60 + SWEEP_TICK_MINUTE) * 60_000;
+      return tick >= from && tick < until;
+    }),
+  );
+}
 
 /** ci.yml's required-check aggregators: they run no tests of their own. */
 export const AGGREGATOR = /^build-and-test \(/;
@@ -57,6 +79,32 @@ export function onMacos(job) {
 /** A macOS job cancelled before any step started: lost to runner capacity. */
 export function capacityLost(job) {
   return job.conclusion === 'cancelled' && onMacos(job) && neverStarted(job);
+}
+
+/** True when a job did not end well (failure, cancelled, timed_out, ...). */
+export function isBad(job) {
+  return job.conclusion !== 'success' && job.conclusion !== 'skipped' && job.conclusion !== 'neutral';
+}
+
+/**
+ * A bad job that is a failure of its own: not capacity loss, not an aggregator
+ * that failed because of another job.
+ */
+export function isReal(job) {
+  if (!isBad(job) || capacityLost(job)) return false;
+  return !(AGGREGATOR.test(job.name) && job.conclusion === 'failure');
+}
+
+/** True for a job cancelled after it started: by its time limit or by a cancel. */
+export function stoppedMidRun(job) {
+  return job.conclusion === 'cancelled' && !capacityLost(job) && !neverStarted(job);
+}
+
+/** What one attempt proved about a job: 'pass', 'fail' or null (it did not run to a verdict). */
+export function verdict(job) {
+  if (job.conclusion === 'success') return 'pass';
+  if (!job.conclusion || !isReal(job)) return null;
+  return job.conclusion === 'cancelled' && neverStarted(job) ? null : 'fail';
 }
 
 /**
@@ -81,12 +129,19 @@ export function latestJobs(jobs) {
 }
 
 /**
- * Jobs lost to capacity now that failed for real in an earlier attempt: the
- * loss hides a failure that nothing has disproved.
+ * Jobs lost to capacity now whose newest attempt with a verdict failed: the
+ * loss hides a failure that nothing has disproved. Each carries that attempt's
+ * entry as `failed`.
  */
 export function maskedFailures(jobs) {
-  const failed = (j) => !['success', 'skipped', 'neutral', null].includes(j.conclusion) && !capacityLost(j) && !AGGREGATOR.test(j.name);
-  return latestJobs(jobs).filter((now) => capacityLost(now) && jobs.some((j) => j.name === now.name && failed(j)));
+  return latestJobs(jobs)
+    .filter(capacityLost)
+    .flatMap((now) => {
+      const proof = jobs
+        .filter((j) => j.name === now.name && verdict(j))
+        .sort((a, b) => (b.run_attempt ?? 0) - (a.run_attempt ?? 0))[0];
+      return proof && verdict(proof) === 'fail' ? [{ ...now, failed: proof }] : [];
+    });
 }
 
 /**
@@ -95,9 +150,9 @@ export function maskedFailures(jobs) {
  * nothing else is wrong with the run.
  */
 export function classify(jobs) {
-  const bad = jobs.filter((j) => j.conclusion !== 'success' && j.conclusion !== 'skipped' && j.conclusion !== 'neutral');
+  const bad = jobs.filter(isBad);
   const lost = bad.filter(capacityLost);
-  const real = bad.filter((j) => !capacityLost(j) && !(AGGREGATOR.test(j.name) && j.conclusion === 'failure'));
+  const real = bad.filter(isReal);
   return { lost, real, only: lost.length > 0 && real.length === 0 };
 }
 
@@ -152,12 +207,6 @@ function arg(name) {
 }
 
 function main() {
-  if (process.argv[2] === 'sweep-candidate') {
-    const { run, reason } = sweepCandidate(JSON.parse(readFileSync(0, 'utf8')), Date.now());
-    console.error(reason);
-    if (run) console.log(`${run.id} ${run.run_attempt}`);
-    return;
-  }
   const attempt = Number(arg('--attempt') ?? NaN);
   const jobs = JSON.parse(readFileSync(0, 'utf8'));
   const { rerun, reason } = decide(jobs, attempt, Number(arg('--max-attempts') ?? MAX_ATTEMPTS));

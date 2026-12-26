@@ -40,7 +40,7 @@ name: Regression - install/upgrade proof
 #
 # macOS retry: a job that never got a runner is not covered by timeout-minutes
 # (the cap only starts counting once a runner picks the job up), and a cap that
-# fires just fails the job. So a separate workflow, regression-macos-retry.yml,
+# fires cancels the job (conclusion `cancelled`). So a separate workflow, regression-macos-retry.yml,
 # listens for this workflow completing and, ONCE (run_attempt 1), reruns the
 # failed jobs when every failed or cancelled job ran on macOS. Rerunning a
 # failed macOS build also runs the macOS legs that were skipped with it.
@@ -63,9 +63,13 @@ on:
     - cron: '47 4 * * *'
   workflow_dispatch:
 
+# A manual run cancels its predecessor on that ref. A scheduled run (and a
+# re-run of one) cancels nothing: it waits for a run still going, so a night's
+# capacity re-run is not cut off by the next night. GitHub keeps one waiting run
+# per group, so a third one replaces the one waiting.
 concurrency:
   group: regression-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 # Fork-safe: read-only token, no secrets anywhere in this workflow.
 permissions:

@@ -120,14 +120,24 @@ is not a code failure: no agent is dispatched and no cap is used.
 
 Recovery (`macos-capacity-retry.yml`): the macOS Apple silicon nightly is
 re-run at once, and the regression nightly's first attempt by
-`regression-macos-retry.yml`. A scheduled sweep then tries again hours later,
-up to attempt 6, on the newest scheduled run on main of each watched nightly.
-It re-runs only a run that concluded `failure`, has been idle for 2h, is
-younger than 20h and lost jobs to capacity and nothing else, and only while no
-run of that workflow on main is queued or running. A real failure is never
-re-run by the sweep, including one from an earlier attempt whose re-run then
-got no Mac; such a run stays red, and the red-streak alert names the failure
-once the nightly has been red for 2 runs.
+`regression-macos-retry.yml`; both also re-run a `cancelled` run. A scheduled
+sweep then tries again hours later, up to attempt 6, on the newest scheduled
+run on main of each watched nightly. It re-runs only a run that concluded
+`failure`, has been idle for 2h, is younger than 20h and lost jobs to capacity
+and nothing else, and only while no run of that workflow on main is queued,
+pending or running. A real failure is never re-run by the sweep: for a lost
+job, the newest attempt in which it ran to a verdict decides. Where that was a
+failure, the run stays red, and the red-streak alert names it once the nightly
+has been red for 2 runs.
+
+A job over its `timeout-minutes` concludes `cancelled`, as does a job a person
+cancels, so a job cancelled after it started counts as a failure.
+
+A re-run may still be going when the next night starts. Scheduled regression
+runs do not cancel one another, so the new night waits for it. The wait has no
+single bound: GitHub lets each queued job wait up to 24h, and a run can queue
+for more than one job. Only one run waits per group: a further one replaces it.
+A manual run on main still cancels what is running there.
 
 See "A nightly that stays red" for the alert.
 
@@ -137,21 +147,28 @@ is dispatched without a flake re-run.
 ## A nightly that stays red
 
 A nightly red for 2 or more consecutive scheduled runs on main is meant to end
-in an autofix dispatch or one visible alert, whatever the mix of causes. Two
-limits: an API error in main-guard fails that main-guard run and posts nothing,
-so the alert can wait for the nightly's next run (a night); and while an autofix
-PR is open, a new dispatch is skipped with an issue comment that mentions no
-one.
+in an autofix dispatch or one visible alert, whatever the mix of causes. Limits:
+
+- an API error in main-guard fails that main-guard run and posts nothing, so
+  the alert can wait for the nightly's next run (a night);
+- while an autofix PR is open, a new dispatch is skipped with an issue comment
+  that mentions no one;
+- if someone closes the alerted issue by hand, the streak stays muted: no new
+  issue and no new mention until a green run ends it.
 
 `red-alert` (main-guard.yml) covers the runs that would otherwise end in
 nothing: capacity loss, a run with no failed job, and a run that concluded
-other than `failure` (cancelled, timed out), which is never re-run or
-dispatched. It waits while an immediate re-run of the attempt is pending, but
+other than `failure` (`cancelled`, which is also what a job over its time
+limit gets), which main-guard and the sweep
+never re-run or dispatch (the immediate macOS retries may re-run a `cancelled`
+one). It waits while an immediate re-run of the attempt is pending, but
 not for the sweep's later ones. The nightly's one `main-red` + `nightly`
 issue (opened if needed) gets a comment that @mentions
 `MAIN_AUTOFIX_NOTIFY` and lists:
 
-- jobs that got no Mac, and the first run each missed;
+- jobs that got no Mac (in a cancelled run: were cancelled before starting),
+  and the first run each missed;
+- macOS jobs skipped because a job they need did not run;
 - jobs that failed in their steps and whose re-run then got no Mac (job,
   attempt, link), stated as not disproved;
 - other unsuccessful jobs, and earlier runs of the streak whose failures were

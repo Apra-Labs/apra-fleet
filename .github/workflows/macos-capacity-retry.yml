@@ -15,8 +15,9 @@ name: Retry macOS jobs that never got a machine
 # watched nightly (main-guard.yml's NIGHTLIES, WATCHED below) and re-runs its
 # failed jobs under the same rules, up to attempt 6, within the limits of
 # capacity-retry.mjs (failed, idle 2h, younger than 20h, nothing of that
-# workflow still running on main, and no lost job that failed for real in an
-# earlier attempt). The 2h idle limit keeps it behind the
+# workflow queued, pending or running on main, and no lost job whose newest
+# verdict is a failure). The sweep itself is
+# scripts/ci/nightly-sweep.mjs. The 2h idle limit keeps it behind the
 # immediate retries (this one and regression-macos-retry.yml), so no two
 # workflows re-run the same attempt. The ticks follow the nightlies' finish;
 # GitHub may start them hours late, which those limits, not the cron, cover.
@@ -95,33 +96,4 @@ jobs:
 
       - name: Sweep
         shell: bash
-        run: |
-          set -euo pipefail
-          # "<run id> <attempt>" of the run that may be re-run, or nothing.
-          candidate() {
-            gh api "repos/${GH_REPO}/actions/workflows/$1/runs?branch=main&per_page=50" \
-              --jq '[.workflow_runs[] | {id, event, status, conclusion, run_attempt, created_at, updated_at}]' \
-              | node scripts/ci/capacity-retry.mjs sweep-candidate
-          }
-          failed=0
-          for wf in $WATCHED; do
-            echo "== $wf"
-            if ! found="$(candidate "$wf")"; then echo "::error::could not read the runs of $wf"; failed=1; continue; fi
-            [ -n "$found" ] || continue
-            read -r id attempt <<<"$found"
-            if ! verdict="$(gh api --paginate "repos/${GH_REPO}/actions/runs/${id}/jobs?filter=all&per_page=100" --jq '.jobs[]' \
-              | jq -s '.' | node scripts/ci/capacity-retry.mjs --attempt "$attempt" --max-attempts 6)"; then
-              echo "::error::could not decide on run $id"; failed=1; continue
-            fi
-            echo "$verdict"
-            [[ "$verdict" == rerun=true:* ]] || continue
-            # Look again right before the re-run: a new run may have started.
-            if ! again="$(candidate "$wf")"; then echo "::error::could not re-read the runs of $wf"; failed=1; continue; fi
-            if [ "$again" != "$found" ]; then echo "Not re-running $id: the runs of $wf changed."; continue; fi
-            if gh run rerun "$id" --failed; then
-              echo "Requested a re-run of the failed jobs of run $id (after attempt $attempt)."
-            else
-              echo "::error::could not re-run $id"; failed=1
-            fi
-          done
-          exit "$failed"
+        run: node scripts/ci/nightly-sweep.mjs $WATCHED
