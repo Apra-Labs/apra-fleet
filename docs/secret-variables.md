@@ -180,9 +180,9 @@ the switch off, is not affected by any failure in the cloud code.
   member, `busy`, `idle` or `unknown` under the cloud's member id. It is read from what the server
   already holds; no member is asked. `idle` is said only when this server saw a command or a file
   transfer of its own on the member end and nothing runs there; a member that it ran none on since
-  it started, and one it started a `long_running` task on, is `unknown`. It does not see
-  another program that uses the member, nor a task that an earlier server left running. A device
-  that has not joined sends nothing.
+  it started, and one it started a `long_running` task on, is `unknown`. It does not see another
+  program that uses the member, nor a task that an earlier server left running. A device that has
+  not joined sends nothing.
 
 - The cloud never pushes. It keeps a change marker for each device and moves it whenever what the
   device is given changes. The server reads it from its cloud heartbeat (every 2 minutes) and from
@@ -233,8 +233,10 @@ the switch off, is not affected by any failure in the cloud code.
 - A pass that a sprint held back is not made up for, and the end of a sprint starts none: the
   backlog moves at the next periodic pull (every 25 to 35 minutes) or change marker, and so does a
   setup or a refresh asked in the console meanwhile. After the last sprint ended the cloud's backlog
-  is therefore up to about 35 minutes old, and as old as the last gap while sprints follow each
-  other so closely that every pull finds one running.
+  is therefore usually up to about 35 minutes old. It gets older while every pull finds a sprint
+  running or the clone's state can not be told (no limit), while a reservation or a listed sprint
+  with nothing behind it still counts (one day), and after a stopped export (its pause, up to 6
+  hours, during which the project's whole pass is left out).
 - A lock does not count when its process is dead or runs another program by its command line, or
   when it is from before the last start of the computer; nor does a listed sprint whose process is
   gone. A reservation, or a listed sprint without a process id, with nothing else behind it counts
@@ -245,13 +247,12 @@ the switch off, is not affected by any failure in the cloud code.
   supervisor's clone first and is refused when a cloud command holds that lock for longer than the
   launch waits; launch again.
 - A command that already runs when a sprint starts goes on, and no further one starts. `bd export`
-  is stopped after 60 seconds, so that a sprint's own `bd dolt
-  pull` or push that waits for it goes on. A stopped export is reported as `upload_failed` and not run
-  again for 5 minutes, then for pauses that double up to 6 hours (a refresh or a new request from
-  the console ends the pause). `bd dolt pull` and `bd
-  bootstrap` write, so they have no such limit (only the 10 minutes without output that stop any of
-  them): on Linux and macOS a sprint that starts while one of them takes longer than about 70
-  seconds more can fail on the held lock; on Windows it waits.
+  is stopped after 60 seconds, so that a sprint's own `bd dolt pull` or push that waits for it goes
+  on. A stopped export is reported as `upload_failed` and not run again for 5 minutes, then for
+  pauses that double up to 6 hours (a refresh or a new request from the console ends the pause).
+  `bd dolt pull` and `bd bootstrap` write, so they have no such limit (only the 10 minutes without
+  output that stop any of them): on Linux and macOS a sprint that starts while one of them takes
+  longer than about 70 seconds more can fail on the held lock; on Windows it waits.
 - Sprint views show the fleet-sprint runs of this device in the cloud. The server reads them from this
   user's running supervisor over its local HTTP API (GET only, every 15 seconds, and only while a
   project this device supervises has a known prefix or a sprint already shown has not ended). It

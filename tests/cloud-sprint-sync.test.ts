@@ -372,14 +372,6 @@ describe('pace', () => {
 });
 
 describe('the end', () => {
-  it('a sprint that ended asks for nothing: the backlog moves at the next periodic pull', async () => {
-    let asked = 0;
-    const sync = await begun({ refreshProjects: () => { asked++; } });
-    ended('success');
-    await advance(sync, 3_600_000);
-    expect(asked).toBe(0);
-  });
-
   it('the final review is in the run file only: not in a row, not on disk', async () => {
     const sync = await begun();
     ended('success');

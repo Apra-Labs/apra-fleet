@@ -622,8 +622,8 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
 
     // Busy only while launching: the detached task's own progress is
     // monitor_task's to report, not the statusline's.
-    const releaseBusy = markBusy(agent.id);
     noteDetachedTask(agent.id);
+    const releaseBusy = markBusy(agent.id);
     try {
       const timeoutMs = (input.timeout_s ?? 120) * 1000;
       const launchResult = await strategy.execCommand(launchCmd, timeoutMs, undefined, onPidCaptured);
