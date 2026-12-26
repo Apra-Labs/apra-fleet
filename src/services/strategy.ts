@@ -324,7 +324,8 @@ class LocalStrategy implements AgentStrategy {
         maxTotalTimer = setTimeout(() => {
           killTree();
           child.kill('SIGKILL'); // belt-and-suspenders signal to the shell itself
-          settle(() => reject(new Error(`Command exceeded max total time of ${maxTotalMs}ms`)));
+          // Output over the cap is on disk by then: named, so a caller can delete it.
+          settle(() => reject(Object.assign(new Error(`Command exceeded max total time of ${maxTotalMs}ms`), { spillFile: stdoutSpillPath })));
         }, maxTotalMs);
         maxTotalTimer.unref();
       }

@@ -382,6 +382,7 @@ export async function execCommand(
   return new Promise<SSHExecResult>((resolve, reject) => {
     let settled = false;
     let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
+    let stdoutSpillPath: string | null = null;
     function settle(fn: () => void) {
       if (settled) return;
       settled = true;
@@ -411,7 +412,8 @@ export async function execCommand(
       maxTotalTimer = setTimeout(() => {
         killRemoteTree();
         closeStream();
-        settle(() => reject(new Error(`Command exceeded max total time of ${maxTotalMs}ms`)));
+        // Output over the cap is on disk by then: named, so a caller can delete it.
+        settle(() => reject(Object.assign(new Error(`Command exceeded max total time of ${maxTotalMs}ms`), { spillFile: stdoutSpillPath })));
       }, maxTotalMs);
       maxTotalTimer.unref();
     }
@@ -442,7 +444,6 @@ export async function execCommand(
       let stderrLen = 0;
       let stdoutSpillStream: fs.WriteStream | null = null;
       let stderrSpillStream: fs.WriteStream | null = null;
-      let stdoutSpillPath: string | null = null;
       let stderrSpillPath: string | null = null;
       const pidMarker = createPidMarkerFilter(command, (pid) => {
         capturedPid = pid;

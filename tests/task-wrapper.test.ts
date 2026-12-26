@@ -217,6 +217,10 @@ const hasPowerShell = process.platform === 'win32' && (() => {
   }
 })();
 
+// Each scenario spawns PowerShell twice (the wrapper and its Start-Job), which
+// takes well over 20s on a loaded Windows runner.
+const LIVE_PS_TIMEOUT_MS = 120_000;
+
 describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit-code/status semantics', () => {
   const tmpDir = mkdtempSync(join(tmpdir(), 'task-wrapper-win-'));
 
@@ -226,13 +230,12 @@ describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit
   // in a fresh PowerShell session pays a one-time module-load/runspace-init
   // cost (worse under CI disk/CPU contention or AV-scanning a freshly
   // spawned powershell.exe). Only the FIRST scenario below ever timed out
-  // in CI (20000ms), while every later scenario in this same describe block
+  // in CI, while every later scenario in this same describe block
   // -- using the identical execSync+Start-Job mechanism -- passed within
   // budget: the signature of a one-time cold-start tax landing inside a
   // single test's timer instead of an evenly-distributed slow environment.
-  // Pay that cold-start cost here, in beforeAll (not itself budget-limited
-  // by any single scenario's 20000ms), so no scenario's timer has to absorb
-  // it.
+  // Pay that cold-start cost here, in beforeAll, so no scenario's timer has to
+  // absorb it.
   beforeAll(() => {
     try {
       execSync(
@@ -243,7 +246,7 @@ describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit
       // Best-effort warm-up only -- if it fails, scenarios below still run
       // (and pay the cold-start cost themselves, same as before this fix).
     }
-  }, 30000);
+  }, LIVE_PS_TIMEOUT_MS);
 
   afterAll(() => {
     rmSync(tmpDir, { recursive: true, force: true });
@@ -280,25 +283,25 @@ describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit
     const result = runScenario('wt-cmdlet-fail-' + Date.now(), 'Get-Item C:\\this\\path\\does\\not\\exist-fleet-test');
     expect(result.status).toBe('failed');
     expect(result.exitCode).not.toBe(0);
-  }, 20000);
+  }, LIVE_PS_TIMEOUT_MS);
 
   it('an explicit Write-Error is reported as failed, not completed', () => {
     const result = runScenario('wt-write-error-' + Date.now(), "Write-Error 'boom'");
     expect(result.status).toBe('failed');
     expect(result.exitCode).not.toBe(0);
-  }, 20000);
+  }, LIVE_PS_TIMEOUT_MS);
 
   it('a failing native command preserves its real exit code', () => {
     const result = runScenario('wt-native-fail-' + Date.now(), 'cmd /c exit 5');
     expect(result.status).toBe('failed');
     expect(result.exitCode).toBe(5);
-  }, 20000);
+  }, LIVE_PS_TIMEOUT_MS);
 
   it('a successful command is reported as completed with exit code 0', () => {
     const result = runScenario('wt-success-' + Date.now(), 'Write-Output hello');
     expect(result.status).toBe('completed');
     expect(result.exitCode).toBe(0);
-  }, 20000);
+  }, LIVE_PS_TIMEOUT_MS);
 
   // These three cover the false-failure regressions introduced by the prior
   // $Error.Count-based approach: all three are legitimately successful runs
@@ -314,15 +317,7 @@ describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit
     const result = runScenario('wt-stderr-ok-' + Date.now(), 'cmd /c "echo warn 1>&2"');
     expect(result.status).toBe('completed');
     expect(result.exitCode).toBe(0);
-  // my-beads-db-27m.24: this scenario measured 583ms in isolation, but timed
-  // out at the old 20000ms budget under full-suite host load ('Test timed out
-  // in 20000ms', 60.7s wall for the file) even with the beforeAll Start-Job
-  // warm-up above -- the same load-sensitivity class already fixed for
-  // register-member.test.ts (3d9ac402) and kb-remote-member-e2e.test.ts
-  // (a9e85a13). 60000ms leaves >2x margin over the observed failure
-  // threshold rather than the ~34x-isolation margin a tighter number would
-  // give, since the failure was host-load-driven, not isolation-cost-driven.
-  }, 60000);
+  }, LIVE_PS_TIMEOUT_MS);
 
   it('a command using -ErrorAction SilentlyContinue is reported as completed', () => {
     // The user explicitly downgraded this cmdlet's error handling; that
@@ -334,7 +329,7 @@ describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit
     );
     expect(result.status).toBe('completed');
     expect(result.exitCode).toBe(0);
-  }, 20000);
+  }, LIVE_PS_TIMEOUT_MS);
 
   it('a command that handles its own error in try/catch is reported as completed', () => {
     const result = runScenario(
@@ -343,7 +338,7 @@ describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit
     );
     expect(result.status).toBe('completed');
     expect(result.exitCode).toBe(0);
-  }, 20000);
+  }, LIVE_PS_TIMEOUT_MS);
 
   it('a genuine cmdlet failure after an earlier successful native command is still reported as failed, not masked by the stale exit code', () => {
     // Regression test for the catch-block bug: cmd /c exit 0 sets
@@ -358,7 +353,7 @@ describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit
     );
     expect(result.status).toBe('failed');
     expect(result.exitCode).not.toBe(0);
-  }, 20000);
+  }, LIVE_PS_TIMEOUT_MS);
 
   it('a false-failure scenario (stderr-only, SilentlyContinue, handled try/catch) does not burn a retry', () => {
     const script = generateTaskWrapperWindows({
@@ -381,5 +376,5 @@ describe.runIf(hasPowerShell)('generateTaskWrapperWindows - live PowerShell exit
     rmSync(taskDirReal, { recursive: true, force: true });
     expect(status.status).toBe('completed');
     expect(status.retries).toBe(0);
-  }, 20000);
+  }, LIVE_PS_TIMEOUT_MS);
 });

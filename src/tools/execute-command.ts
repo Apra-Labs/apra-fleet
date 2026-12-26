@@ -5,7 +5,7 @@ import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell, isPosixShell, touchAgent } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { stageAuthEnv, removeMemberSecretFile, SecretDeliveryError, type StagedAuthEnv } from '../services/member-secret-env.js';
-import { markBusy } from '../services/member-busy.js';
+import { markBusy, noteDetachedTask } from '../services/member-busy.js';
 import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { generateTaskWrapper, generateTaskWrapperWindows } from '../services/cloud/task-wrapper.js';
 import { escapeShellArg, escapePowerShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
@@ -622,6 +622,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
 
     // Busy only while launching: the detached task's own progress is
     // monitor_task's to report, not the statusline's.
+    noteDetachedTask(agent.id);
     const releaseBusy = markBusy(agent.id);
     try {
       const timeoutMs = (input.timeout_s ?? 120) * 1000;

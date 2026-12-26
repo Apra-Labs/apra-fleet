@@ -86,7 +86,7 @@ describe('static imports of cloud modules', () => {
     const seen = new Set<string>(['services/cloud-secret-sync.ts']);
     for (const f of seen) for (const t of graph.get(f)?.statics ?? []) seen.add(t);
     expect([...seen].filter(optional)).toEqual([]);
-    expect(graph.get('services/cloud-secret-sync.ts')!.dynamics.map((d) => d.target).filter(isCloud)).toEqual(['services/cloud-orders.ts', 'services/cloud-order-device.ts', 'services/cloud-beads-sync.ts', 'services/cloud-sprint-sync.ts']);
+    expect(graph.get('services/cloud-secret-sync.ts')!.dynamics.map((d) => d.target).filter(isCloud)).toEqual(['services/cloud-orders.ts', 'services/cloud-order-device.ts', 'services/cloud-beads-sync.ts', 'services/cloud-clone-use.ts', 'services/cloud-sprint-sync.ts']);
     // Nothing else loads the orders, and they need neither the snapshots nor the views.
     const loads = (f: string) => [...graph.get(f)!.statics, ...graph.get(f)!.dynamics.map((d) => d.target)];
     expect(files.filter((f) => loads(f).includes('services/cloud-orders.ts'))).toEqual(['services/cloud-secret-sync.ts']);

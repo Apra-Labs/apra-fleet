@@ -50,6 +50,11 @@ function fakeBitbucket({ registered = true, registeredAs = 'bitbucket', credenti
         const method = /^curl -sS -X (\w+)/.exec(cmd)[1];
         state.calls.push(method);
         if (method === 'POST') {
+            // The create call was sent and its answer never arrived.
+            if (postStatus === 'timeout') return { content: [{ text: '[FAIL] timed out' }], structuredContent: { ok: false, reason: 'dispatch_failed', stderr: 'Command timed out', stdout: '' } };
+            if (postStatus === 'lost') return { content: [{ text: '' }], structuredContent: { ok: true, reason: 'ok', exitCode: 56, stdout: '', stderr: 'curl: (56) Recv failure', credentialResolvedBy: 'url' } };
+            if (postStatus === 'throws') throw new Error('connection closed');
+            if (postStatus === 201) return respond(201, {});
             if (postStatus) return respond(postStatus, { type: 'error', error: { message: `mock HTTP ${postStatus}` } });
             if (state.pr) return respond(400, { type: 'error', error: { message: 'mock: a pull request for this source/destination is already open' } });
             const p = staged.json(cmd);
@@ -87,9 +92,10 @@ const remoteCommand = async (cmd) => (cmd === 'git remote get-url origin'
     ? { ok: true, output: BB_ORIGIN, error: null }
     : { ok: true, output: '', error: null });
 
-async function publish({ bb, verdict = 'PASS', notes = 'ok', runId, member, targetIssues = [], commands = [] }) {
+async function publish({ bb, verdict = 'PASS', notes = 'ok', runId, member, targetIssues = [], commands = [], records = [] }) {
     const logs = [];
     const result = await runPublishPrPhase({
+        publishState: (ns, data) => records.push([ns, data]),
         phase: () => {},
         log: (m) => logs.push(m),
         command: async (cmd, opts) => { commands.push(cmd); return remoteCommand(cmd, opts); },
@@ -444,5 +450,30 @@ describe('PR skipped for a VCS auth failure is visible in the run result', () =>
         const { result } = await publish({ bb, runId: 'run-no-skip', member: 'bb-no-skip' });
         assert.deepEqual(result, { pushed: true });
         assert.ok(!('prSkipped' in result));
+    });
+});
+
+describe('(d) the run state says why no pull request is confirmed', () => {
+    const run = async (opts, member) => {
+        const records = [];
+        const bb = fakeBitbucket(opts);
+        const done = await publish({ bb, runId: 'run-d', member, records }).then(() => 'returned', () => 'threw');
+        return [done, records];
+    };
+    for (const [name, opts, done, code] of [
+        ['no credential deployed', { credential: 'credential_empty' }, 'returned', 'no-credential'],
+        ['the host refuses the credential', { postStatus: 401 }, 'returned', 'auth'],
+        ['an answer that names no pull request', { postStatus: 201 }, 'returned', 'response'],
+        ['an error of the host', { postStatus: 502 }, 'threw', 'create-failed'],
+        ['the create call timed out', { postStatus: 'timeout' }, 'threw', 'create-failed'],
+        ['the connection was lost', { postStatus: 'lost' }, 'threw', 'create-failed'],
+        ['the create call threw', { postStatus: 'throws' }, 'threw', 'create-failed'],
+    ]) {
+        test(`${name} -> ${code}`, async () => {
+            assert.deepEqual(await run(opts, `bb-code-${code}-${String(opts.postStatus)}`), [done, [['publishPr', { skipped: code }]]]);
+        });
+    }
+    test('a created pull request records nothing', async () => {
+        assert.deepEqual(await run({}, 'bb-code-none'), ['returned', []]);
     });
 });

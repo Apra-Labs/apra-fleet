@@ -409,18 +409,18 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
   /** Replies that are in the state itself (an end record has them whole). */
   function readInline(l: Live): void {
     if (!l.run) return;
-    for (const p of finishedPrompts(l.run)) if (p.output !== null) l.replies.set(p.id, replyFacts(p.output));
+    for (const p of finishedPrompts(l.run)) if (p.output !== null) l.replies.set(p.id, replyFacts(p.output, p.kind));
   }
 
-  /** Replies of finished prompts from the sprint's own process: each is read once, reduced to its facts and dropped. */
+  /** Replies of finished prompts from the sprint's own process: each is read once, reduced to its facts (the final review's keep its texts, in memory) and dropped. */
   async function readReplies(row: Obj, l: Live): Promise<void> {
     if (!l.run || row.live !== true || !Number.isInteger(row.port)) return;
     let n = 0;
-    for (const { id } of finishedPrompts(l.run)) {
+    for (const { id, kind } of finishedPrompts(l.run)) {
       if (l.replies.has(id) || (l.unread.get(id) ?? 0) >= 3) continue;
       if (++n > MAX_REPLIES || stopped) return;
       const r = await local(row.port as number, `/activities/${encodeURIComponent(id)}/output`);
-      if (typeof r?.body?.output === 'string') l.replies.set(id, replyFacts(r.body.output));
+      if (typeof r?.body?.output === 'string') l.replies.set(id, replyFacts(r.body.output, kind));
       else { l.unread.set(id, (l.unread.get(id) ?? 0) + 1); if (!r) return; }
     }
   }

@@ -13,6 +13,9 @@
  *    hint()). On any difference: one GET device/beads after a 0-5 s jitter,
  *    single flight. The same detection also runs with the periodic manifest
  *    pull (every 25-35 minutes, detect()); there is no poller of its own.
+ *  - No command starts in a clone that a sprint uses (cloud-clone-use.ts). A
+ *    pass held back that way is not made up for: it runs at its next normal
+ *    time (a marker change or a periodic pull).
  *  - GET device/beads -> {beadsSeq, projects: [{projectId,
  *    supervisorMemberId, generation, beadsRepositoryId, prefix,
  *    siblingPrefixes, refreshSeq, setup}]}. The device reports once per pass
@@ -77,6 +80,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Agent } from '../types.js';
+import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
+import { getOsCommands } from '../os/index.js';
+import type { CloneUse } from './cloud-clone-use.js';
 import type { DeviceCredentials } from './cloud-device.js';
 import { FLEET_DIR } from '../paths.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
@@ -115,6 +121,16 @@ export const BEADS_COMMANDS = Object.freeze({
 });
 const COMMAND_TIMEOUT_MS = 120 * 1000;
 const LONG_COMMAND_TIMEOUT_MS = 600 * 1000;
+/**
+ * The longest an export may take, output or not. It only reads, so it can be
+ * stopped, and a sprint that starts meanwhile does not wait long for its lock.
+ * A pull writes and is never cut short.
+ */
+export const EXPORT_MAX_MS = 60 * 1000;
+/** Part of the message of a command that execCommand stopped at its total limit. */
+const EXPORT_STOPPED = 'max total time';
+export const EXPORT_PAUSE_FIRST_MS = 5 * 60 * 1000;
+export const EXPORT_PAUSE_MAX_MS = 6 * 60 * 60 * 1000;
 
 export type ReportedState =
   | 'cloning' | 'checking-tools' | 'pulling' | 'uploading' | 'ready'
@@ -239,19 +255,27 @@ export function removeSpillFiles(outputs: string[], tmpDir: string = os.tmpdir()
 /** Delay of the second delete of a spill file (the exec does not await its stream's close). */
 export const SPILL_RECHECK_MS = 2000;
 
-type MemberExec = (command: string, timeoutMs?: number) => Promise<{ code: number | null; stdout: string; stderr: string }>;
+type MemberExec = (command: string, timeoutMs?: number, maxTotalMs?: number) => Promise<{ code: number | null; stdout: string; stderr: string }>;
 
 /**
  * The beads sync's member runner: a fixed command in the member's work folder
  * through the member's own shell. A spilled output (over the exec cap) is
  * always deleted afterwards: it is unredacted backlog text.
  */
-export function beadsMemberRunner(execFor: (agent: Agent) => MemberExec): (agent: Agent, command: string, timeoutMs: number) => Promise<{ code: number; stdout: string; stderr: string }> {
-  return async (agent, command, timeoutMs) => {
+export function beadsMemberRunner(execFor: (agent: Agent) => MemberExec): (agent: Agent, command: string, timeoutMs: number, maxTotalMs?: number) => Promise<{ code: number; stdout: string; stderr: string }> {
+  return async (agent, command, timeoutMs, maxTotalMs) => {
     let r: { code: number | null; stdout: string; stderr: string } | undefined;
     try {
-      r = await execFor(agent)(commandInWorkFolder(resolveCommandShell(agent), agent.workFolder, command), timeoutMs);
+      const full = commandInWorkFolder(resolveCommandShell(agent), agent.workFolder, command);
+      // A time limit ends the process only when the command says its pid: over
+      // SSH, closing the channel leaves it running. execCommand takes the line out.
+      r = await (maxTotalMs === undefined ? execFor(agent)(full, timeoutMs)
+        : execFor(agent)(getOsCommands(getAgentOS(agent), getAgentShell(agent)).wrapPidCapture(full), timeoutMs, maxTotalMs));
       return { code: r.code ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    } catch (err: any) {
+      // Stopped at a limit: the files are named by the error instead of the output.
+      if (err?.spillFile) removeSpillFiles([`[OUTPUT TRUNCATED -- full stdout saved to ${err.spillFile}]`]);
+      throw err;
     } finally {
       if (r) removeSpillFiles([r.stdout ?? '', r.stderr ?? '']);
     }
@@ -268,7 +292,9 @@ export interface CloudBeadsDeps {
   now?(): number;
   listAgents(): Agent[];
   /** Runs a fixed command in the member's work folder, in the member's own shell. */
-  runOnMember(agent: Agent, command: string, timeoutMs: number): Promise<MemberRun>;
+  runOnMember(agent: Agent, command: string, timeoutMs: number, maxTotalMs?: number): Promise<MemberRun>;
+  /** Whether a sprint uses the member's clone (cloud-clone-use.ts). No command runs in it unless it is 'free'. */
+  cloneUse(agent: Agent): Promise<CloneUse>;
   /** Known secret values to replace in the snapshot (in memory only). Best effort. */
   secretValues(): string[];
   /**
@@ -370,7 +396,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
 
   function schedule(delayMs: number): void {
     if (stopped || scheduled !== null) return;
-    scheduled = deps.setTimeout(() => { scheduled = null; void serial(pass); }, delayMs);
+    scheduled = deps.setTimeout(() => { scheduled = null; void serial(runPass); }, delayMs);
   }
 
   /** The state, read from the file once per join and kept in memory, so an unwritable file never loses the throttle. */
@@ -394,6 +420,17 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       const s = p?.supervisor;
       if (typeof p?.id === 'string' && s && typeof s.memberId === 'string' && typeof s.generation === 'number') supervisors.set(p.id, { memberId: s.memberId, generation: s.generation });
     }
+  }
+
+  /** Throws unless no sprint uses the member's clone. */
+  async function mustBeFree(agent: Agent): Promise<void> {
+    if (await deps.cloneUse(agent) !== 'free') throw Object.assign(new Error('a sprint may use the clone'), { code: 'clone_in_use' });
+  }
+
+  /** Every command in a member's clone, checked right before it runs. */
+  async function runOnMember(agent: Agent, command: string, timeoutMs: number, maxTotalMs?: number): Promise<MemberRun> {
+    await mustBeFree(agent);
+    return maxTotalMs === undefined ? deps.runOnMember(agent, command, timeoutMs) : deps.runOnMember(agent, command, timeoutMs, maxTotalMs);
   }
 
   async function memberFor(c: DeviceCredentials, p: DeviceBeadsProject, pass: Pass): Promise<Agent | null> {
@@ -575,7 +612,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
 
   /** bd's own prefix in the member's checkout. Its text is checked against the rule and never passed on otherwise. */
   async function bdPrefixOf(agent: Agent): Promise<{ kind: 'prefix'; prefix: string } | { kind: 'none' } | { kind: 'failed' }> {
-    const r = await deps.runOnMember(agent, BEADS_COMMANDS.prefix, COMMAND_TIMEOUT_MS);
+    const r = await runOnMember(agent, BEADS_COMMANDS.prefix, COMMAND_TIMEOUT_MS);
     const o = r.code === 0 ? firstJson(r.stdout) : null;
     if (!o) return { kind: 'failed' };
     return typeof o.value === 'string' && BEADS_PREFIX_RE.test(o.value) ? { kind: 'prefix', prefix: o.value } : { kind: 'none' };
@@ -587,8 +624,25 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     return own.kind === 'prefix' && own.prefix === p.prefix;
   }
 
+  /** Projects whose export was stopped at its limit: left out for a pause that doubles. No timer runs. */
+  const slow = new Map<string, { pauseMs: number; until: number }>();
+
+  function pauseExports(projectId: string): void {
+    const pauseMs = Math.min((slow.get(projectId)?.pauseMs ?? EXPORT_PAUSE_FIRST_MS / 2) * 2, EXPORT_PAUSE_MAX_MS);
+    slow.set(projectId, { pauseMs, until: now() + pauseMs });
+    deps.log(`cloud beads: project ${logSafe(projectId)}: bd export did not finish within ${EXPORT_MAX_MS / 1000} seconds and was stopped; not run again for ${pauseMs / 60_000} minutes`);
+  }
+
   async function exportSnapshot(agent: Agent, p: KnownProject, bdVersion: string): Promise<Exported> {
-    const exp = await deps.runOnMember(agent, BEADS_COMMANDS.export, COMMAND_TIMEOUT_MS);
+    let exp: MemberRun;
+    try {
+      exp = await runOnMember(agent, BEADS_COMMANDS.export, COMMAND_TIMEOUT_MS, EXPORT_MAX_MS);
+    } catch (err: any) {
+      if (!String(err?.message).includes(EXPORT_STOPPED)) throw err;
+      pauseExports(p.projectId);
+      return { ok: false, state: 'upload_failed', error: `bd export did not finish within ${EXPORT_MAX_MS / 1000} seconds on the supervisor member` };
+    }
+    slow.delete(p.projectId);
     if (exp.code !== 0) return { ok: false, state: 'upload_failed', error: 'bd export failed on the supervisor member' };
     if (exp.stdout.startsWith('[OUTPUT TRUNCATED') || SPILL_RE.test(exp.stdout.slice(0, 4096))) return { ok: false, state: 'too_large', error: 'the export is over the 10 MB command output limit' };
     const parsed = parseExport(exp.stdout);
@@ -598,7 +652,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     if (deps.secretsReady && !deps.secretsReady()) throw Object.assign(new Error('the cloud secret values are not complete'), { code: 'secrets_incomplete' });
     const backlog = projectBacklog(parsed.rows, p.prefix, p.siblingPrefixes, deps.secretValues());
     if (backlog.redacted > 0) deps.log(`cloud beads: project ${logSafe(p.projectId)}: ${backlog.redacted} text fields had a secret replaced before upload`);
-    const tipRun = await deps.runOnMember(agent, BEADS_COMMANDS.tip, COMMAND_TIMEOUT_MS);
+    const tipRun = await runOnMember(agent, BEADS_COMMANDS.tip, COMMAND_TIMEOUT_MS);
     const tip = tipRun.code === 0 ? (tipRun.stdout.trim().split(/\s+/).pop() ?? '') : '';
     const built = buildSnapshot(backlog.issues, {
       prefix: p.prefix,
@@ -613,7 +667,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
 
   /** bd's version when it matches the pinned major.minor (BEADS_VERSION), else the reason it does not. */
   async function bdVersionOf(agent: Agent): Promise<{ ok: true; version: string } | { ok: false; error: string }> {
-    const r = await deps.runOnMember(agent, BEADS_COMMANDS.version, COMMAND_TIMEOUT_MS);
+    const r = await runOnMember(agent, BEADS_COMMANDS.version, COMMAND_TIMEOUT_MS);
     if (r.code !== 0) return { ok: false, error: 'bd is not installed on the supervisor member or did not report its version' };
     const pin = checkPinnedVersion(r.stdout, BEADS_VERSION);
     if (!pin.ok) return { ok: false, error: `bd on the supervisor member is not the pinned version ${pin.expected.replace(/\.\d+$/, '.x')}` };
@@ -654,17 +708,17 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     await rep.step('checking-tools');
     const bd = await bdVersionOf(agent);
     if (!bd.ok) { await rep.stop('tool_version_mismatch', bd.error); return null; }
-    const plan = await deps.runOnMember(agent, BEADS_COMMANDS.plan, COMMAND_TIMEOUT_MS);
+    const plan = await runOnMember(agent, BEADS_COMMANDS.plan, COMMAND_TIMEOUT_MS);
     const planObj = plan.code === 0 ? firstJson(plan.stdout) : null;
     if (planObj?.has_existing !== true) {
       // Only a clone of the configured remote; never a fresh or imported database.
       if (planObj?.action !== 'sync') { await rep.stop('no_beads_found', 'the supervisor member work folder has no beads database and bd would not clone one from its remote'); return null; }
       await rep.step('cloning');
-      const boot = await deps.runOnMember(agent, BEADS_COMMANDS.bootstrap, LONG_COMMAND_TIMEOUT_MS);
+      const boot = await runOnMember(agent, BEADS_COMMANDS.bootstrap, LONG_COMMAND_TIMEOUT_MS);
       if (boot.code !== 0) { await rep.stop('no_beads_found', 'bd bootstrap could not clone the backlog into the supervisor member work folder'); return null; }
     }
     await rep.step('pulling');
-    const pull = await deps.runOnMember(agent, BEADS_COMMANDS.pull, LONG_COMMAND_TIMEOUT_MS);
+    const pull = await runOnMember(agent, BEADS_COMMANDS.pull, LONG_COMMAND_TIMEOUT_MS);
     if (pull.code === 0) ps.checkedAt = now();
     else deps.log(`cloud beads: project ${logSafe(p.projectId)}: bd dolt pull failed on member ${logSafe(agent.friendlyName)}; the local backlog is used`);
     return bd.version;
@@ -737,7 +791,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     }
     // Every pass pulls: checkedAt says the clone is current, so it moves
     // only after a pull that succeeded (a failed pull keeps the old one).
-    const pull = await deps.runOnMember(agent, BEADS_COMMANDS.pull, LONG_COMMAND_TIMEOUT_MS);
+    const pull = await runOnMember(agent, BEADS_COMMANDS.pull, LONG_COMMAND_TIMEOUT_MS);
     if (pull.code === 0) ps.checkedAt = now();
     else deps.log(`cloud beads: project ${logSafe(p.projectId)}: bd dolt pull failed on member ${logSafe(agent.friendlyName)}; the local backlog is used and checkedAt is not moved`);
     ps.handledRefreshSeq = p.refreshSeq;
@@ -781,6 +835,9 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     if (setup.mode !== 'checkout' && setup.mode !== 'seed') return;
     const agent = await memberFor(c, p, pass);
     if (!agent) return;
+    // A new request or a refresh from the console tries at once.
+    if (ps.handledRefreshSeq !== p.refreshSeq || ps.setupDoneFor !== setup.requestedAt) slow.delete(p.projectId);
+    else if (now() < (slow.get(p.projectId)?.until ?? 0)) return;
     if (setup.mode === 'seed' && setup.state !== 'ready') {
       // Answered once per request: the owner then picks checkout or updates apra-fleet.
       if (ps.setupDoneFor === setup.requestedAt && setup.state === 'unsupported') return;
@@ -792,6 +849,8 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       await report(c, p, beadsReport(ps, setup.requestedAt, p.refreshSeq));
       return;
     }
+    // Before any step is reported for it.
+    await mustBeFree(agent);
     // Setup runs on a queued request, and on any request this device has not
     // answered itself (a newly assigned supervisor), whatever state it shows.
     if (setup.state === 'queued' || ps.setupDoneFor !== setup.requestedAt) {
@@ -805,7 +864,10 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     await routine(c, state, p, ps, agent, pass);
   }
 
-  async function pass(): Promise<void> {
+  /** Projects a sprint keeps from their pass, so that each is logged once. */
+  const busy = new Set<string>();
+
+  async function runPass(): Promise<void> {
     const c = deps.readCredentials();
     if (!c) return;
     // No export while the sync has not reported the cloud secret values complete.
@@ -823,7 +885,16 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       // From the newest answer: another project may have read device/beads again in this pass.
       const p = ctx.projects.get(pid);
       if (!p) continue;
-      try { await project(c, state, p, ctx); } catch (err: any) {
+      try {
+        await project(c, state, p, ctx);
+        busy.delete(pid);
+      } catch (err: any) {
+        if (err?.code === 'clone_in_use') {
+          if (!busy.has(pid)) deps.log(`cloud beads: project ${logSafe(pid)}: a sprint uses the backlog clone, or that can not be told; no bd command runs in it, a later pull looks again`);
+          busy.add(pid);
+          save(state);
+          continue;
+        }
         once(`project:${p.projectId}:${err?.code ?? 'error'}`, `cloud beads: project ${logSafe(p.projectId)}: the pass failed (${logSafe(err?.code ?? err?.message ?? 'error')})`);
       }
       save(state);

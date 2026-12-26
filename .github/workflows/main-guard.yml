@@ -1,14 +1,20 @@
 name: Main guard - rerun, claim and autofix red main CI
 
 # When "CI - Build & Test" fails on a push to main, or a watched nightly
-# (NIGHTLIES below) fails on its scheduled run on main:
-#   route   -> scripts/ci/main-guard-route.mjs decides: leave macOS capacity
-#              loss to macos-capacity-retry.yml (and macOS-only regression
-#              first attempts to regression-macos-retry.yml), dispatch a
+# (NIGHTLIES below) does not succeed on its scheduled run on main:
+#   route   -> scripts/ci/main-guard-route.mjs decides: leave re-runs of macOS
+#              capacity loss to macos-capacity-retry.yml (and of macOS-only
+#              regression first attempts to regression-macos-retry.yml),
+#              dispatch a
 #              nightly at once when the same job failed in its previous
 #              scheduled run, else re-run a first real failure once, then
 #              dispatch the autofix agent on the failed job's own
 #              GitHub-hosted runner (Linux first, then Windows, then macOS).
+#   red-alert -> a nightly red 2 or more scheduled runs running that would
+#              otherwise end in nothing: its one main-red issue and one comment
+#              per streak (mentioning MAIN_AUTOFIX_NOTIFY) naming what did not
+#              run or failed. No agent, nothing counted against the caps. A run
+#              that concluded other than failure can only end here.
 #   claim   -> one main-red issue per workflow per red streak (nightlies also
 #              labelled nightly); skip rules and separate daily caps for push
 #              and nightly dispatches stop double work and double spend.
@@ -86,7 +92,9 @@ jobs:
       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule') &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.conclusion == 'failure'
+      (github.event.workflow_run.conclusion == 'failure' ||
+        (github.event.workflow_run.event == 'schedule' &&
+          !contains(fromJSON('["success", "skipped", "neutral"]'), github.event.workflow_run.conclusion)))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -121,6 +129,8 @@ jobs:
         shell: bash
         env:
           PREV_RUN_ID: ${{ steps.runs.outputs.prev_run_id }}
+          STREAK: ${{ steps.runs.outputs.streak }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: |
           set -euo pipefail
           jobs_of() { gh api --paginate "repos/${GH_REPO}/actions/runs/${RUN_ID}/attempts/$1/jobs?per_page=100" --jq '.jobs[]' | jq -s '.'; }
@@ -135,7 +145,8 @@ jobs:
           fi
           jq -n --slurpfile j "$RUNNER_TEMP/jobs.json" --slurpfile p "$RUNNER_TEMP/prev.json" --slurpfile n "$RUNNER_TEMP/night.json" \
             '{jobs: $j[0], prevJobs: $p[0], prevScheduledJobs: $n[0]}' \
-            | node scripts/ci/main-guard-route.mjs --attempt "$RUN_ATTEMPT" --event "$RUN_EVENT" --workflow "$WORKFLOW_NAME"
+            | node scripts/ci/main-guard-route.mjs --attempt "$RUN_ATTEMPT" --event "$RUN_EVENT" --workflow "$WORKFLOW_NAME" \
+                --conclusion "$CONCLUSION" --streak "${STREAK:-1}"
 
       - name: Re-run the failed jobs once
         if: steps.decide.outputs.action == 'rerun'
@@ -144,6 +155,35 @@ jobs:
           set -euo pipefail
           gh run rerun "$RUN_ID" --failed
           echo "Requested one re-run of the failed jobs of run $RUN_ID (attempt $RUN_ATTEMPT)."
+
+  red-alert:
+    name: alert that the nightly stays red
+    needs: route
+    if: needs.route.outputs.action == 'red-alert'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Its own group per workflow, not the claim's: GitHub keeps one pending job
+    # per group, so sharing it could drop a waiting claim.
+    concurrency:
+      group: main-guard-red-alert-${{ github.event.workflow_run.workflow_id }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+    steps:
+      - name: Checkout the default branch (decision scripts only)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      - name: Open or update the red-streak alert
+        shell: bash
+        run: node scripts/ci/red-alert.mjs
 
   claim:
     name: claim main-red failure
@@ -239,10 +279,11 @@ jobs:
           open_pr="$(fix_pr)"
 
           # Streak alert: a nightly red on 2+ consecutive scheduled runs with no
-          # fix PR open pings a human once per streak (the issue closes on green).
+          # fix PR open pings a human once per streak (the issue closes on green);
+          # the red-alert job's mention on this issue counts.
           if [ "$kind" = "nightly" ] && [ "${STREAK:-1}" -ge 2 ] && [ -z "$open_pr" ]; then
             alerted="$(gh api --paginate "repos/${GH_REPO}/issues/${issue}/comments?per_page=100" \
-              --jq '.[] | select(.user.login == env.MARKER_AUTHOR) | select(.body | startswith("<!-- main-guard:streak-alert")) | .id' | sed -n 1p)"
+              --jq '.[] | select(.user.login == env.MARKER_AUTHOR) | select(.body | startswith("<!-- main-guard:streak-alert") or startswith("<!-- main-guard:red-alert")) | .id' | sed -n 1p)"
             if [ -z "$alerted" ]; then
               who=""; [ -n "${NOTIFY:-}" ] && who="@${NOTIFY} "
               comment "$issue" "$(printf '<!-- main-guard:streak-alert -->\n%sNightly `%s` has failed %s consecutive scheduled runs on main and no autofix PR is open. Latest: %s\n' "$who" "$WORKFLOW_NAME" "$STREAK" "$RUN_URL")"
