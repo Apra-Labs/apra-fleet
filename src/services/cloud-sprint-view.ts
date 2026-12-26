@@ -667,7 +667,8 @@ function activityRows(input: SprintInput, b: Built, over: boolean, final: FinalO
   return rows.slice(-MAX_LIST).map((r) => r.row);
 }
 
-const REVIEW_STEPS = new Set(['plan', 'replan', 'review', 're-review', 'final-review']);
+/** The steps whose result is an answer: without one that was read there is none. */
+const ANSWER_STEPS = new Set(['plan', 'replan', 'review', 're-review', 'final-review', 'integ-test', 'regression-test', 'deploy']);
 
 interface FinalOutcome {
   /** The newest final review step. */
@@ -680,6 +681,8 @@ interface FinalOutcome {
   made: boolean;
   forced: string | null;
   at: string | null;
+  /** The engine recorded its verdict: the final review returned. */
+  recorded: boolean;
 }
 
 /**
@@ -702,7 +705,7 @@ function finalOutcomeOf(input: SprintInput, b: Built, over: boolean): FinalOutco
   const startMs = activity ? Date.parse(iso(activity.startTime) ?? '') : NaN;
   const answeredAt = iso(startMs + (count(activity?.duration) ?? 0));
   return {
-    phase, activity, reply, made, forced,
+    phase, activity, reply, made, forced, recorded: recorded !== null,
     result: verdict === null ? null : verdict === 'PASS' ? 'approved' : 'failed',
     at: (made ? null : answeredAt) ?? iso(record.at) ?? phase.endedAt ?? phase.startedAt,
   };
@@ -766,12 +769,16 @@ function stepRows(b: Built, input: SprintInput, final: FinalOutcome | null): Run
     if (p.endedAt) {
       const agents = p.events.filter((a) => a.type === 'agent' && a.duration !== undefined);
       const last = agents[agents.length - 1];
-      const facts = [...agents].reverse().map((a) => input.replies.get(String(a.id))).find((f) => f?.step);
+      // In the final review only the final reviewer's own answer counts, not a catch-up review's.
+      const facts = [...agents].reverse().map((a) => input.replies.get(String(a.id))).find((f) => f?.step && (p.kind !== 'final-review' || f.final));
       if (last && last.success !== true) result = 'failed';
       else if (facts?.step) result = facts.step;
-      // A review whose verdict was not read says nothing rather than "done".
-      else result = REVIEW_STEPS.has(p.kind) && agents.length ? null : 'done';
-      if (p === final?.phase && final.result) result = final.result;
+      else result = ANSWER_STEPS.has(p.kind) ? null : 'done';
+      // A prompt that is still open may yet object.
+      const open = p.events.some((a) => a.type === 'agent' && a.duration === undefined);
+      if (open && ANSWER_STEPS.has(p.kind) && (result === 'done' || result === 'approved')) result = null;
+      // The engine's own record, or the final reviewer's answer; an ended run's verdict alone is neither.
+      if (p === final?.phase && final.result && (final.recorded || final.activity)) result = final.result;
       if (p.kind === 'publish-pr' && result === 'done' && skipped) result = 'part_not_run';
     }
     return { id: p.id, kind: p.kind, cycle: p.cycle, round: p.round, startedAt: p.startedAt, endedAt: p.endedAt, result };

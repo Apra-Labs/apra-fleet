@@ -249,6 +249,60 @@ describe('a publish step without a pull request', () => {
   });
 });
 
+// ------------------------------------------------------------ step results
+
+describe('a step has a result only with an answer', () => {
+  const ANSWER = ['Plan C2 R1', 'Replan C2', 'Review C2 R1', 'Re-Review C2', 'Final Review C2', 'Integ Test C2', 'Regression Test C2', 'Deploy C2'];
+  /** A sprint whose newest phase is `title`, with these prompts and their replies. */
+  const step = (title: string, prompts: [string, Obj | string | null][], over: Obj = {}, record: Obj | null = null) => {
+    const run = sampleRun();
+    run.tree[0].phases.at(-1).phaseEndedAt = at(20);
+    const events = prompts.map(([id, out]) => agent(id, 20, { label: title, ...(out === null ? { duration: undefined, success: undefined } : {}) }));
+    run.tree[0].phases.push(phase(title, 20, 25, events));
+    if (record) run.extensions.finalReview = record;
+    Object.assign(run, over);
+    const kind = title.startsWith('Final') ? 'final-review' : 'review';
+    const m = new Map(prompts.filter(([, out]) => out !== null).map(([id, out]) => [id, replyFacts(typeof out === 'string' ? out : JSON.stringify(out), kind)]));
+    return buildSprintView(input(run, null, { replies: m }))!.run.steps.at(-1)!.result;
+  };
+  const stopped = { status: 'cancelled', endedAt: at(30), result: { verdict: 'FAIL' } };
+
+  it.each(ANSWER)('%s: no prompt, an open prompt, a reply that is not read or not JSON: null', (title) => {
+    expect(step(title, [])).toBeNull();
+    expect(step(title, [['x1', null]])).toBeNull();
+    expect(step(title, [['x1', null]], stopped)).toBeNull();
+    expect(step(title, [['x1', 'all good, not JSON']])).toBeNull();
+    expect(step(title, [['x1', { note: 'no verdict' }]])).toBeNull();
+  });
+
+  it('a catch-up review that answered is no answer of the final review, and one still running is no result', () => {
+    expect(step('Final Review C2', [['c1', { verdict: 'APPROVED' }]], stopped)).toBeNull();
+    expect(step('Final Review C2', [['c1', { verdict: 'APPROVED' }], ['x1', null]])).toBeNull();
+    expect(step('Review C1 catch-up', [['c1', null]], stopped)).toBeNull();
+    expect(step('Review C2 R1', [['c1', { verdict: 'APPROVED' }], ['c2', null]])).toBeNull();
+    expect(step('Review C2 R1', [['c1', { verdict: 'CHANGES_NEEDED' }], ['c2', null]])).toBe('sent_back');
+  });
+
+  it.each<[string, Obj, string]>([
+    ['Plan C2 R1', { verdict: 'APPROVED' }, 'approved'],
+    ['Review C2 R1', { verdict: 'CHANGES_NEEDED' }, 'sent_back'],
+    ['Integ Test C2', { passed: true }, 'done'],
+    ['Integ Test C2', { passed: false }, 'failed'],
+    ['Regression Test C2', { verdict: 'INCONCLUSIVE', passed: false }, 'part_not_run'],
+    ['Deploy C2', { deployed: true }, 'done'],
+    ['Deploy C2', { deployed: false }, 'failed'],
+    ['Final Review C2', { verdict: 'PASS', notes: 'n' }, 'approved'],
+    ['Harvest C2', { status: 'OK' }, 'done'],
+  ])('%s that finished with %j is %s', (title, reply, result) => {
+    expect(step(title, [['x1', reply]])).toBe(result);
+  });
+
+  it('steps that need no answer are done; the engine\'s recorded verdict counts without one', () => {
+    for (const title of ['Develop C2 R1', 'Ensure Sprint Branch', 'Harvest C2', 'Publish PR C2']) expect(step(title, []), title).toBe('done');
+    expect(step('Final Review C2', [], stopped, record({ verdict: 'FAIL', made: 'engine' }))).toBe('failed');
+  });
+});
+
 // ------------------------------------------------------------ memberStatus
 
 describe('memberStatus', () => {
