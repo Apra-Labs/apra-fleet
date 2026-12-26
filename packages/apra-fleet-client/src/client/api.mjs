@@ -2231,8 +2231,10 @@ export class ApraFleet {
      * token, or 'per token (none cached)' before one is minted; never 'none'.
      * On a device with cloud device sync on (joined, cloud.deviceSync=true),
      * a persistent secret uploaded to the unlocked workspace is removed
-     * locally once its cloud copy was read back and matched, so it is no
-     * longer listed here; it still resolves as {{secret.NAME}} from the cloud.
+     * locally once its cloud copy was read back and matched. The secrets the
+     * cloud gives this device follow the local ones, with scope 'cloud'. When a
+     * local secret has the same name, both entries carry wins: 'cloud' | 'local';
+     * unavailable (a text) says why a cloud secret cannot be used now.
      */
     async credentialStoreList() {
         return this.mcpClient.callTool('credential_store_list', {});

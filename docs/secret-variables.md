@@ -404,8 +404,10 @@ cloud, which refuses the write and stores nothing.
   is newer than the cloud copy, the local value is used with its own policy.
 - Once migrated, a secret lives only in the cloud: turning `cloud.deviceSync` off or leaving the
   workspace stops it resolving here until it is set again locally.
-- Uploaded secrets no longer appear in `credential_store_list`, and tools that may keep a value in
-  a file refuse them as cloud secrets (see above).
+- `credential_store_list` shows the cloud secrets of this device after the local ones, with `scope: "cloud"`,
+  their policy, members and expiry, never the value. When a local secret has the same name, both have `wins`
+  (`cloud` or `local`): the one a placeholder uses. `unavailable` says why a cloud secret cannot be used now.
+  Tools that may keep a value in a file refuse cloud secrets (see above).
 - What was uploaded (ids, names and policies, never a value) is kept in `cloud-upload-state.json`
   next to `credentials.json`, so an interrupted upload resumes without a second copy. If that file
   exists but cannot be read, no cloud secret resolves and nothing is uploaded until it reads again.

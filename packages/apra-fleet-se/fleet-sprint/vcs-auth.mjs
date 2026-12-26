@@ -105,7 +105,8 @@ async function listCredentialStoreNames(fleetApi) {
         const parsed = JSON.parse(resultText(await fleetApi.credentialStoreList()));
         if (!Array.isArray(parsed)) return null;
         return parsed
-            .map((entry) => (entry && typeof entry.name === 'string' ? entry.name : null))
+            // A cloud secret cannot be provisioned to a member, so it is no remedy.
+            .map((entry) => (entry && typeof entry.name === 'string' && entry.scope !== 'cloud' ? entry.name : null))
             .filter((name) => name !== null);
     } catch {
         return null;

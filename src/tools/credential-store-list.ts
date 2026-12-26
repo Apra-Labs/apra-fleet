@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { credentialList, lookupLiveSecret } from '../services/credential-store.js';
+import { cloudSecretList, credentialList, lookupLiveSecret, type CredentialMeta } from '../services/credential-store.js';
 import { getLiveTokenStatus } from '../services/live-secret-cache.js';
 
 export const credentialStoreListSchema = z.object({});
@@ -28,17 +28,24 @@ function liveExpiry(name: string): string {
   return `per token: ${formatRemaining(at)}`;
 }
 
+const show = (e: CredentialMeta) => ({
+  name: e.name,
+  scope: e.source === 'cloud' ? 'cloud' : e.scope,
+  ...(e.kind ? { kind: e.kind } : {}),
+  network_policy: e.network_policy,
+  ...(e.migratedFrom ? { migrated_from: e.migratedFrom } : {}),
+  created_at: e.created_at,
+  members: e.allowedMembers === '*' ? '*' : e.allowedMembers.join(', '),
+  expiry: e.kind === 'live' ? liveExpiry(e.name) : e.expiresAt ? formatRemaining(e.expiresAt) : 'none',
+});
+
+/** The local secrets as they are stored, then the cloud secrets of this device. Where both have a name, `wins` says which one is used. */
 export async function credentialStoreList(): Promise<string> {
-  const entries = credentialList();
-  const display = entries.map(e => ({
-    name: e.name,
-    scope: e.scope,
-    ...(e.kind ? { kind: e.kind } : {}),
-    network_policy: e.network_policy,
-    ...(e.migratedFrom ? { migrated_from: e.migratedFrom } : {}),
-    created_at: e.created_at,
-    members: e.allowedMembers === '*' ? '*' : e.allowedMembers.join(', '),
-    expiry: e.kind === 'live' ? liveExpiry(e.name) : e.expiresAt ? formatRemaining(e.expiresAt) : 'none',
-  }));
+  const cloud = cloudSecretList();
+  const wins = new Map(cloud.map((c) => [c.meta.name, c.wins]));
+  const display = [
+    ...credentialList().map((e) => ({ ...show(e), ...(wins.get(e.name) ? { wins: wins.get(e.name) } : {}) })),
+    ...cloud.map((c) => ({ ...show(c.meta), ...(c.wins ? { wins: c.wins } : {}), ...(c.unavailable !== undefined ? { unavailable: c.unavailable } : {}) })),
+  ];
   return JSON.stringify(display, null, 2);
 }
