@@ -64,7 +64,7 @@ describe('a joined device with cloud.deviceSync on', () => {
     expect(logs.filter((l) => l.includes('every secret is refused'))).toHaveLength(1);
 
     for (const name of [NAME, SESSION, 'ONLY_IN_THE_CLOUD']) {
-      const refusal = { denied: expect.stringContaining('the policy the cloud sets for this name is unknown') };
+      const refusal = { denied: expect.stringContaining('the policy the cloud sets for this name is unknown'), unavailable: true };
       expect(credentialResolve(name, 'm')).toEqual(refusal);
       expect(credentialResolve(name, '*')).toEqual(refusal);
       expect(await resolveCommandSecret(name, 'm')).toEqual(refusal);

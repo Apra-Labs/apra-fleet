@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { FLEET_DIR } from '../paths.js';
-import { cloudDeviceSyncSwitchOn } from './user-config.js';
+import { cloudDeviceSyncSwitchOn, cloudDeviceSyncTurnedOff } from './user-config.js';
 
 export const INSTALL_ID_PATH = path.join(FLEET_DIR, 'install-id');
 export const HUB_CREDENTIALS_PATH = path.join(FLEET_DIR, 'hub-credentials.json');
@@ -55,6 +55,20 @@ export function deviceHasJoined(): boolean {
 export function deviceUsesCloud(): boolean {
   if (deviceHasJoined()) return true;
   try { return cloudDeviceSyncSwitchOn(); } catch { return false; }
+}
+
+/**
+ * Whether the use of cloud secrets has ended on this device for certain: it
+ * left the workspace (it joined once and the credential file is gone), or
+ * config.json says that cloud.deviceSync is not on. A file that is there but
+ * cannot be read says nothing: null, as on a device that never joined.
+ */
+export function cloudSyncEnded(turnedOff: () => boolean = cloudDeviceSyncTurnedOff): 'left' | 'off' | null {
+  if (!deviceHasJoined()) return null;
+  try { fs.statSync(HUB_CREDENTIALS_PATH); } catch (err: any) {
+    if (err?.code === 'ENOENT') return 'left';
+  }
+  return turnedOff() ? 'off' : null;
 }
 
 let warnedUnreadableCredentials = false;

@@ -3,7 +3,8 @@ import { updateAgent as updateInRegistry, hasDuplicateFolder } from '../services
 import { encryptPassword } from '../utils/crypto.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { collectOobPassword } from '../services/auth-socket.js';
-import { credentialResolve } from '../services/credential-store.js';
+import { credentialResolve, type CredentialMeta } from '../services/credential-store.js';
+import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { isValidIcon, resolveIcon, DEFAULT_ICON } from '../services/icons.js';
 import { writeStatusline } from '../services/statusline.js';
 import { logLine, logWarn } from '../utils/log-helpers.js';
@@ -156,6 +157,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   // Resolve {{secret.NAME}} / legacy {{secure.NAME}} tokens in password field
   let resolvedPassword = input.password;
   let passwordLegacyNames: string[] = [];
+  let passwordFromCloud: CredentialMeta['cloud'];
   if (resolvedPassword) {
     const tokens = findSecretTokens(resolvedPassword);
     let resolved = resolvedPassword;
@@ -166,6 +168,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
       if (!entry) return `❌ Credential "${name}" not found. Run credential_store_set first. Member was NOT updated.`;
       if ('denied' in entry) return { text: `[FAIL] ${entry.denied} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
       if ('expired' in entry) return `❌ ${entry.expired} Member was NOT updated.`;
+      passwordFromCloud ??= entry.meta.cloud;
       resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
       resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
     }
@@ -293,6 +296,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   }
 
   const updated = updateInRegistry(existing.id, updates);
+  if (updated && updates.encryptedPassword) noteCloudSecretCopy(preEncryptedPassword ? undefined : passwordFromCloud, 'ssh-password', existing.id);
   if (!updated) {
     return `Failed to update member "${existing.id}".`;
   }

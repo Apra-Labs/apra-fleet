@@ -9,7 +9,8 @@ import { escapeDoubleQuoted } from '../utils/shell-escape.js';
 import { getAgentOS, getAgentShell, isPosixShellMember, touchAgent } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { validateCredentials, credentialStatusNote } from '../utils/credential-validation.js';
-import { credentialResolve } from '../services/credential-store.js';
+import { credentialResolve, type CredentialMeta } from '../services/credential-store.js';
+import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { encryptPassword, decryptPassword } from '../utils/crypto.js';
 import { updateAgent, getAgent } from '../services/registry.js';
 import { collectOobApiKey } from '../services/auth-socket.js';
@@ -688,6 +689,7 @@ export async function provisionAuth(input: ProvisionAuthInput): Promise<Provisio
     const tokenNames = new Set(tokens.map((t) => t.name));
     const legacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
     let resolvedKey = input.api_key;
+    let keyFromCloud: CredentialMeta['cloud'];
     for (const name of tokenNames) {
       const entry = credentialResolve(name, agent.friendlyName);
       const secretFailure = { ...who, provider: provider.name };
@@ -701,6 +703,7 @@ export async function provisionAuth(input: ProvisionAuthInput): Promise<Provisio
       if ('expired' in entry) {
         return authResult(`[FAIL] ${entry.expired}`, { ...secretFailure, reason: 'secret_variable_expired' });
       }
+      keyFromCloud ??= entry.meta.cloud;
       resolvedKey = resolvedKey.replaceAll(`{{secret.${name}}}`, entry.plaintext);
       resolvedKey = resolvedKey.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
     }
@@ -708,6 +711,7 @@ export async function provisionAuth(input: ProvisionAuthInput): Promise<Provisio
       logWarn('provision_llm_auth', legacyTokenWarning(legacyNames), agent);
     }
     const apiKeyResult = await provisionApiKey(agent, resolvedKey, provider);
+    if (apiKeyResult.structuredContent.ok) noteCloudSecretCopy(keyFromCloud, 'llm-auth', agent.id);
     if (legacyNames.length > 0) {
       apiKeyResult.text += `\n${legacyTokenWarning(legacyNames)}`;
     }

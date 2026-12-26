@@ -10,7 +10,8 @@ import { getOsCommands } from '../os/index.js';
 import { shouldProbeShell, probeWindowsShell } from '../services/shell-probe.js';
 import { getProvider } from '../providers/index.js';
 import { addAgent, getAgent, getAllAgents, hasDuplicateFolder, updateAgent } from '../services/registry.js';
-import { credentialResolve, credentialSet, isLiveSecret, sessionSetBlockedByExpiredPersistent } from '../services/credential-store.js';
+import { credentialResolve, credentialSet, isLiveSecret, sessionSetBlockedByExpiredPersistent, type CredentialMeta } from '../services/credential-store.js';
+import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { toolRefusal } from './credential-store-set.js';
 import { getStrategy } from '../services/strategy.js';
 import { assignIcon } from '../services/icons.js';
@@ -253,6 +254,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
   // Resolve {{secret.NAME}} / legacy {{secure.NAME}} tokens in password field
   let resolvedPassword = input.password;
   let passwordLegacyNames: string[] = [];
+  let passwordFromCloud: CredentialMeta['cloud'];
   if (resolvedPassword) {
     const tokens = findSecretTokens(resolvedPassword);
     let resolved = resolvedPassword;
@@ -266,6 +268,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       if (entry && 'denied' in entry) return toolRefusal(`[FAIL] E-SECRET-MEMBER-NOT-ALLOWED: ${entry.denied} Member was NOT registered.`);
       if (entry && 'expired' in entry) return toolRefusal(`[FAIL] E-SECRET-EXPIRED: ${entry.expired} Member was NOT registered.`);
       if (entry) {
+        passwordFromCloud ??= entry.meta.cloud;
         resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
         resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
         continue;
@@ -637,6 +640,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
   } else {
     addAgent(tempAgent);
   }
+  if (tempAgent.encryptedPassword) noteCloudSecretCopy(passwordFromCloud, 'ssh-password', tempAgent.id);
   logLine('register_member', `id=${tempAgent.id} name=${tempAgent.friendlyName} type=${tempAgent.agentType}`, tempAgent);
   writeStatusline();
 

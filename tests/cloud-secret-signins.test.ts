@@ -1,0 +1,371 @@
+/**
+ * Git sign-ins made from a cloud secret (provision_vcs_auth,
+ * cloud-secret-signins.ts): they are renewed with the secret and removed with
+ * it, also after a restart and on a member that was away, and no other sign-in
+ * is ever touched. The members are fakes that keep their helper files; one
+ * test runs the real commands in a temp home. Fake values only.
+ */
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { backupAndResetRegistry, makeTestAgent, restoreRegistry } from './test-helpers.js';
+import { addAgent, getAgent, updateAgent } from '../src/services/registry.js';
+import { provisionVcsAuth } from '../src/tools/provision-vcs-auth.js';
+import { revokeVcsAuth } from '../src/tools/revoke-vcs-auth.js';
+import { memberDetail } from '../src/tools/member-detail.js';
+import { vcsCredentialExec } from '../src/tools/vcs-credential-exec.js';
+import { createCloudSignIns, endCloudSecrets, RETRY_FIRST_MS, type CloudSignIns } from '../src/services/cloud-secret-signins.js';
+import { CloudSecretStore, setActiveCloudSecretStore, type CloudSecretEntry } from '../src/services/cloud-secret-store.js';
+import { cloudSecretsPath, setCloudSignInsListener } from '../src/services/cloud-secret-gate.js';
+import { startCloudServices, type CloudStartupDeps } from '../src/services/cloud-startup.js';
+import { credentialDelete, credentialSet } from '../src/services/credential-store.js';
+import { cancelCredentialCleanup, _getCleanupTimers } from '../src/services/credential-cleanup.js';
+import { updateCloudSignIn } from '../src/services/vcs-credential-record.js';
+import { vcsGitHelperRegistrations } from '../src/services/vcs-git-env.js';
+import { LinuxCommands } from '../src/os/linux.js';
+import { WindowsCommands } from '../src/os/windows.js';
+import { WindowsGitBashCommands } from '../src/os/windows-gitbash.js';
+import { GIT_HELPER_GONE, GIT_HELPER_THERE } from '../src/os/os-commands.js';
+import type { Agent } from '../src/types.js';
+
+const joined = vi.hoisted(() => ({ ended: null as null | 'left' | 'off' }));
+vi.mock('../src/services/cloud-joined.js', async (orig) => ({ ...(await orig() as object), cloudSyncEnded: () => joined.ended }));
+
+/** The helper files on each fake member, and which members are away. */
+const files = new Map<string, Map<string, string>>();
+const away = new Set<string>();
+const sent: { id: string; cmd: string }[] = [];
+let onSend: ((id: string, cmd: string) => void) | null = null;
+
+vi.mock('../src/services/strategy.js', () => ({
+  getStrategy: (agent: { id: string }) => ({
+    testConnection: async () => ({ ok: !away.has(agent.id), latencyMs: 1 }),
+    execCommand: async (cmd: string) => {
+      if (away.has(agent.id)) throw new Error(`cannot reach it: ${cmd}`);
+      sent.push({ id: agent.id, cmd });
+      onSend?.(agent.id, cmd);
+      const held = files.get(agent.id) ?? files.set(agent.id, new Map()).get(agent.id)!;
+      const stem = /\.fleet-git-credential-([a-z-]+)\./.exec(cmd)?.[1];
+      if (stem && cmd.includes('FLEET_GIT_HELPER')) return { stdout: `FLEET_GIT_HELPER=${held.has(stem) ? 'there' : 'gone'}\n`, stderr: '', code: 0 };
+      if (stem && cmd.startsWith('rm -f')) held.delete(stem);
+      else if (stem && !held.has(stem) || stem && cmd.includes('chmod')) held.set(stem!, cmd);
+      return { stdout: '', stderr: '', code: 0 };
+    },
+    transferFiles: vi.fn(), close: vi.fn(),
+  }),
+}));
+vi.mock('../src/services/auth-socket.js', () => ({ collectOobApiKey: vi.fn().mockResolvedValue({ fallback: '[FAIL] cancelled in test' }) }));
+
+const MARK = crypto.randomBytes(8).toString('hex');
+const JOIN = { workspaceId: 'ws-1', deviceId: 'dev-1' };
+let dir: string;
+let clock: number;
+let store: CloudSecretStore;
+let signIns: CloudSignIns;
+let logs: string[];
+let timers: { fn: () => void; ms: number }[];
+let member: Agent;
+
+const entry = (over: Partial<CloudSecretEntry> = {}): CloudSecretEntry => ({ id: 's1', name: 'GIT_TOKEN', kind: 'static', valueVersion: 1, expiresAt: null, updatedAt: clock, networkPolicy: 'allow', deviceLinked: true, members: [], ...over });
+const timerDeps = { setTimeout: (fn: () => void, ms: number) => { const t = { fn, ms }; timers.push(t); return t; }, clearTimeout: (t: unknown) => { timers = timers.filter((x) => x !== t); } };
+const signInOf = (label = 'github', id = member.id) => getAgent(id)?.vcsCredentials?.[label]?.cloudSecret;
+const fileOf = (label = 'github', id = member.id) => files.get(id)?.get(label);
+const detail = async () => (JSON.parse(await memberDetail({ member_id: member.id, format: 'json' } as any)) as any).vcsCredentials;
+
+/** The cloud's list arrived, with the values of all its secrets. */
+async function list(...entries: CloudSecretEntry[]): Promise<void> {
+  store.applyManifest(entries, entries.map((e) => e.id));
+  for (const e of entries) store.setValue(e.id, e.valueVersion, `v${e.valueVersion}-${MARK}`);
+  store.flush();
+  signIns.reconcile();
+  await signIns.idle();
+}
+const github = (over: Record<string, unknown> = {}) => provisionVcsAuth({ member_id: member.id, provider: 'github', github_mode: 'pat', token: '{{secret.GIT_TOKEN}}', non_interactive: true, ...over } as any);
+
+function newServer(): void {
+  signIns?.stop();
+  timers = [];
+  store = new CloudSecretStore({ detachFile: path.join(dir, 'd.json'), uploadStateFile: path.join(dir, 'u.json'), secretsFile: path.join(dir, 's.json'), now: () => clock, joined: () => ({ server: 'https://cloud.invalid', ...JOIN }), log: (m) => logs.push(m) });
+  store.bindJoin({ server: 'https://cloud.invalid', ...JOIN });
+  setActiveCloudSecretStore(store);
+  signIns = createCloudSignIns({ store, join: () => JOIN, log: (m) => logs.push(m), now: () => clock, ...timerDeps });
+  setCloudSignInsListener(() => signIns.reconcile());
+}
+
+beforeEach(async () => {
+  backupAndResetRegistry();
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-signins-'));
+  clock = Date.now();
+  logs = []; files.clear(); away.clear(); sent.length = 0; onSend = null; joined.ended = null;
+  member = makeTestAgent({ friendlyName: 'build-box', os: 'linux' });
+  addAgent(member);
+  newServer();
+  await list(entry());
+});
+
+afterEach(() => {
+  signIns.stop();
+  setCloudSignInsListener(null);
+  setActiveCloudSecretStore(null);
+  for (const key of Array.from(_getCleanupTimers().keys())) cancelCredentialCleanup(key.split('|')[0]);
+  credentialDelete('GIT_TOKEN');
+  restoreRegistry();
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(cloudSecretsPath(), { force: true });
+  expect(logs.join('\n')).not.toContain(MARK);
+});
+
+describe('provision_vcs_auth with a cloud secret', () => {
+  it('works for all three git hosts; the record names the secret, no answer holds the value, gh is not logged in', async () => {
+    const answers = [
+      await github({ gh_login: true }),
+      await provisionVcsAuth({ member_id: member.id, provider: 'bitbucket', workspace: 'w', email: 'a@b.c', api_token: '{{secret.GIT_TOKEN}}', non_interactive: true } as any),
+      await provisionVcsAuth({ member_id: member.id, provider: 'azure-devops', org_url: 'https://dev.azure.com/o', pat: '{{secret.GIT_TOKEN}}', non_interactive: true } as any),
+    ];
+    for (const a of answers) { expect(a.structuredContent).toMatchObject({ ok: true }); expect(JSON.stringify(a)).not.toContain(MARK); }
+    expect(answers[0].text).toContain('the token comes from a cloud secret');
+    expect(sent.some((s) => /gh(\.exe)? auth login/.test(s.cmd))).toBe(false);
+    for (const label of ['github', 'bitbucket', 'azure-devops']) {
+      expect(signInOf(label)).toEqual({ id: 's1', name: 'GIT_TOKEN', valueVersion: 1, ...JOIN });
+      expect(getAgent(member.id)!.vcsCredentials![label].secretNames).toBeUndefined();
+      expect(fileOf(label)).toContain(`v1-${MARK}`);
+    }
+    expect(JSON.stringify(await detail())).not.toContain(MARK);
+    expect((await detail())[0]).toMatchObject({ label: 'github', cloudSecret: 'GIT_TOKEN' });
+  });
+
+  it('a local secret, an App and an unused token field leave no trace of the cloud in the record', async () => {
+    credentialSet('GIT_TOKEN', 'local-token', true, 'allow');
+    await list(entry({ updatedAt: 1 }));
+    await github();
+    expect(getAgent(member.id)!.vcsCredentials!.github).toMatchObject({ secretNames: ['GIT_TOKEN'] });
+    expect(signInOf()).toBeUndefined();
+    expect((await detail())[0]).not.toHaveProperty('cloudSecret');
+  });
+
+  it('the secret must be the whole value; and it must allow the member', async () => {
+    expect((await github({ token: 'x{{secret.GIT_TOKEN}}' })).text).toContain('must be the whole value of the field');
+    await list(entry({ deviceLinked: false, members: [] }));
+    expect((await github()).structuredContent).toMatchObject({ ok: false });
+    expect(files.get(member.id)?.size ?? 0).toBe(0);
+    expect(getAgent(member.id)!.vcsCredentials ?? {}).toEqual({});
+  });
+
+  it('a deploy that breaks off leaves no file nobody knows of', async () => {
+    onSend = (_id, cmd) => { if (cmd.includes('chmod')) { files.set(member.id, new Map([['github', cmd]])); throw new Error('connection lost'); } };
+    expect((await github()).structuredContent).toMatchObject({ ok: false });
+    onSend = null;
+    signIns.reconcile(); await signIns.idle();
+    expect(fileOf()).toBeUndefined();
+    expect(getAgent(member.id)!.vcsCredentials ?? {}).toEqual({});
+  });
+
+  it('withdrawn while it is deployed: it is removed right after', async () => {
+    onSend = (_id, cmd) => { if (cmd.includes('chmod')) store.applyManifest([], []); };
+    await github();
+    await signIns.idle();
+    expect(fileOf()).toBeUndefined();
+  });
+});
+
+describe('the sign-in follows the cloud secret', () => {
+  beforeEach(async () => { await github(); await signIns.idle(); sent.length = 0; });
+
+  it('a new value is written again, once, in the same place', async () => {
+    await provisionVcsAuth({ member_id: member.id, provider: 'bitbucket', workspace: 'w', email: 'a@b.c', api_token: 'typed', non_interactive: true } as any);
+    await list(entry({ valueVersion: 2 }));
+    expect(fileOf()).toContain(`v2-${MARK}`);
+    expect(signInOf()).toMatchObject({ valueVersion: 2 });
+    expect(Object.keys(getAgent(member.id)!.vcsCredentials!)).toEqual(['github', 'bitbucket']);
+    sent.length = 0;
+    await list(entry({ valueVersion: 2 }));
+    expect(sent).toEqual([]);
+  });
+
+  it.each([
+    ['withdrawn or deleted in the cloud', () => list(), 'was withdrawn or deleted'],
+    ['expired', async () => { store.applyManifest([entry({ expiresAt: clock + 1000 })]); signIns.reconcile(); await signIns.idle(); clock += 1000; timers.find((t) => t.ms === 1000)!.fn(); await signIns.idle(); }, 'has expired'],
+    ['deleted on this computer', async () => { credentialDelete('GIT_TOKEN'); signIns.reconcile(); await signIns.idle(); }, 'was deleted on this computer'],
+  ])('%s: the file and the record go, and the log says so', async (_n, act, text) => {
+    await (act as () => Promise<void>)();
+    expect(fileOf()).toBeUndefined();
+    expect(getAgent(member.id)!.vcsCredentials ?? {}).toEqual({});
+    expect(logs.join('\n')).toMatch(new RegExp(`build-box was removed: .*${text}`));
+  });
+
+  it('no longer shared with this member: removed there, kept on the one that may have it; unknown members remove nothing', async () => {
+    const other = makeTestAgent({ friendlyName: 'other-box', os: 'linux' });
+    addAgent(other);
+    await provisionVcsAuth({ member_id: other.id, provider: 'github', github_mode: 'pat', token: '{{secret.GIT_TOKEN}}', non_interactive: true } as any);
+    // Nobody knows the cloud ids of the members yet.
+    await list(entry({ deviceLinked: false, members: ['m-other'] }));
+    expect([fileOf(), fileOf('github', other.id)].every(Boolean)).toBe(true);
+    updateAgent(member.id, { cloudMember: { id: 'm-build', deviceId: 'dev-1' } } as Partial<Agent>);
+    updateAgent(other.id, { cloudMember: { id: 'm-other', deviceId: 'dev-1' } } as Partial<Agent>);
+    // A list of members that is not understood says nothing.
+    await list(entry({ deviceLinked: false, members: 'x' as never }));
+    expect(fileOf()).toBeDefined();
+    await list(entry({ deviceLinked: false, members: ['m-other'] }));
+    expect(fileOf()).toBeUndefined();
+    expect(fileOf('github', other.id)).toBeDefined();
+  });
+
+  it('a member that is away: not used from that moment, removed when it is back, also after a restart; the log names it once', async () => {
+    away.add(member.id);
+    await list();
+    expect(signInOf()?.removal).toMatchObject({ why: 'withdrawn' });
+    // Nothing uses it any more.
+    expect(vcsGitHelperRegistrations(getAgent(member.id)!)).toEqual([]);
+    const exec = await vcsCredentialExec({ member_id: member.id, label: 'github', command: 'true' } as any);
+    expect(JSON.stringify(exec)).toContain('is no longer used: the cloud secret was withdrawn or deleted');
+    expect(logs.filter((l) => l.includes('build-box could not be removed (the member cannot be reached)'))).toHaveLength(1);
+    expect(timers.map((t) => t.ms)).toContain(RETRY_FIRST_MS);
+    // The secret comes back and the server starts again: the removal is still done.
+    newServer();
+    signIns.reconcile(); await signIns.idle();
+    expect(fileOf()).toBeDefined();
+    away.clear();
+    timers.find((t) => t.ms >= RETRY_FIRST_MS)!.fn();
+    await signIns.idle();
+    expect(fileOf()).toBeUndefined();
+    expect(getAgent(member.id)!.vcsCredentials ?? {}).toEqual({});
+    expect(signIns.open()).toBe(false);
+  });
+
+  it('member_detail shows a removal that is still open', async () => {
+    away.add(member.id);
+    await list();
+    const held = getAgent(member.id)!;
+    away.clear();
+    signIns.stop();
+    updateAgent(member.id, { vcsCredentials: held.vcsCredentials });
+    expect((await detail())[0]).toMatchObject({ cloudSecret: 'GIT_TOKEN', removalPending: { reason: 'the cloud secret was withdrawn or deleted', since: expect.any(String) } });
+  });
+
+  it('a file that is still there after the remove command keeps the removal open', async () => {
+    onSend = (_id, cmd) => { if (cmd.startsWith('rm -f')) throw new Error(`in use ${cmd}`); };
+    await list();
+    expect(signInOf()?.removal).toBeDefined();
+    onSend = null;
+    timers.find((t) => t.ms === RETRY_FIRST_MS)!.fn();
+    await signIns.idle();
+    expect(fileOf()).toBeUndefined();
+  });
+
+  it('the label holds a hand-made sign-in since: neither a withdrawal nor a new value touches it', async () => {
+    away.add(member.id);
+    await list();
+    away.clear();
+    expect((await github({ token: 'typed-by-hand' })).structuredContent).toMatchObject({ ok: true });
+    await signIns.idle();
+    sent.length = 0;
+    timers.forEach((t) => t.fn());
+    await signIns.idle();
+    await list(entry({ valueVersion: 3 }));
+    expect(fileOf()).toContain('typed-by-hand');
+    expect(sent).toEqual([]);
+    expect(signInOf()).toBeUndefined();
+  });
+
+  it('a change meant for the sign-in of one secret never reaches what the label holds now', async () => {
+    expect(updateCloudSignIn(member.id, 'github', 'another-secret', () => null)).toBe(false);
+    await github({ token: 'typed-by-hand' });
+    expect(updateCloudSignIn(member.id, 'github', 's1', () => null)).toBe(false);
+    expect(getAgent(member.id)!.vcsCredentials!.github).toBeDefined();
+  });
+
+  it('revoke_vcs_auth ends it: nothing is left to renew or remove', async () => {
+    await revokeVcsAuth({ member_id: member.id, provider: 'github' } as any);
+    sent.length = 0;
+    await list(entry({ valueVersion: 2 }));
+    expect(sent).toEqual([]);
+    expect(fileOf()).toBeUndefined();
+  });
+
+  it('after a restart without a list from the cloud nothing is removed; not even with an empty store', async () => {
+    fs.rmSync(path.join(dir, 's.json'), { force: true });
+    newServer();
+    signIns.reconcile(); await signIns.idle();
+    expect(fileOf()).toBeDefined();
+    expect(signInOf()?.removal).toBeUndefined();
+  });
+
+  it('an entry of the list that was not understood is not a withdrawal', async () => {
+    store.applyManifest([], ['s1']);
+    signIns.reconcile(); await signIns.idle();
+    expect(fileOf()).toBeDefined();
+  });
+
+  it('held back by a refused credential: nothing is removed; refused for good: all of it is', async () => {
+    store.suspend({ credential: 'x', at401: clock });
+    signIns.reconcile(); await signIns.idle();
+    expect(fileOf()).toBeDefined();
+    store.wipe();
+    signIns.endAll('refused'); await signIns.idle();
+    expect(fileOf()).toBeUndefined();
+  });
+
+  it('another join: removed', async () => {
+    signIns.stop();
+    signIns = createCloudSignIns({ store: null, join: () => ({ workspaceId: 'ws-2', deviceId: 'dev-1' }), log: (m) => logs.push(m), ...timerDeps });
+    signIns.reconcile(); await signIns.idle();
+    expect(fileOf()).toBeUndefined();
+  });
+});
+
+describe('at the start of the server, when cloud secrets are no longer used', () => {
+  const start = async (importSignIns = async () => ({ endCloudSecrets: ((w: 'left' | 'off', l: (m: string) => void) => (signIns = endCloudSecrets(w, l, timerDeps))) as typeof endCloudSecrets })) => {
+    const load = vi.fn(importSignIns);
+    const h = await startCloudServices((m) => logs.push(m), {
+      importDevice: async () => ({ realHeartbeatDeps: () => ({}), startDeviceHeartbeat: () => ({ stop: () => {} }) }),
+      importSync: async () => ({ startCloudSecretSyncIfEnabled: () => null }), importSignIns: load, usesCloud: () => false,
+    } as unknown as CloudStartupDeps);
+    await signIns.idle();
+    return { h, load };
+  };
+
+  it.each(['left', 'off'] as const)('%s: the file is deleted and the sign-ins from it are removed, no other', async (why) => {
+    await github();
+    await provisionVcsAuth({ member_id: member.id, provider: 'bitbucket', workspace: 'w', email: 'a@b.c', api_token: 'typed', non_interactive: true } as any);
+    await signIns.idle(); signIns.stop();
+    fs.writeFileSync(cloudSecretsPath(), 'x');
+    joined.ended = why;
+    const { load } = await start();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(cloudSecretsPath())).toBe(false);
+    expect([fileOf(), !!fileOf('bitbucket')]).toEqual([undefined, true]);
+    expect(Object.keys(getAgent(member.id)!.vcsCredentials!)).toEqual(['bitbucket']);
+  });
+
+  it('nothing of a cloud secret is here, or it is not certain that the use has ended: nothing loads and nothing is written', async () => {
+    joined.ended = 'off';
+    expect((await start()).load).not.toHaveBeenCalled();
+    await github(); await signIns.idle();
+    fs.writeFileSync(cloudSecretsPath(), 'x');
+    joined.ended = null;
+    expect((await start()).load).not.toHaveBeenCalled();
+    expect(fs.existsSync(cloudSecretsPath())).toBe(true);
+    expect(fileOf()).toBeDefined();
+  });
+});
+
+describe('the commands, run for real in a temp home', () => {
+  const win = process.platform === 'win32';
+  const shells = win ? [['PowerShell', new WindowsCommands()], ['Git Bash', new WindowsGitBashCommands()]] as const : [['sh', new LinuxCommands()]] as const;
+  it.each(shells)('%s: the check tells whether the helper file is there, and never prints it', (name, cmds) => {
+    const run = (cmd: string): string => {
+      const env = { ...process.env, HOME: dir, USERPROFILE: dir };
+      if (name === 'PowerShell') return execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', cmd], { env, encoding: 'utf-8' });
+      const bash = win ? 'C:\\Program Files\\Git\\bin\\bash.exe' : 'sh';
+      return execFileSync(bash, ['-c', win ? cmd : cmd], { env, encoding: 'utf-8' });
+    };
+    expect(run(cmds.gitCredentialHelperCheck('lab', 'mem-1')).trim()).toBe(GIT_HELPER_GONE);
+    run(cmds.gitCredentialHelperWrite('github.com', 'u', MARK, 'lab', undefined, 'mem-1'));
+    expect(run(cmds.gitCredentialHelperCheck('lab', 'mem-1')).trim()).toBe(GIT_HELPER_THERE);
+    run(cmds.gitCredentialHelperRemove('github.com', 'lab', undefined, 'mem-1'));
+    expect(run(cmds.gitCredentialHelperCheck('lab', 'mem-1')).trim()).toBe(GIT_HELPER_GONE);
+  }, 40_000);
+});

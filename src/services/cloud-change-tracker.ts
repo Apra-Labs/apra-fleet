@@ -90,7 +90,7 @@ export function readChangeSeq(v: unknown): number | null {
 }
 
 /** Why a pull runs (log lines and the sync's members refresh). */
-export type PullReason = 'start' | 'change' | 'follow-up' | 'periodic' | 'retry-429' | 'stale' | 'manual' | 'credential';
+export type PullReason = 'start' | 'change' | 'follow-up' | 'periodic' | 'retry-429' | 'stale' | 'manual' | 'credential' | 'recheck';
 
 /**
  * How a pull ended:

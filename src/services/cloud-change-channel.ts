@@ -75,7 +75,7 @@ export interface ChangeChannel {
 export interface ChannelGate {
   creds(): DeviceCredentials | null;
   isRefused(credential: string): boolean;
-  /** The cloud refused this credential (401): the sync drops what it holds and tells every channel. */
+  /** The channel was refused with this credential (401): the sync asks the cloud itself what that means. */
   refuse(c: DeviceCredentials, status: number): void;
   /** A channel now runs with a new credential: the sync pulls with it at once. */
   credentialChanged(): void;
