@@ -188,6 +188,12 @@ export interface OsCommands {
   /** Delete the helper file for (label, memberId). File only -- touches no git config. */
   gitCredentialHelperRemove(host: string, label?: string, scopeUrl?: string, memberId?: string): string;
   /**
+   * Prints one line, GIT_HELPER_GONE or GIT_HELPER_THERE: whether the helper
+   * file for (label, memberId) exists. Never its content. Tells whether a
+   * remove worked: the remove itself does not report a file that is in use.
+   */
+  gitCredentialHelperCheck(label: string | undefined, memberId: string): string;
+  /**
    * Remove a LEGACY helper registered by releases that wrote the per-OS-user
    * global git config: the shared `.fleet-git-credential-<label>` file and, on
    * its `credential.<scope>.helper` key in the global config, ONLY the values
@@ -367,6 +373,10 @@ export function parseLegacyHelperReport(output: string): LegacyHelperReport | nu
 
 const HELPER_LABEL_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const HELPER_MEMBER_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** What gitCredentialHelperCheck() prints. */
+export const GIT_HELPER_GONE = 'FLEET_GIT_HELPER=gone';
+export const GIT_HELPER_THERE = 'FLEET_GIT_HELPER=there';
 
 /**
  * File name (no directory, no extension) of the helper deployed for one member

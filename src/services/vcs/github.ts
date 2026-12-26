@@ -33,6 +33,9 @@ export function ghLoginDecision(
   label: string | undefined,
   requested: GitHubGhLogin,
 ): { login: boolean; skipped?: string } {
+  if (requested === 'cloud-secret') {
+    return { login: false, skipped: 'the token comes from a cloud secret; the gh login is shared by the whole user account, so it could not be taken back for one member' };
+  }
   if (requested === true) return { login: true };
   if (requested === false) return { login: false, skipped: 'gh_login was false' };
   if (label !== undefined && label !== 'github') {
@@ -59,6 +62,7 @@ async function maybeGhLogin(
 ): Promise<string> {
   const decision = ghLoginDecision(agent, label, requested);
   if (!decision.login) {
+    if (requested === 'cloud-secret') return `skipped (${decision.skipped})`;
     return `skipped (${decision.skipped}; the host gh login was left unchanged -- pass gh_login: true to log gh in with this token)`;
   }
   // Best-effort: never fail the whole deploy over this -- git credential

@@ -27,7 +27,8 @@ import { githubProvider } from './vcs/github.js';
 import { bitbucketProvider } from './vcs/bitbucket.js';
 import { azureDevOpsProvider } from './vcs/azure-devops.js';
 
-const providers: Record<string, VcsProviderService> = {
+/** The provider services by name. */
+export const vcsProviderServices: Record<string, VcsProviderService> = {
   github: githubProvider,
   bitbucket: bitbucketProvider,
   'azure-devops': azureDevOpsProvider,
@@ -77,7 +78,7 @@ export async function revokeVcsCredential(
   exec: (cmd: string) => Promise<string>,
   opts: { legacyOnly?: boolean } = {},
 ): Promise<VcsCredentialRevokeResult> {
-  const service = providers[entry.provider];
+  const service = vcsProviderServices[entry.provider];
   if (!service) return { success: false, message: `Unknown VCS provider "${entry.provider}"` };
   if (opts.legacyOnly && entry.memberScoped) {
     return { success: true, message: 'No legacy credential helper to migrate' };

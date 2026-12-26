@@ -21,9 +21,10 @@ export type VcsProvider = 'github' | 'bitbucket' | 'azure-devops';
 /**
  * The caller's choice for the gh CLI login a GitHub deploy can also perform:
  * true = always log gh in, false = never, undefined = the default rule in
- * src/services/vcs/github.ts (ghLoginDecision).
+ * src/services/vcs/github.ts (ghLoginDecision). 'cloud-secret' = never,
+ * whatever the caller asked: the token came from a cloud secret.
  */
-export type GitHubGhLogin = boolean | undefined;
+export type GitHubGhLogin = boolean | 'cloud-secret' | undefined;
 
 export interface GitHubAppCredentials {
   type: 'github-app';

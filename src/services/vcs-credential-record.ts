@@ -30,8 +30,8 @@
  * (Agent.expiredAppSignIns, expireVcsCredential). A new sign-in for the same
  * provider and scope or label removes it, and so does revoke_vcs_auth.
  */
-import type { Agent, ExpiredAppSignIn, VcsCredentialRecord } from '../types.js';
-import { getAgent, updateAgent } from './registry.js';
+import type { Agent, CloudSignIn, CloudSignInEnd, ExpiredAppSignIn, VcsCredentialRecord } from '../types.js';
+import { getAgent, peekAgents, updateAgent } from './registry.js';
 import { PROVIDER_HOSTS } from './vcs/constants.js';
 
 /** One credential entry; `label` is undefined only for the legacy unlabeled case (rule 3). */
@@ -42,6 +42,50 @@ export interface VcsCredentialEntry {
   expiresAt?: string;
   /** See VcsCredentialRecord.memberScoped; never set on a migrated legacy entry. */
   memberScoped?: boolean;
+  /** See VcsCredentialRecord.cloudSecret. */
+  cloudSecret?: CloudSignIn;
+}
+
+const REMOVAL_TEXT: Record<CloudSignInEnd, string> = {
+  withdrawn: 'the cloud secret was withdrawn or deleted',
+  detached: 'the cloud secret was deleted on this computer',
+  'not-for-member': 'the cloud secret is no longer shared with this member',
+  expired: 'the cloud secret has expired',
+  refused: 'the cloud no longer accepts this computer',
+  left: 'this computer left the cloud workspace',
+  off: 'cloud device sync was turned off',
+  incomplete: 'setting it up did not complete',
+};
+
+/** Why a sign-in made from a cloud secret is to be removed, as a clause. */
+export function cloudSignInEndText(why: CloudSignInEnd): string {
+  return REMOVAL_TEXT[why] ?? 'its cloud secret is gone';
+}
+
+/** The credentials that may be used: without those that wait for their removal. */
+export function usableVcsCredentials(agent: Agent): VcsCredentialEntry[] {
+  return listVcsCredentials(agent).filter((e) => !e.cloudSecret?.removal);
+}
+
+/** True when any member has a sign-in made from a cloud secret. Changes no file. */
+export function anyCloudSignIn(): boolean {
+  try { return peekAgents().some((a) => Object.values(a.vcsCredentials ?? {}).some((r) => r.cloudSecret)); } catch { return false; }
+}
+
+/**
+ * Changes the record of a sign-in made from cloud secret `id`, or drops it
+ * (`change` returns null). Does nothing when the label holds something else by
+ * now. The order of the labels stays. Returns whether it was still that one.
+ */
+export function updateCloudSignIn(agentId: string, label: string, id: string, change: (r: VcsCredentialRecord & { cloudSecret: CloudSignIn }) => VcsCredentialRecord | null): boolean {
+  const fresh = getAgent(agentId);
+  const rec = fresh?.vcsCredentials?.[label];
+  if (!fresh || rec?.cloudSecret?.id !== id) return false;
+  const map = getVcsCredentials(fresh);
+  const next = change(rec as VcsCredentialRecord & { cloudSecret: CloudSignIn });
+  if (next) map[label] = next; else delete map[label];
+  updateAgent(agentId, { vcsCredentials: map, ...mirrorFields(map) });
+  return true;
 }
 
 function defaultScopeUrl(provider: VcsCredentialRecord['provider']): string {
@@ -70,6 +114,7 @@ export function listVcsCredentials(agent: Agent): VcsCredentialEntry[] {
   return Object.entries(getVcsCredentials(agent)).map(([label, r]) => ({
     label, provider: r.provider, scopeUrl: r.scopeUrl, expiresAt: r.expiresAt,
     ...(r.memberScoped ? { memberScoped: true } : {}),
+    ...(r.cloudSecret ? { cloudSecret: r.cloudSecret } : {}),
   }));
 }
 
