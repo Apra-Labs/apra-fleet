@@ -496,7 +496,7 @@
           "reason": {
             "type": "string",
             "minLength": 5,
-            "description": "Why, for example: already raised in the discussion."
+            "description": "Why, for example: the discussion shows that it was settled."
           }
         }
       }

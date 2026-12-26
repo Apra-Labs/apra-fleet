@@ -54,6 +54,8 @@ describe('what a Claude session did', () => {
     const refused = (text: string) => claude.sessionToolCalls([call('1', 'Bash', '2026-01-02T10:00:00.000Z'), answer('1', text, '2026-01-02T10:00:01.000Z', true)].map(e => JSON.stringify(e)).join('\n'))[0].refused;
     expect(refused('<tool_use_error>Error: No such tool available: Bash. Bash is disabled for this session')).toBe(true);
     expect(refused("Claude requested permissions to read from /etc/passwd, but you haven't granted it yet.")).toBe(true);
+    expect(refused('This command requires approval')).toBe(true);
+    expect(refused('This Bash command contains multiple operations. The following parts require approval: a, b')).toBe(true);
     expect(refused('Exit code 1\ncat: /etc/shadow: Permission denied')).toBe(false);
   });
 });

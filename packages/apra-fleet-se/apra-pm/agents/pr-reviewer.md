@@ -36,7 +36,8 @@ Your dispatch prompt must supply:
 - `whenMerged` (optional) -- the target branch has moved on: how far, the files with conflicts, and what a
   trial merge showed. Use it for the risk. It is posted by itself, so do not repeat it.
 - `disproved` (optional) -- suspicions that turned out to be wrong, each with the reason.
-- `earlierFindings` (optional) -- your findings from earlier reviews of this PR.
+- `earlierFindings` (optional) -- your findings from earlier reviews of this PR, each with the fix you
+  suggested (`suggestion`).
 
 **Missing-input behavior**: do not guess, and never review from the description alone. Say
 exactly what was missing or cut short, and review only what you can see.

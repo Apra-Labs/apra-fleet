@@ -6,14 +6,17 @@ import { SEVERITIES } from '../stages.mjs';
 const MORE_SECRETS = [/\bsk-(?=[\w-]*\d)[A-Za-z0-9_-]{20,}/, /\bhf_[A-Za-z0-9]{30,}/, /\bAIza[0-9A-Za-z_-]{35}/, /\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?(?=[A-Za-z+/_-]*\d)(?=[\d+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{24,}/i]; // with a digit: a long name in code is no secret
 export const findSecret = (text) => hasSecretShape(text) || MORE_SECRETS.some((s) => s.test(text));
 
-/** For a private notice: takes out what looks like a secret and keeps the rest, which says what is wrong and where. */
+/** Takes out what looks like a secret and keeps the rest, which says what is wrong and where. */
 export function hideSecrets(text) {
     const GONE = '(looks like a secret, removed)';
-    let t = text.replace(/\S+/g, (word) => (findSecret(word) ? GONE : word));
+    let t = text.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, GONE).replace(/\S+/g, (word) => (findSecret(word) ? GONE : word));
     for (const s of MORE_SECRETS) t = t.replace(new RegExp(s, `${s.flags}g`), GONE);
     // Some secrets have spaces in them, such as a private key. Then the line goes, but not the place it names.
     return t.split('\n').map((l) => (findSecret(l) ? `${/^\d+\. `[^`]+`/.exec(l)?.[0] ?? ''} ${GONE}`.trim() : l)).join('\n');
 }
+
+/** For a private notice: addresses stay readable, because they say where data would go, but nothing in it is a link, a mention or HTML. */
+export const asPlainText = (text) => `~~~~\n${text.replace(/~{3,}/g, '~~')}\n~~~~`;
 
 // Details of the machine the reviewer runs on have no place in a public review.
 const PRIVATE_PLACES = /\/home\/[\w.-]+|\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}\b/;
@@ -118,8 +121,9 @@ export function buildReview({ result, request, config }) {
     if (r.limits.length) details.push(`**Not checked**\n\n${numbered(r.limits.map(c))}`);
     if (r.proposedMemories?.length) details.push(`**Suggested for the knowledge bank**\n\n${numbered(r.proposedMemories.map((m) => `**${c(m.title)}:** ${c(m.summary)} ${c(m.content)} (${m.sourceFiles.map((s) => `\`${c(s)}\``).join(', ')})${m.corrects ? ` Corrects entry \`${c(m.corrects)}\`.` : ''}`))}`);
     if (details.length) parts.push(`<details><summary>Limits and suggestions</summary>\n\n${details.join('\n\n')}\n\n</details>`);
-    const body = parts.join('\n\n');
-    const comments = placed.map(({ finding: f, line }) => ({ path: f.file, line, side: 'RIGHT', body: `${textOf(f)}${line === f.line ? '' : `\n\nThis is about line ${f.line}, which is not part of the diff.`}` }));
+    // One quoted string, for example from a test, must not cost the whole review.
+    const body = hideSecrets(parts.join('\n\n'));
+    const comments = placed.map(({ finding: f, line }) => ({ path: f.file, line, side: 'RIGHT', body: hideSecrets(`${textOf(f)}${line === f.line ? '' : `\n\nThis is about line ${f.line}, which is not part of the diff.`}`) }));
     if ([body, ...comments.map((x) => x.body)].some(findSecret)) throw new Error('the review contains something that looks like a secret; it was not posted');
     return { body, comments };
 }

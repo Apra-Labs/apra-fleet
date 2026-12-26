@@ -176,6 +176,7 @@ export function layOutMerge({ repo, target, head, from, files, out }) {
     try {
         text = execFileSync('git', ['-C', repo, ...SAFE, 'merge-tree', '--write-tree', '--name-only', '-z', target, head], { encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (err) {
+        if (err.status === 129) throw new WorkspaceError('the trial merge needs git 2.38 or newer');
         if (err.status !== 1) throw new WorkspaceError(`git merge-tree failed: ${String(err.stderr || err.message).trim().slice(0, 500)}`);
         text = err.stdout; // 1 means that there are conflicts
     }

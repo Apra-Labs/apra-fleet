@@ -53,7 +53,7 @@ engine. The role files say how to work, never what to return.
 | `requestsDir`, `resultsDir`, `fleetCommand` | Used by the service only. `fleetCommand` starts the workflow, default `apra-fleet`. |
 
 The members must be local to the machine that runs the workflow, because their folders are prepared on its
-disk. Their own settings files must be ignored by git, because files that git does not know are removed. Give it a read-only permission list: `Read` for only the member folders and `reviewsDir` (for Claude:
+disk. That machine needs git 2.38 or newer. Their own settings files must be ignored by git, because files that git does not know are removed. Give it a read-only permission list: `Read` for only the member folders and `reviewsDir` (for Claude:
 `Read(//home/me/reviews/**)`, which also covers `Grep` and `Glob`), the reading `kb_*`/`code_*` tools, the DeepWiki tools, and deny `Bash`, `Edit`, `Write` and the tools that write to the knowledge bank or the index. NEVER allow plain `Read`: a pull request could then talk the model into quoting any file
 the account can open. The tool check puts a file outside these folders, and no review starts when a member can read it.
 
@@ -101,8 +101,8 @@ review and to pass the discussion on.
   on the code. When there are fewer than 10, the next ones fill up to 10. All others are listed in the text of
   the review. GitHub takes comments only on lines of the diff: a critical or high finding elsewhere in a changed
   file goes to the nearest such line, and one in an unchanged file is written out in the text.
-- Before posting, mentions, pictures, HTML, outside links and local paths are taken out, and a review
-  that contains something that looks like a secret is not posted.
+- Before posting, mentions, pictures, HTML, outside links, local paths and everything that looks like a
+  secret are taken out.
 
 Bot config: `repo`, `alertsRepo`, `branch`, `checkName`, `mode` (`post`, or anything else for a dry
 run that only writes to `postedDir`), `limitMinutes` (720), `pollSeconds` (120),

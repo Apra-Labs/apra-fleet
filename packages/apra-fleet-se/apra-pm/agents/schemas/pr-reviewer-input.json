@@ -67,6 +67,10 @@
             "type": "string",
             "minLength": 1,
             "description": "Finding id."
+          },
+          "suggestion": {
+            "type": "string",
+            "description": "The fix that you suggested."
           }
         }
       }

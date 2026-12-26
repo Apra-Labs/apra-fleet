@@ -8,10 +8,11 @@ import { createHash } from 'node:crypto';
 import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 import { DEFAULTS, readConfig } from '../config.mjs';
 import { GitHub } from './github.mjs';
-import { CI, buildReview, clean, countLevels, hideSecrets, isOwnReview, isSerious, stillOpen } from './publish.mjs';
+import { CI, asPlainText, buildReview, clean, countLevels, hideSecrets, isOwnReview, isSerious, stillOpen } from './publish.mjs';
 
 const MINUTE = 60_000;
 const MOST_TEXT = 60_000; // GitHub refuses a text of more than 65536 characters
+const TRIES = 5; // rounds in a row before a failing call to GitHub is given up on, or told to the maintainers
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class Watcher {
@@ -97,8 +98,21 @@ export class Watcher {
         return { status: failed.length ? CI.failed : CI.passed, failedTests: [...names].slice(0, 100) };
     }
 
-    /** @returns {Promise<{ pull: object, why: string, ci: object } | null>} */
-    async pickNext() {
+    /** One pull request that GitHub cannot answer for must not stop the others. */
+    async guarded(pull, step) {
+        const mine = this.pr(pull.number);
+        try {
+            return await step();
+        } catch (err) {
+            mine.errors = (mine.errors ?? 0) + 1;
+            this.log(`#${pull.number}: skipped in this round: ${err.message}`);
+            if (mine.errors === TRIES) await this.alert('The PR reviewer cannot start a review', `Pull request: ${pull.html_url}\n\nReason: ${err.message}`);
+            return null;
+        }
+    }
+
+    /** Starts the first review that can start. */
+    async startNext() {
         this.pushers.clear();
         const pulls = (await this.github.all(this.config.repo, `/pulls?state=open&base=${encodeURIComponent(this.config.branch)}&sort=created&direction=asc`));
         await this.readCommands(pulls);
@@ -106,14 +120,20 @@ export class Watcher {
         for (const pull of pulls) {
             const mine = this.pr(pull.number);
             if (mine.again || this.askedByFile(pull.number) || this.askedByComment(mine)) asked.unshift({ pull, why: 'asked' });
-            else if (!pull.draft && !mine.done[pull.head.sha]) (await this.isInternal(pull) ? internal : external).push({ pull, why: 'new' });
+            else if (!pull.draft && !mine.done[pull.head.sha]) {
+                const list = await this.guarded(pull, async () => (await this.isInternal(pull) ? internal : external));
+                list?.push({ pull, why: 'new' });
+            }
         }
         // A maintainer waits for the review of an external one before CI may run. The others are in no hurry.
         for (const next of [...asked, ...external, ...internal]) {
-            const ci = await this.readCi(next.pull.head.sha);
-            if (!await this.isInternal(next.pull) || await this.ciIsOver(next, ci)) return { ...next, ci };
+            await this.guarded(next.pull, async () => {
+                const ci = await this.readCi(next.pull.head.sha);
+                if (!await this.isInternal(next.pull) || await this.ciIsOver(next, ci)) await this.start({ ...next, ci });
+                delete this.pr(next.pull.number).errors;
+            });
+            if (this.state.current) return;
         }
-        return null;
     }
 
     /** CI has finished, or it cannot start: GitHub runs no tests when there are conflicts. Where it never starts for another reason, somebody has to ask. */
@@ -165,7 +185,8 @@ export class Watcher {
         // Given up on: the reviewer must not start it any more.
         if (!fs.existsSync(file)) fs.rmSync(path.join(this.config.requestsDir, `${request.id}.json`), { force: true });
         // Private first: a safety concern must reach the maintainers even when the review or posting it fails.
-        await this.reportSafety(request, result.review?.safety ?? result.safety);
+        if (!request.safetyReported) await this.reportSafety(request, result.review?.safety ?? result.safety);
+        request.safetyReported = true;
         try {
             if (result.status !== 'done') throw new Error(result.reason);
             if (result.head !== request.head) throw new Error(`the result is for ${result.head}, not for ${request.head}`);
@@ -174,7 +195,7 @@ export class Watcher {
             mine.fingerprint = request.fingerprint;
             // What is still open stays on the list, so that the next review looks at it again.
             const open = stillOpen(request, result.review);
-            mine.findings = open.concat(result.review.findings.map((f, i) => ({ id: `${request.head.slice(0, 7)}-${i + 1}`, severity: f.severity, file: f.file, line: f.line, title: f.title, problem: f.problem })));
+            mine.findings = open.concat(result.review.findings.map((f, i) => ({ id: `${request.head.slice(0, 7)}-${i + 1}`, severity: f.severity, file: f.file, line: f.line, title: f.title, problem: f.problem, suggestion: f.suggestion })));
             const { findings } = result.review;
             const n = findings.length;
             // Neutral is grey: it catches the eye and never blocks a merge.
@@ -184,6 +205,11 @@ export class Watcher {
             await this.recovered();
             this.log(`#${request.number}: posted, ${n} findings`);
         } catch (err) {
+            // The review itself is there: only posting it is tried again, not hours of work.
+            if (err.postAgain && (request.postTries = (request.postTries ?? 0) + 1) < TRIES) {
+                this.log(`#${request.number}: not posted, trying again in the next round: ${err.message}`);
+                return false;
+            }
             // Not finished means never done. One more try, then it waits for a new push or for /review.
             const tries = (mine.failures?.[request.head] ?? 0) + 1;
             mine.failures = { [request.head]: tries };
@@ -202,8 +228,21 @@ export class Watcher {
         const { body, comments } = buildReview({ result, request, config: this.config });
         fs.writeFileSync(path.join(this.config.postedDir, `${request.id}.md`), `${body}\n\n${comments.map((c) => `--- ${c.path}:${c.line}\n${c.body}`).join('\n\n')}\n`);
         if (this.config.mode !== 'post') return null;
+        try {
+            return await this.send(request, body, comments);
+        } catch (err) {
+            throw Object.assign(err, { postAgain: !err.final && !(err.status >= 400 && err.status < 500 && ![403, 408, 429].includes(err.status)) });
+        }
+    }
+
+    async send(request, body, comments) {
+        const { repo } = this.config;
         const now = await this.github.call('GET', repo, `/pulls/${request.number}`);
-        if (now.state !== 'open') throw new Error('the pull request was closed while it was being reviewed');
+        if (now.state !== 'open') throw Object.assign(new Error('the pull request was closed while it was being reviewed'), { final: true });
+        if (request.postTries) { // GitHub may have taken it although the answer never came
+            const there = (await this.github.all(repo, `/pulls/${request.number}/reviews`)).find((r) => r.user?.type === 'Bot' && r.commit_id === request.head && isOwnReview(r.body ?? '') && Date.parse(r.submitted_at) >= request.startedAt);
+            if (there) return there.html_url;
+        }
         const send = (b, c) => this.github.call('POST', repo, `/pulls/${request.number}/reviews`, { commit_id: request.head, event: 'COMMENT', body: b.slice(0, MOST_TEXT), comments: c });
         try {
             return (await send(body, comments)).html_url;
@@ -218,7 +257,7 @@ export class Watcher {
         if (safety?.level !== 'suspected') return;
         (this.state.notices ??= []).push({
             title: `Please look at pull request #${request.number} before anything runs`,
-            body: clean(hideSecrets(`${request.url}\n\nThis was not mentioned on the pull request.${request.prSource === 'external' ? ' Do not let CI run on it before you have looked.' : ''}\n\n${safety.concerns.map((c, i) => `${i + 1}. \`${c.file}:${c.line}\` ${c.whatItDoes} (confidence: ${c.confidence})${c.honestExplanation ? `\n   It could be innocent: ${c.honestExplanation}` : ''}`).join('\n')}`)),
+            body: `${request.url}\n\n${asPlainText(hideSecrets(`This was not mentioned on the pull request.${request.prSource === 'external' ? ' Do not let CI run on it before you have looked.' : ''}\n\n${safety.concerns.map((c, i) => `${i + 1}. \`${c.file}:${c.line}\` ${c.whatItDoes} (confidence: ${c.confidence})${c.honestExplanation ? `\n   It could be innocent: ${c.honestExplanation}` : ''}`).join('\n')}`))}`,
         });
         await this.sendNotices();
     }
@@ -256,11 +295,23 @@ export class Watcher {
 
     async round() {
         await this.sendNotices();
-        if (this.state.current && !await this.finish()) return;
+        const over = !this.state.current || await this.finish();
         this.save();
-        const next = await this.pickNext();
-        if (next) await this.start(next);
+        if (!over) return;
+        await this.startNext();
         this.save();
+    }
+
+    /** A round that fails again and again, for example because GitHub refuses the key, is told as well. */
+    async safeRound() {
+        try {
+            await this.round();
+            this.roundErrors = 0;
+        } catch (err) {
+            this.roundErrors = (this.roundErrors ?? 0) + 1;
+            this.log(`round failed: ${err.message}`);
+            if (this.roundErrors === TRIES) await this.alert('The PR reviewer cannot work', `No round has worked ${TRIES} times in a row.\n\nReason: ${err.message}`);
+        }
     }
 }
 
@@ -269,7 +320,7 @@ if (process.argv[2] && path.basename(process.argv[1] ?? '') === 'watch.mjs') {
     const watcher = new Watcher({ config, github: new GitHub(config.github) });
     console.log(`watching ${config.repo} (${config.mode})`);
     for (;;) {
-        try { await watcher.round(); } catch (err) { console.log(`round failed: ${err.message}`); }
+        await watcher.safeRound();
         await sleep(config.pollSeconds * 1000);
     }
 }

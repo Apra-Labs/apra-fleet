@@ -245,7 +245,7 @@ const COMMON_TOOL_NAMES: Record<string, CommonToolName> = {
 };
 
 /** How the claude CLI answers a call that it did not let run. */
-const REFUSED = /^(?:<tool_use_error>)?(?:Error: No such tool available|InputValidationError|File is in a directory that is denied|Claude requested permissions to|Permission to use \S+ .*denied)/;
+const REFUSED = /^(?:<tool_use_error>)?(?:Error: No such tool available|InputValidationError|File is in a directory that is denied|Claude requested permissions to|Permission to use \S+ .*denied|This command requires approval|This Bash command contains multiple operations\. The following parts? requires? approval)/;
 
 /** The entries of a session log. A line still being written is skipped. */
 function logEntries(log: string): Record<string, unknown>[] {

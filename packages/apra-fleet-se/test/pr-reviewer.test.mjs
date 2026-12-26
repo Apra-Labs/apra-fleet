@@ -447,7 +447,9 @@ describe('pr-reviewer posting', () => {
         for (const t of [`commit ${'a1'.repeat(20)} in src/a.js`, 'token: someVeryLongIdentifierNameInCode', 'secret = process_env_WITH_A_LONG_NAME_x']) assert.equal(findSecret(t), false, t);
     });
     test('a secret is never posted', () => {
-        assert.throws(() => buildReview({ result: result({ findings: [finding({ problem: `leaks ghp_${'a'.repeat(36)}` })] }), request: REQUEST, config: {} }), /looks like a secret/);
+        const key = `-----BEGIN ${'PRIVATE'} KEY-----\nMIIabc\n-----END ${'PRIVATE'} KEY-----`;
+        const { body, comments } = buildReview({ result: result({ findings: [finding({ problem: `leaks ghp_${'a'.repeat(36)} here\n${key}\nthe end` }), finding({ title: 'The other one', line: 900 })] }), request: REQUEST, config: {} });
+        const all = [body, ...comments.map((x) => x.body)].join('\n'); assert.doesNotMatch(all, /ghp_a|MIIabc/); assert.match(all, /looks like a secret, removed/); assert.match(all, /the end/); assert.match(all, /The other one/);
     });
     test('a safety concern is not in the public text', () => {
         const r = buildReview({ result: result({ safety: { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'BACKDOOR', confidence: 'high' }] } }), request: REQUEST, config: {} });
@@ -599,6 +601,38 @@ describe('pr-reviewer service', () => {
         assert.deepEqual(await shown([finding({ severity: 'critical' })]), ['neutral', 'Reviewed: 1 critical']);
         assert.deepEqual(await shown([finding(), finding({ severity: 'nit' })]), ['success', 'Reviewed: 1 medium, 1 nit']);
         assert.deepEqual(await shown([]), ['success', 'Reviewed: no problems found']);
+    });
+    test('a pull request that GitHub cannot answer for does not stop the others, and is told once', async () => {
+        pulls = [pull(1), pull(2)]; const { all } = gh; const w = watcher();
+        gh.all = async (r, url) => { if (url.includes('/pulls/1/files')) throw new Error('GitHub: 502'); return all(r, url); };
+        for (let i = 0; i < 7; i++) { await w.round(); assert.equal(w.state.current.number, 2); w.state.current = null; }
+        const told = gh.sent.filter((s) => s.repo === 'o/alerts'); assert.equal(told.length, 1); assert.match(told[0].body.body, /502/);
+        gh.all = all; await w.round(); assert.equal(w.state.current.number, 1); assert.equal(w.state.prs[1].errors, undefined);
+    });
+    test('rounds that fail again and again are told once', async () => {
+        const w = watcher(); w.round = async () => { throw new Error('bad key'); }; for (let i = 0; i < 7; i++) await w.safeRound();
+        assert.equal(gh.sent.filter((s) => /bad key/.test(s.body.body)).length, 1);
+    });
+    test('when only posting fails, posting is tried again and not the review', async () => {
+        const harm = { level: 'suspected', concerns: [{ file: 'x', line: 1, whatItDoes: 'BACKDOOR to http://10.1.2.3/x for @someone ~~~~', confidence: 'high' }] };
+        pulls = [pull(1)]; const w = watcher(); await w.round(); const { id } = w.state.current; const { call } = gh; let down = 2;
+        gh.call = async (m, r, url, b) => { if (m === 'POST' && url.endsWith('/reviews') && down-- > 0) throw Object.assign(new Error('bad gateway'), { status: 502 }); return call(m, r, url, b); };
+        answer(w, { review: { ...reviewOf([finding({ suggestion: 'Do it so.' })]), safety: harm } });
+        await w.round(); assert.equal(w.state.current?.id, id); await watcher().round(); const again = watcher(); await again.round();
+        assert.equal(reviews().length, 1); assert.equal(again.state.current, null); assert.equal(again.state.prs[1].done[pulls[0].head.sha], 'reviewed'); assert.equal(again.state.prs[1].findings[0].suggestion, 'Do it so.');
+        const notices = gh.sent.filter((s) => JSON.stringify(s.body).includes('BACKDOOR')); assert.equal(notices.length, 1);
+        assert.match(notices[0].body.body, /\n~~~~\n[^]*http:\/\/10\.1\.2\.3\/x for @someone ~~ [^~]*\n~~~~$/, 'addresses stay, as plain text');
+    });
+    test('a review that GitHub took without saying so is not posted twice', async () => {
+        pulls = [pull(1)]; const w = watcher(); await w.round(); const { call, all } = gh; let taken = null;
+        gh.call = async (m, r, url, b) => { if (m === 'POST' && url.endsWith('/reviews')) { assert.equal(taken, null, 'sent twice'); taken = { ...b, user: { type: 'Bot' }, submitted_at: new Date(time + 1000).toISOString(), html_url: 'u' }; throw new Error('timeout'); } return call(m, r, url, b); };
+        gh.all = async (r, url) => (url.endsWith('/pulls/1/reviews') && taken ? [taken] : all(r, url));
+        answer(w, { review: reviewOf([finding()]) }); await w.round(); await w.round(); assert.equal(w.state.current, null); assert.equal(w.state.prs[1].done[pulls[0].head.sha], 'reviewed');
+    });
+    test('posting that GitHub refuses for good ends the review', async () => {
+        pulls = [pull(1)]; const w = watcher(); await w.round(); const { call } = gh;
+        gh.call = async (m, r, url, b) => { if (m === 'POST' && url.endsWith('/reviews')) throw Object.assign(new Error('no'), { status: 404 }); return call(m, r, url, b); };
+        answer(w, { review: reviewOf([]) }); await w.finish(); assert.equal(w.state.current, null); assert.equal(w.state.prs[1].again, true);
     });
     test('the check stays grey while an earlier serious finding is open, also when the answer forgets it', async () => {
         pulls = [pull(1)]; const w = watcher(); await w.round();
