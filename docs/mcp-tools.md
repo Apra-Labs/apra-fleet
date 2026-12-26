@@ -88,7 +88,7 @@ opened (via `roots/list`). Fleet validates that it lies inside an opened root
 |---|---|
 | Omitted | Exactly today's behaviour |
 | A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
-| The opened folder itself, in a repository with an origin | Allowed; same repository as omitting it |
+| The opened folder itself, in a repository with an origin | Allowed; the same repository as omitting it when only that folder is open |
 | Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
 | A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
 | In no git repository | `E-SELF-NOT-A-REPO` |

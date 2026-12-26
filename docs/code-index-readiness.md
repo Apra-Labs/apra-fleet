@@ -12,9 +12,8 @@ overwritten, so a caller can never point a code tool at another folder. The old
 a folder holding several repositories, the optional `repo_folder` input (see
 [code-intelligence-providers.md](code-intelligence-providers.md)) lets a session
 work with multiple repositories by specifying which one per call. Code calls in
-each repository can start index builds in parallel. Each worktree has its own
-index: a repository with multiple worktrees (created by `git worktree`) maintains
-a separate index per worktree.
+each repository can start index builds in parallel. Each worktree (created by
+`git worktree`) has its own index, but worktrees of one origin build one at a time.
 
 ## Truthful readiness
 

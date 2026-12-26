@@ -89,8 +89,9 @@ git hook), even though each repo's entries stay in their own KB -- see below.
 
 The fleet server is one long-lived process that serves many members working
 in many different repos, so nothing about the server's own working directory
-can identify which repo a given tool call is about. No `kb_*` tool takes a
-scope argument. Instead the KB a call reads or writes is derived from **who
+can identify which repo a given tool call is about. Apart from the
+optional `repo_folder` input [below](#optional-repo_folder-input-scope-from-a-parent-folder),
+no `kb_*` tool takes a scope argument. Instead the KB a call reads or writes is derived from **who
 is calling** -- the calling session's "self" (below).
 
 **The removed scope keys are refused, not ignored.** Before the redesign every
@@ -103,7 +104,7 @@ schema still declares the three keys, described as `REMOVED`
 and the `kb_*` tool wrapper in `src/services/tool-registry.ts` refuses any call
 carrying one (any value but absent/undefined) with `E-SCOPE-KEY-REMOVED`
 before any KB is resolved or opened. The message names every removed key
-present and what replaces it (nothing: drop it -- a member session acts on
+present and what replaces it (drop it, or use `repo_folder` where it is supported -- a member session acts on
 its registered work folder, a remote member's KB identity is its registered
 origin remote, and a FULL session acts on its first client root inside a git
 repository with an origin, or the server's working folder when the client offers
@@ -211,7 +212,7 @@ tools refuse `repo_folder` with `E-REPO-FOLDER-UNSUPPORTED`.
 **What it accepts:** a folder path, absolute or relative to a folder the client
 opened (via `roots/list`). Relative paths are resolved against each opened root
 in turn; a path that exists under exactly one root is accepted; ambiguity
-(found under two roots) or resolution failure returns `E-REPO-FOLDER-INVALID`.
+(found under two different roots) or resolution failure returns `E-REPO-FOLDER-INVALID`.
 Links that lead outside the root or to outside any root are refused.
 
 **Result table:**
@@ -220,7 +221,7 @@ Links that lead outside the root or to outside any root are refused.
 |---|---|
 | Omitted | Exactly today's behaviour |
 | A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
-| The opened folder itself, in a repository with an origin | Allowed; same repository as omitting it |
+| The opened folder itself, in a repository with an origin | Allowed; the same repository as omitting it when only that folder is open |
 | Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
 | A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
 | In no git repository | `E-SELF-NOT-A-REPO` |
@@ -268,8 +269,8 @@ a session in a plain parent folder that forgets `repo_folder` reads from or writ
 to the added repository, because fleet takes the first root with an origin. The
 `Repository` line does not appear then (the input was left out), so a wrong pick
 is silent. This is today's behaviour and stays, since nothing changes without the
-input. The plugin's rule to always pass `repo_folder` from a parent folder is what
-guards against it.
+input. Fleet cannot detect it, so a session in a parent folder should pass
+`repo_folder` on every call.
 
 **Provider caching is keyed by (slug, repoPath), not slug alone.** Two callers
 that resolve to the same project slug but different anchors get distinct

@@ -122,7 +122,7 @@ Links that lead outside the root are refused.
 |---|---|
 | Omitted | Exactly today's behaviour |
 | A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
-| The opened folder itself, in a repository with an origin | Allowed; same repository as omitting it |
+| The opened folder itself, in a repository with an origin | Allowed; the same repository as omitting it when only that folder is open |
 | Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
 | A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
 | In no git repository | `E-SELF-NOT-A-REPO` |
@@ -161,19 +161,21 @@ repository, because code tools take the first root with an origin remote, else t
 root in a git repository. The
 `Repository` line does not appear then (the input was left out), so a wrong pick
 is silent. This is today's behaviour and stays, since nothing changes without the
-input. The plugin's rule to always pass `repo_folder` from a parent folder is
-what guards against it.
+input. Fleet cannot detect it, so a session in a parent folder should pass
+`repo_folder` on every call.
 
 **Multiple repositories from one parent folder:** when several repositories exist
 under opened folders, code calls in each repository can start index builds in
-parallel. Each worktree has its own index, so a repository with multiple
-worktrees (created by `git worktree`) maintains a separate index per worktree.
+parallel. Each worktree has its own index, but worktrees of one origin build one
+at a time (next paragraph).
 
 **Builds across worktrees of one origin.** Linked worktrees of one origin share
 one status folder (run log and status record). A `repo_folder` call for one of
 them answers `already-running`, names the other checkout, and starts nothing
 while another checkout sharing that folder has a live analyze, so the shared log
-and record are never overwritten. Two rules decide "live":
+and record are never overwritten. Until that build ends, `code_status` for the
+waiting checkout shows `analyze` and `logPath` as null: the record is not its own.
+Two rules decide "live":
 
 1. When this server runs an analyze for another folder with the same status
    folder, that run is live until its process has ended, whatever the other
@@ -187,8 +189,9 @@ and record are never overwritten. Two rules decide "live":
    was stamped after the run started, because gitnexus writes its metadata early
    in a build with an empty commit.
 
-A dead process never blocks, and the second worktree can build as soon as the
-first process has ended. The same stricter metadata reading applies to a
+The second worktree can build as soon as the first process has ended. After a
+server restart, a dead process whose id another program has since taken can still
+count as running, for at most six hours after the run started. The same stricter metadata reading applies to a
 `repo_folder` call's own recorded run. Calls without `repo_folder` keep the
 earlier behaviour.
 
