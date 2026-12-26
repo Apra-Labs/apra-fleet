@@ -387,35 +387,46 @@ the computer itself work the same with and without orders, and the cloud never e
 
 - **Start.** Every field is checked again on the device: the members must be registered here and
   linked to the cloud, their work folders must be clones of the ordered repository, and the branch
-  must not be the default branch. Then the set-up check of the supervisor runs. The sprint is started
+  must be a plain name (not `origin/x`, `heads/x` or `refs/...`) and not the default branch. Then the set-up check of the supervisor runs. The sprint is started
   through the supervisor and has the id `cloud-<order id>`. One order starts at most one sprint, also
   when the server, the supervisor or the connection fails in between.
-- **A start waits** while something may pass: `member_busy` (another sprint or prompt works on a
+- **A start waits** while something may pass, for example: `member_busy` (another sprint or prompt works on a
   member), `supervisor_off`, `member_offline`, or `run.blocked` from the cloud. It is refused with a
-  code when the reason stays.
-- **After a failed start** of an item, an order is refused with `last_start_failed` until a person
+  code when the reason stays. A waiting start is looked at in full more and more rarely, at least every
+  5 minutes, and at once when something it may wait for has changed. A sprint that is started on this
+  computer in the meantime goes first.
+- **After a failed start** of an item, also one where no process could be created, an order is refused with `last_start_failed` until a person
   confirms the next start in the cloud. A failed start by an order never makes a start on this
   computer ask for anything.
 - **Stop.** The sprint and its prompts on the members are ended. `applied` is reported only when the
-  supervisor can tell that nothing runs under the run; until then the order stays open with
-  `run_unknown`. Later starts of the same run are refused with `stopped`.
+  supervisor can tell that its process has ended; members whose work may still run are named with it.
+  Until that can be told, the order stays open with `run_unknown`. Later starts of the same run are refused with `stopped`.
 - **A member that does not answer** a stop is named in the cloud. The device tries again, also after a
   restart, and reports when its work has ended. It ends only the exact process it recorded
   (`cloud-order-work.json` in the data dir: member, process id, start of the process), never one found
   by a name or folder. Before an order starts a sprint, work that an earlier order left on a member is
-  ended first; if it cannot be, the start is refused with `leftover_not_ended`. Anything else that
-  works on a member is left alone, and the start waits.
+  ended first; if it cannot be, or if it is not certain that the process is the recorded one, the
+  start is refused with `leftover_not_ended`, and its text names the member and what to do. Anything
+  else that works on a member is left alone, and the start waits.
 - A running sprint of an order goes on when the cloud cannot be reached. The device ends it only when
   the cloud says that the run is over or not this device's any more.
-- An interactive session on a member cannot be ended from here. When the server was restarted while
-  one worked for an order, that member stays named as not ended.
+- **An interactive session** on a member belongs to a person and is never ended from here. When it
+  was asked to work for an order, the member is named as not ended after a stop, also after a restart,
+  until the session answers or its process is gone; meanwhile the next start waits with `member_busy`.
+  For a session that was connected by hand the process is not known: only its answer ends this.
+- Only prompts are recorded, not what `execute_command` runs on a member. A server that is killed in
+  the moment between the start of a prompt and the report of its process id has no record of it.
+- **A damaged file** stops orders, never the sprints started here. A start waits with
+  `order_record_damaged`, and the fleet log names the file, the computer and what to do. It concerns
+  `cloud-order-work.json` here and `cloud-orders.json` of the supervisor; neither is ever replaced.
 - The device asks for its orders only when the cloud says that there is something new, after a
   restart, and while an order is open. After an error it waits longer each time, up to 5 minutes; as long
   as the cloud says when it asks for too many requests (at most 1 hour); and at least 5 minutes when
   the cloud refuses the credential of the device.
 - Every order that was verified is written to `cloud-orders.json` in the data dir before the cloud
-  is told about it, and stays there 30 days after its end. The file holds ids, the command, times
-  and the result; no signature, no name and no text. If it cannot be read or written, no order is
+  is told about it. It stays there 30 days after its end, and as long as the end of its sprint is not
+  reported. The file holds ids, the command, times and the result, with the reason of a refusal (which
+  may name a member); no signature, no credential and no text of an item. If it cannot be read or written, no order is
   taken, and the fleet log says so once. A damaged file is set aside as `cloud-orders.json.damaged`.
 - An order that does not prove genuine is written to the fleet log and not answered.
 - Without a joined workspace, or with `cloud.deviceSync` off, no order is asked for and there are no

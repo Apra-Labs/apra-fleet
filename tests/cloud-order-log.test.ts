@@ -38,7 +38,7 @@ describe('order log', () => {
 
   it('every state of a start and a stop survives a restart, with the fields later steps need', () => {
     walk(1, 'received', 'claiming', 'received', 'claiming', 'claimed', 'applying', 'applied');
-    open().put({ ...open().get(id(1))!, sprintId: `cloud-${id(1)}`, sentAt: T, lost: true, runEnd: { status: 'failed', terminalReason: 'released', reported: false } });
+    open().put({ ...open().get(id(1))!, sprintId: `cloud-${id(1)}`, sentAt: T, lost: true, runEnd: { status: 'failed', body: { terminalReason: 'released' }, reported: false } });
     // A stop between claim and launch: the stop is applied, then the start refused.
     walk(2, 'received', 'claiming', 'claimed');
     const stop = entry(3, { cmd: 'stopSprint', runId: 'run-2', orderNo: 2 });
@@ -47,7 +47,7 @@ describe('order log', () => {
     // A final answer to a claim.
     walk(4, 'received', 'claiming');
     open().put({ ...open().get(id(4))!, state: 'refused', error: { code: 'run.stale-generation', message: 'm' }, reported: true });
-    expect(open().all().map((e) => [e.state, e.reported, e.error?.code, e.notEnded, e.lost, e.runEnd?.terminalReason])).toEqual([
+    expect(open().all().map((e) => [e.state, e.reported, e.error?.code, e.notEnded, e.lost, e.runEnd?.body?.terminalReason])).toEqual([
       ['applied', false, undefined, undefined, true, 'released'],
       ['refused', false, 'stopped', undefined, undefined, undefined],
       ['applied', false, undefined, ['mem-a'], undefined, undefined],
@@ -154,7 +154,10 @@ describe('order log', () => {
     open().put(entry(1));
     const lock = `${file}.lock`;
     fs.writeFileSync(lock, `${process.pid} other`);
+    const began = performance.now();
     expect(() => open().put(entry(2))).toThrow(OrderLogUnavailableError);
+    // The server stands still meanwhile.
+    expect(performance.now() - began).toBeLessThan(250);
     expect([open().all().length, open().available(), fs.readFileSync(lock, 'utf8')]).toEqual([1, true, `${process.pid} other`]);
     fs.utimesSync(lock, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
     open().put(entry(2));
@@ -248,15 +251,17 @@ describe('order log', () => {
     }
   });
 
-  it('ended entries go 30 days after their end, waiting ones 30 days after their expiry, one that may have an effect never', () => {
+  it('ended entries go 30 days after their end, waiting ones 30 days after their expiry, one that may have an effect or whose run may be open never', () => {
     walk(1, 'received', 'applying', 'applied');
+    walk(6, 'received', 'applying', 'applied');
+    open().put({ ...open().get(id(6))!, runEnd: { status: 'success', reported: true } });
     walk(2, 'received', 'applying');
     walk(3, 'received');
     now = T + ORDER_KEEP_MS;
     walk(4, 'received');
-    expect(open().all()).toHaveLength(4);
+    expect(open().all()).toHaveLength(5);
     now = T + ORDER_KEEP_MS + 25 * 3_600_000;
     walk(5, 'received');
-    expect(open().all().map((e) => e.orderId).sort()).toEqual([id(2), id(5)]);
+    expect(open().all().map((e) => e.orderId).sort()).toEqual([id(1), id(2), id(5)]);
   });
 });

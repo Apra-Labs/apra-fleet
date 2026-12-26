@@ -262,7 +262,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     async function readBootstrap(): Promise<boolean> {
       reread = true;
       st.readAt = mono();
-      st.readFor = changed;
+      const readFor = changed;
       const r = await call('GET', '/bootstrap', MAX_BOOTSTRAP_BYTES);
       if (!r || r.status !== 200 || !isObj(r.body) || !Array.isArray(r.body.projects) || !Array.isArray(r.body.members)) {
         failed = true;
@@ -278,6 +278,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
           supervisors[p.id] = p.supervisor.memberId as string;
         }
       }
+      st.readFor = readFor;
       st.supervised = supervised;
       st.supervisors = supervisors;
       try {
@@ -324,7 +325,8 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
         else if (begun && known.cmd === 'startSprint' && taken.includes('startSprint') && runner) {
           const v = await verify(o.payload, orderId, known);
           if (v.ok) await runner.start(roundOf(o.state), known, v.order);
-          else { open = true; once(`begun:${orderId}:${v.code}`, `cloud orders: ${nameOf(known)}: cannot be checked now (${v.code}); tried again later`); }
+          // What became of it can be said all the same; nothing is started.
+          else if (!(await runner.settle(roundOf(o.state), known))) { open = true; once(`begun:${orderId}:${v.code}`, `cloud orders: ${nameOf(known)}: cannot be checked now (${v.code}); tried again later`); }
         } else if (known.state !== 'over') {
           open = true;
           once(`other:${orderId}`, `cloud orders: ${nameOf(known)}: another version of apra-fleet left it as ${logSafe(known.state)}; this one does not touch it`);
@@ -393,6 +395,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       supervisors: () => st.supervisors,
       leaveOpen: (e, waiting) => leaveOpen(e, listedAs, waiting),
       keepOpen: () => { open = true; },
+      marks: () => `${announced} ${changed}`,
     });
 
     // Read before anything is asked: without the log no order may be taken.
@@ -403,14 +406,18 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     if (runner) {
       // Which projects this computer has the supervisor of; read again after a change of the workspace, not at each one.
       if (st.supervised === null || (st.readFor !== changed && mono() - st.readAt >= FACTS_REREAD_MS)) await readBootstrap();
-      await runner.tend(roundOf(undefined));
+      await runner.look(roundOf(undefined));
     }
+    // After the list: what is looked after never holds up a stop.
+    const tend = async () => { await runner?.tend(roundOf(undefined)); };
+    if (!fetchOrders) await tend();
     if (!fetchOrders) return { seq: null, open, failed };
     const r = await call('GET', '/device/orders', MAX_ORDERS_BYTES);
-    if (!r) throw new RoundFailed();
+    if (!r) { await tend(); throw new RoundFailed(); }
     const seq = r.status === 200 && isObj(r.body) ? readSeq(r.body.ordersSeq) : null;
     if (seq === null || !Array.isArray((r.body as Obj).orders)) {
       once(`fetch:${r.status}`, `cloud orders: the list of orders was not understood (HTTP ${r.status}); asked again later`);
+      await tend();
       throw new RoundFailed();
     }
     // Stop orders come first; the cloud's order is kept.
@@ -424,7 +431,8 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       // A stop that was begun is finished, also when its time has passed.
       for (const e of log.all()) if (e.cmd === 'stopSprint' && e.state === 'applying' && !listed.some((o) => o.orderId === e.orderId)) await runner.stop(roundOf(undefined), e);
     }
-    // What ended here and the cloud does not know yet. After the list, so that it never holds up a stop.
+    await tend();
+    // What ended here and the cloud does not know yet.
     const late = log.all().filter((e) => (e.state === 'applied' || e.state === 'refused') && !e.reported && !reportedNow.has(e.orderId));
     for (const e of late.slice(0, MAX_LATE_REPORTS)) await reportEnd(e);
     return { seq, open: open || (r.body as Obj).more === true || late.length > MAX_LATE_REPORTS, failed };
@@ -453,7 +461,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       said.delete('log');
     } catch (err) {
       if (err instanceof RoundOver) return;
-      if (err instanceof OrderLogUnavailableError) once('log', `cloud orders: the order log ${logFile} cannot be used: ${err.why} (${err.code}); no order is taken until it can`);
+      if (err instanceof OrderLogUnavailableError) once('log', `cloud orders: the order log ${logFile} cannot be used: ${err.why} (${err.code}); no order is taken until it can. ${err.code === 'locked' ? 'It is tried again.' : 'Make it readable and writable for this user, or update apra-fleet on this computer when a newer version wrote it.'}`);
       else if (!(err instanceof RoundFailed)) once('error', `cloud orders: a round failed (${logSafe((err as Error)?.name ?? 'error')}); tried again later`);
       pause(err instanceof RoundFailed ? err.afterMs : undefined);
     }

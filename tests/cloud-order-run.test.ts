@@ -93,6 +93,7 @@ class FakeSupervisor {
   stopped = new Set<string>();
   reserved: { sprintId: string; members: string[] }[] = [];
   strays: string[] = [];
+  damaged: string | undefined;
   findings: { level: string; code: string }[] = [];
   refuse: { status: number; code: string; failedItems?: string[] } | null = null;
   startRefuse: { status: number; findings?: any[]; code?: string } | null = null;
@@ -114,7 +115,8 @@ class FakeSupervisor {
     return a;
   };
   private answer(route: string, body: any): Response {
-    if (route === 'GET /api/cloud-orders') return json(200, { version: 1, storeId: this.storeId, supervisor: this.name, reserved: [...this.reserved, ...[...this.sprints].filter(([, s]) => s.phase === 'running').map(([id, s]) => ({ sprintId: `cloud-${id}`, members: s.members }))], strays: this.strays });
+    if (route === 'GET /api/cloud-orders') return json(200, { version: 1, storeId: this.storeId, supervisor: this.name, reserved: [...this.reserved, ...[...this.sprints].filter(([, s]) => s.phase === 'running').map(([id, s]) => ({ sprintId: `cloud-${id}`, members: s.members }))], strays: this.strays, ...(this.damaged ? { damaged: this.damaged } : {}) });
+    if (this.damaged) return json(503, { error: 'x', code: 'orders_damaged' });
     let m = /^POST \/api\/cloud-runs\/([^/]+)\/stop$/.exec(route);
     if (m) {
       this.stopped.add(m[1]);
@@ -170,13 +172,15 @@ let members: Members;
 let device: CloudOrders;
 let work: OrderWork;
 let currentPid: number | undefined;
+/** The prompts of this server run in interactive sessions: a stop does not end them. */
+let unconfirmed: boolean;
 
 /** The server starts (again). */
 function boot(): void {
   device?.stop();
   work = createOrderWork({
     file: path.join(dir, 'cloud-order-work.json'), now: () => clock, log: (m) => lines.push(m), getMember: (id) => AGENTS.find((a) => a.id === id), exec: members.exec,
-    stopPrompt: async (m, s) => { if (members.prompts.get(m) !== s) return 'not_running'; members.prompts.delete(m); return 'stopped'; }, currentPid: () => currentPid,
+    stopPrompt: async (m, s) => { if (members.prompts.get(m) !== s) return 'not_running'; if (unconfirmed) return 'not_confirmed'; members.prompts.delete(m); return 'stopped'; }, currentPid: () => currentPid,
   });
   const runner = createOrderRunner({
     supervisor: createOrderSupervisor({ fetch: sup.fetch, port: () => 8787 }), work, listMembers: () => AGENTS, runOnMember: members.run,
@@ -185,8 +189,8 @@ function boot(): void {
   device = createCloudOrders({ fetch: cloud.fetch, readCredentials: () => CREDS, log: (m) => lines.push(m), now: () => clock, monotonic: () => clock, random: () => 1, dir, syncOn: () => true, runner });
 }
 /** Some pings of the cloud (n), far enough apart for every wait. */
-async function ping(n = 1): Promise<void> {
-  for (let i = 0; i < n; i++) { clock += 11 * 60_000; device.marker(cloud.seq); await device.idle(); }
+async function ping(n = 1, ms = 11 * 60_000): Promise<void> {
+  for (let i = 0; i < n; i++) { clock += ms; device.marker(cloud.seq); await device.idle(); }
 }
 const log = () => new OrderLog(CREDS, { file: path.join(dir, 'cloud-orders.json'), now: () => clock });
 const start = (over: Record<string, unknown> = {}, body: Record<string, unknown> = {}) => cloud.give(signedOrder(key, 'startSprint', clock, { args: startArgs(over), ...body }));
@@ -201,7 +205,7 @@ async function prompt(o: Listed, memberId: string, pid: number, dies = true): Pr
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'order-run-'));
-  clock = T; lines = []; currentPid = undefined;
+  clock = T; lines = []; unconfirmed = false; currentPid = undefined;
   cloud = new FakeCloud(); sup = new FakeSupervisor(); members = new Members();
   boot();
 });
@@ -273,16 +277,60 @@ describe('a start', () => {
     ['the check of the supervisor sees a busy member', () => { sup.findings = [{ level: 'warning', code: 'member_busy' }]; }, 'member_busy'],
     ['the item is in use', () => { sup.findings = [{ level: 'error', code: 'item_in_use' }]; }, 'member_busy'],
     ['a member does not answer', () => { sup.findings = [{ level: 'error', code: 'member_offline' }]; }, 'member_offline'],
-    ['the supervisor cannot read its orders', () => { sup.refuse = { status: 503, code: 'orders_unavailable' }; }, 'supervisor_off'],
+    ['the supervisor cannot read its orders', () => { sup.damaged = '/sup/cloud-orders.json'; }, 'order_record_damaged'],
+    ['the supervisor is starting', () => { sup.refuse = { status: 503, code: 'supervisor_starting' }; }, 'supervisor_off'],
   ])('%s: it waits, unclaimed, and starts when that is over', async (_n, set, code) => {
     set();
     const o = start();
     await ping(3);
     expect([cloud.says(o), cloud.runs.get('run-1')!.status, sup.spawned.length]).toEqual([`received:${code}`, 'waiting', 0]);
     expect(cloud.count('/outcome')).toBe(2);
-    sup.up = true; sup.name = 'boss'; sup.reserved = []; sup.findings = []; sup.refuse = null; members.prompts.clear();
+    sup.up = true; sup.name = 'boss'; sup.reserved = []; sup.findings = []; sup.refuse = null; sup.damaged = undefined; members.prompts.clear();
     await ping();
     expect([cloud.says(o), sup.spawned.length]).toEqual(['applied', 1]);
+  });
+
+  it('it waits: looked at in full ever more rarely, and at once when what it waits for has changed', async () => {
+    sup.findings = [{ level: 'error', code: 'member_offline' }];
+    const o = start();
+    const full = () => sup.asked.filter((a) => a.route.endsWith('/check')).length;
+    await ping(240, 15_000);
+    // An hour of pings every 15 s: at 0, 30 s, 90 s, 3.5 min and then every 5 min.
+    expect([full(), cloud.says(o)]).toEqual([full(), 'received:member_offline']);
+    expect(full()).toBeGreaterThan(10);
+    expect(full()).toBeLessThan(18);
+    expect(members.git.length).toBe(4 * full());
+    const before = full();
+    sup.reserved = [{ sprintId: 'local-1', members: ['someone'] }];
+    await ping(1, 1000);
+    expect(full()).toBe(before + 1);
+    await ping(1, 1000);
+    expect(full()).toBe(before + 1);
+    sup.findings = [];
+    members.prompts.set('L-a', null);
+    await ping(1, 1000);
+    members.prompts.clear();
+    await ping(1, 1000);
+    expect(cloud.says(o)).toBe('applied');
+  });
+  it('blocked by another run: the full check is not repeated at every ping; a change in the cloud is enough to ask again', async () => {
+    cloud.fault = (w) => (w.endsWith('/claim') ? err(409, 'run.blocked') : undefined);
+    const o = start();
+    await ping(20, 15_000);
+    expect(cloud.count('/claim')).toBeLessThan(6);
+    cloud.fault = () => undefined;
+    await ping(1, 1000);
+    expect(cloud.says(o)).toBe('received:run.blocked');
+    cloud.seq++;
+    await ping(1, 1000);
+    expect(cloud.says(o)).toBe('applied');
+  });
+  it('a file that cannot be used is named in the log once, with what to do', async () => {
+    sup.damaged = '/sup/cloud-orders.json';
+    start(); stop();
+    await ping(3);
+    expect(lines.filter((l) => l.includes('/sup/cloud-orders.json') && l.includes(os.hostname()) && l.includes('delete the file'))).toHaveLength(1);
+    expect(device.heartbeat().supervisors).toHaveLength(1);
   });
 
   it.each<[string, () => void, string]>([
@@ -426,6 +474,37 @@ describe('exactly once', () => {
     sup.startRefuse = null;
     await ping(2);
     expect([sup.spawned.length, log().get(o.orderId)!.state]).toEqual([0, 'refused']);
+  });
+
+  it.each<[string, (o: Listed) => void]>([
+    ['its content changed', (o) => { (o.payload.body.args as any).branch = 'feat/other'; }],
+    ['its project has another generation', () => { cloud.generation = 4; }],
+  ])('claimed, then %s: checked again before the launch, nothing started', async (_n, change) => {
+    sup.startRefuse = { status: 409, findings: [{ level: 'error', code: 'member_in_use' }] };
+    const o = start();
+    await ping();
+    expect(log().get(o.orderId)!.state).toBe('applying');
+    const file = path.join(dir, 'cloud-orders.json');
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    Object.assign(doc.orders[o.orderId], { state: 'claimed', nonceUsedAt: undefined });
+    fs.writeFileSync(file, JSON.stringify(doc));
+    sup.startRefuse = null;
+    cloud.orders.set(o.orderId, structuredClone(cloud.of(o)));
+    change(cloud.of(o));
+    boot();
+    await ping(2);
+    expect([sup.spawned.length, log().get(o.orderId)!.state]).toEqual([0, 'claimed']);
+  });
+
+  it('a prompt came to a member while the run was claimed: not launched, started once when it is over', async () => {
+    cloud.fault = (w) => { if (w.endsWith('/claim')) members.prompts.set('L-a', null); return undefined; };
+    const o = start();
+    await ping();
+    expect([cloud.says(o), log().get(o.orderId)!.state, sup.asked.filter((a) => a.route.endsWith('/start')).length]).toEqual(['received:member_busy', 'claimed', 0]);
+    cloud.fault = () => undefined;
+    members.prompts.clear();
+    await ping();
+    expect([cloud.says(o), sup.spawned.length]).toEqual(['applied', 1]);
   });
 
   it('a claimed start whose time has passed is still started', async () => {
@@ -592,6 +671,145 @@ describe('a member that did not answer the stop', () => {
   });
 });
 
+describe('what must not hold up or lose anything', () => {
+  it('a member that does not answer: the next start waits as busy, and starts once the work was ended', async () => {
+    const o = start();
+    await ping();
+    await prompt(o, 'L-a', 77);
+    Object.assign(sup.sprints.get(o.orderId)!, { phase: 'ended', end: { status: 'failed', terminalReason: 'crashed' } });
+    members.reachable.delete('L-a');
+    const next = start({ runId: 'run-2' });
+    await ping(3);
+    expect([cloud.says(next), sup.spawned.length]).toEqual(['received:member_busy', 1]);
+    members.reachable.add('L-a');
+    await ping();
+    expect([cloud.says(next), members.killed, sup.spawned.length]).toEqual(['applied', [77], 2]);
+  });
+  it('the cloud answers 429 to every claim: a stop is carried out all the same', async () => {
+    const o = start();
+    await ping();
+    boot();
+    cloud.fault = (w) => (w.endsWith('/claim') ? err(429, 'rate_limited') : undefined);
+    const s = stop();
+    await ping();
+    expect([cloud.says(s), sup.sprints.get(o.orderId)!.phase]).toEqual(['applied', 'ended']);
+  });
+  it('the sprint had ended with a result that the cloud does not know yet: a stop does not take it away', async () => {
+    const o = start();
+    await ping();
+    Object.assign(sup.sprints.get(o.orderId)!, { phase: 'ended', end: { status: 'success', verdict: 'PASS', prUrl: 'https://git.example/pr/1' } });
+    const s = stop();
+    await ping();
+    expect([cloud.says(s), cloud.runs.get('run-1')!.status]).toEqual(['applied', 'success']);
+    expect(log().get(o.orderId)!.runEnd).toMatchObject({ status: 'success', reported: true, body: { status: 'success', verdict: 'PASS', prUrl: 'https://git.example/pr/1' } });
+  });
+  it('"resend" for a run that a stop ended: reported as stopped', async () => {
+    start();
+    await ping();
+    stop();
+    await ping();
+    expect(cloud.runs.get('run-1')!.status).toBe('cancelled');
+    cloud.runs.get('run-1')!.status = 'running';
+    device.runsHint([{ runId: 'run-1', action: 'resend' }]);
+    await ping();
+    expect(cloud.runs.get('run-1')).toMatchObject({ status: 'failed', reason: 'stopped' });
+  });
+  it('an answer about a run that is not known here: said once, asked again ever more rarely, nothing ends', async () => {
+    const o = start();
+    await ping();
+    boot();
+    cloud.fault = (w) => (w.endsWith('/claim') ? err(418, 'run.odd') : undefined);
+    const before = cloud.count('/claim');
+    await ping(40, 15_000);
+    expect(cloud.count('/claim') - before).toBeLessThan(7);
+    expect(lines.filter((l) => l.includes('418 run.odd'))).toHaveLength(1);
+    expect(sup.sprints.get(o.orderId)!.phase).toBe('running');
+  });
+  it('a start whose answer was lost, and then its project has another generation: what became of it is still said', async () => {
+    sup.fault = (route) => (route.endsWith('/start') ? 'lost' : route.startsWith('GET /api/cloud-orders/') ? 'drop' : undefined);
+    const o = start();
+    await ping();
+    expect(log().get(o.orderId)!.state).toBe('applying');
+    sup.fault = () => undefined;
+    cloud.generation = 4;
+    boot();
+    await ping();
+    expect([log().get(o.orderId)!.state, sup.spawned.length]).toEqual(['applied', 1]);
+  });
+  it('members that are left are asked again ever more rarely', async () => {
+    const o = start();
+    await ping();
+    await prompt(o, 'L-a', 77);
+    members.reachable.delete('L-a');
+    const s = stop();
+    await ping();
+    expect(cloud.of(s).body.notEnded).toEqual(['mem-a']);
+    let asked = 0;
+    const exec = members.exec;
+    const end = work.end;
+    (work as any).end = (...a: Parameters<typeof end>) => { asked++; return end(...a); };
+    await ping(40, 15_000);
+    expect(exec).toBe(members.exec);
+    expect(asked).toBeGreaterThan(3);
+    expect(asked).toBeLessThan(8);
+  });
+});
+
+describe('a prompt in an interactive session', () => {
+  /** The session is process 900 of member L-a, or one whose process is not known. */
+  async function session(o: Listed, pid: number | null = 900): Promise<void> {
+    if (pid !== null) members.procs.set(pid, { mark: `l-boot-${pid}`, dies: true });
+    unconfirmed = true;
+    members.prompts.set('L-a', `cloud-${o.orderId}`);
+    work.note({ memberId: 'L-a', sprintId: `cloud-${o.orderId}`, pid, message: 'msg-1' });
+    await work.idle();
+  }
+  const restart = () => { members.prompts.clear(); unconfirmed = false; boot(); };
+
+  it.each([[900], [null]])('restart, then stop (session process %s): the member is named, the session is never ended, and its answer clears it', async (pid) => {
+    const o = start();
+    await ping();
+    await session(o, pid);
+    restart();
+    const s = stop();
+    await ping();
+    expect(cloud.of(s).body).toEqual({ state: 'applied', notEnded: ['mem-a'] });
+    await ping(3);
+    expect([cloud.runs.get('run-1')!.notEnded, members.killed]).toEqual([['mem-a'], []]);
+    work.answered('another');
+    work.answered('msg-1');
+    await ping();
+    expect([cloud.runs.get('run-1')!.notEnded, work.records()]).toEqual([[], []]);
+  });
+  it('stop without a restart, and the call gave up waiting: named until the session is closed', async () => {
+    const o = start();
+    await ping();
+    await session(o);
+    const s = stop();
+    await ping();
+    members.prompts.clear();
+    await ping();
+    expect(cloud.of(s).body.notEnded).toEqual(['mem-a']);
+    members.procs.delete(900);
+    await ping();
+    expect([cloud.runs.get('run-1')!.notEnded, members.killed]).toEqual([[], []]);
+  });
+  it('left over from an earlier order: the next start waits as busy while the session lives, then starts by itself', async () => {
+    const o = start();
+    await ping();
+    await session(o);
+    Object.assign(sup.sprints.get(o.orderId)!, { phase: 'ended', end: { status: 'failed', terminalReason: 'crashed' } });
+    restart();
+    const next = start({ runId: 'run-2' });
+    await ping(3);
+    expect([cloud.says(next), sup.spawned.length]).toEqual(['received:member_busy', 1]);
+    expect(lines.filter((l) => l.includes('an interactive session (process 900)'))).toHaveLength(1);
+    work.answered('msg-1');
+    await ping();
+    expect([cloud.says(next), sup.spawned.length]).toEqual(['applied', 2]);
+  });
+});
+
 describe('work of an earlier sprint on a member', () => {
   async function leftover(dies: boolean): Promise<void> {
     const o = start();
@@ -616,23 +834,40 @@ describe('work of an earlier sprint on a member', () => {
     await ping();
     expect([cloud.says(next), sup.spawned.length]).toEqual(['refused:leftover_not_ended', 1]);
   });
-  it('that is not certain to be ours: never ended, the start waits as busy', async () => {
+  it('that is not certain to be ours: never ended; the order says which member and what to do', async () => {
     fs.writeFileSync(path.join(dir, 'cloud-order-work.json'), JSON.stringify({ version: 1, records: [{ sprintId: `cloud-${'1'.repeat(26)}`, memberId: 'L-a', pid: 77, mark: null, server: 's', at: 1 }] }));
     members.procs.set(77, { mark: 'l-boot-77', dies: true });
     boot();
     const o = start();
     await ping(2);
-    expect([cloud.says(o), members.killed, sup.spawned.length]).toEqual(['received:member_busy', [], 0]);
+    expect([cloud.says(o), members.killed, sup.spawned.length]).toEqual(['refused:leftover_not_ended', [], 0]);
+    expect(cloud.of(o).body.message).toMatch(/^member "builder": process 77 .*may still run\. End it if it is a prompt\. Then start again$/);
     members.procs.delete(77);
+    const next = start({ runId: 'run-2' });
     await ping();
-    expect(cloud.says(o)).toBe('applied');
+    expect(cloud.says(next)).toBe('applied');
+  });
+  it('that nobody can see: the order and the log say so once; deleting the file clears it without a restart', async () => {
+    const file = path.join(dir, 'cloud-order-work.json');
+    fs.writeFileSync(file, JSON.stringify({ version: 1, records: [{ sprintId: `cloud-${'1'.repeat(26)}`, memberId: 'L-a', pid: null, mark: null, server: 's', at: 1 }] }));
+    boot();
+    const o = start();
+    await ping(3);
+    expect([cloud.says(o), cloud.of(o).body.message]).toEqual(['refused:leftover_not_ended', expect.stringContaining(`member "builder": it cannot be seen`)]);
+    expect(cloud.of(o).body.message).toContain('cloud-order-work.json');
+    expect(lines.filter((l) => l.includes('it cannot be seen'))).toHaveLength(1);
+    fs.rmSync(file);
+    const next = start({ runId: 'run-2' });
+    await ping();
+    expect(cloud.says(next)).toBe('applied');
   });
 });
 
 describe('a sprint that runs', () => {
   it.each<[string, () => Response | 'drop']>([
     ['no answer', () => 'drop'], ['500', () => json(500, {})], ['429', () => json(429, { error: { code: 'rate_limited', retryAfterSec: 1 } })], ['401', () => json(401, {})],
-    ['a code that is not in the list', () => err(409, 'run.something')], ['a final code with another status', () => err(500, 'run.not-waiting')], ['a gateway page', () => new Response('<html>', { status: 404 })],
+    ['a code that is not in the list', () => err(409, 'run.something')], ['a final code with another status', () => err(500, 'run.not-waiting')],
+    ['a final code with 400', () => err(400, 'run.not-waiting')], ['a final code with 403', () => err(403, 'run.stale-generation')], ['the final code of a 403 with 409', () => err(409, 'run.not-claimant')], ['a gateway page', () => new Response('<html>', { status: 404 })],
   ])('the claim after a restart gets %s: it goes on', async (_n, answer) => {
     const o = start();
     await ping();
@@ -715,10 +950,10 @@ describe('a sprint that runs', () => {
     expect(cloud.runs.get('run-1')!.status).toBe('failed');
   });
 
-  it('stopped on the computer itself: the run is reported as failed with that reason', async () => {
+  it.each(['stopped', 'Workflow run cancelled: Stop requested via dashboard /stop endpoint', null])('stopped on the computer itself (saved reason %j): the run is reported as failed, stopped', async (terminalReason) => {
     const o = start();
     await ping();
-    Object.assign(sup.sprints.get(o.orderId)!, { phase: 'ended', end: { status: 'cancelled', terminalReason: 'stopped' } });
+    Object.assign(sup.sprints.get(o.orderId)!, { phase: 'ended', end: { status: 'cancelled', verdict: null, terminalReason } });
     await ping();
     expect(cloud.runs.get('run-1')).toMatchObject({ status: 'failed', reason: 'stopped' });
   });

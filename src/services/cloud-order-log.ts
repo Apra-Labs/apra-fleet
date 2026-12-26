@@ -20,9 +20,8 @@
  *  - Never in it: the signature, the claim token (the same claim again gives
  *    the same one), any credential, any text of an item, any name.
  *
- * All states of the contract are here, also those this version never writes
- * (claiming, claimed, applying): a log of a version that does is read, kept
- * and never misread.
+ * All states of the contract are here. An entry with a state or a command that
+ * this version does not know is kept and never misread.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -37,8 +36,12 @@ export const ORDER_ID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 /** How long an entry stays after its end, or after the expiry of an order that only waited. */
 export const ORDER_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** How long a write waits for the lock of another process. Held for one read and one write. */
-const LOCK_WAIT_MS = 500;
+/**
+ * How long a write waits for the lock of another process, which is held for one
+ * read and one write. The whole server waits with it, so it is short: the round
+ * ends as when the log cannot be written, and the next one goes on.
+ */
+const LOCK_WAIT_MS = 25;
 /** A lock this old was left behind, also when its process id is in use again. */
 const LOCK_STALE_MS = 30 * 1000;
 
@@ -206,8 +209,8 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
       } catch (err: any) {
         // Windows answers EPERM or EBUSY while another process deletes it.
         if (!['EEXIST', 'EPERM', 'EBUSY', 'EACCES'].includes(err?.code)) throw new OrderLogUnavailableError(String(err?.code ?? 'error'), 'its lock cannot be written');
-        if (Date.now() >= until) throw new OrderLogUnavailableError(err.code === 'EEXIST' ? 'locked' : err.code, 'another process holds its lock');
-        if (!dropStaleLock(lock)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        if (Date.now() >= until) throw new OrderLogUnavailableError(err.code === 'EEXIST' ? 'locked' : err.code, err.code === 'EEXIST' ? 'another process holds its lock' : 'its lock cannot be written');
+        if (!dropStaleLock(lock)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
       }
     }
     this.locked = true;
@@ -336,6 +339,8 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
   private old(e: OrderLogEntry, now: number): boolean {
     // Work that was not seen to end is still looked after.
     if (e.open?.length) return false;
+    // A sprint that was started and whose end the cloud does not know yet.
+    if (e.cmd === 'startSprint' && e.state === 'applied' && !e.lost && !e.runEnd?.reported) return false;
     if (e.endedAt !== undefined && ['applied', 'refused', 'over'].includes(e.state)) return now - e.endedAt > ORDER_KEEP_MS;
     return e.state === 'received' && e.expiresAt !== undefined && now - e.expiresAt > ORDER_KEEP_MS;
   }

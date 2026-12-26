@@ -12,7 +12,8 @@ export type SupervisorAnswer<T> =
   /** status 0: no usable answer. */
   | { ok: false; status: number; code: string | null; findings: SupervisorFinding[]; failedItems: string[] };
 
-export interface SupervisorOverview { storeId: string | null; supervisor: string | null; reserved: { sprintId: string; members: string[] }[]; strays: string[] }
+/** `damaged`: the path of its record of orders, when that cannot be used. */
+export interface SupervisorOverview { storeId: string | null; supervisor: string | null; reserved: { sprintId: string; members: string[] }[]; strays: string[]; damaged?: string }
 export interface SprintEnd { status: string | null; verdict: string | null; terminalReason: string | null; prUrl: string | null; endedAt: string | null }
 export interface SprintPhase { phase: 'none' | 'starting' | 'not_started' | 'running' | 'ended' | 'unknown'; sprintId?: string; end?: SprintEnd | null }
 export interface OrderStartRequest { runId: string; supervisor: string; launch: OrderLaunchRequest; retryFailed?: true }
@@ -60,7 +61,7 @@ export function createOrderSupervisor(deps: { fetch: typeof fetch; port(): numbe
   const at = (orderId: string): string => `/api/cloud-orders/${encodeURIComponent(orderId)}`;
   return {
     overview: () => ask('GET', '/api/cloud-orders', QUICK_MS, (b) => b.version === 1 && (b.supervisor === null || typeof b.supervisor === 'string')
-      && Array.isArray(b.reserved) && b.reserved.every((r) => isObj(r) && typeof r.sprintId === 'string' && strings(r.members)) && strings(b.strays)),
+      && Array.isArray(b.reserved) && b.reserved.every((r) => isObj(r) && typeof r.sprintId === 'string' && strings(r.members)) && strings(b.strays) && (b.damaged === undefined || typeof b.damaged === 'string')),
     state: (orderId) => ask('GET', at(orderId), QUICK_MS, isPhase),
     check: (orderId, req) => ask('POST', `${at(orderId)}/check`, SLOW_MS, (b) => typeof b.ok === 'boolean' && Array.isArray(b.findings) && typeof b.storeId === 'string', req),
     start: (orderId, req) => ask('POST', `${at(orderId)}/start`, SLOW_MS, isPhase, req),

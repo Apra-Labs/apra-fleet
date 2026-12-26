@@ -78,11 +78,13 @@ function branchProblem(name: string): string | undefined {
   if (/\.\.|\/\/|\/\./.test(name)) return 'holds .., // or /.';
   if (name.split('/').some((p) => p.toLowerCase().endsWith('.lock'))) return 'has a part that ends with .lock';
   if (/^(?:[A-Z]+_)?HEAD$/i.test(name)) return 'is a name git uses itself';
+  // Another spelling of a branch: git takes heads/main for main.
+  if (/^(?:refs|heads|tags|remotes|origin)(?:\/|$)/i.test(name)) return 'must be the plain name, without refs, heads, tags, remotes or origin in front';
   return undefined;
 }
 
-/** main, origin/main and refs/heads/main are one branch; so are names that differ in case only. */
-const branchKey = (name: string): string => name.toLowerCase().replace(/^(?:refs\/remotes\/origin|refs\/heads|origin)\//, '');
+/** Names that differ in case only are one branch, as for a local start. The other spellings a local start knows are refused above. */
+const branchKey = (name: string): string => name.toLowerCase();
 
 function filePathOk(file: string): boolean {
   return file.length >= 1 && file.length <= 500 && !/[\\:\p{Cc}]/u.test(file) && !/^[-/]/.test(file)

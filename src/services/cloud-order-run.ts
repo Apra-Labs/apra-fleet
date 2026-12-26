@@ -23,14 +23,17 @@
  *    anything else is never touched: the start waits.
  *  - A sprint is ended for the cloud only when it was started by an order and
  *    the cloud refuses its claim with a final code.
- *  - No timer: everything here runs because a marker came.
+ *  - No timer: everything here runs because a marker came. A start that waits
+ *    is looked at in full ever more rarely, and at once when something it may
+ *    wait for has changed (`sign`).
  */
+import os from 'node:os';
 import type { Agent } from '../types.js';
 import { mapStartOrder, type LocalMember } from './cloud-order-map.js';
 import { ORDER_SPRINT_ID_RE, type EndResult, type OrderWork } from './cloud-order-work.js';
 import type { OrderLog, OrderLogEntry, OpenWork } from './cloud-order-log.js';
 import type { OrderBody, StartSprintArgs } from './cloud-command-verify.js';
-import type { OrderSupervisor, SprintEnd, SupervisorFinding, SupervisorOverview } from './cloud-order-supervisor.js';
+import type { OrderSupervisor, SprintEnd, SupervisorAnswer, SupervisorFinding, SupervisorOverview } from './cloud-order-supervisor.js';
 import type { DeviceCredentials } from './cloud-joined.js';
 import { logSafe } from './cloud-http.js';
 
@@ -51,6 +54,8 @@ export interface OrderRound {
   reportEnd(e: OrderLogEntry): Promise<'ok' | 'final' | 'again'>;
   /** Ask again at the next marker. */
   keepOpen(): void;
+  /** The markers of the cloud: another text when something changed there. */
+  marks(): string;
 }
 
 export interface OrderRunDeps {
@@ -73,6 +78,10 @@ export interface OrderRunner {
   stop(r: OrderRound, e: OrderLogEntry): Promise<void>;
   /** A start that the cloud does not list any more, although it did not end here. */
   unlisted(r: OrderRound, e: OrderLogEntry): Promise<void>;
+  /** What became of a begun start that cannot be checked any more. True: settled. Starts nothing. */
+  settle(r: OrderRound, e: OrderLogEntry): Promise<boolean>;
+  /** Asks the supervisor about itself; before anything else in a round. */
+  look(r: OrderRound): Promise<void>;
   /** Looks after what was started and stopped before. */
   tend(r: OrderRound): Promise<void>;
   /** What the cloud said about runs in the answer to a heartbeat. True: the orders are worth a look. */
@@ -83,6 +92,9 @@ export interface OrderRunner {
 }
 
 const GIT_MS = 30 * 1000;
+/** The wait before a waiting start is looked at in full again when nothing seems to have changed: twice as long each time. */
+const LOOK_MIN_MS = 30 * 1000;
+const LOOK_MAX_MS = 5 * 60 * 1000;
 const LEFT_MIN_MS = 15 * 1000;
 const LEFT_MAX_MS = 10 * 60 * 1000;
 /** The most a digest takes. */
@@ -139,6 +151,21 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
   /** Order id of a stop -> when the members that are left are asked again. */
   const nextLook = new Map<string, { at: number; wait: number }>();
   const resend = new Set<string>();
+  /** Order id of a start that waits -> why, and when it is looked at in full again. */
+  const waits = new Map<string, { code: string | undefined; sign: string; at: number; wait: number }>();
+  /** Order id of a run -> when the cloud is asked about it again, after an answer that this version does not know. */
+  const nextAsk = new Map<string, { at: number; wait: number }>();
+  /** What the supervisor said about itself in this round. */
+  let seenNow: SupervisorAnswer<SupervisorOverview> | null = null;
+  const said = new Set<string>();
+  const once = (msg: string): void => {
+    if (said.has(msg)) return;
+    if (said.size > 1000) said.clear();
+    said.add(msg);
+    deps.log(msg);
+  };
+  /** The supervisor runs, but cannot read its record of orders. */
+  const sayDamaged = (file: string): void => once(`cloud orders: the supervisor of this computer (${logSafe(os.hostname())}) cannot use its record of orders ${logSafe(file)}: no sprint is started or stopped for the cloud. Make sure that no sprint whose id begins with "cloud-" runs, delete the file, and restart the supervisor.`);
 
   const linked = (c: DeviceCredentials): Agent[] => deps.listMembers().filter((a) => a.cloudMember?.deviceId === c.deviceId);
   const startsOf = (r: OrderRound, e: Pick<OrderLogEntry, 'runId' | 'projectId'>): OrderLogEntry[] =>
@@ -151,13 +178,22 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
 
   // --- The cloud's side of a run ---
 
-  async function claim(r: OrderRound, e: OrderLogEntry): Promise<{ kind: 'ok'; token: string } | { kind: 'final'; code: string } | { kind: 'again'; code: string | null }> {
+  /** An answer about a run that is neither yes nor final: said once, and asked again ever more rarely. */
+  function strange(r: OrderRound, e: OrderLogEntry, a: { status: number; code: string | null } | null): void {
+    r.keepOpen();
+    if (!a) return;
+    const wait = Math.min(LOOK_MAX_MS, (nextAsk.get(e.orderId)?.wait ?? LOOK_MIN_MS / 2) * 2);
+    nextAsk.set(e.orderId, { at: deps.monotonic() + wait, wait });
+    if (a.code !== 'run.blocked' && a.code !== 'run.conflict') once(`cloud orders: ${r.nameOf(e)}: the cloud gave an answer about its run that this version does not know (HTTP ${a.status}${a.code ? ` ${logSafe(a.code)}` : ''}); asked again later`);
+  }
+
+  async function claim(r: OrderRound, e: OrderLogEntry): Promise<{ kind: 'ok'; token: string } | { kind: 'final'; code: string } | { kind: 'again'; code: string | null; answered: boolean }> {
     const a = await r.call('POST', `/device/workflow-runs/${encodeURIComponent(e.runId!)}/claim`, { generation: e.generation, orderId: e.orderId });
     const run = a && a.status === 200 && isObj(a.body) ? (isObj(a.body.run) ? a.body.run : a.body) : null;
     if (run && typeof run.claimToken === 'string') { confirmed.add(e.orderId); return { kind: 'ok', token: run.claimToken }; }
     if (a && a.code !== null && FINAL_CLAIM.has(`${a.status} ${a.code}`)) return { kind: 'final', code: a.code };
-    r.keepOpen();
-    return { kind: 'again', code: a?.code ?? null };
+    strange(r, e, a);
+    return { kind: 'again', code: a?.code ?? null, answered: a !== null };
   }
 
   /** Reports the end of a run. True when there is nothing more to say about it. */
@@ -166,8 +202,8 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     if (held.kind === 'final') return true;
     if (held.kind === 'again') return false;
     const a = await r.call('POST', `/device/workflow-runs/${encodeURIComponent(e.runId!)}/report`, { generation: e.generation, claimToken: held.token, ...body });
-    if (a && ((a.status >= 200 && a.status < 300) || FINAL_REPORT.has(`${a.status} ${a.code}`))) return true;
-    r.keepOpen();
+    if (a && ((a.status >= 200 && a.status < 300) || FINAL_REPORT.has(`${a.status} ${a.code}`))) { nextAsk.delete(e.orderId); return true; }
+    strange(r, e, a);
     return false;
   }
 
@@ -198,14 +234,16 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
       // Not of an order: a person or a local sprint works there.
       if (now === null || (now !== undefined && !ORDER_SPRINT_ID_RE.test(now))) return wait('member_busy');
       let left: Set<string>;
-      try { left = new Set([...work.records().filter((w) => w.memberId === m.id).map((w) => w.sprintId), ...(now !== undefined ? [now] : [])]); } catch { return wait('member_busy'); }
+      try { left = new Set([...work.records().filter((w) => w.memberId === m.id).map((w) => w.sprintId), ...(now !== undefined ? [now] : [])]); } catch { return wait('order_record_damaged'); }
       left.delete(`cloud-${orderId}`);
       for (const sprintId of left) {
         if (live.has(sprintId)) return wait('member_busy');
         const result = await work.end(sprintId, m.id);
-        deps.log(`cloud orders: order ${orderId}: work of the earlier sprint ${sprintId} on "${logSafe(m.friendlyName)}": ${result}`);
-        if (result === 'running') return no('leftover_not_ended');
-        if (result === 'unknown') return wait('member_busy');
+        const help = result === 'ended' ? '' : work.hint(sprintId, m.id);
+        once(`cloud orders: order ${orderId}: ${help || `work of the earlier sprint ${sprintId} on "${logSafe(m.friendlyName)}" has ended`}`);
+        // It ends by itself, or when it is asked again. Of the others a person has to know.
+        if (result === 'session' || result === 'silent') return wait('member_busy');
+        if (result !== 'ended') return no('leftover_not_ended', `${help}. Then start again`.slice(0, 500));
       }
     }
     return { kind: 'go' };
@@ -232,7 +270,9 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     if (first.kind === 'refused') return no(first.code, first.message);
 
     const seen = await supervisor.overview();
-    if (!seen.ok || seen.body.supervisor === null) return wait('supervisor_off');
+    if (!seen.ok) return wait('supervisor_off');
+    if (seen.body.damaged !== undefined) return wait('order_record_damaged');
+    if (seen.body.supervisor === null) return wait('supervisor_off');
     const ids = new Set([...(supervisorMemberId ? [supervisorMemberId] : []), ...args.members.map((m) => m.id)]);
     const wanted = agents.filter((a) => ids.has(a.cloudMember!.id));
     const [projects, branch, ...urls] = await Promise.all([
@@ -262,6 +302,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
   /** What a refusal of the supervisor means. No code, or a 5xx: it may pass. */
   function refusal(a: { status: number; code: string | null; findings: SupervisorFinding[]; failedItems: string[] }): Verdict<object> & { kind: 'wait' | 'refuse' } {
     if (a.findings.length) { const v = judge(a.findings); if (v.kind !== 'go') return v; }
+    if (a.code === 'orders_damaged') return wait('order_record_damaged');
     if (a.code === null || a.status >= 500 || a.code === 'orders_unavailable') return wait('supervisor_off');
     if (a.code === 'last_start_failed') return no(a.code, `${a.failedItems.filter((x) => /^[A-Za-z0-9._-]{1,200}$/.test(x)).join(', ').slice(0, 300)}: ${reasonText(a.code)}`);
     return no(a.code);
@@ -279,7 +320,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
   /** An order that may have been given to the supervisor: true when what became of it was settled. */
   async function settled(r: OrderRound, e: OrderLogEntry): Promise<boolean> {
     const s = await supervisor.state(e.orderId);
-    if (!s.ok) { await r.leaveOpen(e, 'supervisor_off'); return true; }
+    if (!s.ok) { await r.leaveOpen(e, s.code === 'orders_damaged' ? 'order_record_damaged' : 'supervisor_off'); return true; }
     switch (s.body.phase) {
       case 'none': return false;
       case 'unknown': await r.leaveOpen(e, 'run_unknown'); return true;
@@ -290,7 +331,27 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     }
   }
 
-  async function start(r: OrderRound, given: OrderLogEntry, order: OrderBody): Promise<void> {
+  /** What a waiting start may wait for, as far as it can be seen without asking a member or the cloud. */
+  function sign(r: OrderRound): string {
+    let records: unknown = null;
+    try { records = work.records().map((w) => [w.sprintId, w.memberId, w.pid]); } catch { /* damaged */ }
+    return JSON.stringify([r.marks(), seenNow?.ok ? seenNow.body : null, linked(r.creds).map((a) => [a.id, a.friendlyName, a.workFolder, deps.runningPrompt(a.id) ?? null, deps.runningPrompt(a.id) === undefined]), records]);
+  }
+
+  async function waitFor(r: OrderRound, e: OrderLogEntry, code: string | undefined): Promise<void> {
+    const now = sign(r);
+    const before = waits.get(e.orderId);
+    const pause = before && before.code === code && before.sign === now ? Math.min(LOOK_MAX_MS, before.wait * 2) : LOOK_MIN_MS;
+    waits.set(e.orderId, { code, sign: now, at: deps.monotonic() + pause, wait: pause });
+    await r.leaveOpen(e, code);
+  }
+
+  async function start(r: OrderRound, e: OrderLogEntry, order: OrderBody): Promise<void> {
+    await startNow(r, e, order);
+    if (r.log.get(e.orderId)?.endedAt !== undefined) waits.delete(e.orderId);
+  }
+
+  async function startNow(r: OrderRound, given: OrderLogEntry, order: OrderBody): Promise<void> {
     let e = given;
     if (e.state === 'received' && !e.receivedTold) {
       const told = await r.leaveOpen(e);
@@ -300,25 +361,28 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     if (e.state === 'applying' && await settled(r, e)) return;
     if (stoppedHere(r, e)) { await giveUp(r, e, 'stopped', reasonText('stopped')); return; }
 
+    const waiting = waits.get(e.orderId);
+    if (waiting && deps.monotonic() < waiting.at && waiting.sign === sign(r)) { await r.leaveOpen(e, waiting.code); return; }
+
     const ready = await prepare(r, e, order);
-    if (ready.kind === 'wait') { await r.leaveOpen(e, ready.code); return; }
+    if (ready.kind === 'wait') { await waitFor(r, e, ready.code); return; }
     if (ready.kind === 'refuse') { await giveUp(r, e, ready.code, ready.message); return; }
 
     if (e.state === 'received') e = r.log.put({ ...e, state: 'claiming', memberIds: ready.memberIds }, 'received');
     const held = await claim(r, e);
     if (held.kind === 'final') { await r.refuse(e, held.code, 'the cloud did not give the run to this device'); return; }
-    if (held.kind === 'again') { if (held.code === 'run.blocked' || held.code === 'run.conflict') await r.leaveOpen(e, held.code); return; }
+    if (held.kind === 'again') { if (held.answered) await waitFor(r, e, held.code === 'run.blocked' || held.code === 'run.conflict' ? held.code : undefined); return; }
     if (e.state === 'claiming') e = r.log.put({ ...e, state: 'claimed' }, 'claiming');
 
     // The claim took a moment: a prompt may have come to a member since.
-    if (ready.members.some((m) => deps.runningPrompt(m.id) !== undefined)) { await r.leaveOpen(e, 'member_busy'); return; }
+    if (ready.members.some((m) => deps.runningPrompt(m.id) !== undefined)) { await waitFor(r, e, 'member_busy'); return; }
     if (e.state === 'claimed') e = r.log.put({ ...e, state: 'applying', sentAt: deps.now() }, 'claimed');
     const answer = await supervisor.start(e.orderId, ready.request);
     if (answer.ok && (answer.body.phase === 'running' || answer.body.phase === 'ended')) { await started(r, e); return; }
     if (await settled(r, e) || answer.ok) return;
     // Nothing was started for it, for certain.
     const why = refusal(answer);
-    if (why.kind === 'wait') await r.leaveOpen(e, why.code); else await giveUp(r, e, why.code, why.message);
+    if (why.kind === 'wait') await waitFor(r, e, why.code); else await giveUp(r, e, why.code, why.message);
   }
 
   async function unlisted(r: OrderRound, e: OrderLogEntry): Promise<void> {
@@ -331,12 +395,12 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
 
   /** Ends the work of sprints on their members. What is left, as the log keeps it. */
   async function endWork(r: OrderRound, list: OpenWork[]): Promise<OpenWork[]> {
-    const left: OpenWork[] = [];
-    for (const w of list) {
-      const result: EndResult = await work.end(w.sprintId, w.memberId);
-      if (result !== 'ended') left.push(w);
-    }
-    return left;
+    const ended = new Set<OpenWork>();
+    // One that does not answer holds up no other member.
+    await Promise.all([...new Set(list.map((w) => w.memberId))].map(async (id) => {
+      for (const w of list) if (w.memberId === id && await work.end(w.sprintId, id) === 'ended') ended.add(w);
+    }));
+    return list.filter((w) => !ended.has(w));
   }
 
   /** Members of the run as the cloud names them; the others are kept here only. */
@@ -380,16 +444,21 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
         if (!told) return;
         e = told;
       }
+      // How a sprint of the run ended before the stop is kept: that is its result.
+      for (const s of startsOf(r, e)) if (s.state === 'applied' && !s.lost && !s.runEnd) await noteEnd(r, s);
       // From here on a start of the run is refused.
       e = r.log.put({ ...e, state: 'applying' }, 'received');
     }
     const left = await stopRun(r, e);
     if (left === null) { await r.leaveOpen(e, 'run_unknown'); return; }
-    // The outcome of the stop ends the run in the cloud: no report of the run.
-    for (const s of startsOf(r, e)) if (s.state === 'applied' && !s.runEnd?.reported) r.log.put({ ...s, runEnd: { status: 'cancelled', reported: true } });
+    // The outcome of the stop ends the run in the cloud: no report of the run,
+    // but of one that had ended before, and that comes first.
+    for (const s of startsOf(r, e)) if (s.state === 'applied' && s.runEnd && !s.runEnd.reported) await tellEnd(r, s);
+    for (const s of startsOf(r, e)) if (s.state === 'applied' && !s.runEnd) r.log.put({ ...s, runEnd: { status: 'cancelled', reported: true } });
     const ids = cloudIds(left);
     const entry = r.log.put({ ...e, state: 'applied', reported: false, ...(ids.length ? { notEnded: ids } : {}), ...(left.length ? { open: left } : {}) });
     deps.log(`cloud orders: ${r.nameOf(entry)}: applied${left.length ? `; the work on ${left.length} member${left.length === 1 ? '' : 's'} was not seen to end and is looked at again` : ''}`);
+    for (const w of left) once(`cloud orders: ${r.nameOf(entry)}: ${work.hint(w.sprintId, w.memberId)}`);
     await r.reportEnd(entry);
   }
 
@@ -415,31 +484,42 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
 
   // --- What was started before ---
 
-  const failure = (end: SprintEnd | null | undefined): Obj => ({
+  /** A stop on the computer itself is saved with a sentence as its reason; the cloud has one word for it. */
+  const failure = (end: SprintEnd | null | undefined): Obj => (end?.status === 'cancelled' ? { status: 'failed', terminalReason: 'stopped' } : {
     status: 'failed',
     ...(end?.verdict && /^[A-Z_]{1,40}$/.test(end.verdict) ? { verdict: end.verdict } : {}),
     terminalReason: end?.terminalReason && /^[A-Za-z0-9_.:-]{1,100}$/.test(end.terminalReason) ? end.terminalReason : 'unknown',
   });
 
+  /** Writes down how the sprint of a start ended, when it did. */
+  async function noteEnd(r: OrderRound, given: OrderLogEntry): Promise<OrderLogEntry> {
+    let e = given;
+    const s = await supervisor.state(e.orderId);
+    if (s.ok && (s.body.phase === 'ended' || s.body.phase === 'not_started')) {
+      const { end } = s.body;
+      const passed = end?.status === 'success-with-warnings' || (end?.status === 'success' && (end.verdict === null || end.verdict === 'PASS'));
+      const pr = end?.prUrl && /^https?:\/\/[^\s@]{1,2000}$/.test(end.prUrl) ? { prUrl: end.prUrl } : {};
+      const body = passed ? { status: 'success', verdict: 'PASS' } : failure(end);
+      e = r.log.put({ ...e, runEnd: { status: end?.status === 'cancelled' ? 'cancelled' : passed ? 'success' : 'failed', at: deps.now(), body: { ...body, ...pr, engineRunId: e.sprintId! }, reported: false } });
+      deps.log(`cloud orders: ${r.nameOf(e)}: its sprint has ended (${e.runEnd!.status})`);
+    } else if (s.ok && s.body.phase === 'none') {
+      once(`cloud orders: ${r.nameOf(e)}: the supervisor has no trace of its sprint any more, so nobody can say how it ended; stop the sprint in the cloud to end its run`);
+    }
+    return e;
+  }
+
+  /** Reports how a run ended. Without a body it was stopped by an order. */
+  async function tellEnd(r: OrderRound, e: OrderLogEntry): Promise<void> {
+    if (await reportRun(r, e, e.runEnd!.body ?? { status: 'failed', terminalReason: 'stopped', engineRunId: e.sprintId! })) { r.log.put({ ...e, runEnd: { ...e.runEnd!, reported: true } }); confirmed.delete(e.orderId); }
+  }
+
   async function follow(r: OrderRound, given: OrderLogEntry): Promise<void> {
     let e = given;
     // A stop of the run is being carried out: its outcome ends the run, not a report.
     if (stopping(r, e)) return;
-    if (!e.runEnd) {
-      const s = await supervisor.state(e.orderId);
-      if (s.ok && (s.body.phase === 'ended' || s.body.phase === 'not_started')) {
-        const { end } = s.body;
-        const passed = end?.status === 'success-with-warnings' || (end?.status === 'success' && (end.verdict === null || end.verdict === 'PASS'));
-        const pr = end?.prUrl && /^https?:\/\/[^\s@]{1,2000}$/.test(end.prUrl) ? { prUrl: end.prUrl } : {};
-        const body = passed ? { status: 'success', verdict: 'PASS' } : failure(end);
-        e = r.log.put({ ...e, runEnd: { status: end?.status === 'cancelled' ? 'cancelled' : passed ? 'success' : 'failed', at: deps.now(), body: { ...body, ...pr, engineRunId: e.sprintId! }, reported: false } });
-        deps.log(`cloud orders: ${r.nameOf(e)}: its sprint has ended (${e.runEnd!.status})`);
-      }
-    }
-    if (e.runEnd) {
-      if (await reportRun(r, e, e.runEnd.body ?? { status: 'failed' })) { r.log.put({ ...e, runEnd: { ...e.runEnd, reported: true } }); confirmed.delete(e.orderId); }
-      return;
-    }
+    if (!e.runEnd) e = await noteEnd(r, e);
+    if (deps.monotonic() < (nextAsk.get(e.orderId)?.at ?? -Infinity)) { r.keepOpen(); return; }
+    if (e.runEnd) { await tellEnd(r, e); return; }
     if (confirmed.has(e.orderId)) return;
     const held = await claim(r, e);
     if (held.kind !== 'final') return;
@@ -450,35 +530,44 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     r.log.put({ ...e, lost: true, runEnd: { status: 'cancelled', reported: true }, ...(left.length ? { open: left } : {}) });
   }
 
-  async function tend(r: OrderRound): Promise<void> {
-    const seen = await supervisor.overview();
+  async function look(r: OrderRound): Promise<void> {
+    const seen = seenNow = await supervisor.overview();
+    if (seen.ok && seen.body.damaged !== undefined) sayDamaged(seen.body.damaged);
     const name = seen.ok ? seen.body.supervisor?.toLowerCase() : undefined;
     const mine = new Set(Object.values(r.supervisors()));
     facts = linked(r.creds).filter((a) => name !== undefined && a.friendlyName.toLowerCase() === name && mine.has(a.cloudMember!.id))
       .map((a) => ({ memberId: a.cloudMember!.id, commands: {}, orders: ['startSprint', 'stopSprint'] }));
+  }
+
+  async function tend(r: OrderRound): Promise<void> {
+    // A hint that comes while this runs is for the next time.
+    const again = new Set(resend);
+    /** Ended by a stop: only after its outcome was reported, which says more. */
+    const stopTold = (e: OrderLogEntry) => r.log.all().every((x) => x.cmd !== 'stopSprint' || x.runId !== e.runId || x.projectId !== e.projectId || x.state !== 'applied' || x.reported);
     for (const e of r.log.all()) {
       if (e.state !== 'applied') continue;
-      if (e.cmd === 'startSprint' && e.runEnd?.reported && resend.has(e.runId!) && e.runEnd.body) await follow(r, r.log.put({ ...e, runEnd: { ...e.runEnd, reported: false } }));
+      if (e.cmd === 'startSprint' && e.runEnd?.reported && again.has(e.runId!) && (e.runEnd.body || stopTold(e))) await follow(r, r.log.put({ ...e, runEnd: { ...e.runEnd, reported: false } }));
       else if (e.cmd === 'startSprint' && !e.lost && !e.runEnd?.reported) await follow(r, e);
       else if (e.open?.length) await lookAgain(r, e);
     }
-    resend.clear();
+    for (const id of again) resend.delete(id);
   }
 
   return {
-    start, stop, unlisted, tend,
+    start, stop, unlisted, look, tend,
+    async settle(r, e) { return e.state === 'applying' && settled(r, e); },
     hint(runs) {
       if (!Array.isArray(runs)) return false;
       let any = false;
       for (const h of runs.slice(0, MAX_RUNS)) {
         if (!isObj(h) || typeof h.runId !== 'string') continue;
         // Only a hint: the claim is asked again, and its answer decides.
-        if (h.action === 'stop') { confirmed.clear(); any = true; }
+        if (h.action === 'stop') { confirmed.clear(); nextAsk.clear(); any = true; }
         if (h.action === 'resend') { resend.add(h.runId); any = true; }
       }
       return any;
     },
     facts: () => facts,
-    reset() { confirmed.clear(); resend.clear(); nextLook.clear(); facts = undefined; },
+    reset() { confirmed.clear(); resend.clear(); nextLook.clear(); waits.clear(); nextAsk.clear(); facts = undefined; },
   };
 }
