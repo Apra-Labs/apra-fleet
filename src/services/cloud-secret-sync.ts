@@ -619,7 +619,7 @@ export function maybeStartCloudSecretSync(deps: MaybeStartDeps): CloudSecretSync
 export function lazyBeadsSync(load: () => Promise<CloudBeadsSync>, log: (msg: string) => void): CloudBeadsSync {
   let real: CloudBeadsSync | null = null;
   let stopped = false;
-  const waiting = { normal: false, afterSprint: false };
+  let detectWaiting = false;
   const hintsWaiting: unknown[] = [];
   const loaded = (async () => {
     try {
@@ -627,15 +627,14 @@ export function lazyBeadsSync(load: () => Promise<CloudBeadsSync>, log: (msg: st
       if (stopped) { sync.stop(); return; }
       real = sync;
       for (const seq of hintsWaiting.slice(-1)) real.hint(seq);
-      if (waiting.normal) real.detect();
-      if (waiting.afterSprint) real.detect({ afterSprint: true });
+      if (detectWaiting) real.detect();
     } catch (err: any) {
       log(`cloud beads: the backlog snapshots could not load (${err?.message ?? String(err)}); none is uploaded until the server restarts with them working. Secrets are not affected.`);
     }
   })();
   return {
     hint(seq) { if (real) real.hint(seq); else hintsWaiting.push(seq); },
-    detect(opts) { if (real) real.detect(opts); else waiting[opts?.afterSprint ? 'afterSprint' : 'normal'] = true; },
+    detect() { if (real) real.detect(); else detectWaiting = true; },
     stop() { stopped = true; real?.stop(); },
     async idle() { await loaded; await real?.idle(); },
   };
@@ -647,19 +646,19 @@ export function lazyBeadsSync(load: () => Promise<CloudBeadsSync>, log: (msg: st
  * the snapshots go on.
  */
 export async function withSprintViews(
-  views: (refreshProjects: (afterSprint?: boolean) => void) => Promise<CloudSprintSync>,
+  views: (refreshProjects: () => void) => Promise<CloudSprintSync>,
   beads: (onProjects: CloudSprintSync['projects']) => CloudBeadsSync,
   log: (msg: string) => void,
 ): Promise<CloudBeadsSync> {
   let sprints: CloudSprintSync | null = null;
   let sync: CloudBeadsSync | null = null;
-  try { sprints = await views((afterSprint) => sync?.detect(afterSprint ? { afterSprint } : undefined)); } catch (err: any) {
+  try { sprints = await views(() => sync?.detect()); } catch (err: any) {
     log(`cloud sprints: the sprint views could not load (${err?.message ?? String(err)}); no sprint is shown in the cloud until the server restarts with them working. Secrets and backlog snapshots are not affected.`);
   }
   const real = sync = beads((list, seq) => sprints?.projects(list, seq));
   return {
     hint: (seq) => real.hint(seq),
-    detect: (opts) => real.detect(opts),
+    detect: () => real.detect(),
     stop: () => { try { sprints?.stop(); } catch { /* the snapshots stop either way */ } real.stop(); },
     idle: () => real.idle(),
   };

@@ -178,9 +178,9 @@ the switch off, is not affected by any failure in the cloud code.
 - The heartbeat of a joined device (with or without `cloud.deviceSync`) carries facts about the
   computer, its health, and `memberStatus`: for each member of this device that is linked to a cloud
   member, `busy`, `idle` or `unknown` under the cloud's member id. It is read from what the server
-  already holds; no member is asked. `idle` is said only when this server saw its own work on the
-  member end (a prompt, a command or a transfer) and nothing of it runs; a member it has not worked
-  with since it started, and one it started a `long_running` task on, is `unknown`. It does not see
+  already holds; no member is asked. `idle` is said only when this server saw a command or a file
+  transfer of its own on the member end and nothing runs there; a member that it ran none on since
+  it started, and one it started a `long_running` task on, is `unknown`. It does not see
   another program that uses the member, nor a task that an earlier server left running. A device
   that has not joined sends nothing.
 
@@ -211,9 +211,8 @@ the switch off, is not affected by any failure in the cloud code.
   changed around the time of the export), and what it misses is uploaded in clear text. It uploads only when the content changed AND at least `cloud.beadsMinUploadIntervalSec` seconds
   (default 60, kept within 15 to 3600) passed since the last upload; an unchanged backlog is never
   uploaded again. The upload link is never logged. Memories (`bd remember`) are never exported.
-  The first export waits for the first complete pull of the cloud secrets. When a sprint that is
-  shown in the cloud ends, the backlogs are exported again soon (see below).
-  bd must match the pinned version. A request for a new backlog (seed) is not run by this version: it is reported
+  The first export waits for the first complete pull of the cloud secrets. bd must match the
+  pinned version. A request for a new backlog (seed) is not run by this version: it is reported
   as `unsupported`. When the workspace does not know the prefix of a project's backlog yet, the server
   reads it with `bd config get issue_prefix` in the same work folder and sends that prefix, nothing
   else bd prints; join and heartbeat facts say that this device does so
@@ -231,13 +230,11 @@ the switch off, is not affected by any failure in the cloud code.
   role map can name members that nothing else shows). The supervisor's backlog member, which no
   sprint lists, is in use during any sprint, also one seen by a reservation only. A clone is also
   left alone while this can not be told.
-- A pull that a sprint held back is not made up for: it runs at its next normal time (a marker
-  change or the periodic pull, so within about 35 minutes), and so does a setup or a refresh asked
-  in the console meanwhile. The end of a sprint asks for an export only: `bd export` of the backlog
-  clone as it is, with no `bd dolt pull` and no `bd bootstrap` (a refresh asked meanwhile stays
-  open for the next pull), a minute after the last sprint
-  ended. While any sprint is live it waits and looks again every minute. While sprints follow each
-  other without a gap, the cloud's backlog stays as old as the last gap.
+- A pass that a sprint held back is not made up for, and the end of a sprint starts none: the
+  backlog moves at the next periodic pull (every 25 to 35 minutes) or change marker, and so does a
+  setup or a refresh asked in the console meanwhile. After the last sprint ended the cloud's backlog
+  is therefore up to about 35 minutes old, and as old as the last gap while sprints follow each
+  other so closely that every pull finds one running.
 - A lock does not count when its process is dead or runs another program by its command line, or
   when it is from before the last start of the computer; nor does a listed sprint whose process is
   gone. A reservation, or a listed sprint without a process id, with nothing else behind it counts
@@ -248,10 +245,10 @@ the switch off, is not affected by any failure in the cloud code.
   supervisor's clone first and is refused when a cloud command holds that lock for longer than the
   launch waits; launch again.
 - A command that already runs when a sprint starts goes on, and no further one starts. `bd export`
-  is stopped after 60 seconds, 30 for the export after a sprint, so that a sprint's own `bd dolt
-  pull` or push that waits for it goes on. A stopped export is reported as `upload_failed`, and no
-  export with that limit or a shorter one is tried for 5 minutes, then for pauses that double up to
-  6 hours (a refresh or a new request from the console ends the pause). `bd dolt pull` and `bd
+  is stopped after 60 seconds, so that a sprint's own `bd dolt
+  pull` or push that waits for it goes on. A stopped export is reported as `upload_failed` and not run
+  again for 5 minutes, then for pauses that double up to 6 hours (a refresh or a new request from
+  the console ends the pause). `bd dolt pull` and `bd
   bootstrap` write, so they have no such limit (only the 10 minutes without output that stop any of
   them): on Linux and macOS a sprint that starts while one of them takes longer than about 70
   seconds more can fail on the held lock; on Windows it waits.

@@ -23,8 +23,6 @@
  *    line run): its role map can name members that its lock does not.
  * A reservation alone, which may be left behind, counts for the clones of its
  * member and for the backlog clone only.
- * A caller that follows the end of a sprint asks with `anySprint`: then every
- * sprint with a lock or a listing counts for every clone.
  * Only files, this server's registry and the local supervisor are read, and
  * only when the cloud is about to run bd.
  *
@@ -35,12 +33,14 @@
  * sprint listed with a dead process does not count; a reservation alone, or a
  * listed sprint without a process id, counts for a day.
  */
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isFleetSprintCommandLine, realFleetSeProbes } from '../cli/fleet-se-guard.js';
 import { readSupervisorLiveness, type SupervisorLiveness } from '../cli/supervisor-liveness.js';
-import { processCommandLineAsync } from '../utils/process-utils.js';
+import { windowsExecutable } from '../os/windows-executable.js';
+import { NATIVE_CMDLINE_CS } from '../utils/process-utils.js';
 import { getAllAgents } from './registry.js';
 import type { Agent } from '../types.js';
 
@@ -52,11 +52,6 @@ export const LEFT_BEHIND_MS = 60 * 1000;
 /** How long what a lock's process was found to run is kept. */
 export const COMMAND_LINE_KEPT_MS = 30 * 60 * 1000;
 const SUPERVISOR_TIMEOUT_MS = 10 * 1000;
-
-export interface CloneUseOptions {
-  /** Every live sprint counts, whatever it names. */
-  anySprint?: boolean;
-}
 
 export interface CloneUseDeps {
   listAgents(): Agent[];
@@ -71,11 +66,38 @@ export interface CloneUseDeps {
   fetch: typeof fetch;
 }
 
+/** One program's output, or null. Never blocks the server. */
+function outputOf(file: string, args: string[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout: 10_000 }, (err, out) => resolve(err ? null : String(out).trim() || null));
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * processCommandLine() without blocking: the command line of a live pid, or
+ * null when it can not be read. On Windows the reader without WMI first (WMI
+ * is denied to a key-auth SSH user), then WMI.
+ */
+export async function readCommandLine(pid: number): Promise<string | null> {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (process.platform !== 'win32') return outputOf('ps', ['-p', String(pid), '-o', 'command=']);
+  const script = `$ProgressPreference = 'SilentlyContinue'; Add-Type -TypeDefinition @'
+${NATIVE_CMDLINE_CS}
+'@; $c = [FleetCmd]::Read(${pid}); if ($c) { [Console]::Out.Write($c) }`;
+  const shell = windowsExecutable('powershell.exe');
+  return await outputOf(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')])
+    ?? outputOf(shell, ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`]);
+}
+
 const realDeps = (): CloneUseDeps => ({
   listAgents: getAllAgents,
   lockDir: realFleetSeProbes.lockDir,
   isPidAlive: realFleetSeProbes.isPidAlive,
-  commandLine: processCommandLineAsync,
+  commandLine: readCommandLine,
   bootedAt: () => Date.now() - os.uptime() * 1000,
   now: Date.now,
   supervisor: () => readSupervisorLiveness(),
@@ -194,7 +216,7 @@ async function isBacklogClone(deps: CloneUseDeps, port: number, names: string[])
   return typeof name !== 'string' || name === '' || names.includes(name);
 }
 
-export function createCloneUseCheck(deps: CloneUseDeps = realDeps()): (agent: Agent, opts?: CloneUseOptions) => Promise<CloneUse> {
+export function createCloneUseCheck(deps: CloneUseDeps = realDeps()): (agent: Agent) => Promise<CloneUse> {
   /** A member's holder, or a listed sprint without a process -> when first seen. */
   const seen = new Map<string, number>();
   const withinADay = (key: string): boolean => {
@@ -232,7 +254,7 @@ export function createCloneUseCheck(deps: CloneUseDeps = realDeps()): (agent: Ag
     return held;
   }
 
-  return async (agent, opts = {}) => {
+  return async (agent) => {
     try {
       const clone = cloneKey(agent);
       const all = deps.listAgents();
@@ -249,7 +271,7 @@ export function createCloneUseCheck(deps: CloneUseDeps = realDeps()): (agent: Ag
       // Sprints seen by a lock or a listing: a reservation alone may be left behind.
       const running = [...locked.live, ...supervised.live];
       if (running.length > 0) {
-        if (opts.anySprint || members.some((m) => m.unreservable)) return 'in-use';
+        if (members.some((m) => m.unreservable)) return 'in-use';
         // A sprint the supervisor does not list may run bd through a member it names nowhere.
         if (locked.live.some((x) => !supervised.listed.has(x))) return 'in-use';
       }

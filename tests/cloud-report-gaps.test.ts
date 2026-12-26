@@ -395,7 +395,8 @@ describe('memberStatus', () => {
       { id: 'l7' }, { id: 'l8', cloudMember: link('c-twice') }, { id: 'l9', cloudMember: link('c-twice') }, { id: 'l10', cloudMember: link('c-new') },
     ],
     statuses: () => ({ l1: 'busy(02:14)', l2: 'idle', l3: 'unknown', l4: 'offline', l5: 'idle', l7: 'busy' }),
-    work: (id) => (id === 'l5' ? 'busy' : 'idle'),
+    inFlight: new Set(['l5']),
+    work: () => 'idle',
     ...over,
   });
 
@@ -404,7 +405,7 @@ describe('memberStatus', () => {
   });
 
   it('idle is never a guess: only work that this server saw end, with nothing running', () => {
-    const say = (id: string) => collectMemberStatus('dev-1', { listAgents: () => [{ id, cloudMember: link('c') }], statuses: () => ({ [id]: 'idle' }), work: ownWork }).c;
+    const say = (id: string) => collectMemberStatus('dev-1', { listAgents: () => [{ id, cloudMember: link('c') }], statuses: () => ({ [id]: 'idle' }), inFlight: inFlightAgents, work: ownWork }).c;
     // Written idle at a start, or by a status check: nothing was seen to end.
     expect(say('w-new')).toBe('unknown');
     const first = markBusy('w-two');
@@ -418,7 +419,8 @@ describe('memberStatus', () => {
     inFlightAgents.add('w-prompt');
     expect(say('w-prompt')).toBe('busy');
     inFlightAgents.delete('w-prompt');
-    expect(say('w-prompt')).toBe('idle');
+    // A prompt alone is not counted as seen work.
+    expect(say('w-prompt')).toBe('unknown');
     noteDetachedTask('w-two');
     expect(say('w-two')).toBe('unknown');
     markBusy('w-two')();

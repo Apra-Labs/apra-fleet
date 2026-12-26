@@ -19,8 +19,6 @@
  *    change at most every 15 s, else every 5 minutes. Run file: at most every
  *    60 s. At the end both at once; the final row stays on disk until it is
  *    answered 200. Always the newest state, never a queue.
- *  - A sprint that ended asks once for the backlogs to be looked at, so what
- *    it planned and closed is exported soon.
  *  - Every failure is contained here: one log line, tried again later.
  *
  * What the pieces hold and what never leaves the device: cloud-sprint-view.ts.
@@ -160,11 +158,8 @@ export interface CloudSprintSyncDeps {
   secretValues(): string[];
   secretsReady?(): boolean;
   userName(): string | null;
-  /**
-   * Asks the beads sync to read device/beads again, which also looks at every
-   * backlog. `afterSprint`: a sprint ended; only an export is asked for.
-   */
-  refreshProjects?(afterSprint?: boolean): void;
+  /** Asks the beads sync to read device/beads again. */
+  refreshProjects?(): void;
   endRecord?(runId: string): Obj | null;
   stateFile?: string;
 }
@@ -234,8 +229,6 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
   const repos = new Map<string, string>();
   let reposReadAt = -Infinity;
   let clean: { values: string[]; user: string | null; ctx: CleanContext } | null = null;
-  /** A sprint ended and the backlogs were not looked at since. */
-  let backlogDue = false;
 
   const once = (key: string, msg: string): void => { if (!said.has(key)) { if (said.size > 1000) said.clear(); said.add(key); deps.log(msg); } };
 
@@ -309,7 +302,6 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       }
     }
     giveUpOld(st, (id) => rows.has(id));
-    askForBacklog();
     for (const id of live.keys()) if (!rows.has(id) && !st.sprints[id]) live.delete(id);
   }
 
@@ -325,18 +317,6 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       }
     }
     giveUpOld(st, () => false);
-    askForBacklog();
-  }
-
-  /**
-   * A sprint that ended has planned and closed items: its backlog is exported
-   * soon instead of at the next periodic pull. Every end is passed on: the
-   * beads sync waits for a quiet time after the last one.
-   */
-  function askForBacklog(): void {
-    if (!backlogDue || stopped) return;
-    backlogDue = false;
-    deps.refreshProjects?.(true);
   }
 
   /** A final row the cloud never takes (its project is gone) is given up after a while. */
@@ -504,7 +484,7 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       // Only the last row is known (the server was restarted): it ends without an end record.
       rec.row = { ...rec.row, state: l.ended, now: null, pause: null, questions: 0, endedAt: null };
     }
-    if (rec.row && ENDED.has(rec.row.state) && !rec.final) { rec.final = true; backlogDue = true; }
+    if (rec.row && ENDED.has(rec.row.state)) rec.final = true;
   }
 
   // ---------------------------------------------------------------- sending

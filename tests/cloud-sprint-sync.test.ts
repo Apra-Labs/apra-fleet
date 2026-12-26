@@ -372,35 +372,12 @@ describe('pace', () => {
 });
 
 describe('the end', () => {
-  it('a sprint that ended asks for the backlogs once, never while it runs, as the end of a sprint', async () => {
-    const asked: unknown[] = [];
-    const sync = await begun({ refreshProjects: (afterSprint?: boolean) => asked.push(afterSprint) });
-    // An item closed while the sprint runs: nothing is asked for.
-    local.runs[ID].state.extensions.beads.sprintTasks[2].status = 'closed';
-    local.rows[0].cost = 3;
-    await advance(sync, 10 * 60_000);
-    expect(asked).toEqual([]);
+  it('a sprint that ended asks for nothing: the backlog moves at the next periodic pull', async () => {
+    let asked = 0;
+    const sync = await begun({ refreshProjects: () => { asked++; } });
     ended('success');
     await advance(sync, 3_600_000);
-    expect(asked).toEqual([true]);
-  });
-
-  it('every end is passed on at once, so that the wait starts again after the last', async () => {
-    const asked: number[] = [];
-    const sync = await begun({ refreshProjects: () => asked.push(clock) });
-    ended('success');
-    await advance(sync, 15_000);
-    expect(asked).toHaveLength(1);
-    // A second sprint begins and ends at once.
-    runs();
-    local.rows[0].sprintId = 'shop-2';
-    local.runs['shop-2'] = local.runs[ID];
-    await advance(sync, 15_000);
-    local.rows[0].live = false;
-    local.rows[0].status = 'success';
-    Object.assign(local.runs['shop-2'].state, { status: 'success', endedAt: at(40), result: { verdict: 'PASS' } });
-    await advance(sync, 15_000);
-    expect(asked).toHaveLength(2);
+    expect(asked).toBe(0);
   });
 
   it('the final review is in the run file only: not in a row, not on disk', async () => {

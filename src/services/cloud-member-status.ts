@@ -9,6 +9,7 @@
  * idle is never a guess: what is not certain is unknown.
  */
 import { peekAgents } from './registry.js';
+import { inFlightAgents } from './in-flight-agents.js';
 import { ownWork } from './member-busy.js';
 import { readLiveStatuses } from './statusline.js';
 import type { Agent } from '../types.js';
@@ -21,10 +22,11 @@ export interface MemberStatusDeps {
   listAgents(): Pick<Agent, 'id' | 'cloudMember'>[];
   /** Local member id -> status word; null when the state can not be read. */
   statuses(): Record<string, string> | null;
+  inFlight: ReadonlySet<string>;
   work(memberId: string): 'busy' | 'idle' | 'unsure';
 }
 
-const realDeps: MemberStatusDeps = { listAgents: peekAgents, statuses: readLiveStatuses, work: ownWork };
+const realDeps: MemberStatusDeps = { listAgents: peekAgents, statuses: readLiveStatuses, inFlight: inFlightAgents, work: ownWork };
 
 function statusWord(recorded: string | undefined, own: 'busy' | 'idle' | 'unsure'): CloudMemberStatus {
   // The stall detector appends the silent time: busy(02:14).
@@ -49,7 +51,7 @@ export function collectMemberStatus(deviceId: string, deps: MemberStatusDeps = r
     // Two local members that claim one cloud member: neither speaks for it.
     if (locals.length !== 1 || out.length >= MAX_MEMBER_STATUS) continue;
     const local = locals[0];
-    out.push([cloudId, statusWord(statuses?.[local], deps.work(local))]);
+    out.push([cloudId, deps.inFlight.has(local) ? 'busy' : statusWord(statuses?.[local], deps.work(local))]);
   }
   return Object.fromEntries(out);
 }

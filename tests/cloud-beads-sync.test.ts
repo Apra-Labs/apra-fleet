@@ -28,9 +28,8 @@ import { beadsSecretValues, startCloudSecretSync } from '../src/services/cloud-s
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { credentialDelete, credentialSet, localSecretValuesForRedaction } from '../src/services/credential-store.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
-import { createCloneUseCheck, LEFT_BEHIND_MS, RESERVATION_ALONE_MS, type CloneUseDeps } from '../src/services/cloud-clone-use.js';
+import { createCloneUseCheck, readCommandLine, LEFT_BEHIND_MS, RESERVATION_ALONE_MS, type CloneUseDeps } from '../src/services/cloud-clone-use.js';
 import type { SupervisorLiveness } from '../src/cli/supervisor-liveness.js';
-import { lazyBeadsSync, withSprintViews } from '../src/services/cloud-secret-sync.js';
 import type { Agent } from '../src/types.js';
 import { getStrategy } from '../src/services/strategy.js';
 import { createLedger } from '../packages/apra-fleet-se/src/supervisor/ledger.mjs';
@@ -790,14 +789,14 @@ describe('spill files of a truncated export', () => {
     const script = path.join(tmp, 'big.cjs');
     fs.writeFileSync(script, "process.stdout.write('x'.repeat(11 * 1024 * 1024)); setTimeout(() => {}, 60000);");
     const local = { ...agent, workFolder: os.tmpdir(), os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux' } as Agent;
-    let spilled: string[] = [];
+    let spilled = '';
     const run = beadsMemberRunner((a) => async (...args) => {
-      try { return await getStrategy(a).execCommand(...args); } catch (err: any) { spilled = err.spillFiles; throw err; }
+      try { return await getStrategy(a).execCommand(...args); } catch (err: any) { spilled = err.spillFile; throw err; }
     });
     await expect(run(local, `node "${script}"`, 30_000, 8_000)).rejects.toThrow('max total time');
-    expect(spilled).toHaveLength(1);
+    expect(spilled).toContain('stdout');
     await new Promise((r) => setTimeout(r, 2_500));
-    expect(fs.existsSync(spilled[0])).toBe(false);
+    expect(fs.existsSync(spilled)).toBe(false);
   }, 30_000);
 
   it('a truncated export is too_large and uploads nothing', async () => {
@@ -1019,7 +1018,7 @@ describe('a clone that a sprint uses', () => {
   const LOCK = 'feat_x__backlog+oak.lock';
 
   it.each<[string, (s: CloudBeadsSync) => void]>([
-    ['the periodic pull, the end of a sprint, a stale_generation answer (detect)', (s) => s.detect()],
+    ['the periodic pull, a stale_generation answer (detect)', (s) => s.detect()],
     ['a beads marker (hint)', (s) => { cloud.beadsSeq = 9; s.hint(9); }],
   ])('%s: no bd command, no report', async (_n, trigger) => {
     answered();
@@ -1079,124 +1078,21 @@ describe('a clone that a sprint uses', () => {
   });
 });
 
-describe('the end of a sprint asks for an export only', () => {
-  const LOCK = 'feat_x__backlog+oak.lock';
-  const READS = [BEADS_COMMANDS.version, BEADS_COMMANDS.export, BEADS_COMMANDS.tip];
-  const pulls = () => commands.filter((c) => c === BEADS_COMMANDS.pull || c === BEADS_COMMANDS.bootstrap || c === BEADS_COMMANDS.plan).length;
-  const setup = () => {
+describe('after a sprint', () => {
+  it('nothing is made up for: no command until the next periodic pull, which pulls and exports', async () => {
     answered();
     const u = sprints();
-    return { u, sync: makeSync({ cloneUse: u.check }) };
-  };
-
-  it('nothing for a minute, then exactly one export and no pull', async () => {
-    const { sync } = setup();
-    sync.detect({ afterSprint: true });
-    await advance(sync, 59_000);
-    expect([commands, cloud.beadsReads]).toEqual([[], 0]);
-    await advance(sync, 1_000);
-    expect(commands).toEqual(READS);
-    await advance(sync, 24 * 60 * 60_000);
-    expect(commands).toEqual(READS);
-    expect(timers).toEqual([]);
-    expect(cloud.reports.at(-1)!.beads).not.toHaveProperty('checkedAt');
-    sync.stop();
-  });
-
-  it('the minute starts again with every end', async () => {
-    const { sync } = setup();
-    sync.detect({ afterSprint: true });
-    await advance(sync, 40_000);
-    sync.detect({ afterSprint: true });
-    await advance(sync, 59_000);
-    expect(commands).toEqual([]);
-    await advance(sync, 10 * 60_000);
-    expect(commands).toEqual(READS);
-    sync.stop();
-  });
-
-  it.each([true, false])('a sprint launched inside the minute: nothing until it is over (its end is seen: %s)', async (seen) => {
-    const { u, sync } = setup();
-    sync.detect({ afterSprint: true });
-    await advance(sync, 30_000);
-    const file = u.lock(LOCK);
-    await advance(sync, 60 * 60_000);
-    expect(commands).toEqual([]);
-    fs.rmSync(file);
-    if (seen) sync.detect({ afterSprint: true });
-    await advance(sync, 59_000);
-    expect(commands).toEqual([]);
-    await advance(sync, 10 * 60_000);
-    expect(commands).toEqual(READS);
-    expect(timers).toEqual([]);
-    sync.stop();
-  });
-
-  it('a pull held back during the sprint is not made up for; the next periodic one pulls', async () => {
-    const { u, sync } = setup();
-    const file = u.lock(LOCK);
+    const file = u.lock('feat_x__backlog+oak.lock');
+    const sync = makeSync({ cloneUse: u.check });
     sync.detect();
     await advance(sync, 5 * 60_000);
     fs.rmSync(file);
-    await advance(sync, 20 * 60_000);
+    await advance(sync, 24 * 60 * 60_000);
     expect(commands).toEqual([]);
-    sync.detect({ afterSprint: true });
-    await advance(sync, 10 * 60_000);
-    expect(commands).toEqual(READS);
+    expect(timers).toEqual([]);
     sync.detect();
     await advance(sync, 10);
-    expect(pulls()).toBe(1);
-    sync.stop();
-  });
-
-  it('a queued setup is left to the next normal pass', async () => {
-    const sync = makeSync();
-    sync.detect({ afterSprint: true });
-    await advance(sync, 10 * 60_000);
-    expect([commands, cloud.reports]).toEqual([[], []]);
-    sync.detect();
-    await advance(sync, 10);
-    expect(pulls()).toBeGreaterThan(0);
-    sync.stop();
-  });
-
-  it('a refresh asked meanwhile is exported without a pull, stays open, and the next pull handles it', async () => {
-    const { sync } = setup();
-    cloud.projects = [{ ...cloud.projects[0], refreshSeq: 1 }];
-    cloud.beadsSeq = 9;
-    sync.detect({ afterSprint: true });
-    await advance(sync, 61_000);
-    expect(commands).toEqual(READS);
-    expect((cloud.reports.at(-1)!.beads as Record<string, unknown>).handledRefreshSeq).toBe(0);
-    // The marker was not used up by the export: it still asks for its pull.
-    sync.hint(9);
-    await advance(sync, 10_000);
-    expect(pulls()).toBe(1);
-    expect((cloud.reports.at(-1)!.beads as Record<string, unknown>).handledRefreshSeq).toBe(1);
-    sync.stop();
-  });
-
-  it('its export has half the time of the others, and a stop holds no normal pass back', async () => {
-    answered();
-    const limits: (number | undefined)[] = [];
-    const sync = makeSync({
-      runOnMember: async (a: Agent, command: string, _t: number, max?: number) => {
-        if (command === BEADS_COMMANDS.export) {
-          limits.push(max);
-          if (max === 30_000) { commands.push(command); throw new Error('Command exceeded max total time of 30000ms'); }
-        }
-        return defaultRun(a, command);
-      },
-    });
-    sync.detect({ afterSprint: true });
-    await advance(sync, 61_000);
-    expect((cloud.reports.at(-1)!.beads as Record<string, unknown>).error).toContain('within 30 seconds');
-    await advance(sync, 60 * 60_000);
-    expect([limits, pulls()]).toEqual([[30_000], 0]);
-    sync.detect();
-    await advance(sync, 10);
-    expect(limits).toEqual([30_000, 60_000]);
-    expect((cloud.reports.at(-1)!.beads as Record<string, unknown>).state).toBe('ready');
+    expect(commands).toEqual([BEADS_COMMANDS.version, BEADS_COMMANDS.pull, BEADS_COMMANDS.export, BEADS_COMMANDS.tip]);
     sync.stop();
   });
 });
@@ -1247,7 +1143,6 @@ describe('whether a sprint uses a clone', () => {
     u.lock('backlog__elm.lock');
     u.state.up = [{ sprintId: 's1', live: true, childPid: 4242, members: ['oak'] }];
     expect(await u.check(agent)).toBe('free');
-    expect(await u.check(agent, { anySprint: true })).toBe('in-use');
     // A sprint the supervisor does not list (command line) may name this member in its role map only.
     u.state.up = [];
     expect(await u.check(agent)).toBe('in-use');
@@ -1375,6 +1270,12 @@ describe('whether a sprint uses a clone', () => {
     expect(u.state.probes).toBe(3);
   });
 
+  it('the real command line reader: this process, and null for a dead or invalid pid', async () => {
+    expect((await readCommandLine(process.pid))!.toLowerCase()).toContain('node');
+    expect(await readCommandLine(2147483646)).toBeNull();
+    expect(await readCommandLine(-1)).toBeNull();
+  }, 40_000);
+
   it('one network share in two spellings is one clone', async () => {
     const one = { ...agent, id: 'l1', friendlyName: 'one', workFolder: '\\\\Nas\\Work\\Shop' } as Agent;
     const two = { ...agent, id: 'l2', friendlyName: 'two', workFolder: '//nas/work/shop/' } as Agent;
@@ -1401,13 +1302,13 @@ describe('a reservation that the supervisor does not list', () => {
   const other = { ...agent, id: 'local-elm', friendlyName: 'elm', workFolder: '/work/elm', unreservable: true } as Agent;
   const backlog = { ...agent, unreservable: true } as Agent;
 
-  it.each([false, true])('holds its member and the backlog clone, no other (after a sprint end: %s)', async (anySprint) => {
+  it('holds its member and the backlog clone, no other', async () => {
     const u = sprints([backlog, oak, other]);
     u.state.up = [];
     const check = createCloneUseCheck({ ...u.deps, fetch: (async (url: string) => new Response(JSON.stringify(url.endsWith('/api/health') ? { backlogMember: { name: 'backlog' } } : { sprints: [] }))) as unknown as typeof fetch });
-    expect(await check(oak, { anySprint })).toBe('in-use');
-    expect(await check(backlog, { anySprint })).toBe('in-use');
-    expect(await check(other, { anySprint })).toBe('free');
+    expect(await check(oak)).toBe('in-use');
+    expect(await check(backlog)).toBe('in-use');
+    expect(await check(other)).toBe('free');
   });
 });
 
@@ -1455,7 +1356,7 @@ describe('the backlog member of the supervisor, which no sprint names', () => {
     return { check, launch };
   }
 
-  it.each([true, false])('sprint live: no bd command in its clone for any trigger; one ends while another runs: none; the last ends: one export (flag %s)', async (unreservable) => {
+  it.each([true, false])('sprint live: no bd command in its clone for any trigger; one ends while another runs: none; the last ends: the next pull (flag %s)', async (unreservable) => {
     answered();
     const { check, launch } = await supervised(unreservable);
     const a = await launch('oak', 'foo-1');
@@ -1470,65 +1371,19 @@ describe('the backlog member of the supervisor, which no sprint names', () => {
     expect(commands).toEqual([]);
     const b = await launch('elm', 'foo-2');
     await a.end();
-    sync.detect({ afterSprint: true });
-    await advance(sync, 5 * 60_000);
     sync.detect();
     await advance(sync, 30 * 60_000);
     expect(commands).toEqual([]);
     await b.end();
     await advance(sync, 30 * 60_000);
+    expect(commands).toEqual([]);
+    sync.detect();
+    await advance(sync, 10);
     expect(exports_()).toBe(1);
-    expect(commands).not.toContain(BEADS_COMMANDS.pull);
     expect(timers).toEqual([]);
     sync.stop();
   });
 
-  it('the export of a sprint end waits for every sprint, also one that does not use the clone', async () => {
-    answered();
-    const u = sprints();
-    u.lock('b__elm.lock');
-    u.state.up = [{ sprintId: 's1', live: true, childPid: 4242, members: ['elm'] }];
-    const sync = makeSync({ cloneUse: u.check });
-    sync.detect({ afterSprint: true });
-    await advance(sync, 10 * 60_000);
-    expect(commands).toEqual([]);
-    u.state.up = [];
-    fs.rmSync(u.lockDir, { recursive: true, force: true });
-    await advance(sync, 10 * 60_000);
-    expect(exports_()).toBe(1);
-    // A normal pass is judged clone by clone.
-    u.lock('b__elm.lock');
-    u.state.up = [{ sprintId: 's2', live: true, childPid: 4242, members: ['elm'] }];
-    sync.detect();
-    await advance(sync, 10);
-    expect(exports_()).toBe(2);
-    sync.stop();
-  });
-});
-
-describe('the end of a sprint, as the services pass it on', () => {
-  const recording = () => {
-    const calls: unknown[] = [];
-    return { calls, sync: { hint: () => {}, detect: (o?: unknown) => { calls.push(o); }, stop: () => {}, idle: async () => {} } as unknown as CloudBeadsSync };
-  };
-
-  it('the sprint views ask as after a sprint only for an end', async () => {
-    const { calls, sync } = recording();
-    let ask = (_afterSprint?: boolean) => {};
-    await withSprintViews(async (refresh) => { ask = refresh; return { projects: () => {}, stop: () => {} } as never; }, () => sync, () => {});
-    ask(true);
-    ask();
-    expect(calls).toEqual([{ afterSprint: true }, undefined]);
-  });
-
-  it('also when it arrives while the snapshots still load, beside a plain one', async () => {
-    const { calls, sync } = recording();
-    const lazy = lazyBeadsSync(async () => sync, () => {});
-    lazy.detect({ afterSprint: true });
-    lazy.detect();
-    await lazy.idle();
-    expect(calls).toEqual([undefined, { afterSprint: true }]);
-  });
 });
 
 describe('the supervisor\'s health answer, for a sprint that does not name the clone', () => {
