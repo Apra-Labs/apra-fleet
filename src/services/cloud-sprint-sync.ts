@@ -474,11 +474,12 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     if (l.run) {
       const run = withSummary(l.run, l.row, l.ended !== null);
       // Cleaning every text of a large backlog takes a while: only when something it is built from changed.
-      const from = JSON.stringify([l.readAt, l.ended, l.silent >= SILENT_POLLS, l.replies.size, run.status, run.pause, run.stats, l.row?.name]);
+      const cloudRunId = deps.cloudRunOf?.(id) ?? null;
+      const from = JSON.stringify([cloudRunId, l.readAt, l.ended, l.silent >= SILENT_POLLS, l.replies.size, run.status, run.pause, run.stats, l.row?.name]);
       if (l.view && rec.row && from === l.built) return;
       l.built = from;
       l.view = buildSprintView({
-        sprintId: id, viewId: rec.viewId, cloudRunId: deps.cloudRunOf?.(id) ?? null, row: l.row, run, ended: l.ended,
+        sprintId: id, viewId: rec.viewId, cloudRunId, row: l.row, run, ended: l.ended,
         unresponsive: l.silent >= SILENT_POLLS, replies: l.replies, clean: cleaner(),
       });
       if (l.view) rec.row = { ...l.view.row, ...(rec.row?.run ? { run: rec.row.run } : {}) };

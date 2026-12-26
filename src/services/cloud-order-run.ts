@@ -143,6 +143,9 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
   const linked = (c: DeviceCredentials): Agent[] => deps.listMembers().filter((a) => a.cloudMember?.deviceId === c.deviceId);
   const startsOf = (r: OrderRound, e: Pick<OrderLogEntry, 'runId' | 'projectId'>): OrderLogEntry[] =>
     r.log.all().filter((x) => x.cmd === 'startSprint' && x.runId === e.runId && x.projectId === e.projectId);
+  /** A stop of the run is being carried out right now. */
+  const stopping = (r: OrderRound, e: OrderLogEntry): boolean =>
+    r.log.all().some((x) => x.cmd === 'stopSprint' && x.runId === e.runId && x.projectId === e.projectId && x.state === 'applying');
   const stoppedHere = (r: OrderRound, e: OrderLogEntry): boolean =>
     r.log.all().some((x) => x.cmd === 'stopSprint' && x.runId === e.runId && x.projectId === e.projectId && (x.state === 'applied' || x.state === 'applying'));
 
@@ -390,7 +393,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     await r.reportEnd(entry);
   }
 
-  /** The members a stop could not end: asked again, not at every marker when they do not answer. */
+  /** The members a stop, or the end of a lost run, could not end: asked again, not at every marker when they do not answer. */
   async function lookAgain(r: OrderRound, e: OrderLogEntry): Promise<void> {
     const next = nextLook.get(e.orderId);
     if (next && deps.monotonic() < next.at) return;
@@ -421,7 +424,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
   async function follow(r: OrderRound, given: OrderLogEntry): Promise<void> {
     let e = given;
     // A stop of the run is being carried out: its outcome ends the run, not a report.
-    if (stoppedHere(r, e)) return;
+    if (stopping(r, e)) return;
     if (!e.runEnd) {
       const s = await supervisor.state(e.orderId);
       if (s.ok && (s.body.phase === 'ended' || s.body.phase === 'not_started')) {
@@ -444,7 +447,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     deps.log(`cloud orders: ${r.nameOf(e)}: the run is not this device's any more (${logSafe(held.code)}); its sprint is stopped`);
     const left = await stopRun(r, e);
     if (left === null) { r.keepOpen(); return; }
-    r.log.put({ ...e, lost: true, runEnd: { status: 'cancelled', reported: true } });
+    r.log.put({ ...e, lost: true, runEnd: { status: 'cancelled', reported: true }, ...(left.length ? { open: left } : {}) });
   }
 
   async function tend(r: OrderRound): Promise<void> {
@@ -457,7 +460,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
       if (e.state !== 'applied') continue;
       if (e.cmd === 'startSprint' && e.runEnd?.reported && resend.has(e.runId!) && e.runEnd.body) await follow(r, r.log.put({ ...e, runEnd: { ...e.runEnd, reported: false } }));
       else if (e.cmd === 'startSprint' && !e.lost && !e.runEnd?.reported) await follow(r, e);
-      else if (e.cmd === 'stopSprint' && e.open?.length) await lookAgain(r, e);
+      else if (e.open?.length) await lookAgain(r, e);
     }
     resend.clear();
   }

@@ -334,6 +334,8 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
 
   /** Long past any use. An order whose effect may exist never is. */
   private old(e: OrderLogEntry, now: number): boolean {
+    // Work that was not seen to end is still looked after.
+    if (e.open?.length) return false;
     if (e.endedAt !== undefined && ['applied', 'refused', 'over'].includes(e.state)) return now - e.endedAt > ORDER_KEEP_MS;
     return e.state === 'received' && e.expiresAt !== undefined && now - e.expiresAt > ORDER_KEEP_MS;
   }

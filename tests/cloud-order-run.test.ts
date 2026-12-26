@@ -661,6 +661,35 @@ describe('a sprint that runs', () => {
     expect([device.heartbeat().runs, cloud.count('/report')]).toEqual([undefined, 0]);
   });
 
+  it('the cloud ended the run while a member does not answer: its process is ended when it does, also after a restart', async () => {
+    const o = start();
+    await ping();
+    await prompt(o, 'L-a', 501);
+    members.reachable.clear();
+    cloud.runs.get('run-1')!.status = 'failed';
+    device.runsHint([{ runId: 'run-1', action: 'stop' }]);
+    await ping(2);
+    expect([sup.sprints.get(o.orderId)!.phase, members.killed]).toEqual(['ended', []]);
+    boot();
+    members.reachable.add('L-a');
+    const before = cloud.count('/outcome');
+    await ping(2);
+    expect([members.killed, cloud.count('/outcome') - before, device.heartbeat().runs]).toEqual([[501], 0, undefined]);
+  });
+
+  it('"resend" after a stop of a run that had ended: the end is sent again and does not stay open', async () => {
+    const o = start();
+    await ping();
+    Object.assign(sup.sprints.get(o.orderId)!, { phase: 'ended', end: { status: 'failed', verdict: 'FAIL', terminalReason: 'max-cycles' } });
+    await ping();
+    stop();
+    await ping();
+    cloud.runs.get('run-1')!.status = 'running';
+    device.runsHint([{ runId: 'run-1', action: 'resend' }]);
+    await ping(2);
+    expect([cloud.runs.get('run-1')!.status, device.heartbeat().runs]).toEqual(['failed', undefined]);
+  });
+
   it('a hint about a run that no order started here, or nonsense, does nothing', async () => {
     await ping();
     for (const h of [[{ runId: 'someone', action: 'stop' }], 'x', [null, 5], { a: 1 }]) device.runsHint(h);
