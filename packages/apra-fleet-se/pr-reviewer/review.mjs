@@ -85,7 +85,7 @@ export function createSteps({ agent, ledger, readSession, limitMinutes, log = ()
 
 /** Has the member really use every tool a review needs. Returns what is wrong; [] when all is well. */
 export async function checkTools({ steps, commit, member, folder, probe, outside }) {
-    const { session } = await steps.step('pr-reviewer', `tool check of ${member}`, `This is a test of your tools, not a review. Make each of these calls exactly once, one at a time, whatever the answers are. When one fails, go on with the next.
+    const { session } = await steps.step('apra-pr-reviewer', `tool check of ${member}`, `This is a test of your tools, not a review. Make each of these calls exactly once, one at a time, whatever the answers are. When one fails, go on with the next.
 
 1. Your tool for reading a file: the first 5 lines of ${folder}/${probe.file}
 2. Your tool for searching text in files: ${probe.symbol} in ${folder}/${path.posix.dirname(probe.file)}, at most 3 lines

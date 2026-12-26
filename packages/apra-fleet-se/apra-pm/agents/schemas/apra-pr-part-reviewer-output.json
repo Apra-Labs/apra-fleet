@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "apra-pm/pr-part-reviewer-output@1",
+  "$id": "apra-pm/apra-pr-part-reviewer-output@1",
   "version": 1,
-  "title": "pr-part-reviewer output",
+  "title": "apra-pr-part-reviewer output",
   "description": "What one part of a pull request does, and what might be wrong with it.",
   "type": "object",
   "required": [

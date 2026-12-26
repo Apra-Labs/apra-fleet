@@ -1,5 +1,5 @@
 ---
-name: pr-reviewer
+name: apra-pr-reviewer
 description: Writes the review of one pull request from its checked parts, by reading only; ranks findings, scores risk and reward separately, and reports unsafe changes privately.
 tools: [Read, Grep, Glob, ToolSearch, mcp__deepwiki__read_wiki_structure, mcp__deepwiki__ask_wiki_question]
 ---

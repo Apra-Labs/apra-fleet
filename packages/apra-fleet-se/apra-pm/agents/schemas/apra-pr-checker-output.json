@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "apra-pm/pr-checker-output@1",
+  "$id": "apra-pm/apra-pr-checker-output@1",
   "version": 1,
-  "title": "pr-checker output",
+  "title": "apra-pr-checker output",
   "description": "The verdict on each finding of a pull request review.",
   "type": "object",
   "required": [

@@ -71,10 +71,10 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
 
     // Tries to disprove findings in a session that did not write them.
     async function check(member, label, { diff, findings, openQuestions = [], last = false, ...more }) {
-        const { result } = await steps.step('pr-checker', label, promptOf('Check these findings before they are posted.', { ...places, diff, ...known, ...more }, {
+        const { result } = await steps.step('apra-pr-checker', label, promptOf('Check these findings before they are posted.', { ...places, diff, ...known, ...more }, {
             pr, ...failedTests, findings: findings.map((f, i) => ({ number: i + 1, ...f })),
             ...(openQuestions.length ? { openQuestions: openQuestions.map((question, i) => ({ number: i + 1, question })) } : {}),
-        }), { member, schema: schemaOf('pr-checker'), keepFree: last ? 0 : keepFree, wrapUp: WRAP_UP_S.check });
+        }), { member, schema: schemaOf('apra-pr-checker'), keepFree: last ? 0 : keepFree, wrapUp: WRAP_UP_S.check });
         const verdicts = new Map(result.verdicts.map((v) => [v.number, v]));
         const kept = [];
         const dropped = [];
@@ -91,7 +91,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
     let groups = [{ name: 'The whole change', files: layout.files }];
     if (layout.files.length > 2 && layout.fileDiffs.reduce((n, d) => n + d.lines, 0) > SMALL_CHANGE) {
         try {
-            const { result } = await steps.step('pr-file-grouper', 'group files', promptOf('Sort these files into groups.', {}, { pr: { title: pr.title, description: pr.description }, 'changed files': layout.fileDiffs.map((d) => `${d.file} (${plural(d.lines, 'changed line')})`).join('\n') }), { member: members[0], schema: schemaOf('pr-file-grouper'), keepFree });
+            const { result } = await steps.step('apra-pr-file-grouper', 'group files', promptOf('Sort these files into groups.', {}, { pr: { title: pr.title, description: pr.description }, 'changed files': layout.fileDiffs.map((d) => `${d.file} (${plural(d.lines, 'changed line')})`).join('\n') }), { member: members[0], schema: schemaOf('apra-pr-file-grouper'), keepFree });
             groups = completeGroups(result.groups, layout.files);
         } catch (err) {
             if (err instanceof SessionError) throw err;
@@ -108,9 +108,9 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
         run: async (member) => {
             const diff = path.join(layout.out, `part-${i + 1}.diff`);
             fs.writeFileSync(diff, layout.fileDiffs.filter((d) => group.files.includes(d.file)).map((d) => d.text).join('\n'));
-            const { result: found, cutShort } = await steps.step('pr-part-reviewer', `part ${i + 1}`, promptOf('Review this part of a pull request.', { ...places, diff, history: layout.history, prSource, ...known }, {
+            const { result: found, cutShort } = await steps.step('apra-pr-part-reviewer', `part ${i + 1}`, promptOf('Review this part of a pull request.', { ...places, diff, history: layout.history, prSource, ...known }, {
                 pr, ...failedTests, part: { name: group.name, files: group.files }, otherParts: groups.filter((g) => g !== group).flatMap((g) => g.files).join('\n') || 'none',
-            }), { member, schema: schemaOf('pr-part-reviewer'), keepFree, wrapUp: WRAP_UP_S.part });
+            }), { member, schema: schemaOf('apra-pr-part-reviewer'), keepFree, wrapUp: WRAP_UP_S.part });
             concerns.push(...found.safety.concerns);
             if (cutShort) { incomplete = true; found.limits.push('The time for this part ran out before everything was looked at.'); }
             const part = { ...group, ...found, kept: [], dropped: [], answers: [], checked: true };
@@ -129,7 +129,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
         jobs.push({
             name: 'when merged',
             run: async (member) => {
-                const { result, cutShort } = await steps.step('pr-merge-checker', 'when merged', promptOf('Check what happens when this pull request is merged.', { ...places, diff: layout.diff, ...folders }, { pr, conflicts: conflicts.join('\n') || 'none' }), { member, schema: schemaOf('pr-merge-checker'), keepFree, wrapUp: WRAP_UP_S.part });
+                const { result, cutShort } = await steps.step('apra-pr-merge-checker', 'when merged', promptOf('Check what happens when this pull request is merged.', { ...places, diff: layout.diff, ...folders }, { pr, conflicts: conflicts.join('\n') || 'none' }), { member, schema: schemaOf('apra-pr-merge-checker'), keepFree, wrapUp: WRAP_UP_S.part });
                 if (cutShort) { incomplete = true; result.limits.push('The time ran out before everything about merging was looked at.'); }
                 const findings = result.findings.map((f) => ({ ...f, whenMerged: true }));
                 if (!findings.length) return { ...result, kept: [], dropped: [] };
@@ -151,7 +151,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
     const dropped = [...parts, ...(met ? [met] : [])].flatMap((p) => p.dropped);
 
     // 4. Join the parts into one review.
-    const { result: review, cutShort } = await steps.step('pr-reviewer', 'review', promptOf('Write the review of this pull request.', {
+    const { result: review, cutShort } = await steps.step('apra-pr-reviewer', 'review', promptOf('Write the review of this pull request.', {
         ...places, diff: layout.diff, history: layout.history, ...(layout.discussion ? { discussion: layout.discussion } : {}), prSource, ...known,
     }, {
         pr, ...failedTests,
@@ -161,7 +161,7 @@ export async function reviewPullRequest({ steps, request, layout, members, paral
         checkedFindings: checked.map((f, i) => ({ number: i + 1, ...f })),
         ...(dropped.some((d) => d.verdict) ? { disproved: dropped.filter((d) => d.verdict).map(({ file, line, title, verdict }) => ({ file, line, title, why: verdict.evidence })) } : {}),
         ...(request.earlierFindings?.length ? { earlierFindings: request.earlierFindings } : {}),
-    }), { member: members[0], schema: schemaOf('pr-reviewer'), keepFree: steps.limitSeconds * 0.05, wrapUp: WRAP_UP_S.review });
+    }), { member: members[0], schema: schemaOf('apra-pr-reviewer'), keepFree: steps.limitSeconds * 0.05, wrapUp: WRAP_UP_S.review });
     concerns.push(...review.safety.concerns);
     if (cutShort) { incomplete = true; limits.push('The time for joining the parts ran out before everything was looked at.'); }
 

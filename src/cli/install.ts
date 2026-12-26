@@ -28,6 +28,7 @@ import {
 import { transformAgentForOpenCode, transformAgentForAgy, transformAgentForClaude, transformAgentForCodex, installedAgentRelPath } from './agent-transform.js';
 import { FLEET_DIR } from '../paths.js';
 import { extractWorkflowSubsystemAssets, extractGatewayAssets } from './workflow-assets.js';
+import { isRetiredPrAgent, removeRetiredPrAgents } from './retired-pr-reviewer.js';
 import { downloadAndExtractDolt, verifyDolt, probePathDolt } from './dolt-install.js';
 import { installBeads, beadsMismatchLines, beadsLinkLossWarning, type BeadsInstallDeps, type BeadsInstallResult } from './beads-install.js';
 import { DOLT_VERSION } from './dolt-install.js';
@@ -676,14 +677,14 @@ export function buildDevManifest(root: string): AssetManifest {
 
   const fleetSprintDir = path.join(root, 'packages', 'apra-fleet-se');
   const helloWorldDir = path.join(root, 'examples', 'workflows', 'hello-world');
-  const prReviewerDir = path.join(fleetSprintDir, 'workflows', 'pr-reviewer');
+  const prReviewerDir = path.join(fleetSprintDir, 'workflows', 'apra-pr-reviewer');
   let builtinWorkflows: Record<string, string> | undefined;
   if (fs.existsSync(fleetSprintDir) || fs.existsSync(helloWorldDir)) {
     builtinWorkflows = {
       ...(fs.existsSync(fleetSprintDir) ? collectPackageTree(root, fleetSprintDir, 'fleet-sprint') : {}),
       ...collectShippedDocs(root, fleetSprintDir),
       ...(fs.existsSync(helloWorldDir) ? collectPackageTree(root, helloWorldDir, 'hello-world') : {}),
-      ...(fs.existsSync(prReviewerDir) ? collectPackageTree(root, prReviewerDir, 'pr-reviewer') : {}),
+      ...(fs.existsSync(prReviewerDir) ? collectPackageTree(root, prReviewerDir, 'apra-pr-reviewer') : {}),
     };
   }
 
@@ -814,11 +815,11 @@ export function pruneRetiredAgentFiles(agentsDir: string, llm: string, shipped: 
     // No record yet (first install, or one from before records existed).
   }
   const current = new Set(shipped.map(p => path.normalize(p)));
-  const removed: string[] = [];
+  const removed = removeRetiredPrAgents(agentsDir);
   for (const relPath of previous) {
     const rel = path.normalize(relPath);
     // Only paths inside agentsDir that this release dropped.
-    if (current.has(rel) || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..') continue;
+    if (current.has(rel) || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..' || isRetiredPrAgent(rel)) continue;
     const file = path.join(agentsDir, rel);
     if (fs.existsSync(file)) {
       fs.rmSync(file, { force: true });
@@ -1596,7 +1597,7 @@ Options:
                           Fails with E-MEMBER-AUTOSTART if the auto-start cannot be registered.
   --workflows <mode>      Which workflow assets to install: all (default) or none. Installs
                           ~/.apra-fleet/node_modules (workflow runtime), /schemas (agent role
-                          schemas), and /workflows/{fleet-sprint,hello-world,pr-reviewer}
+                          schemas), and /workflows/{fleet-sprint,hello-world,apra-pr-reviewer}
                           (built-in workflows).
                           fleet-se requires Node.js 22.16+ and npm.
   --force                 Stop a running apra-fleet server before installing (SEA mode only).
@@ -2397,7 +2398,7 @@ ${manualStopHint(pidsAfterStop)}
   }
 
   // --- Workflow-subsystem install step (optional, --workflows all|none) ---
-  // Writes ~/.apra-fleet/{node_modules,schemas,workflows/{fleet-sprint,hello-world,pr-reviewer}}.
+  // Writes ~/.apra-fleet/{node_modules,schemas,workflows/{fleet-sprint,hello-world,apra-pr-reviewer}}.
   // See docs/workflow-subsystem-plan.md Section 6 / Section 2.1 for the layout.
   if (installWorkflows) {
     // Two steps follow workflows (dolt, then Beads) before the optional service step.

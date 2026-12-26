@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// apra-fleet workflow pr-reviewer: reviews one pull request and writes the result to a file.
+// apra-fleet workflow apra-pr-reviewer: reviews one pull request and writes the result to a file.
 // It posts nothing: see service/ for the part that talks to GitHub.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,7 +16,7 @@ import { checkTools, createSteps } from './review.mjs';
 import { readConfig } from './config.mjs';
 import { MAX_PARALLEL, reviewPullRequest } from './stages.mjs';
 
-const USAGE = `Usage: apra-fleet workflow pr-reviewer --config <file.json> --request <file.json> --result <file.json>
+const USAGE = `Usage: apra-fleet workflow apra-pr-reviewer --config <file.json> --request <file.json> --result <file.json>
 
   --config   members, reviewsDir, branch, limitMinutes, probe, afterIndex (see docs/pr-reviewer.md in the apra-fleet repository)
   --request  number, head, title, body, author, prSource (internal or external), ciStatus, failedTests, earlierFindings, discussion

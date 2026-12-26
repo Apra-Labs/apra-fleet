@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "apra-pm/pr-merge-checker-output@1",
+  "$id": "apra-pm/apra-pr-merge-checker-output@1",
   "version": 1,
-  "title": "pr-merge-checker output",
+  "title": "apra-pr-merge-checker output",
   "description": "What happens when the pull request is merged into the target branch as it is today. Posted on the PR.",
   "type": "object",
   "required": [

@@ -36,6 +36,7 @@ import {
 } from './config.js';
 import { getRunningApraFleetProcesses, type RunningApraFleetProcess } from './install-guard.js';
 import { BUILTIN_WORKFLOW_NAMES } from './workflow-assets.js';
+import { RETIRED_WORKFLOW, removeRetiredPrAgents, removeRetiredPrWorkflow } from './retired-pr-reviewer.js';
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { claudePluginsDir, isApraFleetStatusLine, uninstallClaudeMod } from './claude-mod.js';
 
@@ -210,7 +211,7 @@ interface WorkflowsCleanupResult {
   keptUserWorkflows: string[];
 }
 
-function cleanupWorkflows(dryRun: boolean): WorkflowsCleanupResult {
+export function cleanupWorkflows(dryRun: boolean): WorkflowsCleanupResult {
   let anythingRemoved = false;
   let keptUserWorkflows: string[] = [];
 
@@ -253,8 +254,18 @@ function cleanupWorkflows(dryRun: boolean): WorkflowsCleanupResult {
       } catch { /* fall back to the static list */ }
     }
 
+    // The old name can hold the user's own files, so it is never removed as a whole.
+    builtinNames = builtinNames.filter(name => name !== RETIRED_WORKFLOW);
+    const retired = removeRetiredPrWorkflow(WORKFLOWS_DIR, dryRun);
+    for (const file of retired) {
+      console.log(`  - Removing retired workflow file: ${file}`);
+      anythingRemoved = true;
+    }
+
     const entries = (fs.readdirSync(WORKFLOWS_DIR, { withFileTypes: true }) || []) as fs.Dirent[];
-    const dirNames = entries.filter(e => e.isDirectory()).map(e => e.name);
+    // In a dry run the old folder is still there, although nothing of the user's is in it.
+    const oldFolderGoes = retired.length > 0 && dryRun && fs.readdirSync(path.join(WORKFLOWS_DIR, RETIRED_WORKFLOW)).length === retired.length;
+    const dirNames = entries.filter(e => e.isDirectory() && !(oldFolderGoes && e.name === RETIRED_WORKFLOW)).map(e => e.name);
     keptUserWorkflows = dirNames.filter(name => !builtinNames.includes(name));
 
     for (const name of dirNames) {
@@ -622,9 +633,9 @@ async function askConfirmation(prompt: string): Promise<string | null> {
  * it does not ship -- the user's own agents -- and the folder itself are kept.
  * Returns how many shipped files were present.
  */
-function removeShippedAgentFiles(agentsDir: string, llm: LlmProvider, dryRun: boolean): number {
-  let present = 0;
+export function removeShippedAgentFiles(agentsDir: string, llm: LlmProvider, dryRun: boolean): number {
   const subdirs = new Set<string>();
+  let present = removeRetiredPrAgents(agentsDir, dryRun).length;
   for (const { relPath } of loadAgentAssets()) {
     const file = path.join(agentsDir, installedAgentRelPath(llm, relPath));
     if (!fs.existsSync(file)) continue;

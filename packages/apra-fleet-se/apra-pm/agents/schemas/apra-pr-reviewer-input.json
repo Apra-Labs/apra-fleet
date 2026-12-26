@@ -1,9 +1,9 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "apra-pm/pr-reviewer-input@1",
+  "$id": "apra-pm/apra-pr-reviewer-input@1",
   "version": 1,
-  "title": "pr-reviewer input",
-  "description": "Required dispatch-context keys for the pr-reviewer role, per agents/pr-reviewer.md Inputs section. Consumed by callers for pre-dispatch validation only -- never appended to the prompt or shown to the LLM.",
+  "title": "apra-pr-reviewer input",
+  "description": "Required dispatch-context keys for the apra-pr-reviewer role, per agents/apra-pr-reviewer.md Inputs section. Consumed by callers for pre-dispatch validation only -- never appended to the prompt or shown to the LLM.",
   "type": "object",
   "required": [
     "pr",
