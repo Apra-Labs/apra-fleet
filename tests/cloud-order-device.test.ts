@@ -48,11 +48,10 @@ it.each(SHELLS)('no clone, no origin, a folder as origin, a folder that is gone,
   await runner.tend({ creds, members: () => ids, changed: () => {}, log: { all: () => [] } } as unknown as OrderRound);
   await expect.poll(() => runner.problems(creds, [], ['mem-plain']).length, { timeout: 60_000 }).toBe(1);
   await expect.poll(() => asked, { timeout: 60_000 }).toBeGreaterThanOrEqual(11);
-  await new Promise((r) => setTimeout(r, 20));
-  expect(runner.problems(creds, [], ['bad id'])).toEqual([]);
-  expect(Object.fromEntries(runner.problems(creds, [], ids).map((p) => [p.code, p.members]))).toEqual({
+  await expect.poll(() => Object.fromEntries(runner.problems(creds, [], ids).map((p) => [p.code, p.members])), { timeout: 60_000 }).toEqual({
     origin_unreadable: ['mem-plain'], origin_missing: ['mem-bare-of-origin'], origin_not_on_server: ['mem-local-origin'], member_offline: ['mem-gone'],
   });
+  expect(runner.problems(creds, [], ['bad id'])).toEqual([]);
 }, 90_000);
 
 it('whether a sprint may renew the access of a member: by the App, the provider and the stored token, and only a certain no is a no', () => {

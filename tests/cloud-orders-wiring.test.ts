@@ -24,18 +24,20 @@ let asked: string[];
 let beats: any[];
 let answers: any[];
 let ordersSeq: number | undefined;
+/** The order ended: the cloud lists it no longer. */
+let ended: boolean;
 
 beforeEach(() => {
-  asked = []; beats = []; answers = []; ordersSeq = 1;
+  asked = []; beats = []; answers = []; ordersSeq = 1; ended = false;
   const k = newKey();
   const order = signedOrder(k, 'startSprint', Date.now());
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const what = `${init?.method ?? 'GET'} ${new URL(String(input)).pathname.replace(`/v1/ws/${WS}`, '')}`;
     asked.push(what);
     if (what === 'POST /device/heartbeat') { beats.push(JSON.parse(String(init!.body))); return Response.json({ serverTime: 1, changeSeq: 1, ...(ordersSeq === undefined ? {} : { ordersSeq }), channels: { v: 1, rev: 1, pingIntervalSec: 300, hint: [{ kind: 'heartbeat' }] } }); }
-    if (what === 'GET /device/orders') return Response.json({ ordersSeq: 1, orders: [order], more: false });
+    if (what === 'GET /device/orders') return Response.json({ ordersSeq: 1, orders: ended ? [] : [order], more: false });
     if (what === 'GET /bootstrap') return Response.json({ commandKeys: [k.key], members: [{ id: 'm', deviceId: DEV }], projects: [{ id: PROJ, supervisor: { memberId: 'm', generation: 3 } }] });
-    if (what.endsWith('/outcome')) { answers.push(JSON.parse(String(init!.body))); return Response.json({}); }
+    if (what.endsWith('/outcome')) { const said = JSON.parse(String(init!.body)); answers.push(said); ended ||= said.state !== 'received'; return Response.json({}); }
     return new Response('{}', { status: 503 });
   });
 });
@@ -79,17 +81,19 @@ describe('sprint orders in the server', () => {
     const logs: string[] = [];
     const handle = await startCloudServices((m) => logs.push(m));
     try {
-      await vi.waitFor(() => expect(answers).toHaveLength(2), { timeout: 20_000, interval: 20 });
+      // Its end, and the beat that tells what changed by it.
+      await vi.waitFor(() => { expect(ended).toBe(true); expect(beats.at(-1).problems).toEqual([expect.objectContaining({ code: 'supervisor_off' })]); }, { timeout: 20_000, interval: 20 });
       expect(answers).toEqual([{ state: 'received' }, expect.objectContaining({ state: 'refused', code: 'member_not_linked' })]);
       expect(fs.existsSync(path.join(path.dirname(cloudOrderLogPath()), 'cloud-order-work.json'))).toBe(false);
       expect(fs.existsSync(cloudOrderLogPath())).toBe(true);
-      expect(beats.length).toBeGreaterThan(0);
+      // Nothing is said before the first look; after it, that no supervisor runs here.
+      expect([beats[0].facts, beats[0].problems]).toEqual([expect.not.objectContaining({ supervisors: expect.anything() }), undefined]);
       for (const b of beats) {
-        expect(b.facts).toBeDefined();
-        expect(Object.keys(b.facts)).not.toContain('supervisors');
+        expect(b.facts?.supervisors ?? []).toEqual([]);
         expect(JSON.stringify(b)).not.toMatch(/orders|startSprint|stopSprint/i);
       }
       expect(asked.filter((a) => a.includes('claim'))).toEqual([]);
+      expect(asked.filter((a) => a === 'GET /device/orders')).toHaveLength(1);
     } finally { handle.stop(); }
   });
 

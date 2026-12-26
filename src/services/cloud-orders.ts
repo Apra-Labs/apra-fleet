@@ -187,6 +187,8 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     let failures = 0;
     let failed = false;
     let open = false;
+    /** Orders told as open in this round that did not end in it. */
+    const leftOpen = new Set<string>();
     let reread = false;
     const problems: Problem[] = [];
 
@@ -258,6 +260,8 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
         ? { state: 'applied', ...(e.notEnded ? { notEnded: e.notEnded } : {}), ...(e.leftMessage !== undefined ? { message: e.leftMessage } : {}) }
         : { state: 'refused', ...e.error! });
       if (r.kind === 'final') once(`end:${e.orderId}`, `cloud orders: ${nameOf(e)}: ${e.state} here; the cloud has ended it another way (${logSafe(r.code)})`);
+      // One that has ended is no reason to ask for the list again.
+      if (r.kind !== 'again') leftOpen.delete(e.orderId);
       if (r.kind !== 'again' && !e.reported) log.put({ ...e, reported: true });
       return r.kind;
     }
@@ -270,7 +274,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
 
     /** It stays open; the cloud is told so, and the reason, when it does not know. */
     async function leaveOpen(e: OrderLogEntry, listedAs: unknown, waiting?: Reason): Promise<OrderLogEntry | null> {
-      open = true;
+      leftOpen.add(e.orderId);
       if (listedAs === 'received' && e.receivedTold && sameReason(toldOf(e), waiting)) return e;
       const r = await send(e, { state: 'received', ...(waiting ? { waiting } : {}) });
       if (r.kind === 'ok') {
@@ -454,7 +458,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       }
       // After the list: what is looked after never holds up a stop.
       const tend = async () => { await runner?.tend(roundOf(undefined)); };
-      if (!fetchOrders) { await tend(); return { seq: null, open, failed, problems }; }
+      if (!fetchOrders) { await tend(); return { seq: null, open: open || leftOpen.size > 0, failed, problems }; }
       const r = await call('GET', '/device/orders', MAX_ORDERS_BYTES);
       if (!r) { await tend(); throw new RoundFailed(); }
       const seq = r.status === 200 && isObj(r.body) ? readSeq(r.body.ordersSeq) : null;
@@ -478,7 +482,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       // What ended here and the cloud does not know yet.
       const late = log.all().filter((e) => (e.state === 'applied' || e.state === 'refused') && !e.reported && !reportedNow.has(e.orderId));
       for (const e of late.slice(0, MAX_LATE_REPORTS)) await reportEnd(e);
-      return { seq, open: open || (r.body as Obj).more === true || late.length > MAX_LATE_REPORTS, failed, problems };
+      return { seq, open: open || leftOpen.size > 0 || (r.body as Obj).more === true || late.length > MAX_LATE_REPORTS, failed, problems };
     }
   }
 
