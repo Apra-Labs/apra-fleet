@@ -332,7 +332,7 @@ describe('a nightly that stays red', () => {
     const cut = { ...failed(WIN, ['windows-2022']), conclusion: 'cancelled' };
     const text = redAlert(redStreak([at(25, [cut], 'cancelled'), at(24, noBuild)]), opts);
     expect(text).toContain('concluded `cancelled`');
-    expect(text).toContain(`- \`${WIN}\` (cancelled)`);
+    expect(text).toContain(`- \`${WIN}\` (stopped while running (a time limit or a cancel))`);
   });
 
   it('counts and names a streak longer than the runs whose jobs were read', () => {
@@ -383,18 +383,27 @@ describe('a nightly that stays red', () => {
     expect(redAlert(redStreak([at(25, noBuild), at(24, noBuild)]), opts)).not.toContain('Earlier runs of this streak');
   });
 
-  it('does not count jobs a cancel cut short as failures of an earlier night or attempt', () => {
-    const cut = { ...failed(WIN, ['windows-2022']), conclusion: 'cancelled' };
-    expect(redStreak([at(25, noBuild), at(24, [cut], 'cancelled')]).earlier).toMatchObject([{ names: [], masked: [], cut: [WIN] }]);
-    expect(redAlert(redStreak([at(25, noBuild), at(24, [cut], 'cancelled')]), opts)).toContain(`stopped while running: \`${WIN}\``);
-    expect(redStreak([at(25, noBuild), at(24, [cut])]).earlier).toHaveLength(1);
-    const night = { ...nightly, jobs: [failed(WIN, ['windows-2022'])], prevScheduledJobs: [cut], attempt: 1, streak: 2 };
-    expect(decide({ ...night, prevScheduledConclusion: 'cancelled' }).action).toBe('rerun');
-    expect(decide({ ...night, prevScheduledConclusion: 'failure' }).action).toBe('dispatch');
-    const again = { ...nightly, jobs: [failed(WIN, ['windows-2022'])], prevJobs: [cut], attempt: 2 };
-    expect(decide({ ...again, prevConclusion: 'cancelled' }).action).toBe('rerun');
-    expect(decide({ ...again, prevConclusion: 'failure' }).action).toBe('dispatch');
-    expect(decide({ ...again, event: 'push', prevConclusion: 'cancelled' }).action).toBe('dispatch');
+  // A job over timeout-minutes concludes `cancelled`, and so may its run.
+  const hang = { ...failed(WIN, ['windows-2022']), conclusion: 'cancelled' };
+
+  it('dispatches for a hang followed by a failure, across nights and attempts', () => {
+    const night = { ...nightly, jobs: [failed(WIN, ['windows-2022'])], prevScheduledJobs: [hang], attempt: 1, streak: 2 };
+    expect(decide(night).action).toBe('dispatch');
+    for (const event of ['schedule', 'push']) {
+      expect(decide({ ...nightly, event, jobs: [failed(WIN, ['windows-2022'])], prevJobs: [hang], attempt: 2 }).action).toBe('dispatch');
+    }
+  });
+
+  it('names a hang followed by a lost re-run, and blames neither a person nor the shortage', () => {
+    const mac = 'undici-pack-install (macos-15)';
+    const hung = { ...failed(mac, ['macos-15']), conclusion: 'cancelled', run_attempt: 1 };
+    const jobs = [hung, ...noBuild.map((j) => ({ ...j, run_attempt: 2 }))];
+    const text = redAlert(redStreak([at(25, jobs), at(24, jobs, 'cancelled')]), opts);
+    expect(text).toContain(`\`${mac}\`: stopped while running (a time limit or a cancel) in attempt 1`);
+    expect(text).not.toContain('GitHub had no Mac free:');
+    const earlier = redAlert(redStreak([at(25, noBuild), at(24, [hang], 'cancelled')]), opts);
+    expect(earlier).toContain(`\`${WIN}\`, stopped while running (a time limit or a cancel)`);
+    expect(redAlert(redStreak([at(25, [hang], 'cancelled'), at(24, noBuild)]), opts)).toContain('a job time limit, a person or a concurrency rule');
   });
 });
 
@@ -415,8 +424,6 @@ describe('main-guard red-streak alert wiring', () => {
     expect(route).toContain("(github.event.workflow_run.event == 'schedule' &&\n");
     expect(route).toContain('!contains(fromJSON(\'["success", "skipped", "neutral"]\'), github.event.workflow_run.conclusion)');
     expect(route).toContain('--conclusion "$CONCLUSION" --streak "${STREAK:-1}"');
-    expect(route).toContain('PREV_CONCLUSION: ${{ steps.runs.outputs.prev_conclusion }}');
-    expect(route).toContain('prevConclusion: $pc, prevScheduledConclusion: $nc');
   });
 
   it('runs only for the alert action, can write issues and nothing else, and holds no secret', () => {
@@ -474,6 +481,12 @@ describe('red-alert.mjs against a stubbed gh', () => {
     return writes;
   };
   const open = [{ number: 50, user: { login: BOT }, body: marker }];
+
+  it('takes no issue by someone else and no pull request for its own', () => {
+    for (const other of [{ ...open[0], user: { login: 'someone' } }, { ...open[0], pull_request: {} }]) {
+      expect(go({ issues: [other] })[0].to).toBe('POST repos/o/r/issues');
+    }
+  });
   const comment = (body: string, login = BOT) => ({ id: 900, user: { login }, body });
 
   it('opens the issue and posts one comment with one mention', () => {

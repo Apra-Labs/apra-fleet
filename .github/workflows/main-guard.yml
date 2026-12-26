@@ -130,7 +130,6 @@ jobs:
         env:
           PREV_RUN_ID: ${{ steps.runs.outputs.prev_run_id }}
           STREAK: ${{ steps.runs.outputs.streak }}
-          PREV_CONCLUSION: ${{ steps.runs.outputs.prev_conclusion }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: |
           set -euo pipefail
@@ -144,11 +143,8 @@ jobs:
           else
             echo '[]' > "$RUNNER_TEMP/night.json"
           fi
-          # A cancelled attempt or night cut its jobs short: not failures.
-          before=""
-          if [ "$RUN_ATTEMPT" -gt 1 ]; then before="$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/attempts/$(( RUN_ATTEMPT - 1 ))" --jq '.conclusion')"; fi
-          jq -n --arg pc "$before" --arg nc "${PREV_CONCLUSION:-}" --slurpfile j "$RUNNER_TEMP/jobs.json" --slurpfile p "$RUNNER_TEMP/prev.json" --slurpfile n "$RUNNER_TEMP/night.json" \
-            '{jobs: $j[0], prevJobs: $p[0], prevScheduledJobs: $n[0], prevConclusion: $pc, prevScheduledConclusion: $nc}' \
+          jq -n --slurpfile j "$RUNNER_TEMP/jobs.json" --slurpfile p "$RUNNER_TEMP/prev.json" --slurpfile n "$RUNNER_TEMP/night.json" \
+            '{jobs: $j[0], prevJobs: $p[0], prevScheduledJobs: $n[0]}' \
             | node scripts/ci/main-guard-route.mjs --attempt "$RUN_ATTEMPT" --event "$RUN_EVENT" --workflow "$WORKFLOW_NAME" \
                 --conclusion "$CONCLUSION" --streak "${STREAK:-1}"
 

@@ -16,7 +16,8 @@ name: Retry macOS jobs that never got a machine
 # failed jobs under the same rules, up to attempt 6, within the limits of
 # capacity-retry.mjs (failed, idle 2h, younger than 20h, nothing of that
 # workflow queued, pending or running on main, and no lost job whose newest
-# verdict is a failure). The sweep itself is scripts/ci/nightly-sweep.mjs. The 2h idle limit keeps it behind the
+# verdict is a failure). The sweep itself is
+# scripts/ci/nightly-sweep.mjs. The 2h idle limit keeps it behind the
 # immediate retries (this one and regression-macos-retry.yml), so no two
 # workflows re-run the same attempt. The ticks follow the nightlies' finish;
 # GitHub may start them hours late, which those limits, not the cron, cover.

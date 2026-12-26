@@ -1,12 +1,24 @@
 // The gh calls shared by nightly-sweep.mjs and red-alert.mjs. Both take `gh`
 // as a function (arguments in, stdout out) so tests can stub it.
 import { execFileSync } from 'node:child_process';
-import { capacityLost, neverStarted, markCut } from './capacity-retry.mjs';
 
 export const realGh = (args) =>
-  execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] });
+  execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 
-export const getJson = (gh, url) => JSON.parse(gh(['api', url]));
+/** Reads are tried this often, `pauseMs` longer each time. Writes are never repeated. */
+export const retry = { tries: 3, pauseMs: 2000 };
+const TRANSIENT = /HTTP 50[234]|timeout|timed out|ETIMEDOUT|ECONNRESET|EAI_AGAIN|connection (reset|refused)|error connecting|unexpected EOF/i;
+
+export function getJson(gh, url) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return JSON.parse(gh(['api', url]));
+    } catch (err) {
+      if (attempt >= retry.tries || !TRANSIENT.test(`${err.stderr ?? ''} ${err.message}`)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, attempt * retry.pauseMs);
+    }
+  }
+}
 
 /** Pages of a list endpoint, until `done(items)` or the last one. `key`: the array's field, if wrapped. */
 export function paged(gh, url, key, done = () => false) {
@@ -20,21 +32,7 @@ export function paged(gh, url, key, done = () => false) {
   return items;
 }
 
-/**
- * Every attempt's jobs of a run, up to `lastAttempt`, with the jobs of earlier
- * attempts that were cancelled as a whole marked as cut.
- */
+/** Every attempt's jobs of a run, up to `lastAttempt`. */
 export function attemptJobs(gh, repo, runId, lastAttempt) {
-  const jobs = paged(gh, `repos/${repo}/actions/runs/${runId}/jobs?filter=all`, 'jobs').filter(
-    (j) => !(j.run_attempt > lastAttempt),
-  );
-  // Only a job cut mid-step needs its attempt's conclusion.
-  const doubtful = new Set(
-    jobs.filter((j) => j.conclusion === 'cancelled' && !capacityLost(j) && !neverStarted(j) && j.run_attempt < lastAttempt).map((j) => j.run_attempt),
-  );
-  if (doubtful.size === 0) return jobs;
-  const concluded = new Map(
-    [...doubtful].map((n) => [n, getJson(gh, `repos/${repo}/actions/runs/${runId}/attempts/${n}`).conclusion]),
-  );
-  return jobs.map((j) => markCut([j], concluded.get(j.run_attempt))[0]);
+  return paged(gh, `repos/${repo}/actions/runs/${runId}/jobs?filter=all`, 'jobs').filter((j) => !(j.run_attempt > lastAttempt));
 }

@@ -12,9 +12,9 @@
 // succeed. A job that failed, timed out, or was cancelled after a step started
 // (a test step included) is never re-run, so a real failure always stays red.
 // isBad() and isReal() are the one statement of those rules; main-guard-route.mjs
-// uses them too. A job cancelled in a run or attempt that itself concluded
-// cancelled was cut short, not failed: callers mark such jobs with markCut().
-// (A job timeout also cancels the job, so a cancel alone proves nothing.)
+// uses them too. A job cancelled after it started counts as a failure: a job
+// over its timeout-minutes concludes `cancelled`, the same as one a person
+// cancelled.
 //
 // The sweep passes every attempt's jobs (filter=all). For a job lost now, the
 // newest attempt in which it ran to a verdict decides: if it failed there the
@@ -88,17 +88,16 @@ export function isBad(job) {
 
 /**
  * A bad job that is a failure of its own: not capacity loss, not an aggregator
- * that failed because of another job, not a job a run's cancel cut short.
+ * that failed because of another job.
  */
 export function isReal(job) {
   if (!isBad(job) || capacityLost(job)) return false;
-  if (job.cut && job.conclusion === 'cancelled') return false;
   return !(AGGREGATOR.test(job.name) && job.conclusion === 'failure');
 }
 
-/** Marks the jobs of a run or attempt that concluded cancelled. */
-export function markCut(jobs, conclusion) {
-  return conclusion === 'cancelled' ? jobs.map((j) => ({ ...j, cut: true })) : jobs;
+/** True for a job cancelled after it started: by its time limit or by a cancel. */
+export function stoppedMidRun(job) {
+  return job.conclusion === 'cancelled' && !capacityLost(job) && !neverStarted(job);
 }
 
 /** What one attempt proved about a job: 'pass', 'fail' or null (it did not run to a verdict). */

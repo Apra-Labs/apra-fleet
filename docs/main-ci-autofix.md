@@ -130,11 +130,14 @@ job, the newest attempt in which it ran to a verdict decides. Where that was a
 failure, the run stays red, and the red-streak alert names it once the nightly
 has been red for 2 runs.
 
+A job over its `timeout-minutes` concludes `cancelled`, as does a job a person
+cancels, so a job cancelled after it started counts as a failure.
+
 A re-run may still be going when the next night starts. Scheduled regression
-runs do not cancel one another, so the new night waits for it (normally under
-two hours; GitHub lets a queued job wait up to 24h). Only one run waits per
-group: a further one replaces it. A manual run on main still cancels what is
-running there.
+runs do not cancel one another, so the new night waits for it. The wait has no
+single bound: GitHub lets each queued job wait up to 24h, and a run can queue
+for more than one job. Only one run waits per group: a further one replaces it.
+A manual run on main still cancels what is running there.
 
 See "A nightly that stays red" for the alert.
 
@@ -144,8 +147,7 @@ is dispatched without a flake re-run.
 ## A nightly that stays red
 
 A nightly red for 2 or more consecutive scheduled runs on main is meant to end
-in an autofix dispatch or one visible alert, whatever the mix of causes. Two
-limits:
+in an autofix dispatch or one visible alert, whatever the mix of causes. Limits:
 
 - an API error in main-guard fails that main-guard run and posts nothing, so
   the alert can wait for the nightly's next run (a night);
@@ -156,7 +158,8 @@ limits:
 
 `red-alert` (main-guard.yml) covers the runs that would otherwise end in
 nothing: capacity loss, a run with no failed job, and a run that concluded
-other than `failure` (cancelled, timed out), which main-guard and the sweep
+other than `failure` (`cancelled`, which is also what a job over its time
+limit gets), which main-guard and the sweep
 never re-run or dispatch (the immediate macOS retries may re-run a `cancelled`
 one). It waits while an immediate re-run of the attempt is pending, but
 not for the sweep's later ones. The nightly's one `main-red` + `nightly`
