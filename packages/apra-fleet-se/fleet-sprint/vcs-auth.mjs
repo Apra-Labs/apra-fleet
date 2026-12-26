@@ -105,8 +105,14 @@ async function listCredentialStoreNames(fleetApi) {
         const parsed = JSON.parse(resultText(await fleetApi.credentialStoreList()));
         if (!Array.isArray(parsed)) return null;
         return parsed
-            // A cloud secret cannot be provisioned to a member, nor a local one that it replaces: no remedy.
-            .map((entry) => (entry && typeof entry.name === 'string' && entry.scope !== 'cloud' && entry.wins !== 'cloud' ? entry.name : null))
+            // Of a cloud secret and a local one of the same name only the one that is used counts,
+            // and a cloud secret that cannot be used now is no remedy.
+            .map((entry) => {
+                if (!entry || typeof entry.name !== 'string') return null;
+                const cloud = entry.scope === 'cloud';
+                if (cloud && entry.unavailable) return null;
+                return !entry.wins || entry.wins === (cloud ? 'cloud' : 'local') ? entry.name : null;
+            })
             .filter((name) => name !== null);
     } catch {
         return null;
@@ -567,7 +573,7 @@ async function provisionVcsAuthForMember({ fleetApi, command, member, log = () =
             record = await readMemberRecord(member, fleetApi);
         } catch { /* unknown: reported like a member with no credential */ }
         const deployed = (record && Array.isArray(record.vcsCredentials) ? record.vcsCredentials : [])
-            .filter((c) => c && c.provider === provider && !(Date.parse(c.expiresAt) <= Date.now()));
+            .filter((c) => c && c.provider === provider && !c.removalPending && !(Date.parse(c.expiresAt) <= Date.now()));
         if (deployed.length > 0) {
             const existingCredential = deployed.map((c) => `label '${c.label}', scope ${redactUrlUserinfo(c.scopeUrl) || 'unknown'}`).join('; ');
             log(`${logPrefix}: no '${provider}' app is configured on the fleet server; going on with the credential recorded on member '${member}' (${existingCredential}), as far as its scope covers the repository.`);
