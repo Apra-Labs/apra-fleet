@@ -26,6 +26,7 @@ import { escapeWindowsArg, escapeDoubleQuoted } from '../os/os-commands.js';
 import { resolveTilde } from './execute-command.js';
 import { setStoredPid, clearStoredPidIf } from '../utils/agent-helpers.js';
 import { tryKillPid, killMemberPid, isPidAlive } from '../utils/pid-helpers.js';
+import { noteDispatchPid } from '../utils/dispatch-pid-hook.js';
 import { watchCaller } from '../services/mcp-client-cancel.js';
 import { markDetached, finishDetached, runningDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
 import { recoverOrphanedDispatch, probeRemoteProcess } from '../services/orphan-recovery.js';
@@ -2022,6 +2023,8 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   const onPidCaptured = (pid: number) => {
     capturedPid = pid;
     scope.info(`pid=${pid}`);
+    // Before the stop check: a process that is about to be killed is recorded too.
+    noteDispatchPid(agent.id, dispatchSprintId, pid);
     // A stop, cancel or stall that arrived after the launch but before this pid
     // was known found nothing to kill. Kill this pid: the stored one may be a
     // newer run's, and so may the stall entry.
