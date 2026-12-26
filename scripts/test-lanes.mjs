@@ -1,6 +1,7 @@
 // Test lanes: the one place that decides which test files a run selects.
 //
-//   core (default)  every pull request and merge-queue run.
+//   core (default)  every pull request and merge-queue run (CI: Linux and
+//                   Windows; macOS runs after the merge, in the full lane).
 //   full            every push to main, a release tag, and workflow_dispatch:
 //                   every test file, on every OS (macOS on Intel), plus the
 //                   nightly Apple silicon run (macos-arm-nightly.yml).
@@ -74,8 +75,8 @@ export const FULL_ONLY_VITEST = [
 
 /**
  * Core lane runs these on Linux only; the full lane runs them on every OS.
- * Every other test file runs on all 3 OS per PR, so a new file is safe by
- * default. Only clearly OS-independent, non-security files belong here: each
+ * Every other test file is in the core lane of every OS, so a new file is safe
+ * by default. Only clearly OS-independent, non-security files belong here: each
  * was reviewed, and its reason says what it tests. None of them tests auth,
  * tokens or secrets, permissions or grants, shell quoting or escaping,
  * install or hooks, scope or isolation (member, repo, tenant), path shape

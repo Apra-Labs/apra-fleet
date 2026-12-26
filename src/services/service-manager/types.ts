@@ -61,6 +61,16 @@ export interface ServiceStatus {
  */
 export type RegisterResult = 'created' | 'reused' | 'run-key';
 
+/** Property register() sets on the error it throws when only the user's login
+ *  session is missing: the service definition is in place and the OS loads it
+ *  at the next login. See awaitsLogin(). */
+export const AWAITS_LOGIN = 'awaitsLogin';
+
+/** True for a register() failure that the user's next login resolves by itself. */
+export function awaitsLogin(err: unknown): boolean {
+  return !!err && (err as Record<string, unknown>)[AWAITS_LOGIN] === true;
+}
+
 /**
  * Why a stop is happening. 'install' = install --force is stopping the service
  * and owns all operator guidance (it clears the stopped marker and prints the

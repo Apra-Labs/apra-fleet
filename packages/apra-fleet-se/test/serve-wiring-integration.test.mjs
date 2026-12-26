@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 import { createBeadsFixture, envWithoutBeadsDir } from './helpers/beads-fixture.mjs';
+import { stubFleet } from './helpers/stub-fleet.mjs';
 import { createProcessTracker, killOwned } from './helpers/owned-pids.mjs';
 
 // =============================================================================
@@ -164,6 +165,7 @@ function httpPostJson(port, urlPath, payload, host = '127.0.0.1') {
 describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real supervisor process', () => {
     let serve;
     let port;
+    let fleet;
     // apra-fleet-7dir.18: flipped by the spawned `serve` subprocess's own
     // 'exit' event, so the readiness polls below (isAlive) can fail FAST if
     // the process has genuinely died, independent of however generous their
@@ -180,6 +182,8 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
     test('boots bin/serve.mjs as a real subprocess on an ephemeral port', async () => {
         const dataDir = await mkTmp('eft483-serve-data-');
         const seDataDir = await mkTmp('eft483-serve-se-');
+        fleet = await stubFleet(['toy-doer']);
+        fleet.publish(dataDir);
         port = await getFreePort();
         beadsFixture = await createBeadsFixture();
         fixtureCleanups.push(beadsFixture.cleanup);
@@ -225,6 +229,7 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
     });
 
     after(async () => {
+        if (fleet) await fleet.close();
         if (!serve) return;
         try {
             await httpGet(port, '/api/health');
@@ -347,5 +352,17 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
         assert.equal(res.status, 400, JSON.stringify(res.json));
         assert.ok(res.json && typeof res.json.error === 'string' && res.json.error.length > 0);
         assert.equal(res.json.field, 'issue');
+    });
+
+    test('POST /api/sprints/check probes the members through the fleet server and launches nothing', async () => {
+        const res = await httpPostJson(port, '/api/sprints/check', { issue: 'toy-1', branch: 'feat/a', base: 'main', members: ['toy-doer', 'ghost'] });
+        assert.equal(res.status, 200, JSON.stringify(res.json));
+        assert.equal(res.json.ok, false);
+        const codes = res.json.findings.map((f) => `${f.code} ${f.member ?? ''}`.trim());
+        assert.ok(codes.includes('member_not_registered ghost'), codes.join(', '));
+        assert.ok(fleet.calls.some((c) => c.name === 'member_detail' && c.args.member_name === 'toy-doer'));
+        assert.ok(fleet.calls.some((c) => c.name === 'execute_command' && c.args.command === 'git remote get-url origin' && c.args.member_name === 'toy-doer'));
+        const sprints = JSON.parse((await httpGet(port, '/api/sprints')).body);
+        assert.equal((sprints.sprints ?? sprints).length, 0);
     });
 });

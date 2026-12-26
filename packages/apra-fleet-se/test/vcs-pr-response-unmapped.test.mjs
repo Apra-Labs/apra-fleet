@@ -169,16 +169,20 @@ describe('update path: a 2xx HTML page on find is a failure, not an empty list',
 });
 
 describe('classifyPrResponseBody is not exponential on hostile bodies', () => {
+    // A backtracking pattern takes 2^n steps on the first body. n = 31 is well above the
+    // limit and still ends, so such a pattern fails here instead of hanging the run; the
+    // limit is far above a pause of a loaded machine.
+    const LIMIT_MS = 5000;
     test('pathological comment run classifies fast', () => {
-        const body = '<!--' + '--><!--'.repeat(40);
+        const body = '<!--' + '--><!--'.repeat(31);
         const t0 = Date.now();
         const r = classifyPrResponseBody(body);
-        assert.ok(Date.now() - t0 < 50, 'took ' + (Date.now() - t0) + 'ms');
+        assert.ok(Date.now() - t0 < LIMIT_MS, 'took ' + (Date.now() - t0) + 'ms');
         assert.equal(r.html, false);
         const big = '<!--' + '--><!--'.repeat(100000);
         const t1 = Date.now();
         classifyPrResponseBody(big);
-        assert.ok(Date.now() - t1 < 50);
+        assert.ok(Date.now() - t1 < LIMIT_MS, 'took ' + (Date.now() - t1) + 'ms');
         assert.equal(classifyPrResponseBody('<!-- c --><!DOCTYPE html><html>').html, true);
     });
 });

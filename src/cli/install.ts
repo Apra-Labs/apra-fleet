@@ -9,7 +9,7 @@ import type { LlmProvider } from '../types.js';
 import { BUILTIN_DEFAULT_PORT, DEFAULT_PORT, DEFAULT_HOST, LOG_FILE_PATH, recordedMemberInstallPort, resolveServerPort, validPort } from '../paths.js';
 import { getServiceManager } from '../services/service-manager/index.js';
 import type { ServiceManager } from '../services/service-manager/types.js';
-import { LINUX_UNIT_NAME, MACOS_PLIST_LABEL, WINDOWS_TASK_NAME } from '../services/service-manager/types.js';
+import { awaitsLogin, LINUX_UNIT_NAME, MACOS_PLIST_LABEL, WINDOWS_TASK_NAME } from '../services/service-manager/types.js';
 import {
   BIN_DIR,
   HOOKS_DIR,
@@ -2630,6 +2630,7 @@ ${manualStopHint(pidsAfterStop)}
   let serviceHealthy: boolean | null = null;
   let serviceReused = false;
   let serviceRunKey = false;
+  let serviceAwaitsLogin = false;
   if (serviceStep) {
     console.log(`  [${totalSteps}/${totalSteps}] Registering and starting service...`);
     // The server refuses to start when its configured port is taken (no
@@ -2683,10 +2684,14 @@ Error: ${conflict.message}
         throw startErr;
       }
     } catch (err) {
+      serviceAwaitsLogin = memberMode && awaitsLogin(err);
       console.warn(`    Service registration skipped: ${(err as Error).message}`);
       // A member install exists to leave an auto-starting server behind; without
       // the auto-start it is not a success, so say so with a typed status.
-      if (memberMode) {
+      if (serviceAwaitsLogin) {
+        console.warn(`    Warning: nobody is logged in at the screen of this Mac, so launchd could not load the auto-start now.
+    It loads at the next login. Until then a fleet client starts the server when it needs one; to start it now: apra-fleet start`);
+      } else if (memberMode) {
         console.error(`
 Error: E-MEMBER-AUTOSTART: the member install could not register the user-mode
 auto-start (${(err as Error).message}). The server binary is installed but will
@@ -2696,7 +2701,7 @@ not start automatically.
         return;
       }
       // --force stopped the server; reporting success would leave it down silently.
-      if (force && (runningScope?.relevant || guardStoppedService)) {
+      if (force && !serviceAwaitsLogin && (runningScope?.relevant || guardStoppedService)) {
         // A reused legacy (e.g. elevated) task refused the start; 'apra-fleet start'
         // hits the same refusal, so give the upgrade guidance instead.
         let legacyHint: string | null = null;
@@ -2768,7 +2773,7 @@ ${ACCESS_RESTART_NOTE}` : '';
     : '';
   const serviceLine = !serviceStep && guardStoppedService
     ? `\n  Service:     ${guardRestartedService ? 'restarted after --force stop' : 'NOT restarted (see the warning above; start it with ' + serviceRestartCommand() + ')'}`
-    : serviceStep ? `\n  Service:     ${serviceRegistered ? `${serviceState}${serviceReused ? ' (existing task reused)' : ''}${serviceRunKey ? ' (logon autostart via HKCU Run, no automatic restart)' : ''}` : 'registration skipped'}` : '';
+    : serviceStep ? `\n  Service:     ${serviceRegistered ? `${serviceState}${serviceReused ? ' (existing task reused)' : ''}${serviceRunKey ? ' (logon autostart via HKCU Run, no automatic restart)' : ''}` : serviceAwaitsLogin ? 'starts at the next login (see the warning above)' : 'registration skipped'}` : '';
   console.log(`
 Apra Fleet ${serverVersion} installed successfully for ${targetNames}.
   Binary:      ${BIN_DIR}

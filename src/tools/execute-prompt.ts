@@ -9,7 +9,7 @@ import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getProvider } from '../providers/index.js';
 import { getAgentOS, getAgentShell, touchAgent, getStoredPid, isPosixShellMember } from '../utils/agent-helpers.js';
-import { updateAgent } from '../services/registry.js';
+import { updateAgent, getAgent } from '../services/registry.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { isRetryable, authErrorAdvice, workspaceNotTrustedAdvice, type PromptErrorCategory } from '../utils/prompt-errors.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
@@ -24,11 +24,11 @@ import { installedAgentRelPath } from '../cli/agent-transform.js';
 import { ensureNoProjectAgentShadows } from '../services/agent-shadow.js';
 import { escapeWindowsArg, escapeDoubleQuoted } from '../os/os-commands.js';
 import { resolveTilde } from './execute-command.js';
-import { clearStoredPid } from '../utils/agent-helpers.js';
-import { tryKillPid, isPidAlive } from '../utils/pid-helpers.js';
+import { setStoredPid, clearStoredPidIf } from '../utils/agent-helpers.js';
+import { tryKillPid, killMemberPid, isPidAlive } from '../utils/pid-helpers.js';
 import { watchCaller } from '../services/mcp-client-cancel.js';
 import { markDetached, finishDetached, runningDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
-import { recoverOrphanedDispatch, isRemoteProcessAlive } from '../services/orphan-recovery.js';
+import { recoverOrphanedDispatch, probeRemoteProcess } from '../services/orphan-recovery.js';
 import { hasSecretToken } from '../services/secret-token.js';
 import { seedWorkspaceTrust } from '../utils/workspace-trust.js';
 import { durableOutputPath } from '../os/linux.js';
@@ -533,8 +533,12 @@ export { inFlightAgents };
 /** The execute_prompt that holds each member, from the moment it claims it.
  *  stop_prompt sets `stopped`: a run still in setup then never launches, and
  *  the run it kills is not taken for a stale session or a passing fault and
- *  launched again by an internal retry. */
-export const runningDispatches = new Map<string, { stopped: boolean }>();
+ *  launched again by an internal retry.
+ *  `sprintId` is the sprint the call came from (none: a manual prompt); it is
+ *  what stop_prompt's sprint_id is compared with. `latePid`: the pid a run
+ *  that was already ended reported afterwards; it is killed, never stored. */
+export interface RunningDispatch { stopped: boolean; sprintId?: string; latePid?: number; interactive?: boolean }
+export const runningDispatches = new Map<string, RunningDispatch>();
 
 /** The dispatch was stopped, cancelled or declared stalled while no process
  *  was running, so the launch that would have followed did not happen. */
@@ -597,7 +601,7 @@ async function ensureAgentFilesProvisioned(agent: Agent): Promise<void> {
  * apra-fleet-idb: liveness probe for a busy-locked member's backing process.
  * An inFlightAgents entry can outlive the process it was guarding -- a child
  * reaped without its 'close'/'error' handler ever firing (e.g. a hung SSH
- * channel that never signals exit, so clearStoredPid never runs), or an
+ * channel that never signals exit, so the stored pid is never cleared), or an
  * interactive member's underlying claude process dying/disconnecting after
  * its session was registered -- permanently wedging the member: every future
  * dispatch would keep returning busy even though fleet_status's own
@@ -610,7 +614,15 @@ async function ensureAgentFilesProvisioned(agent: Agent): Promise<void> {
  * interactive session pid nor a subprocess pid) is treated as still busy, not
  * as evidence of staleness -- a dispatch that has not reached its pid-capture
  * step yet must never be raced by a concurrent "self-heal" attempt. Only a
- * DEFINITIVE dead-pid reading releases the lock.
+ * DEFINITIVE dead-pid reading releases the lock: the caller then kills the
+ * stored pid, so a wrong reading ends a live run. A remote probe that fails
+ * keeps the member busy until a later one answers. Meanwhile the run that
+ * holds the lock releases it when it ends: with its process, when the
+ * connection is lost, or at its time limit. A stall does not cover a dead CLI
+ * whose channel a leftover child holds open while the probes fail: the stall
+ * detector reads over the same connection, and a failed read is no stall. That
+ * run lasts until its time limit (24 hours without max_total_s on providers
+ * with a total ceiling only); stop_prompt frees the member at once.
  */
 async function findDeadLockPid(agent: Agent, workspaceId: string): Promise<number | undefined> {
   // Interactive sessions are always local (register_member's interactive
@@ -635,10 +647,11 @@ async function findDeadLockPid(agent: Agent, workspaceId: string): Promise<numbe
   // (possibly wedged) channel that produced the stale lock.
   const subprocessPid = getStoredPid(agent.id);
   if (subprocessPid !== undefined) {
-    const alive = agent.agentType === 'local'
-      ? isPidAlive(subprocessPid)
-      : await isRemoteProcessAlive(getStrategy(agent), subprocessPid, getAgentOS(agent), getAgentShell(agent));
-    if (!alive) return subprocessPid;
+    const state = agent.agentType === 'local'
+      ? (isPidAlive(subprocessPid) ? 'alive' : 'dead')
+      : await probeRemoteProcess(getStrategy(agent), subprocessPid, getAgentOS(agent), getAgentShell(agent));
+    if (state === 'dead') return subprocessPid;
+    if (state === 'unknown') logWarn('busy_lock', `could not check whether pid=${subprocessPid} still runs on "${agent.friendlyName}" -- keeping the member busy`, agent);
   }
 
   return undefined;
@@ -1146,10 +1159,21 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     // fleet_status (which decides busy/idle from its own independent live
     // process check) and this dispatch gate from ever disagreeing: a stale
     // lock self-heals here instead of permanently wedging the member.
+    const holder = runningDispatches.get(agent.id);
+    const holderPid = getStoredPid(agent.id);
     const staleLockPid = await findDeadLockPid(agent, getTokenIssuer().workspaceId());
-    if (staleLockPid !== undefined) {
+    // The answer is about the holder and pid from before the probe. If either
+    // changed meanwhile, the lock belongs to a run that nobody checked.
+    const sameHolder = runningDispatches.get(agent.id) === holder && getStoredPid(agent.id) === holderPid;
+    if (!inFlightAgents.has(agent.id)) {
+      // The holding run ended during the probe and released the member, so it
+      // is free. That run may have stored a new session: re-read the member,
+      // or a resume would continue the session from before it.
+      agent = getAgent(agent.id) ?? agent;
+    } else if (staleLockPid !== undefined && sameHolder) {
       logWarn('busy_lock', `orphaned busy-lock for "${agent.friendlyName}" -- locked pid=${staleLockPid} is confirmed dead; releasing the stale lock and proceeding with this dispatch instead of rejecting it as busy`, agent);
       inFlightAgents.delete(agent.id);
+      clearStoredPidIf(agent.id, staleLockPid);
       getStallDetector().remove(agent.id);
       writeStatusline(new Map([[agent.id, 'idle']]));
     } else {
@@ -1192,7 +1216,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // reindented to keep this release fix minimal.
   let claimGuardActive = true;
   let clearedByStall = false;
-  const running = { stopped: false };
+  const running: RunningDispatch = { stopped: false, sprintId: dispatchSprintId };
   runningDispatches.set(agent.id, running);
   // stop_prompt and a stall release the member at once, so a newer run can
   // hold it while this one is still unwinding. From then on the busy lock, the
@@ -1203,6 +1227,9 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     const holder = runningDispatches.get(agent.id);
     return holder !== undefined && holder !== running;
   };
+  // Stricter, for launching: a run that was superseded does not get the member
+  // back when the newer run ends and takes its marker away.
+  const holdsMember = (): boolean => runningDispatches.get(agent.id) === running;
   const releaseMember = (): void => {
     if (heldByNewerRun()) return;
     inFlightAgents.delete(agent.id);
@@ -1217,6 +1244,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     if (running.stopped) throw new LaunchRefusedError('stopped by stop_prompt');
     if (callerCancel?.aborted) throw new LaunchRefusedError('cancelled by the caller');
     if (clearedByStall) throw new LaunchRefusedError('stalled before anything was launched', 'stalled');
+    if (!holdsMember()) throw new LaunchRefusedError('a newer run took over the member');
   };
   try {
 
@@ -1381,6 +1409,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     claimGuardActive = false;
     try {
       refuseIfEnded();
+      running.interactive = true;
       return await executePromptInteractive(agent, renderedPrompt, input, workspaceId, heuristicWarningSuffix);
     } finally {
       releaseMember();
@@ -1448,7 +1477,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       // Our job: clear in-process state so the member can accept new calls.
       // clearedByStall prevents the eventually-resolving finally block from clobbering
       // a new execute_prompt that may have already claimed the member.
-      inFlightAgents.delete(agent.id);
+      if (!heldByNewerRun()) inFlightAgents.delete(agent.id);
       clearedByStall = true;
       claimGuardActive = false;
       // apra-fleet-6z8.2: a CONFIRMED stall means the remote turn made no
@@ -1458,7 +1487,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       // whatever dispatch takes the member next. Kill the tracked pid too.
       // Best-effort and never awaited: onStall is a fire-and-forget callback
       // from the poll loop, and tryKillPid already swallows its own errors.
-      void tryKillPid(agent, strategy, cmds).catch(() => {});
+      void killOwnProcess().catch(() => {});
       // apra-fleet-3c9.1: killing the remote pid alone left the pending
       // execCommand promise still awaiting its full deadline. Abort it now so
       // the dispatch settles promptly and returns a typed 'stalled' error.
@@ -1993,12 +2022,15 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   const onPidCaptured = (pid: number) => {
     capturedPid = pid;
     scope.info(`pid=${pid}`);
-    // A stop that arrived after the launch but before this pid was known found
-    // nothing to kill.
-    if (running.stopped) {
-      void tryKillPid(agent, strategy, cmds).catch(() => {});
+    // A stop, cancel or stall that arrived after the launch but before this pid
+    // was known found nothing to kill. Kill this pid: the stored one may be a
+    // newer run's, and so may the stall entry.
+    if (running.stopped || callerCancel?.aborted || clearedByStall || !holdsMember()) {
+      running.latePid = pid;
+      void killMemberPid(agent, strategy, cmds, pid).catch(() => {});
       return;
     }
+    setStoredPid(agent.id, pid);
     if (mintedId) {
       let logPath: string | null = null;
       try {
@@ -2158,8 +2190,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   // returned session's usage still recorded. `extra` rides on structuredContent
   // (the permission_denied path attaches its denial).
   const terminalMismatchFailure = async (p: ParsedResponse, expectedSid: string | undefined, extra: Record<string, unknown> = {}): Promise<ExecutePromptResult> => {
-    releaseMember();
-    clearStoredPid(agent.id);
+    clearStoredPidIf(agent.id, capturedPid);
     if (p.sessionId) {
       recordKnownSession(agent.id, p.sessionId);
     }
@@ -2201,7 +2232,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     } catch {
       postLogPath = null;
     }
-    stallDetector.update(agent.id, {
+    if (!heldByNewerRun()) stallDetector.update(agent.id, {
       sessionId: finalSid,
       logFilePath: postLogPath,
       provisional: !postLogPath,
@@ -2221,7 +2252,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     if (isMismatch) touchAgent(agent.id, undefined);
     else touchAgent(agent.id, p.sessionId ?? expectedSid);
     recordLandedSession(p.sessionId ?? expectedSid);
-    clearStoredPid(agent.id);
+    clearStoredPidIf(agent.id, capturedPid);
     if (p.usage) {
       const prev = agent.tokenUsage ?? { input: 0, output: 0 };
       updateAgent(agent.id, {
@@ -2720,7 +2751,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       touchAgent(agent.id, parsed.sessionId ?? expectedSid);
     }
     recordLandedSession(parsed.sessionId ?? tap.attempt?.sessionId ?? expectedSid);
-    clearStoredPid(agent.id);
+    clearStoredPidIf(agent.id, capturedPid);
 
     if (parsed.usage) {
       const prev = agent.tokenUsage ?? { input: 0, output: 0 };
@@ -2893,16 +2924,16 @@ session: ${repliedSid}`;
     if (_epExitCode === 'error') scope.abort(`${_epError ?? 'exception'}${_epTok}`);
     else if (_epExitCode !== 0) scope.fail(`exit=${_epExitCode}${_epTok}`);
     else scope.ok(`exit=0${_epTok}`);
+    // Before the release: the next run writes the same prompt file.
+    await deletePromptFile(agent, strategy, promptFilePath, [...(durablePath ? [durablePath] : []), ...stagedEnvPaths, ...sessionMcpCleanup], heldByNewerRun());
     // A stall already released the lock and wrote its own status.
-    const newerRun = heldByNewerRun();
-    if (!newerRun) {
+    if (!heldByNewerRun()) {
       if (!clearedByStall) {
         writeStatusline(new Map([[agent.id, _epOffline ? 'offline' : 'idle']]));
         inFlightAgents.delete(agent.id);
       }
       stallDetector.remove(agent.id);
     }
-    await deletePromptFile(agent, strategy, promptFilePath, [...(durablePath ? [durablePath] : []), ...stagedEnvPaths, ...sessionMcpCleanup], newerRun);
   }
   } catch (err) {
     // The stall detector writes busy(mm:ss) on every tick once its entry

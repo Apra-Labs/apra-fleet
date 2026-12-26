@@ -39,6 +39,11 @@ export function isNeverDeliveredError(err) {
     return codes.length > 0 && codes.every((c) => c === 'ECONNREFUSED');
 }
 
+// A server that is shutting down answers 503 to a new session (nothing ran, no
+// session exists). It is gone, or replaced, within its own 10 s shutdown limit.
+const SHUTTING_DOWN_RETRY_MS = 500;
+const SHUTTING_DOWN_RETRIES = 24;
+
 export class ReconnectingHttpTransport extends EventEmitter {
     /**
      * @param {string} url
@@ -66,7 +71,12 @@ export class ReconnectingHttpTransport extends EventEmitter {
     }
 
     async start() {
-        await this._open(this.url);
+        try {
+            await this._open(this.url);
+        } catch (err) {
+            if (!err || err.status !== 503) throw err;
+            await this._reconnect();
+        }
         this.emit('ready');
     }
 
@@ -112,9 +122,20 @@ export class ReconnectingHttpTransport extends EventEmitter {
     _reconnect() {
         if (!this.reconnecting) {
             this.reconnecting = (async () => {
-                const url = await this.relocate();
                 this.reconnects += 1;
-                await this._open(url);
+                let shuttingDown = false;
+                for (let attempt = 0; ; attempt++) {
+                    const url = await this.relocate();
+                    try {
+                        return await this._open(url);
+                    } catch (err) {
+                        if (err && err.status === 503) shuttingDown = true;
+                        // Refused after a 503: it closed its port between the probe and this request.
+                        else if (!shuttingDown || !isNeverDeliveredError(err)) throw err;
+                        if (this.stopped || attempt >= SHUTTING_DOWN_RETRIES) throw err;
+                        await new Promise((resolve) => setTimeout(resolve, SHUTTING_DOWN_RETRY_MS));
+                    }
+                }
             })().finally(() => { this.reconnecting = null; });
         }
         return this.reconnecting;
@@ -146,6 +167,11 @@ export class ReconnectingHttpTransport extends EventEmitter {
             t.once('close', () => this.emit('close'));
             t.stop();
         }
+    }
+
+    /** See StreamableHttpTransport.endPendingRequests. */
+    async endPendingRequests(waitMs) {
+        return this.inner && typeof this.inner.endPendingRequests === 'function' ? this.inner.endPendingRequests(waitMs) : 0;
     }
 
     /** Release the server session (HTTP DELETE, best effort), then stop. */

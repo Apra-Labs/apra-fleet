@@ -1,0 +1,42 @@
+{
+  "description": "Golden vector for signed commands (docs/api-contract.md Signed commands). A throwaway P-256 key; its private half was discarded. Both the backend reference verifier and the simulated device verify this.",
+  "key": {
+    "kid": "ZJFQXMJQ7nEcHeOsCN4DyAyrpg2qrB3QFYbLq2avHOw",
+    "alg": "ES256",
+    "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENW70UCKCovQ0+AyLHxKiqbxJEiullJos2O5t652+X4EvaoqFV39ivG2jYoJaBiZSs6EN3yKd9NY7gdQYkCCiNA=="
+  },
+  "commandId": "7PA49J5DKCVRJ4S9059Y2JMYSX",
+  "payload": {
+    "body": {
+      "cmd": "generateSprintName",
+      "v": 1,
+      "args": {
+        "projectId": "proj_vector",
+        "beads": [
+          {
+            "id": "fd-1",
+            "title": "Sign every cloud-to-device command",
+            "type": "task",
+            "priority": 1
+          },
+          {
+            "id": "fd-2",
+            "title": "Verify on the device"
+          }
+        ]
+      },
+      "requestId": "req_vector_0001",
+      "workspaceId": "ws_vector",
+      "projectId": "proj_vector",
+      "targetDeviceId": "dev_vector",
+      "generation": 3,
+      "issuedAt": 1766016000000,
+      "expiresAt": 1766016120000,
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "kid": "ZJFQXMJQ7nEcHeOsCN4DyAyrpg2qrB3QFYbLq2avHOw"
+    },
+    "sig": "MEUCIFQtd0yfgSH5UQ9d9mNlZAw5zqn/gfJn5tgdZdyVI8S8AiEAvOaS6Dsm6lJq9AXMPgZ2O6rp5KmEPbTaLBaHqs+JD/A=",
+    "kid": "ZJFQXMJQ7nEcHeOsCN4DyAyrpg2qrB3QFYbLq2avHOw"
+  },
+  "canonical": "{\"args\":{\"beads\":[{\"id\":\"fd-1\",\"priority\":1,\"title\":\"Sign every cloud-to-device command\",\"type\":\"task\"},{\"id\":\"fd-2\",\"title\":\"Verify on the device\"}],\"projectId\":\"proj_vector\"},\"cmd\":\"generateSprintName\",\"expiresAt\":1766016120000,\"generation\":3,\"issuedAt\":1766016000000,\"kid\":\"ZJFQXMJQ7nEcHeOsCN4DyAyrpg2qrB3QFYbLq2avHOw\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODw\",\"projectId\":\"proj_vector\",\"requestId\":\"req_vector_0001\",\"targetDeviceId\":\"dev_vector\",\"v\":1,\"workspaceId\":\"ws_vector\"}"
+}

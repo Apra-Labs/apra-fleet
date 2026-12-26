@@ -18,7 +18,7 @@ import { createDashboardViewer } from '@apralabs/apra-fleet-workflow/viewer';
 import { WorkflowEngine } from '@apralabs/apra-fleet-workflow/engine';
 import { createUsageLimitPauseController } from '../fleet-sprint/usage-limit-controller.mjs';
 import { dispatchRole } from '../fleet-sprint/dispatch-role.mjs';
-import { createSprintController, proxyChildAction } from '../src/supervisor/api.mjs';
+import { createSprintController, proxyChildAction, proxyChildStop } from '../src/supervisor/api.mjs';
 import { createLedger, LEDGER_FILENAME } from '../src/supervisor/ledger.mjs';
 import { createHistory, HISTORY_FILENAME } from '../src/supervisor/history.mjs';
 import { createSpawner } from '../src/supervisor/spawner.mjs';
@@ -93,6 +93,8 @@ test('stopSprint on a sprint paused on a usage limit (one-hour wait) ends the ru
             resolvePort: (pid) => (pid === 42 ? port : undefined),
             hasTerminalState: () => null,
             proxyAction: (p, ext, act, payload) => proxyChildAction(p, ext, act, payload, {}),
+            // The real /stop request; its default 2 s limit is not what is tested here.
+            proxyStop: (p) => proxyChildStop(p, { timeoutMs: STOP_BOUND_MS }),
         });
 
         longTimers = trackLongTimers();

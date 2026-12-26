@@ -10,6 +10,7 @@
 //   GET  /api/backlog          the fleet backlog
 //   POST /api/sprints          validated launch; forwards the per-request goal
 //                              into the detached child's argv (eft.4.2 spawner)
+//   POST /api/sprints/check    the launch's set-up check alone; changes nothing
 //   GET  /api/sprints          every live sprint (from the reservation ledger)
 //   GET  /api/sprints/:id      LIVE child state proxied from the child's /state
 //                              when running, else the historical record
@@ -54,9 +55,11 @@ import { launchTierRefusals } from '../../fleet-sprint/tier-eligibility.mjs';
 import { isDeterministicTerminalReason, HISTORY_EVENTS } from './history.mjs';
 import { defaultHasTerminalState } from './watchdog.mjs';
 import { terminalInfoFromState, terminalInfoFromHistory } from './pr-not-opened.mjs';
+import { stopResultFromState } from './stop-child.mjs';
 import { toBeadsSummary } from './beads-identity.mjs';
 import { unpushedBeadsMessage, UNPUSHED_BEADS_REMEDY } from './beads-pushed-check.mjs';
 import { fleetMembersUnavailableReason, fleetMembersStoppedByUserReason } from './fleet-members.mjs';
+import { CHECK_NOTES, CHECK_ONLY_BUDGET_MS, LAUNCH_CHECK_BUDGET_MS, QUIET_CODES, checkItemsOpen, finding, previewItems } from './sprint-check.mjs';
 import { resolveStringRefs } from '@apralabs/apra-fleet-workflow/viewer/lean-state';
 import { buildSprintSummary, runSummaryFromState } from './sprint-summary.mjs';
 
@@ -394,6 +397,20 @@ export function defaultMemberOverlapGuard(ledger, listMembers) {
     };
 }
 
+/** `work`, or an inconclusive unpushed-beads answer when it takes longer than `ms`. */
+function withinBudget(work, ms) {
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve({ pending: null, why: `no answer within ${ms / 1000} s` }), ms); });
+    return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+/** The finding code of a beforeLaunch refusal. */
+function overlapCode(err) {
+    if (err.field === 'members') return 'member_in_use';
+    if (err.status === 400) return 'item_not_found';
+    return err.status === 409 ? 'item_in_use' : 'items_unverified';
+}
+
 /** Default child HTTP proxy: GET the child's viewer `/state` and JSON-parse it. */
 export function proxyChildState(port, opts = {}) {
     const host = opts.host ?? '127.0.0.1';
@@ -632,6 +649,12 @@ export function defaultBuildVersion() {
  *     launch()): degraded -> 503 with the reason; member list unreadable ->
  *     503; absent backlog role -> injected; a different member -> 400.
  *     Absent (tests, older wiring) -> today's unpinned behaviour.
+ *   checkMembers?: (opts: object) => Promise<object[]>,
+ *     sprint-check.mjs's createMemberCheck() handle: the read-only member,
+ *     repository and beads probes. Absent -> no member probes.
+ *   beadsSnapshot?: () => { rows: object[]|null, asOf: number|null },
+ *     The cached beads view's current rows, without starting a refresh.
+ *     Absent -> no item findings beyond beforeLaunch.
  *   releaseMemberReservation?: ({ member: string, holder: string }) => Promise<{ ok: boolean, error?: string }>,
  *     Releases one member's fleet-server reservation, conditional on its
  *     holder. launch() calls it only for a holder isProvablyDeadHolder()
@@ -687,6 +710,8 @@ export function createSprintController(deps = {}) {
     // one member's fleet-server reservation, conditional on `holder`. Absent ->
     // launch never releases a server-side reservation.
     const releaseMemberReservation = typeof deps.releaseMemberReservation === 'function' ? deps.releaseMemberReservation : null;
+    const checkMembers = typeof deps.checkMembers === 'function' ? deps.checkMembers : null;
+    const beadsSnapshot = typeof deps.beadsSnapshot === 'function' ? deps.beadsSnapshot : null;
     const beadTitles = typeof deps.beadTitles === 'function' ? deps.beadTitles : null;
     // The default sprint name (sprint-name.mjs defaultSprintName) for a launch
     // whose body has no `name`: the root beads' titles when they can be read,
@@ -893,6 +918,42 @@ export function createSprintController(deps = {}) {
         return { issue: issueIds.join(','), issueIds, branch, base, members, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify, name };
     }
 
+    // Required fields: a stand-in value lets the validator go on to the next
+    // field. A field in `unusable` is never read by the checks.
+    const REQUEST_STAND_INS = { issue: 'stand-in', branch: 'stand-in-sprint', base: 'stand-in-base', members: ['stand-in'] };
+    const REQUEST_ALIASES = { issue: 'target_issue', base: 'base_branch' };
+
+    /**
+     * Every problem of a launch request, in the validator's order (the first
+     * one is the launch's refusal). validateLaunchRequest() stops at its first
+     * problem, so each bad field is taken out and the rest is validated again.
+     * @returns {{ request: object|null, problems: ApiError[], unusable: Set<string> }}
+     */
+    function validateWholeRequest(body) {
+        const problems = [];
+        const unusable = new Set();
+        let rest = body;
+        for (let round = 0; round <= LAUNCH_FIELDS.size + 1; round += 1) {
+            try {
+                return { request: validateLaunchRequest(rest), problems, unusable };
+            } catch (err) {
+                if (!(err instanceof ApiError)) throw err;
+                problems.push(err);
+                if (!err.field) break;
+                rest = { ...rest };
+                for (const field of err.field.split(',')) {
+                    delete rest[field];
+                    delete rest[REQUEST_ALIASES[field]];
+                    if (REQUEST_STAND_INS[field]) {
+                        rest[field] = REQUEST_STAND_INS[field];
+                        unusable.add(field);
+                    }
+                }
+            }
+        }
+        return { request: null, problems, unusable };
+    }
+
     // -- GET /api/members : list_members + live-reservation overlay -----------
     // apra-fleet-eft.26.2 (Hole 2): the overlay now surfaces BOTH reservation
     // sources -- this supervisor's own ledger (local launches) AND the fleet
@@ -929,16 +990,56 @@ export function createSprintController(deps = {}) {
         return { ...result, scopeFreshness: freshness };
     }
 
-    // -- POST /api/sprints : validated, goal-forwarding launch ----------------
-    async function launch(body = {}, opts = {}) {
-        const { issue, issueIds, branch, base, members, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify, name: requestedName } = validateLaunchRequest(body);
+    /**
+     * Everything between a launch request and the spawn, for both callers:
+     *   apply: true  -- the launch. Same guards, order, texts and side effects
+     *     as ever (it may release a proven dead reservation and pull beads).
+     *     The first refusal is thrown, with every finding as `err.findings`.
+     *   apply: false -- the set-up check. Nothing is changed: the steps with a
+     *     side effect are judged on what is already known. Returns findings.
+     * Once a launch is refused, the rest of it runs like the check.
+     */
+    async function prepareLaunch(body, { apply }) {
+        const found = { findings: [], refusal: null };
+        try {
+            return await runPreparation(body, { apply, found });
+        } catch (err) {
+            // Collecting more findings must never replace a refusal, nor turn
+            // a check into a server error.
+            if (err === found.refusal || (apply && !found.refusal)) throw err;
+            found.findings.push(finding('warning', 'check_failed', `The rest of the set-up was not checked: ${(err && err.message) || err}.`));
+            if (!apply) return { findings: found.findings };
+            throw Object.assign(found.refusal, { findings: found.findings });
+        }
+    }
+
+    async function runPreparation(body, { apply, found }) {
+        const { findings } = found;
+        const refuse = (code, err, member) => {
+            found.refusal ??= err;
+            findings.push(finding('error', code, err.message, member));
+        };
+        const warnOf = (code, sentence) => findings.push(finding('warning', code, sentence));
+        const throwRefusal = () => { throw Object.assign(found.refusal, { findings }); };
+
+        const { request, problems, unusable } = validateWholeRequest(body);
+        for (const err of problems) {
+            refuse(err.field === 'branch' && /must differ from/.test(err.message) ? 'branch_same_as_base' : 'request_invalid', err);
+        }
+        if (!request) {
+            if (apply) throwRefusal();
+            return { findings };
+        }
+        const { issue, issueIds, branch, base, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify, name: requestedName } = request;
+        const members = unusable.has('members') ? [] : request.members;
+        const issuesKnown = !unusable.has('issue');
         // An '@file' roleMap is a CLI-only convenience: over HTTP it would make
         // the supervisor read an arbitrary server-side path named by the request
         // body, and the alias warning could not be computed from it. Reject it.
         if (typeof body.roleMap === 'string' && body.roleMap.trim().startsWith('@')) {
-            throw new ApiError(400, "[Arg Contract] roleMap '@file' references are not accepted over HTTP; send the role map as a JSON object or JSON string", 'roleMap');
+            refuse('role_map_invalid', new ApiError(400, "[Arg Contract] roleMap '@file' references are not accepted over HTTP; send the role map as a JSON object or JSON string", 'roleMap'));
         }
-        const rawRoleMap = body.roleMap === undefined
+        const rawRoleMap = body.roleMap === undefined || findings.some((f) => f.code === 'role_map_invalid')
             ? undefined
             : (typeof body.roleMap === 'string' ? body.roleMap : JSON.stringify(body.roleMap));
         // Backlog-role alias: a conflicting deprecated-alias/backlog
@@ -957,7 +1058,7 @@ export function createSprintController(deps = {}) {
                 try {
                     aliasWarnings = resolveBacklogRoleAlias(normalizedRaw).warnings;
                 } catch (err) {
-                    throw new ApiError(400, `[Arg Contract] Invalid roleMap: ${err.message}`, 'roleMap');
+                    refuse('role_map_invalid', new ApiError(400, `[Arg Contract] Invalid roleMap: ${err.message}`, 'roleMap'));
                 }
                 forwardRoleMap = normalizedRaw;
             }
@@ -966,8 +1067,10 @@ export function createSprintController(deps = {}) {
         try {
             roleMap = await roleMapResolver(rawRoleMap);
         } catch (err) {
-            throw new ApiError(400, err.message, 'roleMap');
+            if (!findings.some((f) => f.code === 'role_map_invalid')) refuse('role_map_invalid', new ApiError(400, err.message, 'roleMap'));
         }
+        // A wrong request is answered at once, before anything is read.
+        if (apply && found.refusal) throwRefusal();
         // apra-fleet: ONE listMembers() read, shared with beforeLaunch below
         // (via ctx.membersList) -- both need to know which members are
         // currently flagged unreservable, and issuing two separate fetches
@@ -984,9 +1087,11 @@ export function createSprintController(deps = {}) {
         if (backlogMemberHandle) {
             const st = backlogMemberHandle.get() ?? {};
             if (st.status !== 'ready' || !st.member || !st.member.name) {
-                throw new ApiError(503, `this supervisor's backlog member is not ready: ${st.reason ?? 'unknown reason'}`);
+                refuse('backlog_member_not_ready', new ApiError(503, `this supervisor's backlog member is not ready: ${st.reason ?? 'unknown reason'}`));
+                if (apply) throwRefusal();
+            } else {
+                pinnedBacklogName = st.member.name;
             }
-            pinnedBacklogName = st.member.name;
         }
         let membersListRaw;
         let membersListError = null;
@@ -1001,7 +1106,7 @@ export function createSprintController(deps = {}) {
         // the launch with that actionable message instead of spawning a
         // sprint that could only fail at connect.
         const stoppedByUser = fleetMembersStoppedByUserReason(membersListRaw);
-        if (stoppedByUser) throw new ApiError(503, stoppedByUser);
+        if (stoppedByUser) refuse('fleet_server_stopped', new ApiError(503, stoppedByUser));
         // Backlog hard pin, part 2: the pin is only enforceable against a
         // member list that was actually read. listFleetMembers() never
         // throws, so its unavailable marker (not the catch above) is the
@@ -1010,11 +1115,30 @@ export function createSprintController(deps = {}) {
         if (pinnedBacklogName) {
             const unavailable = membersListError ?? fleetMembersUnavailableReason(membersListRaw);
             if (unavailable) {
-                throw new ApiError(503, `cannot verify backlog member '${pinnedBacklogName}': fleet member list unavailable (${unavailable})`);
+                refuse('backlog_member_unverified', new ApiError(503, `cannot verify backlog member '${pinnedBacklogName}': fleet member list unavailable (${unavailable})`));
             }
         }
         const unreservable = membersListRaw !== undefined ? unreservableMemberNamesFromList(membersListRaw) : new Set();
         const union = memberUnion(members, roleMap, unreservable);
+
+        // The member probes start here and run beside the steps below; they
+        // are awaited before the reservation guards. Commands that open a
+        // beads database wait for the unpushed-beads read (one lock).
+        // That read starts here too, so that a slow sprint name does not use up
+        // the probes' time; its answer is judged at its own place below.
+        const beadsPushedRead = checkBeadsPushed
+            ? Promise.resolve().then(checkBeadsPushed).catch((err) => ({ pending: null, why: `the probe threw: ${(err && err.message) || err}` }))
+            : null;
+        const probing = checkMembers ? checkMembers({
+            members,
+            roleMap: pinnedBacklogName ? { ...(roleMap ?? {}), [ROLE_BACKLOG]: [pinnedBacklogName] } : roleMap,
+            membersList: membersListRaw,
+            base: unusable.has('base') ? null : base,
+            allowMissingMembers: Boolean(body.allowMissingMembers),
+            budgetMs: apply ? LAUNCH_CHECK_BUDGET_MS : CHECK_ONLY_BUDGET_MS,
+            ...(beadsPushedRead ? { beadsGate: beadsPushedRead } : {}),
+            heldMembers: new Set(ledger.list().flatMap((r) => r.members ?? [])),
+        }) : null;
         // The sprint's human-readable name: the request's, else one from
         // generateSprintName (an LLM call of up to 30 s when a naming member
         // is configured). Resolved HERE, before the stale-holder release and
@@ -1022,14 +1146,14 @@ export function createSprintController(deps = {}) {
         // ledger claim (launch() holds no lock; a slow step there would widen
         // the window in which two overlapping launches both pass the guard).
         // A launch refused below pays at most one cheap prompt.
-        const name = requestedName ?? await defaultNameFor(issueIds, union);
+        const name = requestedName ?? (apply && !found.refusal ? await defaultNameFor(issueIds, union) : undefined);
         // apra-fleet-ymf.1: issueRoots is the SPLIT array of individual ids
         // (never the raw comma-joined string) -- the same shape the CLI path
         // already feeds runner.js's targetIssues, and what the ledger schema,
         // history.latestForIssueRoot(), and the eft.5.3 issue-scope overlap
         // guard all expect: one root id per array entry, not one entry
         // holding every root joined together.
-        const issueRoots = issueIds;
+        const issueRoots = issuesKnown ? issueIds : [];
 
         // apra-fleet-gey.2 (extended by ymf.1 for multi-root requests): gate
         // this relaunch on the prior incarnation's terminal record, BEFORE
@@ -1057,13 +1181,13 @@ export function createSprintController(deps = {}) {
         }
         if (priorTerminal && body.overrideRelaunchGate !== true) {
             const namedReason = priorTerminal.terminalReason ?? priorTerminal.reason ?? priorTerminal.event;
-            throw new ApiError(
+            refuse('relaunch_gate', new ApiError(
                 409,
                 `relaunch of '${priorTerminalRoot}' refused: its prior incarnation ('${priorTerminal.sprintId}') ended with ` +
                 `'${namedReason}', which is treated as deterministic and unaddressed -- pass ` +
                 `overrideRelaunchGate: true to relaunch anyway.`,
                 'issue',
-            );
+            ));
         }
 
         // Backlog hard pin, part 3: checked AFTER resolveBacklogRoleAlias, so
@@ -1086,12 +1210,12 @@ export function createSprintController(deps = {}) {
                 const sentAlias = Boolean(forwardRoleMap && typeof forwardRoleMap === 'object'
                     && forwardRoleMap[ROLE_BACKLOG_ALIAS] !== undefined && forwardRoleMap[ROLE_BACKLOG] === undefined);
                 const keyName = sentAlias ? `roleMap.${ROLE_BACKLOG_ALIAS} (the deprecated alias of roleMap.backlog)` : 'roleMap.backlog';
-                throw new ApiError(
+                refuse('backlog_member_mismatch', new ApiError(
                     400,
                     `[Arg Contract] ${keyName} must be this supervisor's backlog member '${pinnedBacklogName}' (or omitted, ` +
                     `which assigns it automatically); got [${requested.join(', ')}].`,
                     'roleMap',
-                );
+                ));
             }
         }
 
@@ -1114,12 +1238,12 @@ export function createSprintController(deps = {}) {
             if (unserved.length > 0) {
                 const parts = unserved.map(({ role, tier, members: on }) =>
                     `role '${role}' runs at tier '${tier}', which ${on.map((m) => `member '${m}' (serves ${served(m).join(', ')})`).join(', ')} does not serve`);
-                throw new ApiError(
+                refuse('tier_not_served', new ApiError(
                     400,
                     `[Arg Contract] tierOverrides.tierFallback is "fail" and ${parts.join('; ')}. ` +
                     'Add the tier to that member\'s model_tiers, assign a member that serves it to the role, or use tierFallback "up" or "down".',
                     'tierOverrides',
-                );
+                ));
             }
         }
 
@@ -1128,19 +1252,16 @@ export function createSprintController(deps = {}) {
         // stale scope. Definitely unpushed -> 409 with the remedy; inconclusive
         // -> proceed with one loud warning. Runs before any reservation/spawn.
         let beadsPushWarning = null;
-        if (checkBeadsPushed) {
-            let outcome;
-            try {
-                outcome = await checkBeadsPushed();
-            } catch (err) {
-                outcome = { pending: null, why: `the probe threw: ${(err && err.message) || err}` };
-            }
+        if (beadsPushedRead) {
+            // The launch waits for the answer; a check (or a launch that is
+            // refused already) only as long as its budget.
+            const outcome = apply && !found.refusal ? await beadsPushedRead : await withinBudget(beadsPushedRead, apply ? LAUNCH_CHECK_BUDGET_MS : CHECK_ONLY_BUDGET_MS);
             if (outcome && outcome.pending === true) {
-                throw new ApiError(409, unpushedBeadsMessage(), 'beads');
-            }
-            if (!outcome || outcome.pending !== false) {
+                refuse('beads_not_pushed', new ApiError(409, unpushedBeadsMessage(), 'beads'));
+            } else if (!outcome || outcome.pending !== false) {
                 beadsPushWarning = `could not verify that the local beads clone is pushed (${(outcome && outcome.why) || 'unknown reason'}); launching anyway -- if scope looks stale on the target member, in the supervisor's beads folder ${UNPUSHED_BEADS_REMEDY}.`;
                 console.warn(`[supervisor] WARNING: ${beadsPushWarning}`);
+                warnOf('beads_push_unverified', beadsPushWarning);
             }
         }
 
@@ -1151,20 +1272,84 @@ export function createSprintController(deps = {}) {
             } catch (err) {
                 beadsSizeWarning = `beads database size check failed: ${(err && err.message) || err}`;
             }
+            if (beadsSizeWarning) warnOf('beads_size', beadsSizeWarning);
         }
+
+        // Awaited before the reservation guards: nothing slow may sit between
+        // those and the ledger claim.
+        const probed = probing ? await probing : [];
+        const acting = apply && !found.refusal;
 
         // Stale server-side reservations: a requested member whose fleet-server
         // holder is not a ledger sprint is released ONLY when the stale-holder
         // rule (isProvablyDeadHolder) proves that holder dead; otherwise the
         // overlap guard below keeps the 409 and names the recovery. A ledger
         // holder (a live sprint of this supervisor) is never touched here.
-        const staleReleased = await releaseProvablyDeadHolders(union, membersListRaw);
+        const staleReleased = await releaseProvablyDeadHolders(union, membersListRaw, { dryRun: !acting });
+        for (const r of staleReleased) {
+            findings.push(finding('warning', 'stale_reservation', `Member '${r.member}' is still reserved by sprint '${r.holder}', which has ended. The launch releases it.`, r.member));
+        }
         const guardMembersList = staleReleased.length > 0
             ? withoutReleasedHolders(membersListRaw, staleReleased)
             : membersListRaw;
 
         // eft.5.2 seam: reject overlapping launches (409) BEFORE spawning a child.
-        await beforeLaunch({ members: union, issueRoots, membersList: guardMembersList });
+        let itemsJudged = false;
+        if (acting) {
+            try {
+                await beforeLaunch({ members: union, issueRoots, membersList: guardMembersList });
+                itemsJudged = true;
+                const rows = beadsSnapshot && beadsSnapshot().rows;
+                // beforeLaunch has just read these rows from the tracker.
+                if (Array.isArray(rows)) probed.push(...checkItemsOpen({ rows, fresh: true, issueRoots }));
+            } catch (err) {
+                if (!(err instanceof ApiError)) throw err;
+                refuse(overlapCode(err), err);
+            }
+        }
+        if (!acting || found.refusal) {
+            // The guard stops at its first conflict (or must not run at all):
+            // list the other axis from what is already known.
+            const known = new Set(findings.map((f) => f.code));
+            const rest = [];
+            try {
+                await defaultMemberOverlapGuard(ledger)({ members: union, membersList: guardMembersList });
+            } catch (err) {
+                if (!(err instanceof ApiError)) throw err;
+                rest.push(finding('error', 'member_in_use', err.message));
+            }
+            if (!itemsJudged && beadsSnapshot && issueRoots.length > 0) {
+                rest.push(...await previewItems({ snapshot: beadsSnapshot(), ledger, issueRoots }));
+            }
+            findings.push(...rest.filter((f) => !known.has(f.code)));
+        }
+
+        findings.push(...probed);
+        if (!apply) return { findings };
+        const surprises = probed.filter((f) => f.level === 'error');
+        if (!found.refusal && surprises.length > 0) {
+            found.refusal = new ApiError(409, `the sprint set-up check found ${surprises.length} problem(s) that would stop this sprint: ${surprises.map((f) => f.sentence).join(' | ')}`);
+        }
+        if (found.refusal) throwRefusal();
+        return {
+            findings, probeWarnings: probed.filter((f) => !QUIET_CODES.has(f.code)).map((f) => f.sentence),
+            issue, issueRoots, branch, base, members, union, name, childRoleMap, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify,
+            aliasWarnings, beadsPushWarning, beadsSizeWarning, staleReleased,
+        };
+    }
+
+    // -- POST /api/sprints/check : the set-up check alone ----------------------
+    async function checkSetup(body = {}) {
+        const { findings } = await prepareLaunch(body, { apply: false });
+        return { ok: !findings.some((f) => f.level === 'error'), findings, notes: [...CHECK_NOTES] };
+    }
+
+    // -- POST /api/sprints : validated, goal-forwarding launch ----------------
+    async function launch(body = {}, opts = {}) {
+        const {
+            findings, probeWarnings, issue, issueRoots, branch, base, members, union, name, childRoleMap, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify,
+            aliasWarnings, beadsPushWarning, beadsSizeWarning, staleReleased,
+        } = await prepareLaunch(body, { apply: true });
 
         // apra-fleet-k7b.1: generate the sprintId BEFORE spawning (not after,
         // as before) so it can be forwarded into the child's own argv as
@@ -1275,7 +1460,8 @@ export function createSprintController(deps = {}) {
             buildVersionWarning,
             ...(beadsPushWarning ? { beadsPushWarning } : {}),
             ...(beadsSizeWarning ? { beadsSizeWarning } : {}),
-            warnings: [...aliasWarnings, ...(beadsPushWarning ? [beadsPushWarning] : []), ...(beadsSizeWarning ? [beadsSizeWarning] : [])],
+            warnings: [...aliasWarnings, ...(beadsPushWarning ? [beadsPushWarning] : []), ...(beadsSizeWarning ? [beadsSizeWarning] : []), ...probeWarnings],
+            findings,
             ...(staleReleased.length > 0 ? { staleReservationsReleased: staleReleased } : {}),
         };
     }
@@ -1287,9 +1473,10 @@ export function createSprintController(deps = {}) {
      * released (the overlap guard then reports the holder). Each release is
      * conditional on the holder (action "release" with sprint_id = holder), so
      * a member another sprint re-reserved in between is never cleared.
+     * `dryRun` lists what would be released and releases nothing.
      * @returns {Promise<Array<{ member: string, holder: string, event: string }>>}
      */
-    async function releaseProvablyDeadHolders(union, raw) {
+    async function releaseProvablyDeadHolders(union, raw, { dryRun = false } = {}) {
         if (!releaseMemberReservation || raw === undefined) return [];
         const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.members) ? raw.members : []);
         const wanted = new Set(union);
@@ -1299,6 +1486,10 @@ export function createSprintController(deps = {}) {
             if (!wanted.has(m.name)) continue;
             const verdict = isProvablyDeadHolder(m.reservedBy, ledger, history);
             if (!verdict.dead) continue;
+            if (dryRun) {
+                released.push({ member: m.name, holder: m.reservedBy, event: verdict.event });
+                continue;
+            }
             let out;
             try {
                 // eslint-disable-next-line no-await-in-loop -- one fleet call per member, serialized.
@@ -1380,7 +1571,8 @@ export function createSprintController(deps = {}) {
     // GET ?full=1 is accepted by the route and returns the same response.
     // Additive terminal fields from a persisted terminal run state: `analysis`
     // ({ text, generatedAt } from the sprint-analysis extension namespace, null
-    // for older runs) and `result` (the run's verdict/status/notes).
+    // for older runs) and `result` (the run's verdict/status/notes). A stopped
+    // run adds `stop`: per member what became of its prompt, and `notEnded`.
     function terminalAnalysisFields(st) {
         if (!st || typeof st !== 'object') return {};
         const ns = st.extensions && typeof st.extensions === 'object' ? st.extensions['sprint-analysis'] : null;
@@ -1388,7 +1580,8 @@ export function createSprintController(deps = {}) {
             ? { text: ns.text, generatedAt: ns.generatedAt ?? null }
             : null;
         const res = st.result && typeof st.result === 'object' ? st.result : null;
-        return { analysis, result: res ? { ...res } : null };
+        const stop = stopResultFromState(st);
+        return { analysis, result: res ? { ...res } : null, ...(stop ? { stop } : {}) };
     }
 
     async function getSprint(id) {
@@ -1457,10 +1650,14 @@ export function createSprintController(deps = {}) {
             let persisted = null;
             try { persisted = hasTerminalState(id, reservation?.branch ?? null, reservation?.reservedAt); } catch { persisted = null; }
             return {
-                // Known only from history: no run summary; status is the
-                // latest history event's name.
-                ...buildSprintSummary({ sprintId: id, live: false, runSummary: null, reservation, status: latest.event ?? null, name: events.map((e) => e.name).filter((n) => typeof n === 'string' && n).pop() ?? null }),
+                // The run fields (cost, tokens, phase, times) come from the
+                // persisted terminal state, as while the reservation was
+                // held; null without one. status is the latest history
+                // event's name.
+                ...buildSprintSummary({ sprintId: id, live: false, runSummary: runSummaryFromState(persisted), reservation, status: latest.event ?? null, name: events.map((e) => e.name).filter((n) => typeof n === 'string' && n).pop() ?? null }),
                 sprintId: id, live: false, history: events, latest,
+                // A killed sprint has its stop result only here.
+                ...(latest.stop ? { stop: latest.stop } : {}),
                 ...terminalAnalysisFields(persisted),
                 ...(fin && fin.resultStatus ? { resultStatus: fin.resultStatus } : {}),
                 ...(warnings.length > 0 ? { warnings } : {}),
@@ -1536,6 +1733,7 @@ export function createSprintController(deps = {}) {
         answerDecision,
         members,
         backlog,
+        checkSetup,
         launch,
         listSprints,
         getSprint,
@@ -1556,6 +1754,7 @@ export function registerSprintRoutes(supervisor, controller) {
         if (err instanceof ApiError) {
             const payload = { error: err.message };
             if (err.field) payload.field = err.field;
+            if (err.findings) payload.findings = err.findings;
             sendJson(res, err.status, payload);
             return true;
         }
@@ -1578,6 +1777,10 @@ export function registerSprintRoutes(supervisor, controller) {
         } catch (err) {
             if (!onApiError(res, err)) throw err;
         }
+    });
+
+    supervisor.route('POST', '/api/sprints/check', async (req, res) => {
+        sendJson(res, 200, await controller.checkSetup((await readJsonBody(req)) ?? {}));
     });
 
     supervisor.route('GET', '/api/sprints', async (req, res) => {

@@ -125,6 +125,7 @@ import {
     appendRejectedFindingToParentNotes, sanitizeNewTaskTitle, sanitizeNewTaskDescription,
 } from './abort.mjs';
 import { decideEnsureBranchAction } from './branch-ensure.mjs';
+import { settleStoppedRun } from './sprint-stop.mjs';
 // The git/dolt sync brackets: withGitSync (the full dispatch bracket), the
 // standalone bracket helpers every other sync/push site here goes through,
 // and the openSyncBracketCount clean-state pause-guard counter they share.
@@ -5587,10 +5588,24 @@ export async function main(context) {
         kbWorkOf: () => runContext.kbWork,
     });
 
+    // A stop ends the sprint's own prompts once the run has unwound: it starts
+    // no other one then, and the engine has not yet persisted the final state,
+    // so the result is in it.
+    const settleStop = (err) => settleStoppedRun({
+        err,
+        stopSignal: typeof context.stopSignal === 'function' ? context.stopSignal() : undefined,
+        endPrompts: args && args.endPrompts,
+        publishState,
+        log,
+    });
+
     try {
-        return await runSprintCycle(runContext);
+        const result = await runSprintCycle(runContext);
+        await settleStop();
+        return result;
     } catch (err) {
         if (!runContext.sprintWorkStarted) markInitFailure(err);
+        await settleStop(err);
         // An aborted sprint commits nothing further to the KB bible: its
         // queued confirmations are not flushed.
         if (runContext.kbWork && typeof runContext.kbWork.seal === 'function') {

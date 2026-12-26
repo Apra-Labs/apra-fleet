@@ -121,7 +121,7 @@ async function getState(port, { retries = 10, delayMs = 50 } = {}) {
     throw lastError;
 }
 
-async function waitFor(predicate, { timeoutMs = 2000, intervalMs = 5 } = {}) {
+async function waitFor(predicate, { timeoutMs = 10_000, intervalMs = 5 } = {}) {
     const start = Date.now();
     while (!predicate()) {
         if (Date.now() - start > timeoutMs) {

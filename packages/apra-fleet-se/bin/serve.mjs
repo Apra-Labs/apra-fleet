@@ -27,7 +27,8 @@ import { detachSupervisor as realDetachSupervisor, resolveLaunchMode } from '../
 import { createHeartbeat, resolveHeartbeatIntervalMs } from '../src/supervisor/heartbeat.mjs';
 import { createHistory, HISTORY_EVENTS } from '../src/supervisor/history.mjs';
 import { createSpawner } from '../src/supervisor/spawner.mjs';
-import { createReconciler, registerReservationRoutes, killPid } from '../src/supervisor/reconcile.mjs';
+import { createReconciler, registerReservationRoutes, killPid, isPidAlive } from '../src/supervisor/reconcile.mjs';
+import { createChildStopper } from '../src/supervisor/stop-child.mjs';
 import { createReadopter } from '../src/supervisor/readopt.mjs';
 import { createLiveProxy, registerLiveRoutes } from '../src/supervisor/proxy.mjs';
 import { createChildPortResolver } from '../src/supervisor/child-port.mjs';
@@ -42,7 +43,7 @@ import { AuthConfigError, resolveAuthConfig, validateAuthConfig } from '../src/s
 // dashboard/backlog/launch-form (eft.6.*), and the six sprint/member/backlog
 // operator endpoints (eft.4.4). These were fully implemented and unit-tested
 // but never imported/registered here -- this is that wiring.
-import { createWatchdog } from '../src/supervisor/watchdog.mjs';
+import { createWatchdog, defaultHasTerminalState } from '../src/supervisor/watchdog.mjs';
 import { createBacklog, registerBacklogRoutes } from '../src/supervisor/backlog.mjs';
 // launch-form.mjs (renderLaunchFormHtml/buildLaunchRequestBody) has no
 // register*Routes()/create*() seam of its own -- dashboard.mjs's
@@ -52,9 +53,9 @@ import { createBacklog, registerBacklogRoutes } from '../src/supervisor/backlog.
 // actually wires the Launch Sprint form onto the page.
 import { createDashboard, registerDashboardRoutes } from '../src/supervisor/dashboard.mjs';
 import { createBeadsPushedProbe } from '../src/supervisor/beads-pushed-check.mjs';
-import { createSprintController, registerSprintRoutes, defaultMemberOverlapGuard, ApiError } from '../src/supervisor/api.mjs';
+import { createSprintController, registerSprintRoutes, defaultMemberOverlapGuard, proxyChildStop, ApiError } from '../src/supervisor/api.mjs';
 import { createScopeGuard, formatScopeConflict, formatMissingRoots } from '../src/supervisor/scope-overlap.mjs';
-import { listFleetMembers, executeFleetCommand, executeFleetPrompt, registerFleetMember, updateFleetMember, releaseFleetMemberReservation } from '../src/supervisor/fleet-members.mjs';
+import { listFleetMembers, executeFleetCommand, executeFleetPrompt, registerFleetMember, updateFleetMember, releaseFleetMemberReservation, endFleetSprintPrompts } from '../src/supervisor/fleet-members.mjs';
 import { createCommandRegistry } from '../src/supervisor/commands/index.mjs';
 import { createGenerateSprintNameCommand } from '../src/supervisor/commands/generate-sprint-name.mjs';
 import { createFleetPromptRunner, resolveNamingMemberConfig, NAMING_MEMBER_ENV } from '../src/supervisor/commands/fleet-prompt.mjs';
@@ -63,6 +64,8 @@ import { ensureBacklogMember, BacklogMemberRefusedError } from '../src/superviso
 import { BeadsViewUnavailableError, createBeadsView, createBeadsViewCommand, createLaunchRowsFetcher, createSnapshotRowsReader } from '../src/supervisor/beads-view.mjs';
 import { createDoltOrphanSweep, normalizeMsysPathForPlatform } from '../src/supervisor/dolt-orphan-sweep.mjs';
 import { resolveFleetServerConnection } from './cli.mjs';
+import { createMemberCheck } from '../src/supervisor/sprint-check.mjs';
+import { openFleetSession } from '../src/supervisor/fleet-members.mjs';
 import {
     discoverBeadsDir, resolveBeadsDirArg, probeBeadsIdentity, createBeadsIdentityState,
     formatNoBeadsWarning, formatProbeFailedWarning,
@@ -613,6 +616,15 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         ledger, history, killPid,
         listMembers: () => listFleetMembers({ resolveConnection: resolveFleetServerConnection }),
         releaseMemberReservation,
+        // Stop and Restart: the sprint process stops itself; only when it does
+        // not is it killed, and its prompts are then ended from here.
+        stopChild: createChildStopper({
+            resolvePort: (sprintId) => resolveSprintPort(sprintId),
+            proxyStop: proxyChildStop,
+            readTerminalState: (entry) => defaultHasTerminalState(entry.sprintId, entry.branch ?? null, undefined, entry.reservedAt),
+            isPidAlive,
+        }),
+        endPrompts: ({ members, sprintId }) => endFleetSprintPrompts({ members, sprintId, resolveConnection: resolveFleetServerConnection }),
     });
     // eft.4.5: re-adopts still-live children by PID at startup (see below),
     // registering their recovered --viewer-port with the spawner seam so
@@ -801,6 +813,12 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         backlogMember,
         checkBeadsPushed: createBeadsPushedProbe({ cwd: repoRoot }),
         releaseMemberReservation,
+        checkMembers: createMemberCheck({
+            openSession: () => openFleetSession({ resolveConnection: resolveFleetServerConnection }),
+            expectedBeads: () => beadsIdentity.get(),
+        }),
+        // snapshot() alone: createSnapshotRowsReader() would start a pull.
+        beadsSnapshot: () => beadsView.snapshot(),
         // The default sprint name's bead titles: read from the cached beads
         // view (never a bd spawn on the launch path). No rows yet -> the
         // controller falls back to the bead ids.

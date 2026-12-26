@@ -36,6 +36,7 @@ import { createHttpTransport, HttpTransportHandle } from '../src/services/http-t
 import { fleetEvents } from '../src/services/event-bus.js';
 import { addAgent } from '../src/services/registry.js';
 import { backupAndResetRegistry, restoreRegistry, makeTestLocalAgent, memberSecretRequestInit } from './test-helpers.js';
+import { trackSseStreams, waitUntil } from './helpers/wait-until.js';
 
 function noopTools(_server: McpServer): void {
   // no tools needed
@@ -275,21 +276,11 @@ describe('(e) event broadcast is scoped to the local workspace', () => {
     });
   }
 
-  async function waitForSseStreams(handle: HttpTransportHandle, count: number, getCount: () => number): Promise<void> {
-    const deadline = Date.now() + 3000;
-    while (getCount() < count && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-  }
-
   it('a session authenticated with a FOREIGN workspace token receives NO local events', async () => {
     const handle = await createHttpTransport({ registerTools: noopTools, preferredPort: 0 });
     handles.push(handle);
 
-    let sseGetCount = 0;
-    handle.httpServer.on('request', (req) => {
-      if (req.method === 'GET' && req.url?.startsWith('/mcp')) sseGetCount++;
-    });
+    const streams = trackSseStreams(handle.httpServer);
 
     // Foreign token: valid signature (same local key), foreign workspace_id.
     const foreignToken = sign({
@@ -313,30 +304,32 @@ describe('(e) event broadcast is scoped to the local workspace', () => {
       localClient.connect(makeTransport(handle.port)),
       foreignClient.connect(makeTransport(handle.port, { token: foreignToken })),
     ]);
-    await waitForSseStreams(handle, 2, () => sseGetCount);
+    await streams.waitForOpen(2);
 
     // The foreign session registered under ITS workspace, not the local one.
     expect(sessionRegistry.get('ws-someone-else', 'foreign-uuid')).toBeDefined();
     expect(sessionRegistry.get(localWorkspaceId(), 'foreign-uuid')).toBeUndefined();
 
     fleetEvents.emit('credential:stored', { name: 'local-secret' });
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await waitUntil(() => localReceived.length > 0, 'the event reaching the local client');
+    // The broadcast is done. A marker on every stream now arrives after anything
+    // the broadcast put there, so it ends the wait for an event that must not come.
+    for (const session of handle.sessions.values()) {
+      await session.server.sendLoggingMessage({ level: 'info', data: 'marker' });
+    }
+    await waitUntil(() => localReceived.includes('marker') && foreignReceived.includes('marker'), 'the marker reaching both clients');
 
     // Local (unauthenticated, same-machine trust boundary) session sees it...
-    expect(localReceived).toHaveLength(1);
-    expect((localReceived[0] as { event: string }).event).toBe('credential:stored');
+    expect(localReceived).toEqual([{ event: 'credential:stored', name: 'local-secret' }, 'marker']);
     // ...the foreign-workspace session does NOT.
-    expect(foreignReceived).toHaveLength(0);
+    expect(foreignReceived).toEqual(['marker']);
   });
 
   it('a session authenticated with a LOCAL workspace token receives local events', async () => {
     const handle = await createHttpTransport({ registerTools: noopTools, preferredPort: 0 });
     handles.push(handle);
 
-    let sseGetCount = 0;
-    handle.httpServer.on('request', (req) => {
-      if (req.method === 'GET' && req.url?.startsWith('/mcp')) sseGetCount++;
-    });
+    const streams = trackSseStreams(handle.httpServer);
 
     const token = getTokenIssuer().issue({ member_id: 'local-uuid', role: 'doer', work_folder: '' });
     registered.push({ workspace_id: localWorkspaceId(), member_id: 'local-uuid' });
@@ -347,15 +340,18 @@ describe('(e) event broadcast is scoped to the local workspace', () => {
     client.setNotificationHandler(LoggingMessageNotificationSchema, (n) => { received.push(n.params.data); });
 
     await client.connect(makeTransport(handle.port, { token }));
-    await waitForSseStreams(handle, 1, () => sseGetCount);
+    await streams.waitForOpen(1);
 
     expect(sessionRegistry.get(localWorkspaceId(), 'local-uuid')).toBeDefined();
 
     fleetEvents.emit('task:completed', { taskId: 't-1', status: 'ok' });
-    await new Promise(resolve => setTimeout(resolve, 300));
+    fleetEvents.emit('task:completed', { taskId: 'last', status: 'ok' });
+    await waitUntil(() => received.some((d) => (d as { taskId: string }).taskId === 'last'), 'the last event reaching the client');
 
-    expect(received).toHaveLength(1);
-    expect((received[0] as { event: string }).event).toBe('task:completed');
+    expect(received).toEqual([
+      { event: 'task:completed', taskId: 't-1', status: 'ok' },
+      { event: 'task:completed', taskId: 'last', status: 'ok' },
+    ]);
   });
 });
 

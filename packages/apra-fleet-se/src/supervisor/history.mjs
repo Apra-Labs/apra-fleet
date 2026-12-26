@@ -168,6 +168,12 @@ function cloneEvent(e) {
         // FORCE_RELEASED only: why the recorded child pid was not killed (it
         // could not be confirmed as the sprint's own process).
         ...(typeof e.killRefused === 'string' && e.killRefused ? { killRefused: e.killRefused } : {}),
+        // FORCE_RELEASED only: what the stop did about the sprint's running
+        // prompts (fleet-sprint/sprint-stop.mjs endSprintPrompts()).
+        ...(e.stop && typeof e.stop === 'object' ? { stop: structuredClone(e.stop) } : {}),
+        // FORCE_RELEASED only: the values of the launch that a Restart needs,
+        // for a caller that lost the answer of the force-release.
+        ...(e.launch && typeof e.launch === 'object' ? { launch: structuredClone(e.launch) } : {}),
         // The sprint's human-readable name, carried over from its ledger
         // entry. Present only when recorded; older events have none.
         ...(typeof e.name === 'string' && e.name ? { name: e.name } : {}),
@@ -257,7 +263,7 @@ export function createHistory(deps = {}) {
         /**
          * Append one terminal event and persist atomically. The in-memory log is
          * committed only after the disk write succeeds.
-         * @param {{ sprintId: string, event: string, reason?: string, by?: string|null, members?: string[], issueRoots?: string[], at?: string, exitCode?: number|null, signal?: string|null, logPath?: string|null, terminalReason?: string|null, verdict?: string|null, resultStatus?: string|null, warnings?: string[], launchedBy?: { sub: string, name: string|null }, stoppedBy?: { sub: string, name: string|null }, killed?: boolean, serverOnly?: boolean, killRefused?: string, name?: string }} entry
+         * @param {{ sprintId: string, event: string, reason?: string, by?: string|null, members?: string[], issueRoots?: string[], at?: string, exitCode?: number|null, signal?: string|null, logPath?: string|null, terminalReason?: string|null, verdict?: string|null, resultStatus?: string|null, warnings?: string[], launchedBy?: { sub: string, name: string|null }, stoppedBy?: { sub: string, name: string|null }, killed?: boolean, serverOnly?: boolean, killRefused?: string, stop?: object, launch?: object, name?: string }} entry
          * @returns {Promise<object>} a clone of the stored event
          */
         async record(entry) {
@@ -287,6 +293,8 @@ export function createHistory(deps = {}) {
                 killed: entry.killed,
                 serverOnly: entry.serverOnly,
                 killRefused: entry.killRefused,
+                stop: entry.stop,
+                launch: entry.launch,
                 name: entry.name,
             });
             const run = txChain.then(async () => {

@@ -164,6 +164,10 @@ const KNOWN_ARG_KEYS = new Set([
     // `import()`, never across a subprocess boundary). Absent for direct
     // runSprintCycle()/main() test calls, where the guard is a no-op.
     'callTool',
+    // An optional live `() => Promise<result>` function, wired by bin/cli.mjs
+    // like callTool: ends this sprint's own running prompts. main() calls it
+    // when the run was stopped, before the members are released.
+    'endPrompts',
     // Per-sprint override for the Azure DevOps PAT secret name. When provided, this
     // credential store entry name is used instead of the documented default
     // (azdevops_pat). No CLI flag sets this today; only test/programmatic callers

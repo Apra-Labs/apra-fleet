@@ -30,6 +30,7 @@ vi.mock('../src/services/service-manager/index.js', () => ({
 import { WindowsServiceManager } from '../src/services/service-manager/windows.js';
 import { LinuxServiceManager } from '../src/services/service-manager/linux.js';
 import { MacOSServiceManager } from '../src/services/service-manager/macos.js';
+import { awaitsLogin } from '../src/services/service-manager/types.js';
 
 // ---------------------------------------------------------------------------
 // Windows
@@ -401,6 +402,22 @@ describe('MacOSServiceManager', () => {
       const bootstrapIdx = calls.findIndex(a => a.includes('bootstrap'));
       expect(bootoutIdx).toBeGreaterThanOrEqual(0);
       expect(bootstrapIdx).toBeGreaterThan(bootoutIdx);
+    });
+
+    it('no gui domain (nobody logged in at the screen): fails with the original error, tagged, and keeps the plist', async () => {
+      const failure = (text: string) => Object.assign(new Error(`Command failed: launchctl bootstrap\n${text}`), { stderr: Buffer.from(text) });
+      const run = async (text: string) => {
+        const err = failure(text);
+        vi.mocked(execFileSync).mockImplementation(((_: string, a: string[]) => { if (a[0] === 'bootstrap') throw err; return ''; }) as any);
+        await expect(new MacOSServiceManager().register('/bin/apra-fleet', [], '/tmp/fleet.log')).rejects.toBe(err);
+        return awaitsLogin(err);
+      };
+      expect(await run('Bootstrap failed: 125: Domain does not support specified action')).toBe(true);
+      expect(vi.mocked(fs.writeFileSync).mock.calls.some(c => String(c[0]).endsWith('.plist'))).toBe(true);
+      expect(fs.unlinkSync).not.toHaveBeenCalled();
+      // Any other bootstrap failure is not excused.
+      expect(await run('Bootstrap failed: 5: Input/output error')).toBe(false);
+      vi.mocked(execFileSync).mockReturnValue('' as any);
     });
 
     it('tolerates bootout error on first registration', async () => {

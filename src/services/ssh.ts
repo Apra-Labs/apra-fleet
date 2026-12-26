@@ -6,7 +6,8 @@ import { v4 as uuid } from 'uuid';
 import type { Agent, SSHExecResult } from '../types.js';
 import { decryptPassword } from '../utils/crypto.js';
 import { verifyHostKey, replaceKnownHost, HostKeyMismatchError } from './known-hosts.js';
-import { setStoredPid, clearStoredPid, getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
+import { createPidMarkerFilter } from './fleet-pid-marker.js';
+import { clearStoredPidIf, getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { getOsCommands } from '../os/index.js';
 import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
 import { logWarn } from '../utils/log-helpers.js';
@@ -443,22 +444,14 @@ export async function execCommand(
       let stderrSpillStream: fs.WriteStream | null = null;
       let stdoutSpillPath: string | null = null;
       let stderrSpillPath: string | null = null;
-      let pidExtracted = false;
+      const pidMarker = createPidMarkerFilter(command, (pid) => {
+        capturedPid = pid;
+        onPidCaptured?.(pid);
+      });
 
       stream.on('data', (data: Buffer) => {
         resetInactivityTimer();
-        let chunk = data.toString();
-        if (!pidExtracted) {
-          const m = /^FLEET_PID:(\d+)\r?$/m.exec(chunk);
-          if (m) {
-            const pid = parseInt(m[1], 10);
-            capturedPid = pid;
-            setStoredPid(agent.id, pid);
-            onPidCaptured?.(pid);
-            chunk = chunk.replace(/^FLEET_PID:\d+\r?(?:\n|$)/m, '');
-            pidExtracted = true;
-          }
-        }
+        const chunk = pidMarker.push(data.toString());
         stdoutLen += data.length;
         if (stdoutLen <= MAX_OUTPUT_BYTES) {
           stdout += chunk;
@@ -488,7 +481,12 @@ export async function execCommand(
       });
 
       const finalize = (code: number | null) => {
-        clearStoredPid(agent.id);
+        const heldBack = pidMarker.flush();
+        if (heldBack && !settled) {
+          if (stdoutSpillStream) stdoutSpillStream.write(heldBack);
+          else stdout += heldBack;
+        }
+        clearStoredPidIf(agent.id, capturedPid);
         if (stdoutSpillStream) stdoutSpillStream.end();
         if (stderrSpillStream) stderrSpillStream.end();
         if (stdoutSpillPath) {
@@ -553,7 +551,7 @@ export async function execCommand(
       }
 
       stream.on('error', (err: Error) => {
-        clearStoredPid(agent.id);
+        clearStoredPidIf(agent.id, capturedPid);
         if (stdoutSpillStream) stdoutSpillStream.end();
         if (stderrSpillStream) stderrSpillStream.end();
         try { stream.close(); } catch { /* best-effort */ }

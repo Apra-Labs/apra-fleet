@@ -78,6 +78,9 @@ export const GUARDED_MODULES = [
     'backlog-role.mjs',
     'git-sync.mjs',
     'coordination.mjs',
+    // Ends a stopped sprint's prompts through the fleet's stop_prompt tool; no
+    // command() or agent() site.
+    'sprint-stop.mjs',
     'kb.mjs',
     // Per-repository kb_maintainer selection. Issues no fleet call itself
     // (every member access is injected by runner.js), registered so a future

@@ -499,6 +499,83 @@ export function formatStopError(status, errJson) {
 }
 
 /**
+ * The operator-facing notice for a stop whose `audit.stop` lists members on
+ * which the prompt could not be shown to have ended; '' when there is none.
+ * Embedded in the page like formatStopError().
+ * @param {string} sprintId
+ * @param {{ stop?: { notEnded?: string[], members?: Array<{ member: string, detail?: string|null }> } }|null|undefined} audit
+ * @returns {string}
+ */
+export function formatNotEndedNotice(sprintId, audit) {
+    const stop = audit && audit.stop;
+    const names = stop && Array.isArray(stop.notEnded) ? stop.notEnded : [];
+    if (names.length === 0) return '';
+    const list = (unknown) => (stop.members || []).filter((m) => names.indexOf(m.member) !== -1 && (m.outcome === 'unknown') === unknown)
+        .map((m) => m.member + (m.detail ? ' (' + m.detail + ')' : '')).join('; ');
+    const running = list(false);
+    const unknown = list(true);
+    return 'Sprint ' + sprintId + ' was stopped, but '
+        + (running ? 'these members may still be working on its prompt: ' + running : '')
+        + (running && unknown ? '. Also, ' : '')
+        + (unknown ? 'it could not be checked whether its prompt has ended on: ' + unknown : '');
+}
+
+/**
+ * The members on which the fleet server found a prompt of the stopped sprint
+ * and could not end it (outcome 'not_confirmed'), as against those it could
+ * tell nothing about. Embedded in the page like formatStopError().
+ */
+export function membersStillWorking(audit) {
+    const members = (audit && audit.stop && audit.stop.members) || [];
+    return members.filter((m) => m.outcome === 'not_confirmed').map((m) => m.member);
+}
+
+/**
+ * Force-release a sprint and resolve `{ status, json }`. The answer can take
+ * over a minute, so it can get lost on the way (a gateway that gives up first)
+ * while the stop goes on: then the outcome is read from the sprint's history
+ * instead, for up to two minutes. Embedded in the page like formatStopError().
+ */
+export function forceReleaseSprint(sprintId, reason) {
+    const id = encodeURIComponent(sprintId);
+    const read = (res) => res.json().catch(() => ({})).then((json) => ({ status: res.status, json }));
+    const outcomeFromHistory = (triesLeft, giveUp) => new Promise((resolve) => setTimeout(resolve, 3000))
+        .then(() => fetch('/api/sprints/' + id)).then(read).catch(() => ({}))
+        .then((r) => {
+            const latest = r.status === 200 && r.json && r.json.latest;
+            if (latest && latest.event === 'force-released') {
+                return { status: 200, json: { audit: Object.assign({}, latest, latest.launch) } };
+            }
+            return triesLeft > 1 ? outcomeFromHistory(triesLeft - 1, giveUp) : giveUp();
+        });
+    return fetch('/api/reservations/' + id + '/force-release', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reason }),
+    }).then(read).then(
+        (r) => (r.status >= 500 ? outcomeFromHistory(40, () => r) : r),
+        (err) => outcomeFromHistory(40, () => { throw err; }),
+    );
+}
+
+// Shows a notice above the Sprint Stack, where the live refresh, which redraws
+// and removes the rows, does not reach it. It stays until the page is reloaded.
+const STOP_NOTICE_SCRIPT = `
+    function showStopNotice(text) {
+        var stack = document.getElementById('sprint-stack');
+        if (!stack || !stack.parentNode) { alert(text); return; }
+        var box = document.createElement('div');
+        box.className = 'stop-notice';
+        box.setAttribute('role', 'alert');
+        box.style.color = '#ef4444';
+        box.style.padding = '8px 16px';
+        box.textContent = text;
+        stack.parentNode.insertBefore(box, stack);
+        return box;
+    }
+`;
+
+/**
  * The Sprint Stack's per-row Stop button behavior, as a source string ready
  * to inline into a `<script>` tag (same `.toString()`-embedding pattern as
  * launch-form.mjs's clientScriptSource(), so the exact code under test is the
@@ -517,14 +594,17 @@ export function formatStopError(status, errJson) {
  * browser rejection). On success the whole `<section>` is removed from the
  * DOM so the stopped sprint no longer visually claims to still be running.
  */
-const SPRINT_STOP_SCRIPT = `
+export const SPRINT_STOP_SCRIPT = `
     ${formatStopError.toString()}
+    ${formatNotEndedNotice.toString()}
+    ${forceReleaseSprint.toString()}
+    ${STOP_NOTICE_SCRIPT}
     document.addEventListener('click', function (ev) {
         var btn = ev.target.closest('.btn-stop-sprint');
         if (!btn) return;
         var sprintId = btn.getAttribute('data-sprint-id');
         if (!sprintId) return;
-        if (!confirm('Stop sprint ' + sprintId + '? This kills its process and releases its reservation.')) return;
+        if (!confirm('Stop sprint ' + sprintId + '? This ends its running prompts and its process, then releases its members.')) return;
         var resultEl = document.querySelector('.stop-result[data-sprint-id="' + sprintId + '"]');
         var section = btn.closest('section[data-sprint-id]');
         // apra-fleet-3i3.3: also disable Restart while a Stop is in flight on
@@ -534,15 +614,11 @@ const SPRINT_STOP_SCRIPT = `
         btn.disabled = true;
         if (restartBtn) restartBtn.disabled = true;
         if (resultEl) { resultEl.style.color = '#a1a1aa'; resultEl.textContent = 'Stopping...'; }
-        fetch('/api/reservations/' + encodeURIComponent(sprintId) + '/force-release', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ reason: 'stopped via Sprint Stack Stop button' }),
-        }).then(function (res) {
-            return res.json().catch(function () { return {}; }).then(function (json) {
-                return { status: res.status, json: json };
-            });
-        }).then(function (r) {
+        forceReleaseSprint(sprintId, 'stopped via Sprint Stack Stop button').then(function (r) {
+            // The row may have been redrawn meanwhile.
+            resultEl = document.querySelector('.stop-result[data-sprint-id="' + sprintId + '"]') || resultEl;
+            var notice = r.status === 200 ? formatNotEndedNotice(sprintId, r.json && r.json.audit) : '';
+            if (notice) showStopNotice(notice);
             var refused = r.status === 200 && r.json && r.json.audit && r.json.audit.killRefused;
             if (refused) {
                 // Released, but the process was not confirmed as this sprint's
@@ -603,28 +679,26 @@ const SPRINT_STOP_SCRIPT = `
  */
 export const SPRINT_RESTART_SCRIPT = `
     ${formatStopError.toString()}
+    ${formatNotEndedNotice.toString()}
+    ${membersStillWorking.toString()}
+    ${forceReleaseSprint.toString()}
+    ${STOP_NOTICE_SCRIPT}
     ${formatLaunchError.toString()}
     document.addEventListener('click', function (ev) {
         var btn = ev.target.closest('.btn-restart-sprint');
         if (!btn) return;
         var sprintId = btn.getAttribute('data-sprint-id');
         if (!sprintId) return;
-        if (!confirm('Restart sprint ' + sprintId + '? This releases its current reservation and relaunches the same scope as a NEW sprint.')) return;
+        if (!confirm('Restart sprint ' + sprintId + '? This ends its running prompts and its process, releases its members and relaunches the same scope as a NEW sprint.')) return;
         var resultEl = document.querySelector('.restart-result[data-sprint-id="' + sprintId + '"]');
         var section = btn.closest('section[data-sprint-id]');
         var stopBtn = section ? section.querySelector('.btn-stop-sprint') : null;
         btn.disabled = true;
         if (stopBtn) stopBtn.disabled = true;
-        if (resultEl) { resultEl.style.color = '#a1a1aa'; resultEl.textContent = 'Releasing old reservation...'; }
-        fetch('/api/reservations/' + encodeURIComponent(sprintId) + '/force-release', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ reason: 'restarted via Sprint Stack Restart button' }),
-        }).then(function (res) {
-            return res.json().catch(function () { return {}; }).then(function (json) {
-                return { status: res.status, json: json };
-            });
-        }).then(function (r) {
+        if (resultEl) { resultEl.style.color = '#a1a1aa'; resultEl.textContent = 'Stopping the old sprint...'; }
+        forceReleaseSprint(sprintId, 'restarted via Sprint Stack Restart button').then(function (r) {
+            // The row may have been redrawn meanwhile.
+            resultEl = document.querySelector('.restart-result[data-sprint-id="' + sprintId + '"]') || resultEl;
             if (r.status !== 200) {
                 btn.disabled = false;
                 if (stopBtn) stopBtn.disabled = false;
@@ -637,6 +711,42 @@ export const SPRINT_RESTART_SCRIPT = `
                 if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Restart stopped: the old reservation is released, but its process was NOT killed: ' + audit.killRefused; }
                 return;
             }
+            var notice = formatNotEndedNotice(sprintId, audit);
+            var box = notice ? showStopNotice(notice) : null;
+            var working = membersStillWorking(audit);
+            if (working.length > 0 && !confirm('The old prompt may still be running on ' + working.join(', ') + '. Start the new sprint anyway?')) {
+                if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Stopped, not restarted.'; }
+                if (box) {
+                    // The row goes away with the old sprint: keep its launch
+                    // values here, one click from being used.
+                    var later = document.createElement('button');
+                    later.type = 'button';
+                    later.className = 'btn btn-secondary';
+                    later.textContent = 'Start it again now';
+                    var laterResult = document.createElement('span');
+                    later.addEventListener('click', function () {
+                        later.disabled = true;
+                        relaunch(audit, laterResult, function () { later.disabled = false; });
+                    });
+                    box.appendChild(document.createElement('br'));
+                    box.appendChild(later);
+                    box.appendChild(laterResult);
+                }
+                return;
+            }
+            relaunch(audit, resultEl, function () {
+                btn.disabled = false;
+                if (stopBtn) stopBtn.disabled = false;
+            });
+        }).catch(function (err) {
+            btn.disabled = false;
+            if (stopBtn) stopBtn.disabled = false;
+            if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Restart request failed: ' + err.message; }
+        });
+    });
+
+    // Launch the scope of the released sprint again, with the values in audit.
+    function relaunch(audit, resultEl, failed) {
             var issueRoots = Array.isArray(audit.issueRoots) ? audit.issueRoots : [];
             var members = Array.isArray(audit.members) ? audit.members : [];
             // Every root, comma-joined: a sprint launched on several Backlog
@@ -700,21 +810,14 @@ export const SPRINT_RESTART_SCRIPT = `
                         resultEl.appendChild(link);
                     }
                 } else {
-                    btn.disabled = false;
-                    if (stopBtn) stopBtn.disabled = false;
+                    failed();
                     if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Reservation released, but relaunch failed: ' + formatLaunchError(r2.status, r2.json); }
                 }
             }).catch(function (err2) {
-                btn.disabled = false;
-                if (stopBtn) stopBtn.disabled = false;
+                failed();
                 if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Reservation released, but the relaunch request failed: ' + err2.message; }
             });
-        }).catch(function (err) {
-            btn.disabled = false;
-            if (stopBtn) stopBtn.disabled = false;
-            if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Restart request failed: ' + err.message; }
-        });
-    });
+    }
 `;
 
 /**

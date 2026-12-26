@@ -105,8 +105,10 @@ one with no role. Unsigned loopback callers get the local operator as above.
 
 ## POST /api/sprints: the full precondition order
 
-`launch()` in `api.mjs` runs these checks strictly in order; any failure
-short-circuits before anything downstream runs:
+`launch()` in `api.mjs` runs these checks strictly in order. The first failure
+decides the status, the `error` text and the `field`. The launch then changes
+nothing more; it only goes on to list what else is wrong in `findings` (see
+"Set-up check" below):
 
 1. **Request-shape validation** (`validateLaunchRequest`) -- first, the body's
    top-level keys are checked against one explicit allowlist (`issue`,
@@ -247,6 +249,10 @@ short-circuits before anything downstream runs:
    which is why a large epic could stall this endpoint for minutes before it
    answered. The `--all` is required for correctness, not speed: without it a
    closed intermediate parent hides its open subtree from the overlap check.
+4b. **Set-up check** -- an `error` finding of the member probes that none of
+   the steps above refused -> `409` without a `field`, `error` = `the sprint
+   set-up check found <n> problem(s) ...`. The probes run before step 3, so
+   nothing slow sits between the overlap guards and the claim.
 5. **`ledger.claim()`** -- atomically reserves both axes (member set AND
    issue-scope root) in one disk write, so they always claim/release
    together. The generated `sprintId` (`<issue>-<uuid>`) is minted BEFORE
@@ -258,6 +264,69 @@ short-circuits before anything downstream runs:
 
 Both overlap guards (steps 3 and 4) run strictly before `ledger.claim()`, so
 a launch rejected on either axis leaves the ledger completely untouched.
+
+## Set-up check: POST /api/sprints/check
+
+Takes the body of `POST /api/sprints` and answers `200` with every problem at
+once. It reserves, releases, pulls and starts nothing
+(`src/supervisor/sprint-check.mjs`). Role in `trusted-front` mode: `operator`,
+as for the launch.
+
+```json
+{ "ok": false,
+  "findings": [
+    { "code": "member_not_registered", "member": "m2", "level": "error", "sentence": "..." }
+  ],
+  "notes": ["..."] }
+```
+
+- `code` is stable; `sentence` says what is wrong and what to do. `member` is
+  only there when the finding is about one member.
+- `error`: the sprint would stop on it. `warning`: it may matter, it could not
+  be checked, or the launch repairs it. `ok` is false when there is an `error`.
+- `notes`: what a clean result does not prove. A credential that is present is
+  no proof that the provider accepts it.
+
+`POST /api/sprints` uses the same check: `findings` is in the `201` answer
+and in a refusal, and warnings of the member probes are also in `warnings`
+(except `deploy_file_missing` and `playbook_missing`). A
+wrong request and a backlog member that is not ready are refused at once,
+without probes.
+
+All members are read in parallel, over one connection to the fleet server,
+within 8 seconds for a launch and 30 seconds for the check route. What has not
+answered by then is a `check_not_finished` warning, which is normal on a slow
+connection. A member that is offline
+gets no command, so a stopped cloud machine is not started. The beads database
+of a member that another sprint holds is not opened.
+
+A `roleMap` entry names a member as the fleet server accepts it: by id, or by
+name in any letter case. `members` needs the exact names.
+
+With `allowMissingMembers`, a `backlog`, `deployer`, `integ-test-runner` or
+`regression-test-runner` entry whose members are all unregistered is an error;
+any other role goes to the default members, with a warning.
+
+| Subject | Codes |
+|---|---|
+| Request | `request_invalid`, `branch_same_as_base`, `role_map_invalid`, `tier_not_served`, `relaunch_gate` |
+| Backlog member | `backlog_member_not_ready`, `backlog_member_unverified`, `backlog_member_mismatch` |
+| Fleet server | `fleet_server_stopped`, `member_list_unavailable` |
+| Registration and roles | `member_not_registered`, `role_without_member`, `kb_maintainer_not_in_members` |
+| Member state | `member_offline`, `member_busy`, `member_in_use`, `stale_reservation`, `llm_credential_missing` |
+| Repository | `origin_unreadable`, `origin_differs`, `base_branch_missing`, `base_not_a_branch`, `base_branch_unverified`, `git_provider_mismatch` |
+| Files on the base branch | `deploy_file_missing`, `playbook_missing`, `base_files_unverified` |
+| Tools and beads | `tool_missing`, `tool_version`, `beads_other_project`, `beads_setup_needed`, `beads_not_pushed`, `beads_push_unverified`, `beads_size` |
+| Items | `item_not_found`, `item_in_use`, `item_closed`, `items_all_closed`, `items_unverified` |
+| The check itself | `check_failed`, `check_not_finished` |
+
+The check route judges items on the supervisor's last copy of the tracker,
+because it does not pull: a missing or closed item is a warning there. The
+launch reads the tracker again and refuses.
+
+Not checked: whether the provider accepts the LLM credential, usage limits,
+the right to push, a sprint branch that has diverged, and whether an item is
+ready to be worked on.
 
 ## "Deterministic terminal reason" (the relaunch gate's trigger)
 
@@ -333,14 +402,21 @@ presenting overlap checks as ground truth. See `docs/architecture.md`
 These are two different operator actions, easy to confuse:
 
 - **`POST /api/sprints/:id/stop`** is COOPERATIVE: it proxies to the still-
-  live child's own `/stop` endpoint and asks it to wind down gracefully. It
+  live child's own `/stop` endpoint and asks it to wind down. The child ends
+  the prompts of this sprint on its members (never a manual prompt or another
+  sprint's), gives its other open fleet calls 10 s to finish and cancels the
+  rest, releases its members and exits, without the failure grace. It
   requires the reservation to still resolve to a reachable port (`409` if
   not); it does NOT release the ledger reservation itself -- that happens
   later, normally, once the child actually exits and the watchdog/spawner
   observe it.
-- **`POST /api/reservations/:sprintId/force-release`** is UNCONDITIONAL: it
-  releases both ledger axes immediately regardless of whether the child is
-  still alive, and best-effort SIGKILLs the child if a pid was recorded. Use
+- **`POST /api/reservations/:sprintId/force-release`** is UNCONDITIONAL, and
+  is what the dashboard's Stop and Restart buttons call. It first asks the
+  child to stop as above and waits up to 60 s for it to exit. If the child does
+  not answer or exit, it is SIGKILLed (best effort) and the supervisor ends the
+  sprint's prompts itself. Then it releases both ledger axes. The answer
+  therefore can take over a minute; a second request for the same sprint
+  meanwhile joins the first. Use
   this to recover a wedged reservation whose child is
   unresponsive to the cooperative stop, or already gone but never observed
   as released. It records a `force-released` history event and echoes back
@@ -361,6 +437,29 @@ These are two different operator actions, easy to confuse:
   fleet server refused). This is how an older-version holder written as a
   branch name, or a dead sprint launched directly from the CLI, is cleared.
   It is still `404` when neither the ledger nor any member holds the id.
+
+**When a prompt cannot be shown to have ended**, the stop finishes anyway and
+names the member: in the run log, in the `stop` field of `GET
+/api/sprints/:id`, of the `force-released` event and of the force-release
+`audit`, and in a red notice on the dashboard. `stop` is `{ endedAt, members:
+[{ member, outcome, detail }], notEnded: [<member>] }`. Two outcomes count as
+not ended:
+
+- `not_confirmed`: a prompt of this sprint was found and could not be ended
+  (member unreachable, relay member, interactive session). The member may still
+  be working; the fleet server keeps it busy until the prompt ends. Restart asks
+  before it starts the new sprint; on Cancel the notice keeps a button that
+  starts it later with the same values.
+- `unknown`: the fleet server could not tell (it is gone, or older and without
+  this check), so perhaps no prompt was running. Restart goes on.
+
+Nothing new holds the member: a launch is not refused for it.
+
+The `force-released` event also carries `launch` (`branch`, `base`, `goal`,
+`maxCycles`, `dispatchTimeoutS`, `tierPolicy`, `tierOverrides`). When the answer
+of a force-release gets lost, for example to a gateway that gives up before the
+stop is done, the dashboard reads the outcome and these values from `GET
+/api/sprints/:id` and goes on.
 
 ## Stale server-side reservations
 

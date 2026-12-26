@@ -167,10 +167,84 @@ Both conditions are needed: joined AND `cloud.deviceSync` true. Otherwise the se
 connection to the cloud and resolves secrets from the local store only. The switch is read at
 server start; restart the server after changing it.
 
-- The server keeps a websocket open to the cloud and pulls the list of attached secrets when it
-  connects and when the cloud signals a change; there is no polling.
+If both conditions hold but the sync cannot load or start, the server runs without it and refuses
+every `{{secret.NAME}}`, local ones included, and every static secret used as the KB token: the
+policy the cloud sets for a name is then unknown, so it is never guessed. (A live secret used as
+the KB token, or to give a member its KB access with `provision_kb_auth`, still works: the cloud
+never overrides those.) The refusal and one fleet log line say so. Fix the cause and restart, or turn
+`cloud.deviceSync` off and restart to use the local secrets. A device that has not joined, or has
+the switch off, is not affected by any failure in the cloud code.
+
+- The cloud never pushes. It keeps a change marker for each device and moves it whenever what the
+  device is given changes. The server reads it from its cloud heartbeat (every 2 minutes) and from
+  the answer to a websocket ping (at every connect and every 5 minutes, or every `pingIntervalSec`
+  from the heartbeat reply or a ping's answer when the cloud sends it, kept within 15 to 540 seconds), and pulls the list of
+  attached secrets when the marker differs from the last one it handled, after a random wait of up
+  to 30 seconds. It also pulls at start, and every 25 to 35 minutes whatever the marker says. A
+  cloud that answers 429 is retried after a growing wait (5 seconds, doubling, at most 5 minutes).
+  Each of these (a marker change, the periodic pull, a 429 wait) is one line in the fleet log.
+- Which of these the server uses is what the cloud offers in its heartbeat reply (its channel
+  list, or else its `wsUrl` and `pingIntervalSec`). The websocket address comes only from that
+  reply, so the websocket opens after the first good heartbeat, and not at all when the cloud offers
+  none (one fleet log line says so). The server keeps its choice until the cloud publishes a new
+  revision of the list, the device credential changes, or the server restarts.
+- `cloud.changeChannel` in `config.json` can only narrow what the cloud offers: `"ws"` (the
+  websocket ping only), `"heartbeat"` (the cloud heartbeat only, no websocket) or `"both"` (the
+  default). Any other value is reported in the fleet log and the default is used.
+- Backlog snapshots for the cloud beads viewer ride on the same sync. The heartbeat reply and the
+  websocket answer also carry a beads marker; when it moves, and with each periodic pull, the
+  server asks which projects this device supervises (by cloud project id), runs `bd export` in the
+  work folder of the local member linked to that project's supervisor member (through the member's
+  own shell, after `bd dolt pull`), keeps only the project's prefix, replaces known secret values
+  and token shapes with `[redacted]` on a best-effort basis, and uploads the gzipped snapshot
+  through a short-lived upload link. Secrets do not belong in beads: the replacement can miss one
+  (for example a value the server cannot read, a value under 8 characters, or one stored or
+  changed around the time of the export), and what it misses is uploaded in clear text. It uploads only when the content changed AND at least `cloud.beadsMinUploadIntervalSec` seconds
+  (default 60, kept within 15 to 3600) passed since the last upload; an unchanged backlog is never
+  uploaded again. The upload link is never logged. Memories (`bd remember`) are never exported.
+  The first export waits for the first complete pull of the cloud secrets. bd must match the
+  pinned version. A request for a new backlog (seed) is not run by this version: it is reported
+  as `unsupported`. When the workspace does not know the prefix of a project's backlog yet, the server
+  reads it with `bd config get issue_prefix` in the same work folder and sends that prefix, nothing
+  else bd prints; join and heartbeat facts say that this device does so
+  (`attributes.beadsPrefix`). If another project already has the prefix, or bd has none that is
+  usable, nothing uploads and it is tried again at each later pass. A backlog without any issue uploads as empty when bd's own
+  prefix is exactly the project's. If the snapshot code cannot load, only the snapshots stop (one fleet log
+  line); secrets still resolve.
+- Sprint views show the fleet-sprint runs of this device in the cloud. The server reads them from this
+  user's running supervisor over its local HTTP API (GET only, every 15 seconds, and only while a
+  project this device supervises has a known prefix or a sprint already shown has not ended). It
+  sends a sprint that it saw running and whose backlog is that of exactly one such project: the same
+  prefix AND the same git repository. The sprint's beads `sync.remote` (else the git remote of its
+  checkout) is compared with the project's backlog repository, in any of the ssh and https
+  spellings. With no match, or when one of the two is not known, nothing of the sprint is sent and
+  the fleet log says why once. A small state row goes on a change (at most every 15 seconds, and
+  every 5 minutes without one) and the details at most every 60 seconds.
+  - Sent: the state, step, cycle, times, cost, branch names, goal, result and pull request link; ids,
+    titles, types, priorities, states, dependencies and order of the beads, and the ids the sprint
+    was started with; per prompt its member, model tier, role, duration, tokens, cost, outcome and
+    length of the reply; that a prompt or a command failed, when and on which member; open questions
+    with their options, recommendation and recorded answer; member names (also of members on other
+    machines), their LLM provider and what to fix on them; how often knowledge and code tools were
+    used.
+  - Titles, names and questions go through the same best-effort replacement as a snapshot, and e-mail
+    addresses, home folders, private network addresses and this OS user's name are replaced too. Of a
+    text that was cut, the last word is left out, and so is an end that is the beginning of a known
+    secret (from 6 characters on).
+  - Never sent: prompts, replies, notes, commands, logs, error texts, bead descriptions, file contents
+    and work folders. A streak is shown as given out as a whole, never which bead in it is being
+    worked on.
+  - The last state of an ended sprint is kept in `cloud-sprint-views.json` in the data dir until the
+    cloud took it, for at most 30 days. It is sent also after a restart of the server and when no
+    supervisor runs any more. A sprint and the supervisor never wait for this, and a failure of it
+    costs the sprint views only.
+- The cloud's policy applies only in a running HTTP server, and only after its first pull. The
+  stdio server and the CLI never contact the cloud for secrets: a local secret resolves there with
+  its own local policy, even where the cloud's is stricter, and a cloud-only secret is not found.
+  The HTTP server does the same from its start until the first pull has been applied, however long
+  the cloud is unreachable.
 - Values are held in the server's memory only: never written to disk or logged. After a restart
-  they are fetched again once the device reconnects.
+  they are fetched again at the first pull.
 - A name in both places resolves to the newer one (the cloud's last update against the time the
   local value was set). A newer cloud value never loosens a limit: its network policy is the
   stricter of the local secret's and the cloud's (deny over confirm over allow) and its allowed
@@ -178,10 +252,10 @@ server start; restart the server after changing it.
   or deny; an effective confirm runs as allow with the warning given for secrets stored with the
   removed confirm policy.
 - The cloud's side comes with the list of attached secrets: the policy saved in the dashboard
-  (none sent by an older cloud: confirm; a value the device does not know: deny, reported in the
-  fleet log), and the member scope. A secret linked to the device may be used by every member; one
-  that reaches the device only through members may be used by those members only (none when the
-  list is empty). A dashboard edit takes effect at the next change signal, without a restart.
+  (none sent, or a value the device does not know: deny, reported in the fleet log), and the member
+  scope. A secret linked to the device may be used by every member; one that reaches the device only
+  through members may be used by those members only (none when the list is empty, and none when the
+  cloud sends no scope). A dashboard edit takes effect at the next pull, without a restart.
 - Output redaction covers cloud values the same as local ones.
 - Cloud values are used by `execute_command` (plain and long-running) and the KB provider. Tools
   that may keep a value in a file (member registration, VCS and LLM provisioning, email) refuse a
@@ -201,8 +275,12 @@ server start; restart the server after changing it.
 
 With the same two conditions, the server also uploads this device's local secrets, members and
 repositories to the workspace while the workspace owner has unlocked it in the cloud dashboard.
-It tries after each pull (on connect and on each change signal); a locked workspace refuses the
-first write, everything stays local, and the next signal or reconnect tries again.
+It tries after each pull; while the workspace is locked everything stays local, and the next pull
+tries again. A secret value is never sent to a locked workspace: each pass that has one to send
+first reads from the workspace whether it is unlocked and until when, and reads it again before a
+value when the answer is older than 5 seconds. If the cloud does not say, or it cannot be read, that
+counts as locked and the fleet log says so once. A lock set in those few seconds is noticed by the
+cloud, which refuses the write and stores nothing.
 
 - Persistent static secrets upload with their network policy, allowed members and expiry. The
   local copy is then removed, but only after the cloud copy was read back by its id and matched,
@@ -221,11 +299,45 @@ first write, everything stays local, and the next signal or reconnect tries agai
 - Members that run on this device (not SSH members) and repository URLs from members'
   `git_repos` upload once; both stay on the device. Only the location of a URL is sent: any user
   name, password, query or fragment is removed. Bare `owner/repo` entries do not upload.
-- A member the workspace already has on this device (same name, or same folder) is not added
-  again: its cloud id is looked up in the workspace's member list, so cloud secrets scoped to that
-  member reach it. The list is read again only after a reconnect or a member change signal. If no
-  member of this device matches, or more than one does, the member stays unmapped and cloud
-  secrets scoped to members are denied to it (reported once in the fleet log).
+- Members are matched by id, never by name. A member's cloud id is stored on its local record
+  (from the cloud's answer when it is added) and cloud member scope follows that id, so renaming
+  a member on this device keeps its cloud secrets. A removed member's id names nobody, and a new
+  member that takes an old name is another member.
+- Member renames go both ways, by cloud id. A local rename of a linked member renames it in the
+  workspace too (while the workspace is locked it waits for the unlock). If the workspace refuses
+  the name (another member has it, or the member is a project supervisor, holds a reservation or
+  is named by an open workflow), the local name stays, the fleet log says why, and it is not sent
+  again until the member is renamed again. A rename in the dashboard is applied to the local
+  member at the next change, and is not sent back. Nothing changes here, and the fleet log says
+  why, if another registered member already has that name, or if the old or the new name is in
+  a local secret's `members` limit (local limits name members, so the rename would move that
+  secret to another member; rename the member with `update_member` instead). If the workspace
+  stores a renamed member under another spelling, that spelling is applied here too. When both sides change at once, the later
+  write in the workspace wins.
+- A member the workspace already has on this device is not added again: its cloud id is looked
+  up in the workspace's member list among this device's members with the same work folder (never
+  by name). The list is read again after a pull the change marker or the periodic pull started.
+  If none matches, more than one does, the match is already linked to another local member, or
+  several local members share that work folder, the member stays unlinked and cloud secrets scoped
+  to members are denied to it (reported once in the fleet log). Members linked before ids were
+  stored on the member get the link from `cloud-upload-state.json` at the next pull, with no
+  request; a cloud id that several local members claim links none of them (reported).
+- With `cloud.deviceSync` on, `apra-fleet join` links the workspace's default member to the one
+  local member in the default member folder right away (several there: none, said at join). Devices
+  joined earlier, or with the switch off, link it at the sync: before a local member is sent, it is
+  linked to this device's default member when that is the only cloud member of this device in its
+  work folder and no other local member uses the folder. If the member list cannot be read, a
+  member in the default member folder waits for the next pull instead of being sent.
+- `cloud-upload-state.json` records the device and workspace it belongs to; after a re-join to
+  another device or workspace the upload starts over from an empty state.
+- A re-join while an upload is running stops it: nothing more is sent to the earlier workspace, no
+  further local secret is removed, and the server pulls with the new credential right after.
+- A secret is held by its cloud id; its name is only the alias a `{{secret.NAME}}` placeholder
+  resolves. A rename in the dashboard changes only the alias here: the value and the limits
+  recorded at upload stay. Two cloud secrets of one name for this device resolve neither and are
+  reported in the fleet log.
+- A repository is created or found by its URL once (the workspace answers with the existing one
+  for a URL it has); its cloud id is kept, and another spelling of the same URL is not sent again.
 - A migrated secret's policy and members can only get stricter on this device. When a local value
   is newer than the cloud copy, the local value is used with its own policy.
 - Once migrated, a secret lives only in the cloud: turning `cloud.deviceSync` off or leaving the
@@ -235,9 +347,55 @@ first write, everything stays local, and the next signal or reconnect tries agai
 - What was uploaded (ids, names and policies, never a value) is kept in `cloud-upload-state.json`
   next to `credentials.json`, so an interrupted upload resumes without a second copy. If that file
   exists but cannot be read, no cloud secret resolves and nothing is uploaded until it reads again.
-  Fix or restore the file named in the fleet log; it is read again at the next cloud signal or
-  reconnect (or restart the server). Removing it also recovers, but forgets the policies and
+  Fix or restore the file named in the fleet log; it is read again at the next pull (or restart
+  the server). Removing it also recovers, but forgets the policies and
   members of migrated secrets, which then resolve with the cloud's policy and scope alone.
+
+### Signed cloud commands
+
+With `cloud.deviceSync` on, the device keeps the cloud's command-signing public keys so it can
+verify signed cloud-to-device commands (`src/services/cloud-command-verify.ts`). No live command
+is received. Sprint orders are received and answered, but not carried out: see the end of this
+section.
+
+- The keys of the `apra-fleet join` reply are pinned in `cloud-command-keys.json` in the data dir,
+  bound to the joined device and workspace (not in the secret store, not in the credential file).
+  A bootstrap reply read with the device credential replaces them only when its list holds at least
+  one valid key; a stored key that list omits is dropped. A reply without the list, or with an
+  empty or all-invalid list, leaves the stored keys alone (there is no revoke-all). A key whose id
+  does not match its public key, or that is not ES256 on P-256, is ignored.
+- A command signed with a key the device does not hold makes the device re-read bootstrap once
+  (with the device credential) and verify again; at most one such re-read per 10 minutes.
+- A command is refused with one code, the first check that fails, in the cloud contract's order:
+  `malformed`, `unknown_kid`, `bad_signature`, `wrong_command_id` (the message id is not the one
+  computed from the signed command), `wrong_workspace`, `wrong_device`,
+  `unknown_project`, `stale_generation`, `clock_skew` (more than 60 s ahead), `expired` (more
+  than 60 s past), `expiry_too_long` (over 5 minutes), `replay_store_unavailable`, `replay`,
+  `unknown_command`, `unsupported_version`, `bad_args`. A refused command is never run. The fleet log shows only the
+  code, the request id and the command name.
+- Accepted nonces are written to `cloud-command-nonces.json` before the command runs and kept
+  until the command's expiry plus 60 s, so a restart does not reopen a replay window. If that file
+  exists but cannot be read, or a nonce cannot be written, commands are refused as
+  `replay_store_unavailable` (for 7 minutes after an unreadable file is found, after which no lost
+  nonce can still be valid and the file is rewritten).
+- With `cloud.deviceSync` off, no key is kept and nothing is written.
+
+**Sprint orders.** An order to start or stop a sprint is signed like a command, waits in the cloud
+until the device fetches it, and is valid for hours. This version starts and stops no sprint for the
+cloud, and its heartbeat does not offer to. If an order arrives all the same:
+
+- A start is refused with `start_not_supported`. Start the sprint on the computer itself.
+- A stop stays open with the reason `stop_not_supported`. The device does not report a sprint as
+  stopped that it did not stop. Stop it on the computer itself.
+- The device asks for its orders only when the cloud says that there is something new, after a
+  restart, and while an order is open. After an error it waits longer each time, up to 5 minutes.
+- Every order that was verified is written to `cloud-orders.json` in the data dir before the cloud
+  is told about it, and stays there 30 days after its end. The file holds ids, the command, times
+  and the result; no signature, no name and no text. If it cannot be read or written, no order is
+  taken, and the fleet log says so once. A damaged file is set aside as `cloud-orders.json.damaged`.
+- An order that does not prove genuine is written to the fleet log and not answered.
+- Without a joined workspace, or with `cloud.deviceSync` off, no order is asked for and there is no
+  such file.
 
 ---
 

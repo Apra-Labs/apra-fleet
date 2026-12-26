@@ -20,6 +20,7 @@ import path from 'node:path';
 import { MEMBER_SECRET_HEADER, getOrCreateMemberAccessSecret } from '../src/services/member-access-secret.js';
 import { reportStatus, reportStatusSchema } from '../src/tools/report-status.js';
 import { getActiveLogFile, shortSid } from '../src/utils/log-helpers.js';
+import { trackSseStreams, waitUntil } from './helpers/wait-until.js';
 
 function noop(_server: McpServer): void {
   // no tools registered in these tests
@@ -149,11 +150,7 @@ describe('(c) event bus broadcasts to all sessions', () => {
     const handle = await createHttpTransport({ registerTools: noop, preferredPort: 0 });
     handles.push(handle);
 
-    // Track GET /mcp requests (standalone SSE streams from clients)
-    let sseGetCount = 0;
-    handle.httpServer.on('request', (req) => {
-      if (req.method === 'GET' && req.url === '/mcp') sseGetCount++;
-    });
+    const streams = trackSseStreams(handle.httpServer);
 
     const c1 = makeClient(handle.port);
     const c2 = makeClient(handle.port);
@@ -174,22 +171,20 @@ describe('(c) event bus broadcasts to all sessions', () => {
       c2.connect(makeTransport(handle.port)),
     ]);
 
-    // Wait for both standalone GET SSE streams to be established
-    const deadline = Date.now() + 3000;
-    while (sseGetCount < 2 && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    expect(sseGetCount).toBeGreaterThanOrEqual(2);
+    await streams.waitForOpen(2);
 
+    // The second event marks the end: each stream is ordered, so once it is in,
+    // every copy of the first one has arrived too.
     fleetEvents.emit('credential:stored', { name: 'my-cred' });
+    fleetEvents.emit('credential:stored', { name: 'last' });
 
-    // Allow notification to propagate
-    await new Promise(resolve => setTimeout(resolve, 300));
-
-    expect(received1).toHaveLength(1);
-    expect(received2).toHaveLength(1);
-    expect((received1[0] as { event: string }).event).toBe('credential:stored');
-    expect((received2[0] as { event: string }).event).toBe('credential:stored');
+    for (const received of [received1, received2]) {
+      await waitUntil(() => received.some((d) => (d as { name: string }).name === 'last'), 'the last event reaching each client');
+      expect(received).toEqual([
+        { event: 'credential:stored', name: 'my-cred' },
+        { event: 'credential:stored', name: 'last' },
+      ]);
+    }
   });
 });
 
@@ -405,6 +400,49 @@ describe('(g) /shutdown requires the local admin key', () => {
     handles.push(handle);
     const status = await postShutdownRaw(handle.port, `Bearer ${getOrCreateKey()}`);
     expect(status).toBe(200);
+  });
+});
+
+describe('a server that is shutting down refuses new sessions', () => {
+  const initialize = (port: number, headers = memberSecretHeaders()) => fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'late', version: '1' } } }),
+  });
+
+  it('answers 503 from POST /shutdown on, while an open session keeps working', async () => {
+    const handle = await createHttpTransport({ registerTools: (s) => { s.tool('ping', async () => ({ content: [] })); }, preferredPort: 0 });
+    handles.push(handle);
+    const client = makeClient(handle.port);
+    clients.push(client);
+    await client.connect(makeTransport(handle.port));
+
+    expect(await postShutdownRaw(handle.port, `Bearer ${getOrCreateKey()}`)).toBe(200);
+    const res = await initialize(handle.port);
+    expect(res.status).toBe(503);
+    expect(res.headers.get('retry-after')).toBe('2');
+    expect(res.headers.get('mcp-session-id')).toBeNull();
+    // Still nothing for a caller without the access secret.
+    expect((await initialize(handle.port, {} as any)).status).toBe(401);
+    expect((await client.listTools()).tools.map((x) => x.name)).toEqual(['ping']);
+    expect(handle.sessions.size).toBe(1);
+  });
+
+  it('refuses a session whose tools were still being registered when the shutdown began', async () => {
+    let entered = () => {};
+    let finish = () => {};
+    const registering = new Promise<void>((r) => { entered = r; });
+    const handle = await createHttpTransport({
+      registerTools: () => { entered(); return new Promise<void>((r) => { finish = r; }); },
+      preferredPort: 0,
+    });
+    handles.push(handle);
+    const late = initialize(handle.port);
+    await registering;
+    handle.refuseNewSessions();
+    finish();
+    expect((await late).status).toBe(503);
+    expect(handle.sessions.size).toBe(0);
   });
 });
 

@@ -45,7 +45,7 @@ allowed.
 | `--base <name>` | `-B` | yes | string | -- | Base branch the sprint branch is created from, and the branch the eventual PR targets. |
 | `--goal <goal>` | `-g` | no | string | `P1/P2` | Priority-tier goal constraint. Must match `P1`, `P1/P2`, or `P1/P2/P3` (pattern `^P[1-3](/P[1-3]){0,2}$`). Determines the exit condition -- see `docs/architecture.md`. |
 | `--max-cycles <n>` | `-c` | no | positive integer | `5` | Hard ceiling on plan/develop/review cycles. |
-| `--allow-missing-members` | | no | boolean flag | off | Without this flag, ANY `--members` entry not registered with the fleet aborts the sprint before it starts. With it, missing members are dropped with a warning and the sprint proceeds with whatever members remain (at least one valid member is still required). |
+| `--allow-missing-members` | | no | boolean flag | off | Without this flag, ANY `--members` entry not registered with the fleet aborts the sprint before it starts. With it, missing members are dropped with a warning and the sprint proceeds with whatever members remain (at least one valid member is still required). A missing member is also taken out of `--role-map`; a role that loses its last member goes to the default members, with a warning, except `backlog`, `deployer`, `integ-test-runner` and `regression-test-runner`: there the sprint stops. |
 | `--requirements-file <path>` | | no | string | -- | Path to a file whose content is read once, up front, and threaded verbatim into every Plan-phase planner prompt this sprint, every plan-reviewer prompt (which checks the plan covers it) and the final review prompt (which reports each requirement as met, deferred or not covered). A missing/unreadable file only logs a warning; the sprint continues without it. |
 | `--role-map <json\|@file>` | | no | JSON object or `@path/to/file.json` | -- | Maps role name -> array of member names, e.g. `'{"doer":["m1","m2"]}'`. Overrides the default member-pool resolution for that role (see `docs/architecture.md`). Also accepts the application-level pseudo-role key `backlog` (which member issues the sprint's own `bd`/`git` commands). `orchestrator` is a deprecated alias of `backlog`: accepted in 0.4.4 (with a deprecation warning in the run log) and removed in v0.5; giving both keys with different values is an arg-contract error. Keys are normalized (trimmed + lowercased) on load; two keys that normalize to the same value are rejected as ambiguous. |
 | `--viewer-port <port>` | | no | integer 1-65535 | `8080` | Port for the local dashboard viewer HTTP server. |
@@ -85,7 +85,7 @@ argument audit" section specifically for the productize-or-prune decision on
 
 ### Environment variables
 
-- `FLEET_SPRINT_FAILURE_GRACE_MS` (default `300000`, i.e. 5 minutes) -- how
+- `FLEET_SPRINT_FAILURE_GRACE_MS` (default `300000`, i.e. 5 minutes; not used for a sprint that was stopped) -- how
   long the CLI keeps the dashboard alive after a failed sprint so the run can
   still be inspected. `0` skips the wait entirely.
 - `APRA_FLEET_TRANSPORT`, `APRA_FLEET_SERVER_CMD`, `APRA_FLEET_SERVER_BIN`,
@@ -150,7 +150,8 @@ In order, `main()` in `bin/cli.mjs` performs:
 8. **Member existence check** -- calls the fleet's `list_members` tool and
    validates every `--members` entry is registered (`resolveMemberValidation()`).
    Any missing member aborts the sprint unless `--allow-missing-members` was
-   passed (in which case missing members are dropped with a warning). If
+   passed (in which case missing members are dropped, from `--role-map` too,
+   with a warning). If
    *no* valid members remain, the sprint aborts regardless.
 9. **Target-issue existence check** -- runs `bd show <id>` for every
    `--issue` id, on the **backlog member** specifically (not the local
@@ -166,7 +167,8 @@ In order, `main()` in `bin/cli.mjs` performs:
     `[Align]` line per member); only what cannot be reconciled (unreachable
     member, differing origin URLs, base missing on origin, fetch auth
     failure, diverged sprint branch) refuses the launch, before any member is
-    moved. `checkMemberTopology()` (see `docs/architecture.md` "Multi-member
+    moved. A git index lock that is still there after 10 s also refuses it;
+    the message names the file to delete. `checkMemberTopology()` (see `docs/architecture.md` "Multi-member
     topology") then compares `git rev-parse HEAD` across the aligned members.
     Single-member sprints trivially pass.
 

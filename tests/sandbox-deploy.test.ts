@@ -324,7 +324,7 @@ describe('lostPortRace: a just-killed child of our own is not misread as a lost 
     const result = await lostPortRace(logPath, port);
     expect(result).toBe(false);
     expect(Date.now() - startedAt).toBeLessThan(5000); // did not wait out the full grace window
-  }, 10000);
+  });
 
   it('no EADDRINUSE in the log, and the port stays held for the WHOLE grace window: IS a lost race (a genuine foreign winner)', async () => {
     const home = mkHome(); homes.push(home);
