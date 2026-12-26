@@ -458,12 +458,13 @@ the computer itself work the same with and without orders, and the cloud never e
   member), `item_in_use`, `supervisor_off`, `supervisor_other` (it runs for another member),
   `member_offline`, `origin_missing`, or `run.blocked` from the cloud. It also waits with
   `repository_unreadable` while a member cannot ask the repository for the base branch and the sprint
-  certainly cannot renew its access itself; an expired token does not hold a start back when this
-  server has a GitHub App for the repository. A start on the computer itself only warns about that.
+  certainly cannot renew its access itself; an expired token for a GitHub address does not hold a
+  start back when this server has a GitHub App. Whether the App may use that repository is not asked
+  here: when it may not, the sprint ends early. A start on the computer itself only warns about that.
   It waits with `default_branch_unknown` when nothing says that the ordered branch is not the default
   one: the member of the supervisor cannot ask the repository, no GitHub App of this server answers
   for it, its clone has no `origin/HEAD`, and that clone has the ordered branch from an earlier fetch
-  or does not fetch every branch. That ends when the git access of this member works again. It is
+  or does not fetch every branch. An answer that is not understood counts as none. That ends when the git access of this member works again. It is
   refused with a code when the reason stays. A waiting start is looked at in full more and more
   rarely, at least every 5 minutes, and at once when something it may wait for has changed. A sprint
   that is started on this computer in the meantime goes first.

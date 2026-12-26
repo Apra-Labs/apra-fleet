@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { askDefaultBranch, mayRenewAccess, orderCommandLine, runOnMember } from '../src/services/cloud-order-device.js';
+import { askDefaultBranch, mayRenewAccess, orderAnswer, orderCommandLine, runOnMember } from '../src/services/cloud-order-device.js';
 import { createOrderRunner, type OrderRound } from '../src/services/cloud-order-run.js';
 import type { DeviceCredentials } from '../src/services/cloud-joined.js';
 import { credentialDelete, credentialSet } from '../src/services/credential-store.js';
@@ -109,24 +109,72 @@ it('the default branch is asked for with the App: for a repository on GitHub, wi
       ['https://api.github.com/repos/a/b', 'Bearer tok'],
     ]);
     status = 404;
-    expect(await askDefaultBranch('https://github.com/a/b', 1000)).toBeNull();
+    const lines: string[] = [];
+    const log = (m: string) => { lines.push(m); };
+    expect(await askDefaultBranch('https://github.com/a/b', 1000, log)).toBeNull();
+    vi.stubGlobal('fetch', async () => Response.json({ message: 'no tok for a/b' }, { status: 403 }));
+    expect(await askDefaultBranch('https://github.com/a/b', 1000, log)).toBeNull();
     vi.stubGlobal('fetch', () => new Promise(() => {}));
-    expect(await askDefaultBranch('https://github.com/a/b', 20)).toBeNull();
+    expect(await askDefaultBranch('https://github.com/a/b', 20, log)).toBeNull();
+    // Said in the fleet log, without the address and the answer.
+    expect([lines.length, lines[1]]).toEqual([3, expect.stringMatching(/did not tell the default branch.*\(HTTP 403\)$/)]);
+    expect(lines.join()).not.toMatch(/a\/b|tok/);
   } finally { vi.unstubAllGlobals(); saveGitConfig(before); }
 });
 
+const OS = ({ win32: 'windows', darwin: 'macos' } as Record<string, string>)[process.platform] ?? 'linux';
+const memberIn = (shell: string | undefined, agentType: string, workFolder: string) => ({ id: 'm', agentType, os: OS, ...(shell ? { shell } : {}), workFolder }) as unknown as Agent;
+/** The line as the shell of a remote member runs it, started in another folder; `before` and `after`: what its profile does. */
+function asRemote(shell: string | undefined, workFolder: string, command: string, before = '', after = '') {
+  const [exe, ...args] = shell === 'powershell5' ? ['powershell.exe', '-NoProfile', '-Command'] : [shell === 'gitbash' ? gitBash() : 'sh', '-c'];
+  const r = spawnSync(exe, [...args, `${before}${orderCommandLine(memberIn(shell, 'remote', workFolder), command, 'fleet-mark')}${after}`], { cwd: dir, encoding: 'utf8' });
+  return { code: r.status, all: r.stdout, answer: orderAnswer(r.stdout, 'fleet-mark') };
+}
+function clone(folder: string, url: string): string {
+  const at = path.join(dir, folder);
+  fs.mkdirSync(at, { recursive: true });
+  execFileSync('git', ['init'], { cwd: at, stdio: 'ignore' });
+  execFileSync('git', ['remote', 'add', 'origin', url], { cwd: at });
+  return at;
+}
+
 it.each(SHELLS)('a remote member without its folder: no answer about the clone that the shell happens to be in (shell %s)', (shell) => {
-  execFileSync('git', ['init'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['remote', 'add', 'origin', 'https://git.example/other/clone.git'], { cwd: dir });
-  fs.mkdirSync(path.join(dir, 'here'));
-  const run = (folder: string, command: string) => {
-    const a = { id: 'r', agentType: 'remote', os: ({ win32: 'windows', darwin: 'macos' } as Record<string, string>)[process.platform] ?? 'linux', ...(shell ? { shell } : {}), workFolder: path.join(dir, folder) } as unknown as Agent;
-    const [exe, ...args] = shell === 'powershell5' ? ['powershell.exe', '-NoProfile', '-Command'] : [shell === 'gitbash' ? gitBash() : 'sh', '-c'];
-    const r = spawnSync(exe, [...args, orderCommandLine(a, command)], { cwd: dir, encoding: 'utf8' });
-    return [r.status === 0, r.stdout.trim()];
-  };
-  expect(run('here', 'git remote get-url origin')).toEqual([true, 'https://git.example/other/clone.git']);
-  expect(run('here', 'echo fleet-here')).toEqual([true, 'fleet-here']);
-  expect(run('gone', 'git remote get-url origin')).toEqual([false, '']);
-  expect(run('gone', 'echo fleet-here')).toEqual([false, '']);
+  clone('', 'https://git.example/other/clone.git');
+  const here = path.join(dir, 'here');
+  fs.mkdirSync(here);
+  expect(asRemote(shell, here, 'git remote get-url origin').answer).toMatchObject({ code: 0, stdout: expect.stringMatching(/^https:\/\/git\.example\/other\/clone\.git\r?\n$/) });
+  for (const command of ['git remote get-url origin', 'echo fleet-here']) {
+    const gone = asRemote(shell, path.join(dir, 'gone'), command);
+    expect([gone.code === 0, gone.all.trim(), gone.answer]).toEqual([false, '', null]);
+  }
 }, 60_000);
+
+it.each(SHELLS)('the folder of a member may have any name (shell %s)', async (shell) => {
+  // On the member itself and as a remote shell gets it; the name of the folder is never read as code.
+  for (const [i, name] of ['R&D', '$x', 'a^b', 'pay$roll', '$(whoami)', 'back`tick', "it's", 'with space', 'a[1]b', '[ab]', '(x);y,z', '100%PATH%', 'x~1!#@=+{}'].entries()) {
+    const url = `https://git.example/a/n${i}.git`;
+    const at = clone(name, url);
+    const got = await runOnMember(memberIn(shell, 'local', at), 'git remote get-url origin', 30_000);
+    expect([name, got.code, got.stdout.trim()]).toEqual([name, 0, url]);
+    const far = asRemote(shell, at, 'git remote get-url origin').answer;
+    expect([name, far?.code, far?.stdout.trim()]).toEqual([name, 0, url]);
+  }
+}, 90_000);
+
+it.each(SHELLS)('what a shell profile prints is no part of an answer, and the code is that of the command (shell %s)', (shell) => {
+  const at = clone('c', 'https://git.example/a/b.git');
+  const [before, after] = shell === 'powershell5' ? ["[Console]::Out.Write('Welcome 1.2.3'); ", ''] : ["trap 'echo bye' EXIT; printf 'Welcome 1.2.3'; ", ''];
+  const ask = (command: string) => { const r = asRemote(shell, at, command, before, after); expect(r.all).toContain('Welcome'); return [r.answer?.code, r.answer?.stdout.trim()]; };
+  expect(ask('git remote get-url origin')).toEqual([0, 'https://git.example/a/b.git']);
+  expect(ask('git remote')).toEqual([0, 'origin']);
+  expect(ask('git symbolic-ref --short refs/remotes/origin/HEAD')).toEqual([128, '']);
+  // Nothing after a program that is not there.
+  const [code, text] = ask('no-such-program-here');
+  expect([code !== 0, text]).toEqual([true, '']);
+}, 60_000);
+
+it('an answer without its marks is none', () => {
+  expect(orderAnswer('Welcome\norigin/main\n', 'm-1')).toBeNull();
+  expect(orderAnswer('m-1\norigin/main\n', 'm-1')).toBeNull();
+  expect(orderAnswer('hi m-1\r\norigin/main\r\nm-1 0\r\nbye', 'm-1')).toEqual({ code: 0, stdout: 'origin/main\r\n' });
+});

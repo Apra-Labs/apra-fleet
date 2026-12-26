@@ -107,6 +107,16 @@ export function normalizeRemoteUrl(url) {
     return u.toLowerCase();
 }
 
+// The address in the output of `git remote get-url`. A shell profile may print
+// lines of its own: then it is the one line that looks like an address, and ''
+// when that is not certain.
+export function remoteAddressLine(text) {
+    const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 2) return lines[0] ?? '';
+    const addresses = lines.filter((l) => /^[a-z][a-z0-9+.-]*:\/\/\S+$|^[\w.-]+@[\w.-]+:\S+$/i.test(l));
+    return addresses.length === 1 ? addresses[0] : '';
+}
+
 // Builds one identity record from the three probe outputs. Any probe that
 // could not be parsed leaves its field '' -- an UNRESOLVED field. Strict
 // compareIdentity (the default) treats '' against a non-empty expectation
@@ -119,7 +129,7 @@ export function parseBeadsIdentity({ where, syncRemote, repoRemote }) {
         prefix: w ? w.prefix : '',
         databasePath: w ? w.databasePath : '',
         syncRemote: parseBdConfigValue(syncRemote),
-        repoRemote: typeof repoRemote === 'string' ? repoRemote.trim().split(/\r?\n/)[0].trim() : '',
+        repoRemote: remoteAddressLine(repoRemote),
     };
 }
 

@@ -156,6 +156,8 @@ class Members {
   renewable: (a: Agent, url: string | null) => boolean = () => false;
   /** `git ls-remote` fails, and origin/HEAD is not set: these are the branches of the last fetch. */
   fetched: string[] | null = null;
+  /** What `git symbolic-ref` answers all the same. */
+  head: string | null = null;
   /** What a shell profile writes to stderr at each command. */
   noise = '';
   asksDefault: (url: string) => string | null = () => null;
@@ -179,6 +181,7 @@ class Members {
     const bad = this.broken[agent.id];
     if (bad && command === 'git remote') return bad.remotes === undefined ? { code: 128, stdout: '', stderr: bad.stderr } : { code: 0, stdout: bad.remotes, stderr: '' };
     if (bad && command.includes('get-url')) return { code: 2, stdout: '', stderr: bad.stderr };
+    if (this.head !== null && command.includes('symbolic-ref')) return { code: 0, stdout: this.head, stderr: '' };
     if (this.fetched && /ls-remote|symbolic-ref/.test(command)) return { code: 128, stdout: '', stderr: 'fatal: Authentication failed' };
     if (this.fetched && command.startsWith('git config')) return { code: 0, stdout: '+refs/heads/*:refs/remotes/origin/*\n', stderr: '' };
     if (this.fetched && command.startsWith('git branch')) return { code: 0, stdout: this.fetched.map((b) => `  origin/${b}\n`).join(''), stderr: '' };
@@ -1233,6 +1236,27 @@ describe('what a person is told', () => {
       await ping();
       expect(cloud.says(q)).toBe('refused:branch_not_allowed');
     });
+  });
+
+  it('an order on the default branch is refused, also with an expired token, no App and other text before the answer', async () => {
+    members.fetched = ['develop'];
+    for (const [i, head] of ['origin/main\n', 'Welcome\norigin/main\n', 'Welcome\r\norigin/main\r\nbye\r\n'].entries()) {
+      members.head = head;
+      const o = start({ branch: 'main', base: 'develop', runId: `run-${i + 1}` });
+      await ping();
+      expect(cloud.says(o)).toBe('refused:branch_not_allowed');
+    }
+    // One that is not understood says nothing: not that it is another branch either.
+    members.head = 'Welcome\n';
+    const o = start({ branch: 'main', base: 'develop', runId: 'run-4' });
+    await ping();
+    expect([cloud.says(o), sup.spawned.length]).toEqual(['received:default_branch_unknown', 0]);
+  });
+  it('an address with other text around it is no answer: it waits and is not refused as another repository', async () => {
+    members.origins['L-a'] = 'git@git.example:acme/shop.git\nbye';
+    const o = start();
+    await ping();
+    expect(cloud.says(o)).toBe('received:origin_unknown');
   });
 
   it('a shell profile that complains about another folder: the member is there, and it starts', async () => {

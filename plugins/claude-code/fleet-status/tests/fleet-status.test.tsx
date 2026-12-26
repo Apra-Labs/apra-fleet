@@ -445,6 +445,20 @@ describe('fleet-status cloud secrets', () => {
   })
 })
 
+describe('fleet-status two cloud secrets of one name', () => {
+  test('each has its own row; the button says what is done', async ($, on) => {
+    const cloudRow = { name: 'KEY', scope: 'cloud', network_policy: 'allow', created_at: '2026-10-16', members: '*', expiry: 'none' }
+    serveSnapshot(on, OK, { credential_store_list: () => text(JSON.stringify([cloudRow, cloudRow])) })
+    await $.command.run(RUN)
+    const ui = await $.ui.mount(MOUNT)
+    await ui.press({ key: 'fold-secrets' })
+    await ui.press({ key: 'secret-delete:cloud:1:KEY' })
+    expect(await ui.find({ type: 'Button', text: 'Stop using' })).toBeDefined()
+    expect(await ui.find({ key: 'secret-replace:cloud:1:KEY' })).toBeUndefined()
+    await ui.unmount()
+  })
+})
+
 describe('fleet-status remove member', () => {
   test('remove asks to confirm, never forces, and shows a refusal', async ($, on) => {
     const seen = serveSnapshot(on, OK, {

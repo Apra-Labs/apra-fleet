@@ -62,6 +62,8 @@ const HEALTHY = {
     'bd where': ok(JSON.stringify({ path: '/w/.beads', prefix: 'toy', database_path: '/w/.beads/dolt' })),
     'bd config': ok(JSON.stringify({ key: 'sync.remote', value: REMOTE })),
 };
+/** Every answer with other text before it. */
+const noisy = (text) => Object.fromEntries(Object.entries(HEALTHY).map(([k, a]) => [k, ok(text + a.output)]));
 const detailOf = (over = {}) => ({
     type: 'local', os: 'linux', shell: 'bash', vcsProvider: 'github', llmProvider: 'claude',
     connectivity: { status: 'connected' }, llm_cli: { auth: 'oauth' }, session: { status: 'idle' }, ...over,
@@ -198,6 +200,10 @@ const CASES = [
     ['origin command fails without an answer of git', { members: { bob: { answers: { 'git remote': fail('Exit code: 124') } } } }, ['warning check_failed bob']],
     ['origin not readable because the member did not answer', { members: { bob: { answers: { 'git remote': fail('timed out', { unreachable: true }) } } } }, ['warning check_failed bob']],
     ['different origins', { members: { bob: { answers: { 'git remote': ok('https://user:hunter2@github.com/acme/other.git') } } } }, ['error beads_other_project bob', 'error origin_differs']],
+    ['text of a shell profile before every answer, on every member', { members: Object.fromEntries(['alice', 'bob'].map((m) => [m, { answers: noisy('PowerShell 7.4.1\n') }])) }, []],
+    ['... in the same line as an answer of git', { members: { alice: { answers: { 'git -c': ok(`Welcome ${SHA}\trefs/heads/main\n`) } } } }, []],
+    ['... on one of two members: the launch could not read its origin', { members: { bob: { answers: noisy('PowerShell 7.4.1\n') } } }, ['error origin_unreadable']],
+    ['... and the clone is of another repository', { members: { bob: { answers: { 'git remote': ok('Welcome\nhttps://github.com/acme/other.git\n') } } } }, ['error beads_other_project bob', 'error origin_differs']],
     ['base branch not on origin', { members: { alice: { answers: { 'git -c': ok('') } }, bob: { answers: { 'git -c': ok(`${SHA}\trefs/heads/x/main\n`) } } } }, ['error base_branch_missing']],
     ['... with one member', { members: { alice: { answers: { 'git -c': ok('') } } } }, ['error base_branch_missing'], { members: ['alice'] }],
     ['base is a tag', { members: { alice: { answers: { 'git -c': ok(`${SHA}\trefs/tags/main`) } } } }, ['warning base_not_a_branch'], { members: ['alice'] }],

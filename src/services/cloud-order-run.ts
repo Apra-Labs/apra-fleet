@@ -111,6 +111,7 @@ export interface OrderRunner {
 }
 
 const GIT_MS = 30 * 1000;
+const APP_MS = 10 * 1000;
 /** The wait before a waiting start is looked at in full again when nothing seems to have changed: twice as long each time. */
 const LOOK_MIN_MS = 30 * 1000;
 const LOOK_MAX_MS = 5 * 60 * 1000;
@@ -251,10 +252,11 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     const named = remote?.match(/^ref: refs\/heads\/(\S+)\s+HEAD\s*$/m)?.[1];
     if (named) return named;
     // The sign-in of the member may have expired: the sprint renews it, and this must not wait for that.
-    const asked = await deps.askDefaultBranch(url, GIT_MS);
+    const asked = await deps.askDefaultBranch(url, APP_MS);
     if (asked) return asked;
-    const kept = (await git(agent, 'git symbolic-ref --short refs/remotes/origin/HEAD'))?.trim().replace(/^origin\//, '');
-    if (kept) return kept;
+    const kept = await git(agent, 'git symbolic-ref --short refs/remotes/origin/HEAD');
+    // An answer that is not understood is none; it does not say that the branch is another.
+    if (kept !== null) return kept.match(/^origin\/(\S+)\s*$/m)?.[1] ?? null;
     // A clone that fetches every branch has the default one, so a branch it does not have is another.
     const fetches = await git(agent, 'git config --get-all remote.origin.fetch');
     if (!fetches?.split(/\r?\n/).some((l) => /^\+?refs\/heads\/\*:refs\/remotes\/origin\/\*$/.test(l.trim()))) return null;
@@ -289,13 +291,14 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
     const run = async (command: string) => { try { return await deps.runOnMember(a, command, GIT_MS); } catch { return null; } };
     const folder = a.workFolder;
     const got = await run('git remote get-url origin');
-    const url = got?.code === 0 ? got.stdout.trim() || null : null;
+    const lines = got?.code === 0 ? got.stdout.trim().split(/\r?\n/) : [];
+    const url = lines.length === 1 ? lines[0] || null : null;
     // Whether the folder is there is asked with a command that cannot fail in it: the texts of a shell say too much and too little.
     const there = got && got.code !== 0 ? await run('echo fleet-here') : null;
     const gone = there !== null && !(there.code === 0 && there.stdout.includes('fleet-here'));
     let code: OriginCode | null = null;
     if (url !== null) code = remoteKey(url) === null ? 'origin_not_on_server' : null;
-    else if (!got) code = 'origin_unknown';
+    else if (!got || lines.length > 1) code = 'origin_unknown';
     else if (gone) code = 'member_offline';
     else if (/not a git repository/i.test(got.stderr ?? '')) code = 'origin_unreadable';
     else {

@@ -19,7 +19,7 @@ import { ROLE_KB_MAINTAINER } from '../../fleet-sprint/kb-maintainer.mjs';
 import { ROLES } from '../../fleet-sprint/contracts.mjs';
 import { computeBranchEnsureMembers } from '../../fleet-sprint/runner.js';
 import { BEADS_READING_ROLES, createBeadsIdentityProber, verifyPinnedToolVersions } from '../../fleet-sprint/beads-identity-check.mjs';
-import { compareIdentity, hasBeadsDatabase } from '../../fleet-sprint/beads-identity.mjs';
+import { compareIdentity, hasBeadsDatabase, remoteAddressLine } from '../../fleet-sprint/beads-identity.mjs';
 import { BeadsIdentityError, BEADS_IDENTITY_FAILURE_REASONS } from '../../fleet-sprint/errors.mjs';
 import { discoverScope } from '../../fleet-sprint/beads-scope.mjs';
 import { BEADS_VERSION, TOOL_VERSION_PROBES, checkPinnedVersion, parseVersionLine } from '../../fleet-sprint/tool-version-pin.mjs';
@@ -247,7 +247,8 @@ async function readMember({ member, row, session, readGit, base, timeoutS, beads
 function parseRefs(output) {
     const refs = new Map();
     for (const line of String(output ?? '').split(/\r?\n/)) {
-        const m = /^([0-9a-f]{40,64})\s+(\S+)$/.exec(line.trim());
+        // What a shell profile printed may stand before it in the line.
+        const m = /([0-9a-f]{64}|[0-9a-f]{40})\s+(\S+)$/.exec(line.trim());
         if (m) refs.set(m[2], m[1]);
     }
     return refs;
@@ -334,11 +335,19 @@ function judgeOrigins(plan, factsOf) {
     // The launch alignment compares the URLs as text, so the same repository
     // written in two ways is refused there too.
     // It leaves out members named only in the role map: those just warn.
-    const urls = plan.probed.filter((m) => factsOf(m).origin?.ok).map((m) => [m, firstLine(factsOf(m).origin.output)]);
+    const read = plan.probed.filter((m) => factsOf(m).origin?.ok);
+    const urls = read.map((m) => [m, remoteAddressLine(factsOf(m).origin.output)]).filter(([, u]) => u);
     const distinct = (list) => new Set(list.map(([, u]) => u)).size > 1;
     if (distinct(urls)) {
         out.push(finding(distinct(urls.filter(([m]) => plan.aligned.includes(m))) ? 'error' : 'warning', 'origin_differs',
             `The members do not have the same git 'origin': ${urls.map(([m, u]) => `${m} = ${plainText(u)}`).join(', ')}. For clones of the same repository, write the address the same way on every member. For a clone of another repository, do not change its address: use another member, or make a new clone in a new folder.`, undefined, urls.map(([m]) => m)));
+        return out;
+    }
+    // The launch alignment takes the first line, so it would refuse them.
+    const first = read.map((m) => [m, firstLine(factsOf(m).origin.output)]);
+    const noisy = read.filter((m) => remoteAddressLine(factsOf(m).origin.output) !== firstLine(factsOf(m).origin.output));
+    if (noisy.length > 0 && distinct(first.filter(([m]) => plan.aligned.includes(m)))) {
+        out.push(finding('error', 'origin_unreadable', `The shell profile of ${names(noisy)} prints text before the answer of a command, so the launch cannot read the git 'origin' there. Let the profile print nothing when a command is run.`, undefined, noisy));
     }
     return out;
 }
@@ -382,11 +391,11 @@ function judgeFiles(plan, factsOf, base) {
 async function judgeProvider(plan, factsOf) {
     const detail = plan.backlog && factsOf(plan.backlog).detail?.value;
     const origin = plan.harvester && factsOf(plan.harvester).origin;
-    if (!detail || !origin?.ok) return [];
+    if (!detail || !origin?.ok || !remoteAddressLine(origin.output)) return [];
     try {
         await assertPrMemberProviderMatchesRepo({
             callTool: async () => ({ content: [{ type: 'text', text: JSON.stringify(detail) }] }),
-            command: async () => ({ ok: true, output: firstLine(origin.output) }),
+            command: async () => ({ ok: true, output: remoteAddressLine(origin.output) }),
             member: plan.backlog,
         });
         return [];

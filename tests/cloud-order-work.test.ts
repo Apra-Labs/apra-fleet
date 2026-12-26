@@ -125,6 +125,8 @@ describe('what a member answers', () => {
     ['still there', async () => ({ stdout: 'fleet-work 77 l-boot-5;\nfleet-work-end' }), 'running', 1],
     ['a child is left', async () => ({ stdout: 'fleet-work 78 l-boot-6;\nfleet-work-end' }), 'running', 1],
     ['gone', async () => ({ stdout: 'noise\nfleet-work-end\n' }), 'ended', 0],
+    ['still there, after other text in the line', async () => ({ stdout: 'Welcome fleet-work 77 l-boot-5;\nfleet-work-end' }), 'running', 1],
+    ['gone, after other text in the line', async () => ({ stdout: 'Welcome fleet-work-end\n' }), 'ended', 0],
   ])('%s', async (_n, exec, result, left) => {
     seed(rec());
     const w = make({ exec });

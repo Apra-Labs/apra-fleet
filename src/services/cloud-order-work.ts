@@ -165,7 +165,8 @@ export function endCommand(pid: number, mark: string, { os, shell }: Shell): str
 
 function parse(stdout: string): Map<number, string> {
   const out = new Map<number, string>();
-  for (const m of stdout.matchAll(/^\s*fleet-work (\d{1,10}) ([A-Za-z0-9:-]{1,120});/gm)) out.set(Number(m[1]), m[2]);
+  // What a shell profile printed may stand before it in the line.
+  for (const m of stdout.matchAll(/fleet-work (\d{1,10}) ([A-Za-z0-9:-]{1,120});/gm)) out.set(Number(m[1]), m[2]);
   return out;
 }
 
@@ -302,7 +303,7 @@ export function createOrderWork(deps: OrderWorkDeps): OrderWork {
       }
       let stdout = '';
       try { ({ stdout } = await deps.exec(agent, endCommand(r.pid, r.mark, shellOf(agent)), END_TIMEOUT_MS)); } catch { /* no answer */ }
-      if (!/^\s*fleet-work-end\s*$/m.test(stdout)) { worse('silent'); continue; }
+      if (!/fleet-work-end\s*$/m.test(stdout)) { worse('silent'); continue; }
       const left = [...parse(stdout)];
       if (left.some(([pid, mark]) => pid === r.pid && mark === 'unknown')) { worse('unknown'); continue; }
       if (left.length) worse('running');

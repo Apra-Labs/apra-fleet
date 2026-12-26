@@ -138,7 +138,7 @@ describe('the arguments, as the contract gives them', () => {
   });
   it.each<[string, Record<string, unknown>]>([
     ['runId', { runId: 'a b' }], ['runId', { runId: undefined }], ['orderNo', { orderNo: 0 }], ['orderNo', { orderNo: 1.5 }],
-    ['items', { items: [] }], ['items', { items: ['-x'] }], ['items', { items: ['a b'] }], ['items', { items: Array(101).fill('a-1') }],
+    ['items', { items: [] }], ['items', { items: ['-x'] }], ['items', { items: ['a b'] }], ...['&', '^', '$', '`', "'", '[', ';'].map((c): [string, object] => ['items', { items: [`a-1${c}`] }]), ['items', { items: Array(101).fill('a-1') }],
     ['members', { members: [] }], ['members.0', { members: [{ id: 'm' }] }], ['members.0', { members: [{ id: 'm', name: 'n', host: 'h' }] }],
     ['roles', { roles: [] }], ['roles', { roles: { 'Do er': [] } }], ['roles.doer.0', { roles: { doer: [{ id: '../x', name: 'n' }] } }],
     ['repositoryId', { repositoryId: '' }], ['repositoryUrl', { repositoryUrl: undefined }], ['repositoryUrl', { repositoryUrl: 'https://user:pw@git.example/a/b' }], ['repositoryUrl', { repositoryUrl: '--upload-pack=x' }],
