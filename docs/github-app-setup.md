@@ -165,9 +165,10 @@ Expected:
   `push+pr`: `contents`, `pull_requests`, `metadata`, `workflows`, `actions`.
   A successful mint IS the proof the App has them all.
 - `reason: "ok"` and `verified: true` when the member has `git_repos`
-  registered (fleet runs `git ls-remote` on the first one).
+  registered (fleet runs `git ls-remote` on the first one on github.com, given as
+  `owner/name` or as a full address). On a public repository this says nothing about the token.
   `reason: "deployed_verification_skipped"` just means the member has no
-  registered `git_repos` -- the credential is still deployed.
+  registered github.com repository in `git_repos` -- the credential is still deployed.
 - `metadata.ghCliAuth: ok` if the `gh` CLI on the member accepted the token.
 
 ## Troubleshooting

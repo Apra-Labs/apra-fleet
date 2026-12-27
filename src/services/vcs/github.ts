@@ -8,6 +8,8 @@ import type { VcsProviderService, VcsDeployResult, GitHubCredentials, GitHubAppC
 import { getGitHubApp } from '../git-config.js';
 import { loadPrivateKey, mapAccessLevel, mintGitToken } from '../github-app.js';
 import { memberSharingHostUser } from '../member-host-user.js';
+import { normaliseRepositoryRemote } from '../knowledge/repository-header.js';
+import { detectVcsProviderFromRemoteUrl } from '../../utils/vcs-provider-detect.js';
 
 const HOST = 'github.com';
 const USERNAME = 'x-access-token';
@@ -49,6 +51,14 @@ export function ghLoginDecision(
     return { login: false, skipped: `member '${sharer.friendlyName}' runs as the same user on this host` };
   }
   return { login: true };
+}
+
+/** owner/name of a gitRepos entry ("owner/name" or a full github.com address), or undefined for any other one. */
+function githubRepoOf(entry: string): string | undefined {
+  const path = detectVcsProviderFromRemoteUrl(entry) === 'github'
+    ? normaliseRepositoryRemote(entry)?.replace(/^[^/]*\//, '')
+    : entry;
+  return /^([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(path ?? '')?.[1];
 }
 
 /** The gh login step of a deploy; returns the ghCliAuth metadata value. */
@@ -211,12 +221,12 @@ export const githubProvider: VcsProviderService = {
   },
 
   async testConnectivity(agent, exec) {
-    const repo = agent.gitRepos?.find(r => r !== '*');
-    if (!repo) return { success: true, message: 'Skipped (no specific repo to test)' };
+    const repo = agent.gitRepos?.map(githubRepoOf).find(r => r !== undefined);
+    if (!repo) return { success: true, skipped: true, message: 'Skipped (no specific GitHub repo to test)' };
 
     try {
       await exec(`git ls-remote https://github.com/${repo}.git HEAD`);
-      return { success: true, message: `git ls-remote ${repo} succeeded` };
+      return { success: true, message: `git ls-remote ${repo} succeeded (the repository can be read; if it is public, that says nothing about the token)` };
     } catch {
       return { success: false, message: `git ls-remote ${repo} failed` };
     }
