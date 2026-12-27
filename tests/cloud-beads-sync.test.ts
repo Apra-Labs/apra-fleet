@@ -1177,6 +1177,13 @@ describe('whether a sprint uses a clone', () => {
     lock.release();
   });
 
+  it('the two lock files of one engine: its process is asked about once', async () => {
+    const u = sprints();
+    acquireSprintLock({ branch: 'feat/x', members: ['backlog'], pid: 4242, lockDir: u.lockDir });
+    expect(await u.check(agent)).toBe('in-use');
+    expect(u.state.probes).toBe(1);
+  });
+
   it('a lock directory that cannot be listed: unknown', async () => {
     const u = sprints();
     u.lock('b__backlog.lock.d');

@@ -724,8 +724,9 @@ supervisor; only an explicit `--foreground` launch stays attached to it.
 test sandboxes set it). Every engine creates its own entry in it, named
 `<start-time>-<pid>`, and starts only when that is the only live entry. Two
 launches at the same instant may both be refused; launch again. It also takes
-the single pidfile `<key>.lock` of older versions, so an older and a newer engine
-do not run the same sprint together. On a conflict the
+the single pidfile `<key>.lock` of older versions, so an engine that is already
+running refuses both older and newer ones. Launching an older and a newer engine
+at the same moment over a stale `<key>.lock` is not protected. On a conflict the
 engine inspects the live pid's command line. Only a real engine counts: the fleet-sprint
 `bin/cli.mjs` entry, `runner.js`, or `apra-fleet workflow fleet-sprint` (not
 the fleet server, the supervisor, or any other `cli.mjs`). An engine whose

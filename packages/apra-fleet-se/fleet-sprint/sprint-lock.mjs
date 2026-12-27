@@ -207,6 +207,20 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
     const entryDir = path.join(lockDir, `${key}.lock.d`);
     const sprint = `Sprint branch "${branch}" (members: ${(members || []).join(', ')})`;
 
+    /** The pid that the pidfile of older versions names, NaN when it names none. */
+    function readOldLock() {
+        try { return parseInt(fs.readFileSync(oldLockPath, 'utf8').trim(), 10); } catch { return NaN; }
+    }
+
+    /** Every lock file that names `ownerPid`: an engine has an entry and the pidfile. */
+    function filesOf(ownerPid) {
+        let names = [];
+        try { names = fs.readdirSync(entryDir); } catch { /* gone */ }
+        const files = names.filter((n) => Number(ENTRY_NAME_RE.exec(n)?.[1]) === ownerPid).map((n) => path.join(entryDir, n));
+        if (readOldLock() === ownerPid) files.push(oldLockPath);
+        return files.join(' and ');
+    }
+
     /** Returns when the owner of `lockPath` is dead, throws SprintLockHeldError otherwise. */
     function assertStale(lockPath, existingPid) {
         if (existingPid === pid && !heldHere.has(lockPath)) {
@@ -226,7 +240,7 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
             throw new SprintLockHeldError(
                 `[Sprint Lock] ${sprint} lock ${lockPath} ` +
                 `names live pid ${existingPid}, but its identity could not be verified (command line unreadable). ` +
-                `Refusing to reclaim it -- if pid ${existingPid} is not a fleet-sprint engine, remove ${lockPath} and relaunch.`,
+                `Refusing to reclaim it -- if pid ${existingPid} is not a fleet-sprint engine, remove ${filesOf(existingPid)} and relaunch.`,
                 { branch, members, existingPid },
             );
         }
@@ -236,7 +250,7 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
                 `[Sprint Lock] ${sprint} lock ${lockPath} ` +
                 `names live pid ${existingPid}, a fleet-sprint engine whose identity could not be verified (its ` +
                 `command line names no --branch). Refusing to reclaim it -- if pid ${existingPid} is not this ` +
-                `sprint's engine, remove ${lockPath} and relaunch.`,
+                `sprint's engine, remove ${filesOf(existingPid)} and relaunch.`,
                 { branch, members, existingPid },
             );
         }
@@ -265,8 +279,11 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
             } catch (err) {
                 if (err?.code !== 'EEXIST') throw err;
             }
-            let existingPid = NaN;
-            try { existingPid = parseInt(fs.readFileSync(oldLockPath, 'utf8').trim(), 10); } catch { /* unreadable: stale */ }
+            let existingPid = readOldLock();
+            if (Number.isNaN(existingPid)) {
+                pause(50); // an older version creates the file first and then writes its pid
+                existingPid = readOldLock();
+            }
             assertStale(oldLockPath, existingPid);
             remove(oldLockPath);
         }

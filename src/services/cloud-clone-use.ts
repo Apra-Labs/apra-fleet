@@ -133,6 +133,12 @@ const nothing = (): Seen => ({ named: false, unknown: false, live: [] });
 /** `reused`: the lock's process id is now that of a program that is no sprint. */
 async function locks(deps: CloneUseDeps, names: string[], reused: (file: string, written: number, pid: number) => Promise<boolean>, listed: (number | string)[]): Promise<Seen> {
   const seen = nothing();
+  /** An engine has two lock files: its process is asked about once. */
+  const answers = new Map<number, boolean>();
+  const isReused = async (file: string, written: number, pid: number): Promise<boolean> => {
+    if (!answers.has(pid)) answers.set(pid, await reused(file, written, pid));
+    return answers.get(pid)!;
+  };
   const failed = (err: any) => { if (err?.code !== 'ENOENT') seen.unknown = true; };
   for (const { key, lockFile: file, pid: entryPid } of listSprintLocks(deps.lockDir(), (d) => fs.readdirSync(d), failed)) {
     const named = names.some((n) => lockNames(key, lockName(n)));
@@ -142,7 +148,7 @@ async function locks(deps: CloneUseDeps, names: string[], reused: (file: string,
       const pid = entryPid ?? Number(fs.readFileSync(file, 'utf8').trim());
       if (Number.isInteger(pid) && pid > 0) {
         // A live sprint that the supervisor lists needs no look at its process.
-        if (deps.isPidAlive(pid) && (listed.includes(pid) || !await reused(file, written, pid))) { seen.live.push(pid); seen.named ||= named; }
+        if (deps.isPidAlive(pid) && (listed.includes(pid) || !await isReused(file, written, pid))) { seen.live.push(pid); seen.named ||= named; }
       } else if (deps.now() - written < LEFT_BEHIND_MS) seen.unknown = true;
     } catch (err: any) {
       failed(err);

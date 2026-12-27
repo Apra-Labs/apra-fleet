@@ -235,12 +235,12 @@ export interface SprintLockFile {
 /**
  * Every sprint lock under `lockDir`: the entries of each `<key>.lock.d` and the
  * `<key>.lock` pidfiles. A running engine has one of each. `onDirError` gets the
- * error of a directory that cannot be listed; unless it throws, that directory
- * is skipped.
+ * error of a directory that cannot be listed, and that directory; unless it
+ * throws, that directory is skipped.
  */
-export function listSprintLocks(lockDir: string, readDir: (dir: string) => string[], onDirError: (err: unknown) => void): SprintLockFile[] {
+export function listSprintLocks(lockDir: string, readDir: (dir: string) => string[], onDirError: (err: unknown, dir: string) => void): SprintLockFile[] {
   const list = (dir: string): string[] => {
-    try { return readDir(dir); } catch (err) { onDirError(err); return []; }
+    try { return readDir(dir); } catch (err) { onDirError(err, dir); return []; }
   };
   return list(lockDir).flatMap((f): SprintLockFile[] => {
     const file = path.join(lockDir, f);
@@ -262,11 +262,24 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
   const sprints = new Map<number, RunningSprint>();
   const warnings: string[] = [];
 
-  const locks = listSprintLocks(probes.lockDir(), probes.readDir, err => { if (!isEnoent(err)) throw err; });
-  for (const { lockFile, pid: entryPid } of locks) {
+  const lockDir = probes.lockDir();
+  const locks = listSprintLocks(lockDir, probes.readDir, (err, dir) => {
+    // An engine that ends removes its empty directory: listing it meanwhile can
+    // fail like this, and must not hide the other sprints.
+    if (dir !== lockDir && ['EPERM', 'EBUSY', 'EINVAL'].includes((err as NodeJS.ErrnoException)?.code ?? '')) return;
+    if (!isEnoent(err)) throw err;
+  });
+  for (const { lockFile: file, pid: entryPid } of locks) {
     let pid: number;
-    try { pid = entryPid ?? parseInt(probes.readFile(lockFile).trim(), 10); } catch (err) { if (isEnoent(err)) continue; throw err; }
+    try { pid = entryPid ?? parseInt(probes.readFile(file).trim(), 10); } catch (err) { if (isEnoent(err)) continue; throw err; }
     if (!Number.isInteger(pid) || pid <= 0 || pid === probes.selfPid() || !probes.isPidAlive(pid)) continue;
+    const known = sprints.get(pid);
+    if (known) {
+      // Its other lock file: a stale lock is only gone when both are deleted.
+      known.lockFile += ` and ${file}`;
+      continue;
+    }
+    const lockFile = file;
     const cmd = probes.commandLine(pid);
     if (cmd === null) {
       // It may have exited between the two probes: then it is a stale lock.
