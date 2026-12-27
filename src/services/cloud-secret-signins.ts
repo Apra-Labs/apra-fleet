@@ -168,6 +168,7 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
 
   /** Marks what must go, notes a changed expiry, and lists the work. */
   function plan(): Job[] {
+    if (store?.manifestKnown()) ending = null;
     for (const { agent, label, rec } of cloudRecords(agents())) {
       const cs = rec.cloudSecret;
       if (cs.removal) continue;

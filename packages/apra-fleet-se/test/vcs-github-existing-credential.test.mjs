@@ -210,7 +210,7 @@ describe('no GitHub App on the server, the member has a GitHub credential', () =
             assert.equal(result.pushed, true);
             assert.ok(result.prSkipped, s.text());
             assert.match(s.logs.find((l) => l.startsWith('[Publish PR Skipped]')), cause);
-            if (result.prSkipped.reason === 'create-failed') assert.match(result.prSkipped.message, /^PR not opened, or not confirmed/);
+            if (result.prSkipped.reason !== 'auth-failure') assert.match(result.prSkipped.message, /^PR not opened, or not confirmed/);
             assert.deepEqual(closes, []);
             const a = fakeServer(opts);
             const r = await abort(a);
@@ -218,6 +218,7 @@ describe('no GitHub App on the server, the member has a GitHub credential', () =
             assert.equal(r.commitCount, 2);
             assert.equal(r.prUrl, null);
             assert.match(a.text(), cause);
+            if (r.reason !== 'pr-auth-failed') assert.match(a.text(), /was not opened, or not confirmed/);
         });
     }
 

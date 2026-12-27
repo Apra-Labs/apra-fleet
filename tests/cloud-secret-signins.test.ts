@@ -571,6 +571,10 @@ describe('the sign-in follows the cloud secret', () => {
     signIns.reconcile(); await signIns.idle();
     expect(fileOf()).toBeDefined();
     expect(signInOf()?.removal).toBeUndefined();
+    // The old reason does not come back when the list is forgotten once more.
+    store.wipe();
+    signIns.reconcile(); await signIns.idle();
+    expect(fileOf()).toBeDefined();
   });
 
   it('another join: removed', async () => {
