@@ -82,15 +82,14 @@ describe('sprint texts end to end', () => {
     const logs: string[] = [];
     const sw = createTextsSwitch({ log: (m) => logs.push(m), dataDir: dir });
     sw.fromHeartbeat({ on: true, days: 90 });
-    const { starts } = await sprintOnce();
-    expect(starts[0].textN).toBe(1);
-
     const texts = createCloudSprintTexts({
       fetch: fakeFetch, readCredentials: () => creds, log: (m) => logs.push(m),
       setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
       switch: sw, secretValues: () => [{ value: SECRET, mark: 'm1' }], dataDir: dir,
       roleText: (_m, _p, role) => `role text of ${role}`, instruction: () => 'Read the task file.',
     });
+    const { starts } = await sprintOnce();
+    expect(starts[0].textN).toBe(1);
     texts.sprint({ runId: RUN, viewId: VIEW, projectId: 'proj-1', generation: 1, rowTaken: true, run: null, ended: true });
     for (let i = 0; i < 50 && uploaded.size < 2; i++) { await new Promise((r) => setTimeout(r, 20)); await texts.idle(); }
     texts.stop();

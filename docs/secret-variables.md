@@ -346,7 +346,8 @@ the switch off, is not affected by any failure in the cloud code.
     they are encrypted with, cannot be read, no text is sent until they can. A value that is replaced or deleted is still looked for while
     recorded texts wait. After a server restart it no longer can be, nor can a value that was only in
     memory: the texts of the sprints that waited while it was known are then deleted, with a log line
-    for each sprint, and a reply that was still to come is not sent. Other sprints keep theirs. Texts are recorded before
+    for each sprint, and a reply that was still to come is not sent. Other sprints keep theirs. When `cloud-sprint-texts.json`, which
+    records this, is missing or cannot be read at the start, all texts that waited are deleted. Texts are recorded before
     secrets are filled in, so a prompt holds `{{secret.NAME}}`, not the value.
   - This is best effort. Sent in clear text, unless it has the shape of a known key or token: a value
     under 8 characters, a token of a live secret, a value of this computer that cannot be decrypted,

@@ -70,7 +70,13 @@ const run = (over: Obj = {}): Obj => ({
   ...over,
 });
 
+const stateFile = () => path.join(dir, 'cloud-sprint-texts.json');
+/** A sender after an earlier server process that knew no secret, unless the test left another state file. */
 function make(over: Partial<CloudSprintTextsDeps> = {}): CloudSprintTexts {
+  if (!fs.existsSync(stateFile())) fs.writeFileSync(stateFile(), JSON.stringify({ version: 1, binding: { deviceId: creds.deviceId, workspaceId: creds.workspaceId }, sprints: {}, marks: [], runs: {} }));
+  return start(over);
+}
+function start(over: Partial<CloudSprintTextsDeps> = {}): CloudSprintTexts {
   return createCloudSprintTexts({
     fetch: fakeFetch, readCredentials: () => creds, log: (m) => logs.push(m),
     setTimeout: (fn, ms) => { const id = ++nextId; timers.push({ at: clock + ms, ms, fn, id }); return id; },
@@ -515,7 +521,7 @@ describe('uploads', () => {
   });
 
   it('while the switch is off nothing is asked for and nothing is written', async () => {
-    const t = make();
+    const t = start();
     t.sprint(target());
     expect(t.logParts(RUN, run())).toBe(0);
     await advance(t, 3_600_000);
@@ -759,7 +765,7 @@ describe('secrets that could be missed', () => {
     const esc = (s: string, up = false) => s.replace(/[^\x00-\x7f]/g, (c) => { const h = c.charCodeAt(0).toString(16).padStart(4, '0'); return `\\u${up ? h.toUpperCase() : h}`; });
     const j = (k: string) => JSON.stringify({ k });
     const clean = textCleaner([V]);
-    for (const text of [j(j(j(V))), esc(j(V), true), j(esc(j(V))), j(V).replace(/\//g, '\\/'), j(j(V).replace(/\//g, '\\/')), j(j(V.replace(/\n/g, '\r\n')))]) {
+    for (const text of [j(j(j(V))), esc(j(V), true), j(esc(j(V))), j(V).split('/').join('\\/'), j(j(V).split('/').join('\\/')), j(j(V.replace(/\n/g, '\r\n')))]) {
       expect(clean(text)).toMatch(/^\{[\\"]*k[\\"]*:.*\[removed\][\\"}]*$/);
       expect(clean(text)).not.toContain('line-two');
     }
@@ -1003,6 +1009,49 @@ describe('which texts a restart deletes', () => {
     await advance(t, 60_000);
     expect(calls).toEqual([]);
     expect(filesOf()).toEqual([]);
+  });
+
+  it.each([
+    ['missing', () => fs.rmSync(stateFile())],
+    ['damaged', () => fs.writeFileSync(stateFile(), '{"version":1,')],
+    ['without marks', () => { const s = JSON.parse(fs.readFileSync(stateFile(), 'utf-8')); delete s.marks; delete s.runs; fs.writeFileSync(stateFile(), JSON.stringify(s)); }],
+  ])('the state file is %s at the start: what waits is deleted with one log line, a later prompt is sent', async (_n, spoil) => {
+    sw.learn(true);
+    const r = recorder();
+    r.reply(r.sent({ prompt: 'p' }), { reply: 'has old-value-123' });
+    stop(make({ secretValues: () => [S(SECRET, 'a'), S('old-value-123', 'old')] }));
+    spoil();
+    const t = start({ secretValues: () => [S(SECRET, 'a')] });
+    t.sprint(target());
+    await advance(t, 60_000);
+    expect([calls, filesOf(), deleted()]).toEqual([[], [], 1]);
+    const n = recorder().sent({ prompt: 'later' });
+    await advance(t, 60_000);
+    expect(stored.get(`p${n}`)!.sent.task.text).toBe('later');
+    expect(deleted()).toBe(1);
+  });
+
+  it('a first run without a state file and with nothing waiting: silent, and the first sprint is sent', async () => {
+    sw.learn(true);
+    logs = [];
+    const t = start();
+    await advance(t, 5 * 60_000);
+    expect(logs).toEqual([]);
+    const n = begin();
+    t.sprint(target());
+    await advance(t, 0);
+    expect(stored.has(`p${n}`)).toBe(true);
+    expect(deleted()).toBe(0);
+  });
+
+  it('marks that could not be stored are stored at the next look', async () => {
+    sw.learn(true);
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+    let t: CloudSprintTexts;
+    try { t = make(); } finally { rename.mockRestore(); }
+    expect(JSON.parse(fs.readFileSync(stateFile(), 'utf-8')).marks).toEqual([]);
+    await advance(t, 60_000);
+    expect(JSON.parse(fs.readFileSync(stateFile(), 'utf-8')).marks).toHaveLength(2);
   });
 
   it('a state file with damaged marks deletes rather than sends', async () => {

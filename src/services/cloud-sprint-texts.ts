@@ -182,7 +182,7 @@ function jsonForms(value: string): Set<string> {
   let level = new Set([value]);
   for (let depth = 0; depth < 3; depth++) {
     const next = new Set<string>();
-    for (const s of level) for (const q of [quote(s), quote(s).replace(/\//g, '\\/')]) for (const e of [q, escape(q, false), escape(q, true)]) { next.add(e); all.add(e); }
+    for (const s of level) for (const q of [quote(s), quote(s).split('/').join('\\/')]) for (const e of [q, escape(q, false), escape(q, true)]) { next.add(e); all.add(e); }
     level = next;
   }
   return all;
@@ -391,7 +391,8 @@ const VIEW_ID_RE = /^[0-9]{13}-[0-9a-f]{24}$/;
 const PROJECT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 export function readTextsState(file: string, c: DeviceCredentials): TextsState {
-  const out: TextsState = { version: 1, binding: { deviceId: c.deviceId, workspaceId: c.workspaceId }, sprints: {}, marks: [], runs: {} };
+  const out: TextsState = { version: 1, binding: { deviceId: c.deviceId, workspaceId: c.workspaceId }, sprints: {}, marks: [GONE], runs: {} };
+  // Without readable marks nobody knows which secrets the texts that wait could show: as if one is gone.
   let raw: unknown;
   try { raw = JSON.parse(fs.readFileSync(file, 'utf-8')); } catch { return out; }
   if (!isObj(raw) || !isObj(raw.binding) || raw.binding.deviceId !== c.deviceId || raw.binding.workspaceId !== c.workspaceId || !isObj(raw.sprints)) return out;
@@ -596,7 +597,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       unchecked.delete(d);
       runValues.delete(d);
       forgetLive(new Set([d]));
-      deps.log(`cloud sprint texts: a secret was replaced or removed, or its value was only in memory, before the server started again; the texts of sprint ${logSafe(d)} recorded until now could show it and are deleted`);
+      deps.log(`cloud sprint texts: before the server started a secret was replaced or removed, or its value was only in memory, or the record of the known secrets is gone; the texts of sprint ${logSafe(d)} recorded until now could show it and are deleted`);
     }
     if (unchecked.size === 0) marksHere.clear();
   }
@@ -633,7 +634,10 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     const marks = [...new Set([...now_.values()].flat())].sort();
     const runs: Record<string, string[]> = {};
     for (const [d, values] of runValues) runs[d] = [...new Set([...(unchecked.get(d) ?? []), ...[...values].flatMap((v) => now_.get(v) ?? [GONE])])].sort();
-    if (JSON.stringify([marks, runs]) !== JSON.stringify([st.marks, st.runs])) { st.marks = marks; st.runs = runs; save(); }
+    st.marks = marks;
+    st.runs = runs;
+    // Writes only what is not stored yet, also what could not be stored the last time.
+    save();
   }
   /** As sample(), where the texts can wait: the next pass tries again. */
   function trySample(minMs = 0): void {
