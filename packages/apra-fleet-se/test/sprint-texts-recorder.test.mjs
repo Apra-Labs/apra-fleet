@@ -99,4 +99,14 @@ describe('sprint texts recorder', () => {
         assert.strictEqual(sprintTextsRunDirName('..'), '_..');
         assert.strictEqual(SPRINT_TEXTS_DIR, 'cloud-sprint-texts');
     });
+
+    test('a reply whose prompt file is gone (taken or dropped meanwhile) writes nothing', () => {
+        switchOn();
+        const r = createPromptTextRecorder({ dataDir, runId: 'run-1', now });
+        const n = r.sent({ prompt: 'task' });
+        const p = sprintTextsPaths(dataDir, 'run-1');
+        fs.rmSync(path.join(p.runDir, `${n}.jsonl`));
+        r.reply(n, { reply: 'late' });
+        assert.deepStrictEqual(fs.readdirSync(p.runDir), [SPRINT_TEXTS_SEQ_FILE]);
+    });
 });

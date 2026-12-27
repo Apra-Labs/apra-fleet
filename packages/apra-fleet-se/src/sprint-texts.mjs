@@ -119,6 +119,8 @@ export function createPromptTextRecorder(deps) {
             try {
                 // Turned off meanwhile: the fleet server deletes what waits, and nothing new is written.
                 if (!switchOn()) { fsx.rmSync(file, { force: true }); return; }
+                // Sent while off, or already taken or dropped by the fleet server: a reply alone is no prompt.
+                if (!fsx.existsSync(file)) return;
                 const reply = typeof info.reply === 'string' && info.reply.trim() !== '' ? info.reply : null;
                 append(`${n}.jsonl`, {
                     kind: 'reply', n,

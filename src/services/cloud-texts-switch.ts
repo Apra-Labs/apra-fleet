@@ -26,7 +26,12 @@ export interface TextsSwitch {
   fromHeartbeat(raw: unknown): void;
   on(): boolean;
   days(): number;
+  /** `fn` is told each time the switch turns on or off. */
+  subscribe(fn: (on: boolean) => void): void;
 }
+
+/** The computer's join: the switch file names it, so a file of another join counts as off. */
+export interface TextsBinding { deviceId: string; workspaceId: string }
 
 function ownerOnlyDir(dir: string): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -46,28 +51,45 @@ export function deleteRecordedTexts(dataDir?: string): void {
   }
 }
 
-export function createTextsSwitch(deps: { log(msg: string): void; dataDir?: string }): TextsSwitch {
+export function createTextsSwitch(deps: { log(msg: string): void; dataDir?: string; binding?(): TextsBinding | null }): TextsSwitch {
   const dataDir = deps.dataDir ?? sprintTextsDataDir();
   const p = sprintTextsPaths(dataDir);
-  let on = false;
   let days = DEFAULT_DAYS;
-  try { on = fs.existsSync(p.switchFile); } catch { on = false; }
   let said: boolean | null = null;
+  const listeners: ((on: boolean) => void)[] = [];
+  const binding = (): TextsBinding | null => { try { return deps.binding?.() ?? null; } catch { return null; } };
+  const readFile = (): Obj | null => {
+    try { const v: unknown = JSON.parse(fs.readFileSync(p.switchFile, 'utf-8')); return isObj(v) ? v : {}; } catch (err: any) { return err?.code === 'ENOENT' ? null : {}; }
+  };
+  const sameJoin = (f: Obj, b: TextsBinding | null): boolean => !b || (f.deviceId === b.deviceId && f.workspaceId === b.workspaceId);
 
+  // A switch left by another join (a rejoin while the server was down) is no word of this workspace.
+  let on = false;
+  const found = readFile();
+  if (found) {
+    if (sameJoin(found, binding())) on = true;
+    else { try { fs.rmSync(p.switchFile, { force: true }); } catch { /* the next word */ } deleteRecordedTexts(dataDir); }
+  }
+
+  const tell = (v: boolean): void => { for (const fn of listeners) { try { fn(v); } catch { /* a listener never stops the switch */ } } };
   const learn = (want: boolean, d?: unknown): void => {
     if (typeof d === 'number' && Number.isInteger(d) && d > 0 && d <= 3650) days = d;
+    const was = on;
     if (want) {
       try {
+        const b = binding();
+        const cur = readFile();
+        // Recorded for another join: deleted before this one records.
+        if (cur && !sameJoin(cur, b)) deleteRecordedTexts(dataDir);
         ownerOnlyDir(p.root);
-        const text = JSON.stringify({ days });
-        let cur: string | null = null;
-        try { cur = fs.readFileSync(p.switchFile, 'utf-8'); } catch { cur = null; }
-        if (cur !== text) { fs.writeFileSync(p.switchFile, text, { mode: 0o600 }); enforceOwnerOnly(p.switchFile); }
+        const text = JSON.stringify({ days, ...(b ? { deviceId: b.deviceId, workspaceId: b.workspaceId } : {}) });
+        if (!cur || JSON.stringify(cur) !== text) { fs.writeFileSync(p.switchFile, text, { mode: 0o600 }); enforceOwnerOnly(p.switchFile); }
         on = true;
       } catch (err: any) {
         on = false;
         if (said !== false) deps.log(`cloud sprint texts: the switch could not be written (${logSafe(err?.code ?? 'error')}); prompts and logs of sprints are not recorded`);
         said = false;
+        if (was) tell(false);
         return;
       }
     } else {
@@ -79,6 +101,7 @@ export function createTextsSwitch(deps: { log(msg: string): void; dataDir?: stri
       if (said !== null || on) deps.log(on ? `cloud sprint texts: on; prompts, replies and logs of sprints are kept in the cloud for ${days} days` : 'cloud sprint texts: off; prompts, replies and logs of sprints are not recorded');
       said = on;
     }
+    if (was !== on) tell(on);
   };
   return {
     learn,
@@ -88,5 +111,6 @@ export function createTextsSwitch(deps: { log(msg: string): void; dataDir?: stri
     },
     on: () => on,
     days: () => days,
+    subscribe(fn) { listeners.push(fn); },
   };
 }

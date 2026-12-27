@@ -795,7 +795,7 @@ describe('sprint texts', () => {
     const texts = {
       sprint: (t: Obj) => heard.push({ rowTaken: t.rowTaken, viewId: t.viewId, projectId: t.projectId, generation: t.generation, ended: t.ended, hasRun: !!t.run }),
       rowSaid: (on: boolean) => said.push(on),
-      logParts: () => 3,
+      logParts: () => 3, mark: () => '', generations: () => {},
       stop: () => {}, idle: async () => {},
     };
     runs();
@@ -810,7 +810,7 @@ describe('sprint texts', () => {
   });
 
   it('a texts part that throws never holds up the view', async () => {
-    const texts = { sprint: () => { throw new Error('boom'); }, rowSaid: () => { throw new Error('boom'); }, logParts: () => 0, stop: () => {}, idle: async () => {} };
+    const texts = { sprint: () => { throw new Error('boom'); }, rowSaid: () => { throw new Error('boom'); }, logParts: () => 0, mark: () => { throw new Error('boom'); }, generations: () => { throw new Error('boom'); }, stop: () => {}, idle: async () => {} };
     runs();
     answers.row.push([200, { texts: false }]);
     const sync = make({ texts });
@@ -818,5 +818,35 @@ describe('sprint texts', () => {
     await advance(sync, 0);
     expect(stored.rows).toHaveLength(1);
     expect('logParts' in stored.files[0]).toBe(false);
+  });
+
+  it('a new prompt number or log line is news: the full state is read again within a minute, not after 5', async () => {
+    let mark = '';
+    const fake = { sprint: () => {}, rowSaid: () => {}, logParts: () => 0, mark: () => mark, generations: () => {}, stop: () => {}, idle: async () => {} };
+    const sync = await begun({ texts: fake });
+    await advance(sync, 2 * 60_000);
+    const before = localCalls(`/api/sprints/${ID}`);
+    mark = '1|0';
+    await advance(sync, 75_000);
+    expect(localCalls(`/api/sprints/${ID}`)).toBeGreaterThan(before);
+  });
+
+  it('logParts once named stays in the run file, also when the texts no longer tell it (off, restart, finished)', async () => {
+    let parts = 2;
+    const fake = { sprint: () => {}, rowSaid: () => {}, logParts: () => parts, mark: () => String(parts), generations: () => {}, stop: () => {}, idle: async () => {} };
+    runs();
+    const sync = make({ texts: fake });
+    sync.projects([SHOP], 1);
+    await advance(sync, 0);
+    expect(stored.files.at(-1)!.logParts).toBe(2);
+    sync.stop();
+    parts = 0;
+    const run = runs(sampleRun(), { cost: 9 });
+    run.extensions.beads.sprintTasks[2].title = 'changed';
+    const again = make({ texts: fake });
+    again.projects([SHOP], 1);
+    await advance(again, 5 * 60_000);
+    expect(stored.files.length).toBeGreaterThan(1);
+    expect(stored.files.at(-1)!.logParts).toBe(2);
   });
 });

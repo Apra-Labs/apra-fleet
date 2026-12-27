@@ -327,8 +327,9 @@ the switch off, is not affected by any failure in the cloud code.
   - Failures never touch the sprint: a text that cannot be uploaded is tried again with growing waits
     and dropped, with one log line, 7 days after the sprint ended. Over the cloud's daily allowance a
     text is dropped (one log line a day). When the cloud turns texts off, or refuses texts of a sprint,
-    the recorded texts are deleted. When the server starts without cloud device sync, the switch and
-    every recorded text are removed.
+    the recorded texts are deleted, and so they are when this computer leaves the workspace or is
+    joined to another one (the switch file names the device and workspace it is for). When the server
+    starts without cloud device sync, the switch and every recorded text are removed.
 - The cloud's policy applies only in a running HTTP server, and only after its first pull. The
   stdio server and the CLI never contact the cloud for secrets: a local secret resolves there with
   its own local policy, even where the cloud's is stricter, and a cloud-only secret is not found.

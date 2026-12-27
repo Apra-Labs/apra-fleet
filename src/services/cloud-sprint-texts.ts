@@ -32,6 +32,9 @@ import { redactTokenShapes } from '../utils/redact-known-secrets.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { SPRINT_TEXTS_LOG_FILE, sprintTextsDataDir, sprintTextsPaths } from './sprint-texts-files.js';
 import type { TextsSwitch } from './cloud-texts-switch.js';
+import { taskInstruction } from '../utils/task-instruction.js';
+import { FLEET_TASK_PROMPT_FILE } from '../os/os-commands.js';
+import { getProvider } from '../providers/index.js';
 
 export const PROMPT_SCHEMA = 'fleet-sprint-prompt/1';
 export const LOG_SCHEMA = 'fleet-sprint-log/1';
@@ -73,6 +76,22 @@ const count = (v: unknown): number | null => (typeof v === 'number' && Number.is
 export type Clean = (s: string) => string;
 
 /** Every known secret value, exactly (all its forms), and the usual token shapes become [removed]. Line breaks stay. */
+/**
+ * The sentence the member's LLM CLI is started with, as its provider builds it,
+ * without the log tag in front. null where it can not be told exactly: agy names
+ * the task file by a path on the member, and other providers are not known here.
+ */
+export function memberInstruction(resumed: boolean, provider: string | null, role: string | null): string | null {
+  const base = taskInstruction(`${FLEET_TASK_PROMPT_FILE} in the current directory`, resumed);
+  if (provider === 'claude' || provider === 'copilot') return base;
+  if (provider === 'codex') {
+    if (!role) return base;
+    const codex = getProvider('codex') as unknown as { roleInstruction(n: string): string };
+    return `${codex.roleInstruction(role)} ${base}`;
+  }
+  return null;
+}
+
 export function textCleaner(secretValues: readonly string[]): Clean {
   const forms = prepareClean(secretValues, null).secrets;
   return (s) => redactTokenShapes(replaceSecrets(s, forms, REMOVED, FLAT_SEARCH_MAX), REMOVED);
@@ -238,6 +257,10 @@ interface TextsRecord {
   openStart: number;
   /** Closed parts not taken yet. */
   pending: PendingPart[];
+  /** The open part is in the cloud with some of its lines: if the local log begins anew, it stays a part of its own. */
+  openSent?: true;
+  /** sha256 of the first line of the local log, to tell a log that began anew after a restart. */
+  logHead?: string;
   /** No more links: texts_closed, or another device's or a gone sprint. */
   shut?: true;
 }
@@ -261,6 +284,8 @@ export function readTextsState(file: string, c: DeviceCredentials): TextsState {
       closedParts: Math.min(int(r.closedParts), MAX_LOG_PARTS), openStart: int(r.openStart),
       pending: Array.isArray(r.pending) ? r.pending.filter((x): x is PendingPart => isObj(x) && Number.isInteger(x.part) && Number.isInteger(x.start) && Number.isInteger(x.count)) : [],
       ...(r.shut === true ? { shut: true as const } : {}),
+      ...(r.openSent === true ? { openSent: true as const } : {}),
+      ...(typeof r.logHead === 'string' && /^[0-9a-f]{64}$/.test(r.logHead) ? { logHead: r.logHead } : {}),
     };
   }
   return out;
@@ -281,8 +306,8 @@ export interface CloudSprintTextsDeps {
   memberProvider?(member: string): string | null;
   /** The text of a role as that provider's members have it; null when unknown. */
   roleText?(provider: string | null, role: string): string | null;
-  /** What the member's agent is started with. */
-  instruction?(resumed: boolean): string | null;
+  /** What the member's agent is started with; null when it can not be told exactly. */
+  instruction?(resumed: boolean, provider: string | null, role: string | null): string | null;
   /** The end record of a run (for the steps of a sprint that left the supervisor). */
   endRecord?(runId: string): Obj | null;
   now?(): number;
@@ -310,6 +335,10 @@ export interface CloudSprintTexts {
   rowSaid(on: boolean): void;
   /** Parts of the sprint's log begun so far, for the run file; 0 while off or without a log. */
   logParts(runId: string, run: Obj | null): number;
+  /** What changes when a prompt is numbered or a log line is written; '' while off. The views read the state again when it changes. */
+  mark(runId: string): string;
+  /** The newest generation of each project (an ended sprint gets no other news). */
+  generations(list: { projectId: string; generation: number }[]): void;
   stop(): void;
   idle(): Promise<void>;
 }
@@ -353,7 +382,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   let stopped = false;
   let limitDay = '';
   let sweptAt = -Infinity;
-  let cleanCache: { key: string; fn: Clean } | null = null;
+  let cleanCache: { key: string; fn: Clean; gen: number } | null = null;
   const roleCache = new Map<string, string | null>();
 
   const once = (key: string, msg: string): void => { if (!said.has(key)) { if (said.size > 1000) said.clear(); said.add(key); deps.log(msg); } };
@@ -387,7 +416,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   function cleaner(): Clean {
     const values = deps.secretValues();
     const key = JSON.stringify(values);
-    if (!cleanCache || cleanCache.key !== key) cleanCache = { key, fn: textCleaner(values) };
+    if (!cleanCache || cleanCache.key !== key) cleanCache = { key, fn: textCleaner(values), gen: (cleanCache?.gen ?? 0) + 1 };
     return cleanCache.fn;
   }
   const runDir = (id: string) => paths.runDir(id);
@@ -403,7 +432,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   // ---------------------------------------------------------------- the log
 
   /** Reads what was appended to the local log since the last read; complete lines only. True: the file began anew (texts were off meanwhile). */
-  function readLog(id: string, l: LiveLog): boolean {
+  function readLog(id: string, l: LiveLog, rec?: TextsRecord): boolean {
     const file = path.join(runDir(id), SPRINT_TEXTS_LOG_FILE);
     let fd: number | null = null;
     try {
@@ -418,6 +447,12 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       const text = buf.subarray(0, got).toString('utf-8');
       const end = text.lastIndexOf('\n');
       if (end < 0) return reset;
+      if (l.offset === 0 && rec) {
+        // Read from the start: another first line than the one the record knows is a log that began anew.
+        const head = createHash('sha256').update(text.slice(0, text.indexOf('\n'))).digest('hex');
+        if (rec.logHead !== undefined && rec.logHead !== head) reset = true;
+        if (rec.logHead !== head) { rec.logHead = head; save(); }
+      }
       for (const line of text.slice(0, end).split('\n')) {
         try {
           const v = JSON.parse(line);
@@ -448,11 +483,12 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
 
   /** Closes the parts that are full; the open part is from openStart to `limit`. */
   function splitLog(id: string, rec: TextsRecord, l: Live, clean: Clean): { lines: LogLine[]; limit: number } {
-    const reset = readLog(id, l.log);
+    const reset = readLog(id, l.log, rec);
     const entries = l.log.entries;
     if (reset || rec.openStart > entries.length) {
       // The local log began anew (texts were off meanwhile): what of the open part is in the cloud stays a part of its own.
-      if (l.log.sentLines > 0 && rec.closedParts < MAX_LOG_PARTS) rec.closedParts++;
+      if (rec.openSent && rec.closedParts < MAX_LOG_PARTS) rec.closedParts++;
+      delete rec.openSent;
       rec.openStart = 0;
       rec.pending = [];
       l.log.sentLines = 0;
@@ -470,12 +506,13 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       rec.pending.push({ part: rec.closedParts + 1, start: rec.openStart, count: take });
       rec.closedParts++;
       rec.openStart += take;
+      delete rec.openSent;
       l.log.sentLines = 0;
       l.log.sentAt = 0;
       changed = true;
     }
     if (changed) save();
-    const key = `${rec.closedParts}|${rec.openStart}|${limit}|${steps.length}|${cleanCache?.key.length ?? 0}`;
+    const key = `${rec.closedParts}|${rec.openStart}|${limit}|${steps.length}|${cleanCache?.gen ?? 0}`;
     if (key !== l.log.openKey) {
       l.log.open = rec.closedParts < MAX_LOG_PARTS ? entries.slice(rec.openStart, limit).map((e) => logLine(e, steps, clean)) : [];
       l.log.openKey = key;
@@ -568,7 +605,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       roleText = roleCache.get(key) ?? null;
     }
     let instruction: string | null = null;
-    try { instruction = deps.instruction ? deps.instruction(sent.resumed === true) : null; } catch { instruction = null; }
+    try { instruction = deps.instruction ? deps.instruction(sent.resumed === true, provider, role) : null; } catch { instruction = null; }
     return { instruction, role: roleText, provider };
   }
 
@@ -602,6 +639,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
           l.log.sentLines = open.length;
           l.log.sentAt = now();
           if (over) l.log.sentFinal = true;
+          if (!rec.openSent) { rec.openSent = true; save(); }
         } else return a;
       }
     } else if (over) l.log.sentFinal = true;
@@ -678,8 +716,9 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   async function pass(): Promise<void> {
     const c = deps.readCredentials();
     if (!c || !deps.switch.on()) return;
-    if (deps.secretsReady && !deps.secretsReady()) return;
+    // Before the secrets check: an ended sprint's texts in the state keep the loop going.
     const st = loadState(c);
+    if (deps.secretsReady && !deps.secretsReady()) return;
     for (const [id, rec] of Object.entries(st.sprints)) {
       if (stopped || !deps.switch.on()) return;
       const l = liveOf(id);
@@ -716,26 +755,39 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   }
 
   function wanted(): boolean {
-    if (stopped || !deps.switch.on() || !state) return false;
-    return Object.values(state.sprints).some((r) => !r.shut) || Object.keys(state.sprints).length > 0;
+    if (stopped || !deps.switch.on()) return false;
+    if (!state) { const c = deps.readCredentials(); if (!c) return false; loadState(c); }
+    return Object.keys(state!.sprints).length > 0;
   }
 
+  let timerAt = 0;
+  let again = false;
   function schedule(ms: number): void {
-    if (stopped || timer !== null || running) return;
+    if (stopped) return;
+    // Asked again while a pass runs: one more pass follows it at once.
+    if (running) { if (ms === 0) again = true; return; }
+    if (timer !== null) {
+      if (timerAt <= now() + ms) return;
+      deps.clearTimeout(timer);
+      timer = null;
+    }
+    timerAt = now() + ms;
     timer = deps.setTimeout(() => {
       timer = null;
       running = (async () => {
         try { await pass(); } catch (err: any) { once(`pass:${err?.name}`, `cloud sprint texts: a pass failed (${logSafe(err?.code ?? err?.name ?? 'error')}); tried again later`); }
       })().finally(() => {
         running = null;
+        const soon = again;
+        again = false;
         let go = false;
         try { go = wanted(); } catch { go = false; }
-        if (go) schedule(POLL_MS);
+        if (go) schedule(soon ? 0 : POLL_MS);
       });
     }, ms);
   }
 
-  return {
+  const api: CloudSprintTexts = {
     sprint(t) {
       try {
         if (stopped || !deps.switch.on()) return;
@@ -763,8 +815,9 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     rowSaid(on) { try { if (on !== deps.switch.on()) deps.switch.learn(on); } catch { /* the heartbeat tells again */ } },
     logParts(runId, run) {
       try {
-        if (!deps.switch.on() || !state) return 0;
-        const rec = state.sprints[runId];
+        if (!deps.switch.on()) return 0;
+        if (!state) { const c = deps.readCredentials(); if (!c) return 0; loadState(c); }
+        const rec = state!.sprints[runId];
         if (!rec || rec.shut) return 0;
         const l = liveOf(runId);
         if (run) l.run = run;
@@ -774,7 +827,31 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         return 0;
       }
     },
+    mark(runId) {
+      if (!deps.switch.on()) return '';
+      const dir = runDir(runId);
+      let seq = '';
+      let log = 0;
+      try { seq = fs.readFileSync(path.join(dir, 'seq'), 'utf-8'); } catch { /* none yet */ }
+      try { log = fs.statSync(path.join(dir, SPRINT_TEXTS_LOG_FILE)).size; } catch { /* none yet */ }
+      return seq || log ? `${seq}|${log}` : '';
+    },
+    generations(list) {
+      try {
+        if (!state) return;
+        let changed = false;
+        for (const rec of Object.values(state.sprints)) {
+          const p = list.find((x) => x.projectId === rec.projectId);
+          if (p && Number.isInteger(p.generation) && p.generation !== rec.generation) { rec.generation = p.generation; changed = true; }
+        }
+        if (changed) save();
+      } catch { /* the next list */ }
+    },
     stop() { stopped = true; if (timer !== null) deps.clearTimeout(timer); timer = null; },
     async idle() { while (running) await running; },
   };
+  // Texts that wait from before a restart are sent without waiting for news of their sprint.
+  deps.switch.subscribe((on) => { if (on) schedule(0); });
+  if (deps.switch.on()) schedule(0);
+  return api;
 }

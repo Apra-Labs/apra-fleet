@@ -90,8 +90,6 @@ import { getStrategy } from './strategy.js';
 import { cloudSyncEnded, sameJoin } from './cloud-joined.js';
 import { localSecretValuesForRedaction } from './credential-store.js';
 import { createTextsSwitch, type TextsSwitch } from './cloud-texts-switch.js';
-import { taskInstruction } from '../utils/task-instruction.js';
-import { FLEET_TASK_PROMPT_FILE } from '../os/os-commands.js';
 
 export { readJsonCapped };
 export {
@@ -623,6 +621,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     store.wipe();
     setComplete(false);
     try { deps.signIns?.endAll('left'); } catch { /* the records are looked at again at the next start */ }
+    // Nothing more is recorded for a workspace this computer left.
+    try { deps.sprintTexts?.learn(false); } catch { /* the server start removes it */ }
   }
 
   async function pullOnce(reason: PullReason): Promise<PullResult> {
@@ -950,7 +950,7 @@ const deviceOrders = (log: (msg: string) => void): CloudOrders => lazyOrders(asy
   return createCloudOrders({ fetch: (...a) => globalThis.fetch(...a), readCredentials: readDeviceCredentials, log, runner: createDeviceOrderRunner(log) });
 }, log, fs.existsSync(path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, 'cloud-orders.json')));
 
-export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore({ secretsFile: cloudSecretsPath(), log }), secrets = { complete: false }, orders = deviceOrders(log), textsSwitch: TextsSwitch = createTextsSwitch({ log })): CloudSecretSyncDeps => ({
+export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore({ secretsFile: cloudSecretsPath(), log }), secrets = { complete: false }, orders = deviceOrders(log), textsSwitch: TextsSwitch = createTextsSwitch({ log, binding: () => { const c = readDeviceCredentials(); return c ? { deviceId: c.deviceId, workspaceId: c.workspaceId } : null; } })): CloudSecretSyncDeps => ({
   sprintTexts: textsSwitch,
   signIns: createCloudSignIns({ store, join: readDeviceCredentials, log, ...signInTimers }),
   hasLeft: () => cloudSyncEnded(() => false) === 'left',
@@ -959,7 +959,7 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
     const [{ beadsMemberRunner, createCloudBeadsSync }, { createCloneUseCheck }] = await Promise.all([import('./cloud-beads-sync.js'), import('./cloud-clone-use.js')]);
     const secretValues = () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction);
     return withSprintViews(async (refreshProjects) => {
-      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts }, { loadCanonicalAgentSet }, { installedAgentRelPath }] = await Promise.all([
+      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, memberInstruction }, { loadCanonicalAgentSet }, { installedAgentRelPath }] = await Promise.all([
         import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js'), import('./cloud-sprint-texts.js'),
         import('./agent-provisioner.js'), import('../cli/agent-transform.js'),
       ]);
@@ -980,7 +980,7 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
           const rel = installedAgentRelPath(p, `${role}.md`);
           return loadCanonicalAgentSet(p).find((f) => f.relPath === rel)?.content ?? null;
         },
-        instruction: (resumed) => taskInstruction(`${FLEET_TASK_PROMPT_FILE} in the current directory`, resumed),
+        instruction: memberInstruction,
         endRecord: (id) => readEndRecord(id),
       });
       return createCloudSprintSync({

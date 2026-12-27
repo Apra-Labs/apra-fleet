@@ -10,7 +10,7 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
-  createCloudSprintTexts, buildPromptFile, fitPromptFile, cutMiddle, fillPart, parseLocalPrompt, stepAt, textCleaner,
+  createCloudSprintTexts, memberInstruction, buildPromptFile, fitPromptFile, cutMiddle, fillPart, parseLocalPrompt, stepAt, textCleaner,
   type CloudSprintTexts, type CloudSprintTextsDeps,
 } from '../src/services/cloud-sprint-texts.js';
 import { createTextsSwitch, type TextsSwitch } from '../src/services/cloud-texts-switch.js';
@@ -138,6 +138,36 @@ describe('the switch', () => {
     expect(logs.filter((l) => l.includes('cloud sprint texts: o'))).toHaveLength(3);
   });
 
+  it('a switch file of another join is off: removed with the texts at start, and texts of the old join go before a new on', () => {
+    let join = { deviceId: 'dev-1', workspaceId: 'ws1' };
+    const bound = () => createTextsSwitch({ log: () => {}, dataDir: dir, binding: () => join });
+    const a = bound();
+    a.learn(true);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, files.SPRINT_TEXTS_SWITCH_FILE), 'utf-8'))).toEqual({ days: 90, deviceId: 'dev-1', workspaceId: 'ws1' });
+    recorder().sent({ prompt: 'old workspace' });
+    expect(bound().on()).toBe(true);
+    join = { deviceId: 'dev-9', workspaceId: 'ws2' };
+    const b = bound();
+    expect(b.on()).toBe(false);
+    expect(fs.existsSync(path.join(dir, files.SPRINT_TEXTS_SWITCH_FILE))).toBe(false);
+    expect(fs.readdirSync(runDir())).toEqual(['seq']);
+    // A rejoin while the server runs: the running switch learns on for the new join.
+    join = { deviceId: 'dev-1', workspaceId: 'ws1' };
+    const c = bound();
+    c.learn(true);
+    recorder().sent({ prompt: 'old again' });
+    join = { deviceId: 'dev-9', workspaceId: 'ws2' };
+    c.learn(true);
+    expect(fs.readdirSync(runDir())).toEqual(['seq']);
+  });
+
+  it('listeners hear each turn', () => {
+    const heard: boolean[] = [];
+    sw.subscribe((v) => heard.push(v));
+    sw.learn(true); sw.learn(true); sw.learn(false); sw.fromHeartbeat(null); sw.fromHeartbeat({ on: true });
+    expect(heard).toEqual([true, false, true]);
+  });
+
   it('anything but {on: true} is off', () => {
     for (const v of [undefined, null, {}, { on: 'true' }, { on: false, days: 90 }, 'on']) {
       sw.learn(true);
@@ -157,6 +187,14 @@ describe('cleaning', () => {
     expect(out).toContain('[removed]');
     expect(out).toContain('jo@example.com in /home/jo');
     expect(out.split('\n')).toHaveLength(5);
+  });
+
+  it('the instruction is the one the provider starts its CLI with, or null where it can not be told', () => {
+    expect(memberInstruction(false, 'claude', 'doer')).toMatch(/\.fleet-task\.md in the current directory/);
+    expect(memberInstruction(true, 'copilot', null)).toBe(memberInstruction(true, 'claude', null));
+    expect(memberInstruction(false, 'codex', 'doer')).toMatch(/^You are the doer agent for this whole task\..*\.fleet-task\.md in the current directory/);
+    expect(memberInstruction(false, 'agy', 'doer')).toBeNull();
+    expect(memberInstruction(false, null, 'doer')).toBeNull();
   });
 
   it('cuts in the middle and never inside a character', () => {
@@ -376,6 +414,54 @@ describe('uploads', () => {
     await advance(t, 120_000);
     expect(stored.get(`p${n}`)!.state).toBe('no_reply');
     expect(fs.existsSync(runDir())).toBe(false);
+  });
+
+  it('after a restart the texts of an ended sprint go without any news of it', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const n = r.sent({ prompt: 'a' }); r.reply(n, { reply: 'A' });
+    answers.link.push([503]);
+    const t = make();
+    t.sprint(target({ ended: true }));
+    await advance(t, 0);
+    expect(stored.size).toBe(0);
+    t.stop();
+    const again = make();
+    expect(again.logParts(RUN, null)).toBe(0);
+    await advance(again, 10 * 60_000);
+    expect(stored.get(`p${n}`)!.reply.text).toBe('A');
+    expect(fs.existsSync(runDir())).toBe(false);
+  });
+
+  it('the mark changes with a new prompt or log line, and is empty while off', () => {
+    const t = make();
+    expect(t.mark(RUN)).toBe('');
+    sw.learn(true);
+    const r = recorder();
+    expect(t.mark(RUN)).toBe('');
+    r.sent({ prompt: 'a' });
+    const m1 = t.mark(RUN);
+    r.log('x', clock);
+    const m2 = t.mark(RUN);
+    expect(new Set(['', m1, m2]).size).toBe(3);
+  });
+
+  it('the open part of a log that began anew stays a part of its own, also after a restart', async () => {
+    sw.learn(true);
+    const r = recorder();
+    r.log('one', Date.parse(at(2)));
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    expect(stored.get('log-1')!.lines).toHaveLength(1);
+    t.stop();
+    fs.rmSync(path.join(runDir(), files.SPRINT_TEXTS_LOG_FILE));
+    r.log('two', Date.parse(at(3)));
+    const again = make();
+    again.sprint(target({ run: run({ updatedAt: at(300) }) }));
+    await advance(again, 61_000);
+    expect(stored.get('log-1')!.lines.map((l: Obj) => l.text)).toEqual(['one']);
+    expect(stored.get('log-2')!.lines.map((l: Obj) => l.text)).toEqual(['two']);
   });
 
   it('while the switch is off nothing is asked for and nothing is written', async () => {
