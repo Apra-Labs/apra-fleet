@@ -396,8 +396,12 @@ export const GIT_HELPER_THERE = 'FLEET_GIT_HELPER=there';
 export const GIT_HELPER_SHA256 = 'FLEET_GIT_HELPER_SHA256=';
 /** What gitCredentialHelperWrite() prints when the file was written but could not be restricted to the user. */
 export const GIT_HELPER_UNRESTRICTED = 'FLEET_GIT_HELPER_FILE=unrestricted';
+/** What gitCredentialHelperDigest() prints on stderr, with exit code 1, when the helper is there but gave no password. */
+export const GIT_HELPER_NO_PASSWORD = 'the git sign-in file on the member gave no password';
+/** The end of GIT_HELPER_NOT_WRITTEN; not true when the earlier file was taken away first. */
+export const GIT_HELPER_EARLIER_KEPT = '; an earlier file is unchanged';
 /** What gitCredentialHelperWrite() prints on stderr, with exit code 1, when the file was not written. */
-export const GIT_HELPER_NOT_WRITTEN = 'the git sign-in file could not be written on the member (another program may hold it, or the disk is full); an earlier file is unchanged';
+export const GIT_HELPER_NOT_WRITTEN = `the git sign-in file could not be written on the member (another program may hold it, or the disk is full)${GIT_HELPER_EARLIER_KEPT}`;
 
 /**
  * File name (no directory, no extension) of the helper deployed for one member

@@ -291,7 +291,7 @@ const AUTH_REMEDY_HINT = 'Fix: store an Atlassian API token with '
  * remote or unknown member type. ASCII only; secrets appear only as the
  * {{secret.NAME}} placeholder.
  *
- * @param {{ availableSecrets?: string[]|null, memberName?: string,
+ * @param {{ availableSecrets?: string[]|null, unavailableSecrets?: Object<string, string>, memberName?: string,
  *           workspace?: string, repoRef?: { workspace?: string }|null,
  *           repo?: string, local?: boolean }} [ctx]
  * @returns {string}
@@ -309,6 +309,8 @@ function credentialRemedy(ctx = {}) {
             + `That entry must carry ${REQUIRED_TOKEN_SCOPES}; if the refused credential IS that stored entry, `
             + `update the ${DEFAULT_API_TOKEN_SECRET} entry (credential_store_set) to a token with those scopes before re-provisioning.`;
     }
+    const unusable = ctx.unavailableSecrets?.[DEFAULT_API_TOKEN_SECRET];
+    if (unusable) return `Fix: the stored secret ${DEFAULT_API_TOKEN_SECRET} cannot be used now: ${unusable}. Once it can, run ${line}${helperNote}.`;
     const why = Array.isArray(ctx.availableSecrets)
         ? `the credential store has no ${DEFAULT_API_TOKEN_SECRET} entry`
         : `the credential store could not be read to look for ${DEFAULT_API_TOKEN_SECRET}`;
@@ -453,12 +455,12 @@ function httpFailureHint(statusOrCtx) {
  * See the section header above for the full reasoning behind each branch.
  *
  * @param {{ base: object, repoRef: ({ workspace: string }|null|undefined),
- *           availableSecrets: string[]|null, remoteUrl?: string,
+ *           availableSecrets: string[]|null, unavailableSecrets?: Object<string, string>, remoteUrl?: string,
  *           remoteReadError?: string|null }} ctx
  * @returns {{ args: object, note?: string }|{ skip: true, note?: string }|{ error: string }}
  */
 function buildProvisionArgs(ctx) {
-    const { base = {}, repoRef, availableSecrets, remoteUrl, remoteReadError } = ctx || {};
+    const { base = {}, repoRef, availableSecrets, unavailableSecrets, remoteUrl, remoteReadError } = ctx || {};
     const workspace = repoRef && typeof repoRef.workspace === 'string' ? repoRef.workspace.trim() : '';
     if (!workspace) {
         const raw = typeof remoteUrl === 'string' ? remoteUrl.trim() : '';
@@ -480,6 +482,9 @@ function buildProvisionArgs(ctx) {
     }
 
     const name = DEFAULT_API_TOKEN_SECRET;
+    if (unavailableSecrets?.[name]) {
+        return { error: `ERROR: cannot provision Bitbucket auth for member '${base.member_name}': the stored secret '${name}' cannot be used now: ${unavailableSecrets[name]}` };
+    }
     if (Array.isArray(availableSecrets) && !availableSecrets.includes(name)) {
         return {
             error: `ERROR: cannot provision Bitbucket auth for member '${base.member_name}': the credential store has no entry named '${name}'. ${AUTH_REMEDY_HINT}`,

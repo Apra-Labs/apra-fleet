@@ -355,7 +355,7 @@ function classifyRemote(remoteUrl) {
  * member's SSH key instead.
  *
  * @param {{ base: object, repoRef: ({ org: string }|null|undefined),
- *           availableSecrets: string[]|null, secretName?: string,
+ *           availableSecrets: string[]|null, unavailableSecrets?: Object<string, string>, secretName?: string,
  *           remoteUrl?: string, remoteReadError?: string|null }} ctx
  *   `base` is the shared argument object the caller would otherwise send;
  *   `repoRef` is this provider's own parseRepoRef() output for the member's
@@ -370,7 +370,7 @@ function classifyRemote(remoteUrl) {
  * @returns {{ args: object, note?: string }|{ error: string }}
  */
 function buildProvisionArgs(ctx) {
-    const { base = {}, repoRef, availableSecrets, secretName, remoteUrl, remoteReadError } = ctx || {};
+    const { base = {}, repoRef, availableSecrets, unavailableSecrets, secretName, remoteUrl, remoteReadError } = ctx || {};
     const org = repoRef && typeof repoRef.org === 'string' ? repoRef.org.trim() : '';
     if (!org) {
         const raw = typeof remoteUrl === 'string' ? remoteUrl.trim() : '';
@@ -400,6 +400,9 @@ function buildProvisionArgs(ctx) {
     }
 
     const name = (typeof secretName === 'string' && secretName.trim()) ? secretName.trim() : DEFAULT_PAT_SECRET;
+    if (unavailableSecrets?.[name]) {
+        return { error: `ERROR: cannot provision Azure DevOps auth for member '${base.member_name}': the stored secret '${name}' cannot be used now: ${unavailableSecrets[name]}` };
+    }
     if (Array.isArray(availableSecrets) && !availableSecrets.includes(name)) {
         return {
             error: `ERROR: cannot provision Azure DevOps auth for member '${base.member_name}': the credential store has no entry named '${name}'. Store the PAT first with: credential_store_set name=${name}`,
@@ -1051,7 +1054,7 @@ function buildAzureDevOpsCredentialProbeCommand(params) {
  * secret -- or the default azdevops_pat) and the organization the member's
  * origin points at. ASCII only; the PAT appears only as the
  * {{secret.NAME}} placeholder.
- * @param {{ availableSecrets?: string[]|null, memberName?: string, repoRef?: { org?: string }|null, local?: boolean, secretName?: string }} [ctx]
+ * @param {{ availableSecrets?: string[]|null, unavailableSecrets?: Object<string, string>, memberName?: string, repoRef?: { org?: string }|null, local?: boolean, secretName?: string }} [ctx]
  * @returns {string}
  */
 function credentialRemedy(ctx = {}) {
@@ -1069,6 +1072,8 @@ function credentialRemedy(ctx = {}) {
             + `${scopes}; if the refused credential IS that stored entry, create a new PAT at https://dev.azure.com/${org}/_settings/tokens `
             + `and update the ${name} entry (credential_store_set name=${name}) before re-provisioning.`;
     }
+    const unusable = ctx.unavailableSecrets?.[name];
+    if (unusable) return `Fix: the stored secret ${name} cannot be used now: ${unusable}. Once it can, run ${line}${localNote}.`;
     const why = Array.isArray(ctx.availableSecrets)
         ? `the credential store has no PAT secret named ${name}`
         : `the credential store could not be read to look for the PAT secret ${name}`;

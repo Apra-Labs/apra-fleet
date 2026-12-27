@@ -14,7 +14,7 @@ import { otherAccountsOn } from './test-helpers.js';
 import { LinuxCommands } from '../src/os/linux.js';
 import { WindowsCommands } from '../src/os/windows.js';
 import { WindowsGitBashCommands } from '../src/os/windows-gitbash.js';
-import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, GIT_HELPER_UNRESTRICTED, type OsCommands } from '../src/os/os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_NO_PASSWORD, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, GIT_HELPER_UNRESTRICTED, type OsCommands } from '../src/os/os-commands.js';
 
 const win = process.platform === 'win32';
 const shells: [string, OsCommands][] = win ? [['PowerShell', new WindowsCommands()], ['Git Bash', new WindowsGitBashCommands()]] : [['sh', new LinuxCommands()]];
@@ -69,6 +69,18 @@ describe.each(shells)('%s', (shell, cmds) => {
     }
     await run(shell, cmds.gitCredentialHelperRemove('github.com', 'lab', undefined, 'm1'));
     expect(helper()).toEqual([]);
+  }, 60_000);
+
+  it('a helper that gives no password has no digest: the command fails', async () => {
+    await write('first-token');
+    const file = path.join(dir, helper()[0]);
+    for (const text of [win ? '@echo off\r\necho username=x\r\n' : '#!/bin/sh\necho username=x\n', win ? '@echo off\r\necho password=\r\n' : '#!/bin/sh\necho password=\n', '']) {
+      fs.writeFileSync(file, text);
+      const r = await run(shell, cmds.gitCredentialHelperDigest('lab', 'm1'));
+      expect(r.code).not.toBe(0);
+      expect(r.stdout).not.toContain(GIT_HELPER_SHA256);
+      expect(r.stderr).toContain(GIT_HELPER_NO_PASSWORD);
+    }
   }, 60_000);
 
   it.runIf(win)('the batch file prints every character as it is, also where delayed expansion is on', async () => {

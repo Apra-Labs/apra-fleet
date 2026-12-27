@@ -8,7 +8,7 @@ import { UNRESTRICTED_SIGN_IN_TEXT, changeVcsRecord, forgetVcsCredential, getVcs
 import { removeCloudSignInFile, revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
 import type { VcsCredentialRevokeResult } from '../services/vcs-credential-revoke.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
-import { GIT_HELPER_UNRESTRICTED, isSafeGitCredentialScope } from '../os/os-commands.js';
+import { GIT_HELPER_EARLIER_KEPT, GIT_HELPER_UNRESTRICTED, isSafeGitCredentialScope } from '../os/os-commands.js';
 import { credentialResolve, tryRememberGitSecretNames, type CredentialMeta } from '../services/credential-store.js';
 import { cutLineEnd } from '../os/git-sign-in-value.js';
 import { cloudSecretsInUse, cloudSignInsChanged } from '../services/cloud-secret-gate.js';
@@ -585,15 +585,22 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
   // and record, right before the new one is written. So what the new one leaves
   // is never taken for a cloud one, and a token that cannot be minted changes nothing.
   let takeAway = cloudSecret === undefined && previous?.cloudSecret !== undefined;
+  let tookAway = false;
   const deployExec = async (cmd: string): Promise<string> => {
     if (takeAway) {
       if (!await removeCloudSignInFile(agent, { provider: previous!.provider, label, scopeUrl: previous!.scopeUrl, memberScoped: true }, cmds, exec)) {
         throw new Error('the sign-in of this label was made from a cloud secret, and its file could not be removed from the member (another program may hold it). Nothing was changed. Try again.');
       }
       takeAway = false;
+      tookAway = true;
       forgetVcsCredential(agent.id, label);
     }
-    return exec(cmd);
+    try {
+      return await exec(cmd);
+    } catch (err: any) {
+      if (!tookAway) throw err;
+      throw new Error(`${String(err.message).trim().replace(GIT_HELPER_EARLIER_KEPT, '')}. The earlier sign-in of this label, made from a cloud secret, is already removed: there is none now. Try again.`);
+    }
   };
 
   let deployResult;

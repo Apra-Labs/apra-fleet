@@ -127,6 +127,16 @@ describe('tools that take a cloud secret', () => {
     expect(await missing()).toContain('not found. Run credential_store_set first.');
   });
 
+  it('kb_setup: a cloud secret that cannot be used now is not called missing', async () => {
+    const { kbSetup } = await import('../src/tools/kb-setup.js');
+    const ask = (name: string) => kbSetup({ provider: 'http', remote: 'https://kb.example.test/', token: `{{secret.${name}}}` } as any).then(String, (e: Error) => e.message);
+    store.applyManifest([{ id: 'x', name: NAME, kind: 'static', valueVersion: 1, expiresAt: null, updatedAt: Date.now(), networkPolicy: 'allow', deviceLinked: true, members: [] } as never]);
+    const text = await ask(NAME);
+    expect(text).toContain('cannot be used now');
+    expect(text).not.toMatch(/does not exist|--set/);
+    expect(await ask('no_such_name')).toContain('does not exist. Set it with');
+  });
+
   it('refused by its members list: nothing is delivered and nothing is noted', async () => {
     const { provisionAuth } = await import('../src/tools/provision-auth.js');
     const m = makeTestAgent({ friendlyName: 'llm-box' }); addAgent(m);

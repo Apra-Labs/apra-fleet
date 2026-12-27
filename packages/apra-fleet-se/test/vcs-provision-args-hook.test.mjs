@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import { createVcsAuthPreflightCallback } from '../fleet-sprint/runner.js';
-import { AzureDevOpsVCS } from '../fleet-sprint/vcs-providers/index.mjs';
+import { AzureDevOpsVCS, BitbucketVCS } from '../fleet-sprint/vcs-providers/index.mjs';
 
 // apra-fleet-5co8.2.1 -- the buildProvisionArgs descriptor hook and its
 // dispatch from the unattended provisioning path.
@@ -296,4 +296,17 @@ describe('unattended provisioning dispatches through the hook (apra-fleet-5co8.2
             non_interactive: true,
         });
     });
+});
+
+test('a stored secret that cannot be used now is not called missing: the error has the real reason', () => {
+    const base = { member_name: 'm', git_access: 'push' };
+    for (const [impl, name, repoRef] of [
+        [AzureDevOpsVCS, 'azdevops_pat', { org: 'acme', project: 'p', repo: 'r' }],
+        [BitbucketVCS, 'bitbucket_api_token', { workspace: 'acme', repo: 'r' }],
+    ]) {
+        const said = (more) => impl.buildProvisionArgs({ base, repoRef, availableSecrets: [], ...more }).error;
+        assert.match(said({ unavailableSecrets: { [name]: 'it has expired' } }), new RegExp(`'${name}' cannot be used now: it has expired$`));
+        assert.match(said({ unavailableSecrets: {} }), new RegExp(`no entry named '${name}'`));
+        assert.match(said({}), new RegExp(`no entry named '${name}'`));
+    }
 });

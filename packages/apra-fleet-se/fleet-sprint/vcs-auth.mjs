@@ -96,26 +96,35 @@ export function parseRepoScopeFromRemoteUrl(url) {
  * false, sprint-stopping ERROR. A genuinely missing secret still fails loudly
  * hub-side when placeholder resolution runs.
  *
+ * An entry that is there but cannot be used now is in `unavailableSecrets`,
+ * with the reason the store gives: storing it again is no remedy then.
+ *
  * @param {object} fleetApi
- * @returns {Promise<string[]|null>}
+ * @returns {Promise<{ availableSecrets: string[]|null, unavailableSecrets?: Object<string, string> }>}
  */
 async function listCredentialStoreNames(fleetApi) {
-    if (!fleetApi || typeof fleetApi.credentialStoreList !== 'function') return null;
+    if (!fleetApi || typeof fleetApi.credentialStoreList !== 'function') return { availableSecrets: null };
     try {
         const parsed = JSON.parse(resultText(await fleetApi.credentialStoreList()));
-        if (!Array.isArray(parsed)) return null;
-        return parsed
+        if (!Array.isArray(parsed)) return { availableSecrets: null };
+        const unavailable = new Map();
+        const availableSecrets = parsed
             // Of a cloud secret and a local one of the same name only the one that is used counts,
-            // and a cloud secret that cannot be used now is no remedy.
+            // and a cloud secret that cannot be used now is not available.
             .map((entry) => {
                 if (!entry || typeof entry.name !== 'string') return null;
                 const cloud = entry.scope === 'cloud';
-                if (cloud && entry.unavailable) return null;
+                if (cloud && entry.unavailable) {
+                    unavailable.set(entry.name, String(entry.unavailable));
+                    return null;
+                }
                 return !entry.wins || entry.wins === (cloud ? 'cloud' : 'local') ? entry.name : null;
             })
             .filter((name) => name !== null);
+        for (const name of availableSecrets) unavailable.delete(name);
+        return { availableSecrets, unavailableSecrets: Object.fromEntries(unavailable) };
     } catch {
-        return null;
+        return { availableSecrets: null };
     }
 }
 
@@ -172,8 +181,8 @@ async function buildProvisionArgsForProvider({ provider, base, repoRef, fleetApi
     const impl = getVcsProvider(provider);
     if (!impl || typeof impl.buildProvisionArgs !== 'function') return base;
 
-    const availableSecrets = await listCredentialStoreNames(fleetApi);
-    const built = impl.buildProvisionArgs({ base, repoRef, availableSecrets, secretName, remoteUrl, remoteReadError });
+    const storeNames = await listCredentialStoreNames(fleetApi);
+    const built = impl.buildProvisionArgs({ base, repoRef, ...storeNames, secretName, remoteUrl, remoteReadError });
     if (built && typeof built.error === 'string') throw new Error(built.error);
     const skipped = !!(built && built.skip === true);
     if (!built || (!skipped && (!built.args || typeof built.args !== 'object'))) {
@@ -1088,7 +1097,7 @@ async function attemptVcsPr({ fleetApi, command, member, base, head, title, body
             status,
             body: parsed.body,
             headers: parsed.headers || {},
-            availableSecrets: storeNames === undefined ? null : storeNames,
+            ...(storeNames === undefined ? { availableSecrets: null } : storeNames),
             memberName: member,
             repoRef,
             repo,
@@ -2198,7 +2207,7 @@ export function createVcsAuthPreflightCallback(opts = {}) {
         }
         const remoteUrl = remoteRes && remoteRes.ok ? String(remoteRes.output || '').trim() : '';
         const repoRef = remoteUrl && typeof plan.impl.parseRepoRef === 'function' ? plan.impl.parseRepoRef(remoteUrl) : null;
-        const remedyCtx = { availableSecrets: storeNames, memberName: member, repoRef, local: plan.local, secretName: azdevopsPatSecretName };
+        const remedyCtx = { ...storeNames, memberName: member, repoRef, local: plan.local, secretName: azdevopsPatSecretName };
         // The PR channel runs first: its URL-resolved credential is the one
         // the git channel and the username check then probe.
         const pr = await checkPrChannel(member, plan, remedyCtx, remoteUrl);

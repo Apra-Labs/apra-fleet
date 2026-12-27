@@ -252,6 +252,9 @@ function checkTokenRef(input: KbSetupInput, provider: 'sqlite' | 'http'): TokenR
       return { name, legacy };
     }
     const fix = `Set it with: apra-fleet secret --set ${name}`;
+    if (found.status === 'missing' && found.why) {
+      throw new Error(`kb_setup: token refers to secret "${name}". ${found.why}`);
+    }
     if (found.status === 'missing') {
       throw new Error(`kb_setup: token refers to secret "${name}", which does not exist. ${fix}`);
     }

@@ -183,6 +183,10 @@ test('whyNotAppSignIn: only a sign-in that is certain to be the App\'s', () => {
     assert.equal(why([credential()]), null);
     assert.equal(why([credential(), credential({ label: 'orgb', scopeUrl: 'https://github.com/orgb' })]), null);
     assert.equal(why([credential(), credential({ label: 'ado', provider: 'azure-devops', expiresAt: null })]), null);
+    // A sign-in that is being removed is no sign-in: git does not use it.
+    const leaving = credential({ label: 'mine', expiresAt: null, removalPending: { reason: 'it was withdrawn', since: '2026-01-01T00:00:00Z' } });
+    assert.equal(why([credential(), leaving]), null);
+    assert.ok(why([leaving]));
     for (const origin of ['', 'git@github.com:acme/widgets.git', 'https://x:tok@github.com/acme/widgets.git', 'https://tok@github.com/acme/widgets.git', BITBUCKET, AZURE]) {
         assert.ok(why([credential()], origin), origin);
     }

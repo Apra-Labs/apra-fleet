@@ -192,8 +192,12 @@ test('a secret counts as a remedy when it is the one of its name that is used, l
     const none = await said([]);
     assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'persistent' }]), none);
     assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'cloud' }]), none);
-    assert.equal(await said([{ name: 'bitbucket_api_token', scope: 'cloud', unavailable: 'not fetched' }]), none);
-    assert.equal(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'cloud' }, { name: 'bitbucket_api_token', scope: 'cloud', wins: 'cloud', unavailable: 'x' }]), none);
+    const unusable = await said([{ name: 'bitbucket_api_token', scope: 'cloud', unavailable: 'its value was not fetched' }]);
+    assert.match(unusable, /bitbucket_api_token cannot be used now: its value was not fetched\. Once it can, run provision_vcs_auth/);
+    assert.doesNotMatch(unusable, /has no bitbucket_api_token|credential_store_set/);
+    assert.match(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'cloud' }, { name: 'bitbucket_api_token', scope: 'cloud', wins: 'cloud', unavailable: 'x' }]), /cannot be used now: x\./);
+    const local = [{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'local' }];
+    assert.equal(await said([...local, { name: 'bitbucket_api_token', scope: 'cloud', wins: 'local', unavailable: 'x' }]), await said(local));
     assert.equal(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'cloud' }]), none);
     assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'local' }]), none);
 });

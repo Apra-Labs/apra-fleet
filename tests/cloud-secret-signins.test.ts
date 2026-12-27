@@ -30,7 +30,7 @@ import { vcsGitHelperRegistrations } from '../src/services/vcs-git-env.js';
 import { LinuxCommands } from '../src/os/linux.js';
 import { WindowsCommands } from '../src/os/windows.js';
 import { WindowsGitBashCommands } from '../src/os/windows-gitbash.js';
-import { GIT_HELPER_GONE, GIT_HELPER_THERE } from '../src/os/os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_THERE } from '../src/os/os-commands.js';
 import { CONFIRM_REFUSAL_MS, startCloudSecretSync, type CloudSecretSyncHandle } from '../src/services/cloud-secret-sync.js';
 import { FAKE_CREDENTIAL, FAKE_WS, startFakeCloud, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
 import type { Agent } from '../src/types.js';
@@ -296,6 +296,17 @@ describe('the sign-in follows the cloud secret', () => {
     onSend = null;
     expect(fileOf()).toBeUndefined();
     expect(getAgent(member.id)!.vcsCredentials ?? {}).toEqual({});
+  });
+
+  it('the new one cannot be written: the answer says that the cloud one is gone, not that it is unchanged; over any other sign-in it is unchanged', async () => {
+    const text = async () => { onSend = (_id, cmd) => { if (tokenInSignInWrite(cmd) !== undefined) throw new Error(GIT_HELPER_NOT_WRITTEN); }; const r = await github({ token: 'typed-by-hand' }); onSend = null; return r.text; };
+    const over = await text();
+    expect(fileOf()).toBeUndefined();
+    expect(over).toContain('could not be written on the member');
+    expect(over).toContain('is already removed: there is none now');
+    expect(over).not.toContain('unchanged');
+    await github({ token: 'typed-before' });
+    expect(await text()).toContain('an earlier file is unchanged');
   });
 
   it.each([
