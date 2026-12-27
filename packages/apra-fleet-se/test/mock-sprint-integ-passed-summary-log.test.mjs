@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runCmd, runDevelopLoopScenario, withScenarioMarkers, mockCmdResult } from './helpers/mock-sprint-harness.mjs';
+import { createInstanceRecords, defaultInstanceRecordDir } from '../fleet-sprint/teardown.mjs';
 
 const check = (cond, msg) => assert.ok(cond, msg);
 
@@ -44,7 +45,16 @@ test('mock sprint: a passed:true integ cycle emits exactly one PASSED summary lo
     // One ordered record of deploy, integ and teardown steps (deploy.md
     // Teardown run by the engine, per cycle, after the integration test).
     const order = [];
+    // A crashed earlier sprint left its instance record for this member: the
+    // engine tears that instance down first, with the record's own text.
+    assert.ok(process.env.APRA_FLEET_DATA_DIR, 'tests run with a data dir of their own');
+    createInstanceRecords({ dir: defaultInstanceRecordDir() }).write('local', {
+        sprintId: 'sprint-earlier', pid: 999999, baseSha: 'f'.repeat(40),
+        teardown: '\n```\nnode scripts/old-stop.mjs\n```\nCheck: `node scripts/old-status.mjs`\n',
+    });
     const onCommand = async ({ command }) => {
+        if (command === 'node scripts/old-stop.mjs') { order.push('earlier-teardown'); return mockCmdResult(0, '', ''); }
+        if (command === 'node scripts/old-status.mjs') { order.push('earlier-check'); return mockCmdResult(0, '', ''); }
         if (command === 'git rev-parse --verify origin/main') return mockCmdResult(0, `${BASE_SHA}\n`, '');
         if (command === `git ls-tree --name-only ${BASE_SHA} -- deploy.md`) return mockCmdResult(0, 'deploy.md\n', '');
         if (command === `git show ${BASE_SHA}:deploy.md`) return mockCmdResult(0, BASE_DEPLOY_MD, '');
@@ -106,7 +116,8 @@ test('mock sprint: a passed:true integ cycle emits exactly one PASSED summary lo
 
         // deploy -> integration test -> teardown (commands, then the check);
         // never a teardown between deploy and test.
-        assert.deepEqual(order, ['deploy', 'integ', 'teardown', 'check'], `per-cycle order: ${JSON.stringify(order)}`);
+        assert.deepEqual(order, ['earlier-teardown', 'earlier-check', 'deploy', 'integ', 'teardown', 'check'], `per-cycle order: ${JSON.stringify(order)}`);
+        check(/an instance recorded by sprint sprint-earlier was found on local: teardown passed/.test(finalReviewPrompt || ''), `the final review names the earlier instance: ${finalReviewPrompt}`);
         check(result.logs.some((m) => m.includes(`deploy.md's Teardown read at ${BASE_SHA}`)), 'the base Teardown is read at the base commit');
         check(result.logs.some((m) => /Teardown passed on local/.test(m)), `the verified teardown is logged: ${JSON.stringify(result.logs.filter((m) => /teardown/i.test(m)))}`);
         check(!result.result || !result.result.teardownWarnings, 'a verified teardown is no warning');

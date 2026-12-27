@@ -73,3 +73,14 @@ export function planSkipDecision({
         needsPlanIds: [],
     };
 }
+
+/**
+ * planSkipDecision on the cached snapshot first; a skip is confirmed on a
+ * fresh read (`refetch()`), so a bead a role filed after the snapshot was
+ * cached keeps Plan. Keeping Plan needs no extra read.
+ */
+export async function decidePlanSkip({ snapshot, refetch, ...inputs }) {
+    const first = planSkipDecision({ allBeads: snapshot, ...inputs });
+    if (!first.skip || typeof refetch !== 'function') return first;
+    return planSkipDecision({ allBeads: await refetch(), ...inputs });
+}

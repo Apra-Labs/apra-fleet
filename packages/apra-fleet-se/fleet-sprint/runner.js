@@ -380,7 +380,7 @@ import {
 import {
     ledgerOf, recordPlan, recordDeploy, recordTeardown, recordInteg, recordCommits, parseGitLogLines, newCommits,
 } from './cycle-ledger.mjs';
-import { planSkipDecision } from './plan-skip.mjs';
+import { decidePlanSkip } from './plan-skip.mjs';
 
 // Re-exported so importers of parseUnmergedPaths from runner.js keep working;
 // conflict-ladder.mjs is the single source of truth for its implementation.
@@ -3914,6 +3914,9 @@ async function runSprintCycle(context) {
     // evidence-based prompt below -- never silently swallowed.
     const deployFailures = [];
     const integFailures = [];
+    // cycle -> bug ids that cycle's Integration Test reported filing (passed
+    // or not); the next cycle's plan-skip decision keeps Plan for them.
+    const integBugsByCycle = new Map();
     // apra-fleet-b4g.102.1: the LATEST cycle's deploy outcome ({cycle, notes}
     // when deploy.md exists and that cycle's deploy failed, else null), and
     // how many consecutive cycles ended otherwise-satisfied but deploy-blocked.
@@ -4063,8 +4066,7 @@ async function runSprintCycle(context) {
         // A record an earlier sprint left on the deployer's member (crash,
         // kill, reboot): its teardown runs before this sprint deploys.
         if (deployer) {
-            const ev = await ctl.recoverLeftover({ member: deployer });
-            if (ev) recordTeardown(sprintState, 0, ev);
+            for (const ev of await ctl.recoverLeftover({ member: deployer })) recordTeardown(sprintState, 0, ev);
         }
         return ctl;
     }
@@ -4207,13 +4209,21 @@ async function runSprintCycle(context) {
         }
         // Nothing to plan (./plan-skip.mjs): every open bead in scope is
         // verify-routed this cycle, so planner and plan-reviewer are skipped.
-        // Reads Route's snapshot: no extra bd call.
-        const planSkip = planSkipDecision({
-            allBeads: routeBeads, targetIssues, verifyIds: verifySetThisCycle, cycle,
+        // Decided on Route's snapshot; a skip is confirmed on a fresh read, so
+        // a bead a role filed after that snapshot was cached keeps Plan.
+        const planSkipInputs = {
+            targetIssues, verifyIds: verifySetThisCycle, cycle,
             requirementsContent, pendingRejectedNewTasks,
             // Any operator answer this run may need rework planned: keep Plan.
             reworkLiftIds: (sprintState.answeredDecisions instanceof Map && sprintState.answeredDecisions.size > 0) ? ['answered-decision'] : [],
-            filedLastCycleIds: integFailures.filter((f) => f && f.cycle === cycle - 1).flatMap((f) => (Array.isArray(f.bugsFiled) ? f.bugsFiled : [])),
+            filedLastCycleIds: [...new Set([
+                ...(integBugsByCycle.get(cycle - 1) || []),
+                ...integFailures.filter((f) => f && f.cycle === cycle - 1).flatMap((f) => (Array.isArray(f.bugsFiled) ? f.bugsFiled : [])),
+            ])],
+        };
+        const planSkip = await decidePlanSkip({
+            snapshot: routeBeads, ...planSkipInputs,
+            refetch: async () => { invalidateAllBeadsCache(); return fetchAllBeadsShared(); },
         });
         let planOutcome;
         if (planSkip.skip) {
@@ -4876,6 +4886,7 @@ async function runSprintCycle(context) {
                 excludedVerifyIds: new Set(needsEvidenceVerifyIds.keys()),
                 engineTeardown: teardownCtl.baseRunnable,
             }));
+            if (integVerifyOutcome && Array.isArray(integVerifyOutcome.bugsFiled)) integBugsByCycle.set(cycle, integVerifyOutcome.bugsFiled);
             const newIntegFailure = integFailures.length > integFailuresBefore ? integFailures[integFailures.length - 1] : null;
             recordInteg(sprintState, cycle, { ran: true, ok: !newIntegFailure, notes: newIntegFailure ? newIntegFailure.notes : null });
         } else if (hasPlaybook && !deployedThisCycle) {

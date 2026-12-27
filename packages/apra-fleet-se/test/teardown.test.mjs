@@ -229,20 +229,20 @@ describe('the instance record and the placements', () => {
     test('a record is written before the deploy and removed by a verified teardown', async () => {
         const { ctl, records } = controller({ answers: OK });
         await ctl.beforeDeploy({ member: 'd', cycle: 1 });
-        const rec = records.read('d');
+        const rec = records.read('d', 's1');
         assert.equal(rec.sprintId, 's1');
         assert.equal(rec.baseSha, 'a'.repeat(40));
         assert.ok(rec.teardown.includes('node scripts/server.mjs stop'));
         const ev = await ctl.afterDeploy({ member: 'd', cycle: 1 });
         assert.equal(ev.status, 'verified');
-        assert.equal(records.read('d'), null);
+        assert.equal(records.read('d', 's1'), null);
     });
 
     test('after an unverified teardown the next deploy tears down first, and a second failure blocks it', async () => {
         const { ctl, records, calls } = controller({ answers: BAD });
         await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         assert.equal((await ctl.afterDeploy({ member: 'd', cycle: 1 })).status, 'failed');
-        assert.ok(records.read('d'), 'the record stays after a failed teardown');
+        assert.ok(records.read('d', 's1'), 'the record stays after a failed teardown');
         const before = calls.length;
         const pre = await ctl.beforeDeploy({ member: 'd', cycle: 2 });
         assert.ok(calls.length > before, 'the teardown ran again before the deploy');
@@ -269,7 +269,7 @@ describe('the instance record and the placements', () => {
             assert.equal(pre.proceed, true);
             await ctl.afterDeploy({ member: 'd', cycle });
         }
-        assert.equal(records.read('d'), null);
+        assert.deepEqual(records.list('d'), []);
         assert.equal(calls.length, 0);
         assert.equal(ctl.warnings().length, 0, 'not runnable is no end-result warning');
         assert.equal(ctl.events().filter((e) => e.status === 'not-runnable').length, 1, 'reported once');
@@ -279,7 +279,7 @@ describe('the instance record and the placements', () => {
         const { ctl, records, calls } = controller({ sectionText: null });
         assert.equal((await ctl.beforeDeploy({ member: 'd', cycle: 1 })).proceed, true);
         assert.equal(await ctl.afterDeploy({ member: 'd', cycle: 1 }), null);
-        assert.equal(records.read('d'), null);
+        assert.deepEqual(records.list('d'), []);
         assert.equal(calls.length, 0);
         assert.deepEqual(ctl.warnings(), []);
     });
@@ -289,11 +289,11 @@ describe('the instance record and the placements', () => {
         const oldText = '\n```\nnode old-stop.mjs\n```\nCheck: `node old-status.mjs`\n';
         createInstanceRecords({ dir }).write('d', { sprintId: 'old-sprint', pid: 999999, baseSha: 'f'.repeat(40), teardown: oldText });
         const { ctl, records, calls } = controller({ dir, sprintId: 'new-sprint' });
-        const ev = await ctl.recoverLeftover({ member: 'd' });
+        const [ev] = await ctl.recoverLeftover({ member: 'd' });
         assert.equal(ev.status, 'verified');
         assert.equal(ev.foreignSprintId, 'old-sprint');
         assert.deepEqual(calls.map((c) => c.command), ['node old-stop.mjs', 'node old-status.mjs']);
-        assert.equal(records.read('d'), null);
+        assert.deepEqual(records.list('d'), []);
     });
 
     test('crash: when the recorded text fails, the current base text is tried once', async () => {
@@ -301,17 +301,34 @@ describe('the instance record and the placements', () => {
         const oldText = '\n```\nnode old-stop.mjs\n```\nCheck: `node old-status.mjs`\n';
         createInstanceRecords({ dir }).write('d', { sprintId: 'old', pid: 999999, teardown: oldText });
         const { ctl, calls } = controller({ dir, sprintId: 'new', answers: { 'node old-status.mjs': { ok: false, output: '', error: 'Exit code 1' }, ...OK } });
-        const ev = await ctl.recoverLeftover({ member: 'd' });
+        const [ev] = await ctl.recoverLeftover({ member: 'd' });
         assert.equal(ev.status, 'verified');
         assert.ok(calls.some((c) => c.command === 'node scripts/server.mjs stop'));
     });
 
-    test('a record held by another live engine is left alone', async () => {
+    test('a record of another sprint whose engine still runs is left alone, never overwritten, and never blocks this deploy', async () => {
         const dir = tmpDir();
         createInstanceRecords({ dir }).write('d', { sprintId: 'other', pid: 4242, teardown: extractTeardownSection(CROSS) });
-        const { ctl, calls } = controller({ dir, sprintId: 'mine', isPidAlive: (pid) => pid === 4242 });
-        assert.equal(await ctl.recoverLeftover({ member: 'd' }), null);
+        const { ctl, calls, logs, records } = controller({ dir, sprintId: 'mine', isPidAlive: (p) => p === 4242, answers: OK });
+        assert.deepEqual(await ctl.recoverLeftover({ member: 'd' }), []);
         assert.equal(calls.length, 0);
+        assert.ok(logs.some((l) => /engine \(pid 4242\) is still running; it is left alone/.test(l)));
+        const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.equal(pre.proceed, true);
+        assert.equal(calls.length, 0);
+        assert.equal(records.read('d', 'other').pid, 4242, 'the live sprint keeps its own record');
+        assert.equal(records.read('d', 'mine').sprintId, 'mine');
+    });
+
+    test('a dead sprint record found before a deploy is torn down first; a failed one blocks the deploy and is kept', async () => {
+        const dir = tmpDir();
+        createInstanceRecords({ dir }).write('d', { sprintId: 'other', pid: 4242, teardown: extractTeardownSection(CROSS) });
+        const { ctl, records } = controller({ dir, sprintId: 'mine', isPidAlive: () => false, answers: BAD });
+        const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.equal(pre.proceed, false);
+        assert.equal(pre.event.foreignSprintId, 'other');
+        assert.match(pre.reason, /remove .*\.json/);
+        assert.equal(records.read('d', 'other').sprintId, 'other', 'the record of the instance still up is kept');
     });
 
     test('sprint end runs only a deploy whose teardown has not run, and uses the direct client after a stop', async () => {
@@ -341,6 +358,6 @@ describe('the instance record and the placements', () => {
         const { ctl, records } = controller({ answers: OK });
         await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         assert.deepEqual(await ctl.atEnd({ members: ['d'], deadline: Date.now() - 1 }), []);
-        assert.ok(records.read('d'));
+        assert.ok(records.read('d', 's1'));
     });
 });

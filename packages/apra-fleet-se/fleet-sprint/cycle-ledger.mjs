@@ -117,6 +117,10 @@ export function renderCycleLedger(ledger) {
         'Per-cycle record (engine facts: what the sprint engine itself ran and observed; text marked "role claim" is what a role reported, not verified):',
     ];
     if (shown.length < cycles.length) lines.push(`(cycles ${cycles[0]}-${shown[0] - 1} not shown)`);
+    // Instances earlier sprints left, by the cycle they were found in: named
+    // again next to a deploy that failed at or after that point.
+    const foreign = [];
+    for (const c of cycles) for (const t of ledger.get(c).teardowns) if (t.foreignSprintId) foreign.push({ cycle: c, t });
     for (const c of shown) {
         const e = ledger.get(c);
         const parts = [];
@@ -132,6 +136,10 @@ export function renderCycleLedger(ledger) {
                 if (d.blocked) return `${n}not started (${d.notes})`;
                 return d.ok ? `${n}ok` : `${n}FAILED${d.notes ? ` (role claim: ${d.notes})` : ''}`;
             }).join(', ')}`);
+            const earlier = foreign.filter((f) => f.cycle <= c).slice(-2);
+            if (e.deploys.some((d) => !d.ok) && earlier.length > 0) {
+                parts.push(`while this deploy failed, ${earlier.map((f) => `an instance recorded by sprint ${f.t.foreignSprintId} had been found on ${f.t.member} (${f.cycle === 0 ? 'sprint start' : `C${f.cycle}`}): teardown ${f.t.status === 'verified' ? 'passed' : f.t.status}`).join('; ')}`);
+            }
         } else {
             parts.push('deploy: not run');
         }

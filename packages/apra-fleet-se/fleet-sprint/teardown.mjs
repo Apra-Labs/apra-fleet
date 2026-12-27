@@ -352,26 +352,35 @@ export function defaultInstanceRecordDir(env = process.env) {
  * @param {{ dir?: string, log?: Function }} [opts]
  */
 export function createInstanceRecords({ dir = defaultInstanceRecordDir(), log = () => {} } = {}) {
-    const fileOf = (member) => {
-        const safe = String(member).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60);
-        const hash = createHash('sha1').update(String(member)).digest('hex').slice(0, 8);
-        return path.join(dir, `${safe}-${hash}.json`);
+    const safeOf = (v, n) => String(v).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, n);
+    const prefixOf = (member) => `${safeOf(member, 60)}-${createHash('sha1').update(String(member)).digest('hex').slice(0, 8)}--`;
+    // One file per member AND sprint, so two sprints never overwrite each
+    // other's record (a live sprint's is left alone, see the controller).
+    const fileOf = (member, sprintId) => path.join(dir,
+        `${prefixOf(member)}${safeOf(sprintId, 60)}-${createHash('sha1').update(String(sprintId)).digest('hex').slice(0, 6)}.json`);
+    const readFile = (file, member) => {
+        try {
+            if (!fs.existsSync(file)) return null;
+            const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
+            return rec && typeof rec === 'object' && rec.member === member ? rec : null;
+        } catch (err) {
+            log(`[teardown] could not read the instance record ${file} (treated as none): ${err && err.message ? err.message : err}`);
+            return null;
+        }
     };
     return {
         path: fileOf,
-        read(member) {
-            const file = fileOf(member);
-            try {
-                if (!fs.existsSync(file)) return null;
-                const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
-                return rec && typeof rec === 'object' && rec.member === member ? rec : null;
-            } catch (err) {
-                log(`[teardown] could not read the instance record ${file} (treated as none): ${err && err.message ? err.message : err}`);
-                return null;
-            }
+        read(member, sprintId) { return readFile(fileOf(member, sprintId), member); },
+        /** Every record of this member, of any sprint. */
+        list(member) {
+            let names = [];
+            try { names = fs.existsSync(dir) ? fs.readdirSync(dir) : []; } catch { names = []; }
+            const prefix = prefixOf(member);
+            return names.filter((n) => n.startsWith(prefix) && n.endsWith('.json'))
+                .map((n) => readFile(path.join(dir, n), member)).filter(Boolean);
         },
         write(member, rec) {
-            const file = fileOf(member);
+            const file = fileOf(member, rec.sprintId);
             try {
                 fs.mkdirSync(dir, { recursive: true });
                 const tmp = `${file}.${process.pid}.tmp`;
@@ -383,8 +392,8 @@ export function createInstanceRecords({ dir = defaultInstanceRecordDir(), log = 
                 return false;
             }
         },
-        clear(member) {
-            const file = fileOf(member);
+        clear(member, sprintId) {
+            const file = fileOf(member, sprintId);
             try { fs.rmSync(file, { force: true }); } catch (err) {
                 log(`[teardown] WARNING: could not remove the instance record ${file}: ${err && err.message ? err.message : err}`);
             }
@@ -492,31 +501,39 @@ export function createTeardownController({
             log(`[teardown] the recorded teardown failed on ${member}; trying this sprint's base Teardown once.`);
             ev = await runOne({ member, text: sectionText, when: `${when} (base text)`, cycle, foreignSprintId: foreign, deadline });
         }
-        if (ev.status === 'verified' || ev.status === 'not-runnable' || ev.status === 'absent') records.clear(member);
+        if (ev.status === 'verified' || ev.status === 'not-runnable' || ev.status === 'absent') records.clear(member, rec.sprintId);
         attemptedSinceDeploy.set(member, true);
         return ev;
     }
 
-    /** A record another live engine holds is left alone. */
-    function heldElsewhere(rec) {
-        return rec && rec.pid !== pid && rec.sprintId !== sprintId && isPidAlive(rec.pid);
+    /**
+     * Records of other sprints on this member, split by whether their engine
+     * is gone (a crash or an end without a passed teardown: torn down here)
+     * or still running (left alone; it tears down its own). A record whose
+     * pid was reused by another process stays until that process ends.
+     */
+    function foreignRecords(member) {
+        const all = records.list(member).filter((r) => r.sprintId !== sprintId);
+        const live = all.filter((r) => r.pid && r.pid !== pid && isPidAlive(r.pid));
+        for (const r of live) {
+            log(`[teardown] ${member} has an instance record of sprint ${r.sprintId}, whose engine (pid ${r.pid}) is still running; it is left alone.`);
+        }
+        return all.filter((r) => !live.includes(r));
     }
 
     return {
         baseRunnable,
         hasTeardown: sectionText !== null,
         events: () => events.slice(),
-        recordPath: (member) => records.path(member),
+        recordPath: (member) => records.path(member, sprintId),
 
         /** Sprint start: a record left by an earlier sprint (crash) is torn down first. */
         async recoverLeftover({ member }) {
-            const rec = records.read(member);
-            if (!rec || rec.sprintId === sprintId) return null;
-            if (heldElsewhere(rec)) {
-                log(`[teardown] ${member} has an instance record of sprint ${rec.sprintId}, whose engine (pid ${rec.pid}) is still running; it is left alone.`);
-                return null;
+            const out = [];
+            for (const rec of foreignRecords(member)) {
+                out.push(await tearDownRecord({ member, rec, when: 'sprint start (left by an earlier sprint)', cycle: 0 }));
             }
-            return tearDownRecord({ member, rec, when: 'sprint start (left by an earlier sprint)', cycle: 0 });
+            return out;
         },
 
         /**
@@ -527,15 +544,15 @@ export function createTeardownController({
          */
         async beforeDeploy({ member, cycle }) {
             let event = null;
-            const rec = records.read(member);
-            if (rec && !heldElsewhere(rec)) {
+            const own = records.read(member, sprintId);
+            for (const rec of [...(own ? [own] : []), ...foreignRecords(member)]) {
                 event = await tearDownRecord({ member, rec, when: 'before deploy', cycle });
                 if (event.status === 'failed') {
                     return {
                         proceed: false,
                         event,
                         reason: `deploy not started: the teardown before it failed again on ${member}, so the old instance may still be up -- ${event.message} ` +
-                            `Fix the Teardown or stop the instance, then remove ${records.path(member)}.`,
+                            `Fix the Teardown or stop the instance, then remove ${records.path(member, rec.sprintId)}.`,
                     };
                 }
             }
@@ -549,8 +566,8 @@ export function createTeardownController({
         /** After deploy (+ integration test) or a failed deploy. */
         async afterDeploy({ member, cycle, when = 'after integration test' }) {
             attemptedSinceDeploy.set(member, true);
-            const rec = records.read(member);
-            if (rec && rec.sprintId === sprintId) return tearDownRecord({ member, rec, when, cycle });
+            const rec = records.read(member, sprintId);
+            if (rec) return tearDownRecord({ member, rec, when, cycle });
             if (sectionText !== null && !baseRunnable) {
                 const ev = { cycle, member, when, status: 'not-runnable', message: `${TEARDOWN_NOT_RUNNABLE}.`, result: null };
                 if (!notRunnableLogged.has(member)) {
@@ -585,15 +602,15 @@ export function createTeardownController({
             const out = [];
             for (const member of members) {
                 if (attemptedSinceDeploy.get(member) !== false) continue;
-                const rec = records.read(member);
-                if (!rec || rec.sprintId !== sprintId) { attemptedSinceDeploy.set(member, true); continue; }
+                const rec = records.read(member, sprintId);
+                if (!rec) { attemptedSinceDeploy.set(member, true); continue; }
                 if (deadline !== null && Date.now() >= deadline) {
-                    log(`[teardown] WARNING: no time left to run the teardown on ${member} at the end of the sprint; the instance record ${records.path(member)} stays for the next sprint.`);
+                    log(`[teardown] WARNING: no time left to run the teardown on ${member} at the end of the sprint; the instance record ${records.path(member, sprintId)} stays for the next sprint.`);
                     continue;
                 }
                 attemptedSinceDeploy.set(member, true);
                 const ev = await runOne({ member, text: rec.teardown, when, cycle, deadline });
-                if (ev.status !== 'failed') records.clear(member);
+                if (ev.status !== 'failed') records.clear(member, sprintId);
                 out.push(ev);
             }
             return out;

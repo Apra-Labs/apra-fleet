@@ -5,7 +5,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { planSkipDecision } from '../fleet-sprint/plan-skip.mjs';
+import { planSkipDecision, decidePlanSkip } from '../fleet-sprint/plan-skip.mjs';
 import { shouldRetryDeployInCycle, repeatedDeployFailureEnd } from '../fleet-sprint/phases/deploy.mjs';
 import {
     ledgerOf, recordPlan, recordReview, recordDeploy, recordTeardown, recordInteg, recordCommits,
@@ -55,6 +55,20 @@ describe('Plan skip', () => {
         const d = planSkipDecision({ allBeads: [epic, task('p-2', 'closed')], targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 2, filedLastCycleIds: ['p-1.1'] });
         assert.equal(d.skip, false);
         assert.deepEqual(d.needsPlanIds, ['p-1.1']);
+    });
+
+    test('a skip is confirmed on a fresh read: a bead filed after the cached snapshot keeps Plan', async () => {
+        const stale = [epic, task('p-2', 'closed')];
+        const fresh = [...stale, { id: 'p-1.1', status: 'open', parent: 'p-1', issue_type: 'task' }];
+        let reads = 0;
+        const d = await decidePlanSkip({ snapshot: stale, refetch: async () => { reads++; return fresh; }, targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 2 });
+        assert.equal(reads, 1);
+        assert.equal(d.skip, false);
+        // Fresh read agrees: skip. Keeping Plan needs no read at all.
+        assert.equal((await decidePlanSkip({ snapshot: stale, refetch: async () => stale, targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 2 })).skip, true);
+        reads = 0;
+        await decidePlanSkip({ snapshot: fresh, refetch: async () => { reads++; return fresh; }, targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 2 });
+        assert.equal(reads, 0);
     });
 
     test('a deferred bead neither blocks nor forces planning', () => {
@@ -121,6 +135,16 @@ describe('per-cycle record for the Final Review', () => {
         assert.match(text, /teardown after integration test on lin1: failed/);
         assert.match(text, /commits: abc1234 fix: the port/);
         assert.match(text, /C2: plan: skipped \(nothing to plan\) \| deploy: not run \| commits: not read/);
+    });
+
+    test('a failed deploy names an instance an earlier sprint left, found at sprint start', () => {
+        const s = {};
+        recordTeardown(s, 0, { when: 'sprint start', member: 'lin1', status: 'failed', foreignSprintId: 'sprint-old', message: 'Teardown FAILED on lin1.' });
+        recordDeploy(s, 1, { ok: false, notes: 'EADDRINUSE on port 3001' });
+        recordDeploy(s, 2, { ok: true });
+        const text = renderCycleLedger(ledgerOf(s));
+        assert.match(text, /C1: deploy: FAILED \(role claim: EADDRINUSE on port 3001\) \| while this deploy failed, an instance recorded by sprint sprint-old had been found on lin1 \(sprint start\): teardown failed/);
+        assert.doesNotMatch(text.split('\n').find((l) => l.startsWith('- C2')), /instance recorded/);
     });
 
     test('is bounded: commits per cycle are capped', () => {
