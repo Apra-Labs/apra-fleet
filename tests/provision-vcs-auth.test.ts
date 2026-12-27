@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { makeTestAgent, backupAndResetRegistry, restoreRegistry, FLEET_DIR } from './test-helpers.js';
+import { makeTestAgent, backupAndResetRegistry, restoreRegistry, FLEET_DIR, tokenInSignInWrite } from './test-helpers.js';
 import { addAgent, getAgent } from '../src/services/registry.js';
 import { credentialSet, credentialDelete, readGitSecretNames, credentialDataDir } from '../src/services/credential-store.js';
 import { encryptPassword } from '../src/utils/crypto.js';
@@ -544,6 +544,17 @@ describe('provisionVcsAuth', () => {
       github_mode: 'pat', token: '{{secret.GH_PAT}}',
     });
     expect(result).toContain('[OK]');
+    credentialDelete('GH_PAT');
+  });
+
+  it.each(['secret', 'secure'])('a value with dollar signs is written unchanged ({{%s.NAME}})', async (kind) => {
+    const member = makeTestAgent({ friendlyName: 'gh-dollar-token', os: 'linux' });
+    addAgent(member);
+    credentialSet('GH_PAT', 'a$$b$&c$`d$1e$', { network_policy: 'allow' });
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+    await provisionVcsAuth({ member_id: member.id, provider: 'github', github_mode: 'pat', token: `{{${kind}.GH_PAT}}` });
+    expect(mockExecCommand.mock.calls.some(([cmd]) => tokenInSignInWrite(cmd as string) === 'a$$b$&c$`d$1e$')).toBe(true);
     credentialDelete('GH_PAT');
   });
 

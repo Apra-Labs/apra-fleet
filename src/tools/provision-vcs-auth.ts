@@ -54,8 +54,8 @@ function resolveSecretField(value: string, callingMember: string): { resolved: s
       }
       cloud = entry.meta.cloud;
     } else localNames.push(name);
-    resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
-    resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
+    resolved = resolved.replaceAll(`{{secret.${name}}}`, () => entry.plaintext);
+    resolved = resolved.replaceAll(`{{secure.${name}}}`, () => entry.plaintext); // legacy spelling
   }
   return { resolved, legacyNames, names: localNames, ...(cloud ? { cloud } : {}) };
 }
