@@ -698,11 +698,14 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   async function cleaned<T>(st: TextsState, id: string, rec: TextsRecord, build: (clean: Clean) => T): Promise<T | null> {
     const seen = forgotten;
     for (;;) {
+      // Before too: while off nothing looks at the secrets.
+      if (!goesOn(st, id, rec, seen)) return null;
       const clean = cleaner(id);
       if (!goesOn(st, id, rec, seen)) return null;
       const texts = new Map<string, string>();
       build((s) => { texts.set(s, ''); return s; });
       for (const s of texts.keys()) { const t = await clean.later(s); noteLeftOut(rec, t); texts.set(s, t); }
+      if (!goesOn(st, id, rec, seen)) return null;
       const same = cleaner(id) === clean;
       if (!goesOn(st, id, rec, seen)) return null;
       if (same) return build((s) => texts.get(s)!);
@@ -712,6 +715,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   async function cleanLog(st: TextsState, id: string, rec: TextsRecord, l: Live): Promise<boolean> {
     const seen = forgotten;
     for (;;) {
+      if (!goesOn(st, id, rec, seen)) return false;
       const clean = cleaner(id);
       if (!goesOn(st, id, rec, seen)) return false;
       if (readLog(id, l.log, rec)) l.log.anew = true;

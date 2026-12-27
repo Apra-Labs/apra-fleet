@@ -15,6 +15,7 @@ import {
   type CloudSprintTexts, type CloudSprintTextsDeps,
 } from '../src/services/cloud-sprint-texts.js';
 import { createTextsSwitch, HOUSEKEEP_MS, type TextsSwitch } from '../src/services/cloud-texts-switch.js';
+import { deviceSecrets } from '../src/services/cloud-texts-secrets.js';
 import * as files from '../src/services/sprint-texts-files.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
 import { getProvider } from '../src/providers/index.js';
@@ -1048,6 +1049,33 @@ describe('which texts a restart deletes', () => {
   const deleted = () => logs.filter((l) => l.includes('are deleted')).length;
   const stop = (t: CloudSprintTexts) => { t.stop(); expect(timers).toEqual([]); };
   const begin = () => { const r = recorder(); const n = r.sent({ prompt: 'p' }); r.log('x', Date.parse(at(2))); return n; };
+
+  it('a restart with an unchanged secret in the environment keeps the texts that wait; with a changed one it deletes them; off removes the copy', async () => {
+    sw.learn(true);
+    const envCopyFile = path.join(dir, files.SPRINT_TEXTS_ENV_FILE);
+    fs.writeFileSync(path.join(dir, 'hub.json'), '{}');
+    const secrets = (value: string) => () => deviceSecrets({
+      store: { heldSecrets: () => [] }, readCredentials: () => creds, local: () => [], live: () => [], agents: () => [], env: { FORGE_TOKEN: value },
+      dataDir: dir, fleetKeyPath: path.join(dir, 'none'), envDir: path.join(dir, 'none'), hubCredentialsPath: path.join(dir, 'hub.json'), envCopyFile,
+    });
+    stop(make({ secretValues: secrets('forge-token-1') }));
+    begin();
+    stop(make({ secretValues: secrets('forge-token-1') }));
+    // A new process has another start time.
+    vi.resetModules();
+    const { deviceSecrets: again } = await import('../src/services/cloud-texts-secrets.js');
+    expect(again).not.toBe(deviceSecrets);
+    stop(make({ secretValues: () => again({ store: { heldSecrets: () => [] }, readCredentials: () => creds, local: () => [], live: () => [], agents: () => [], env: { FORGE_TOKEN: 'forge-token-1' }, dataDir: dir, fleetKeyPath: path.join(dir, 'none'), envDir: path.join(dir, 'none'), hubCredentialsPath: path.join(dir, 'hub.json'), envCopyFile }) }));
+    expect(fs.readdirSync(runDir()).sort()).toEqual(['1.jsonl', 'log.jsonl', 'seq']);
+    stop(make({ secretValues: secrets('forge-token-2') }));
+    expect(fs.readdirSync(runDir())).toEqual(['seq']);
+    expect(fs.existsSync(envCopyFile)).toBe(true);
+    sw.learn(false);
+    expect(fs.existsSync(envCopyFile)).toBe(false);
+    fs.writeFileSync(envCopyFile, '{}');
+    files.removeAllSprintTexts(dir);
+    expect(fs.existsSync(envCopyFile)).toBe(false);
+  });
 
   it('an idle restart after a session secret, the cloud secrets complete only later: a new sprint keeps its texts', async () => {
     sw.learn(true);

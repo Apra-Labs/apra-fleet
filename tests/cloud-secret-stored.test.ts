@@ -368,6 +368,8 @@ describe('stored on the computer', () => {
     store.onValue = () => { told.push(...store.heldSecrets().map((s) => s.value)); };
     await handle!.pull();
     expect(valueOf()).toBe(`v1-${MARK}`);
+    // The same version again: no value was lost, so no text has to go.
+    expect(store.unreadLost).toBe(0);
     expect(told).toEqual([`v1-${MARK}`]);
     expect(store.heldSecrets()).toEqual([{ value: `v1-${MARK}`, mark: 's1@1' }]);
   });

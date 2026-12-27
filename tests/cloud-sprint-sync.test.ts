@@ -789,13 +789,14 @@ describe('a sprint that an order of the cloud started', () => {
 });
 
 describe('sprint texts', () => {
-  it('the texts hear of a sprint only after its row, the row answer\'s switch, and their log parts go into the run file', async () => {
+  it('the texts hear of a new sprint before its first run file, that its row is taken only after the row, the row answer\'s switch, and their log parts go into the run file', async () => {
     const heard: Obj[] = [];
     const said: boolean[] = [];
     const texts = {
       sprint: (t: Obj) => heard.push({ rowTaken: t.rowTaken, viewId: t.viewId, projectId: t.projectId, generation: t.generation, ended: t.ended, hasRun: !!t.run }),
       rowSaid: (on: boolean) => said.push(on),
-      logParts: () => 3, mark: () => '', generations: () => {},
+      // As the real one: 0 for a sprint it has not heard of.
+      logParts: () => (heard.length ? 3 : 0), mark: () => '', generations: () => {},
       stop: () => {}, idle: async () => {},
     };
     runs();
@@ -804,7 +805,8 @@ describe('sprint texts', () => {
     sync.projects([SHOP], 1);
     await advance(sync, 0);
     expect(cloudCalls()).toEqual(['POST link', 'PUT bucket', 'PUT row']);
-    expect(heard).toEqual([{ rowTaken: true, viewId: expect.stringMatching(/^[0-9]{13}-[0-9a-f]{24}$/), projectId: 'proj-shop', generation: 3, ended: false, hasRun: true }]);
+    const one = { viewId: expect.stringMatching(/^[0-9]{13}-[0-9a-f]{24}$/), projectId: 'proj-shop', generation: 3, ended: false, hasRun: true };
+    expect(heard).toEqual([{ ...one, rowTaken: false }, { ...one, rowTaken: true }]);
     expect(said).toEqual([true]);
     expect(stored.files[0].logParts).toBe(3);
   });

@@ -664,7 +664,8 @@ export class CloudSecretStore {
   setValue(id: string, valueVersion: number, value: string): void {
     const h = this.byId.get(id);
     if (!h || this.isDetached(id)) return;
-    if (h.enc !== undefined && this.valueOf(h) === undefined) this.unreadLost++;
+    // The same version again is the same value, so nothing is lost.
+    if (h.enc !== undefined && h.valueVersion !== valueVersion && this.valueOf(h) === undefined) this.unreadLost++;
     h.value = value;
     h.valueVersion = valueVersion;
     delete h.enc;

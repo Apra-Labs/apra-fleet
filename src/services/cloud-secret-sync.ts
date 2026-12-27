@@ -965,12 +965,18 @@ export function lazyOrders(load: () => Promise<CloudOrders>, log: (msg: string) 
   };
 }
 
-/** What a beads snapshot is stripped of, best effort: the local static secrets that read, the cloud values held, and the device credential. */
-export function beadsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => string[]): string[] {
+/**
+ * What a beads snapshot and a sprint view are stripped of, best effort: the local static secrets that
+ * read, the cloud values held, the device credential, and `more` (deviceSecrets) where all of it can be read.
+ */
+export function beadsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => string[], more?: () => { value: string }[]): string[] {
   let values: string[] = [];
   try { values = local(); } catch { /* the token shapes still apply */ }
   const device = readCreds()?.credential;
-  return [...values, ...store.heldValues(), ...(device ? [device] : [])];
+  const all = new Set([...values, ...store.heldValues(), ...(device ? [device] : [])]);
+  // A short password would take ordinary words out of every title.
+  try { for (const { value } of more?.() ?? []) if (value.length >= 8) all.add(value); } catch { /* as without them */ }
+  return [...all];
 }
 
 /** The sprint orders of this device. Loaded at once only when it took one before. */
@@ -987,15 +993,15 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
   onLeft: () => { void import('./cloud-outbox.js').then((m) => m.turnOutboxOff()).catch(() => { /* removed at the next start */ }); },
   onSecretsComplete: (v) => { secrets.complete = v; },
   beads: lazyBeadsSync(async () => {
-    const [{ beadsMemberRunner, createCloudBeadsSync }, { createCloneUseCheck }, outbox] = await Promise.all([import('./cloud-beads-sync.js'), import('./cloud-clone-use.js'), import('./cloud-outbox.js')]);
-    const secretValues = () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction);
+    const [{ beadsMemberRunner, createCloudBeadsSync }, { createCloneUseCheck }, outbox, { deviceSecrets }] = await Promise.all([import('./cloud-beads-sync.js'), import('./cloud-clone-use.js'), import('./cloud-outbox.js'), import('./cloud-texts-secrets.js')]);
+    const secretValues = () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction, () => deviceSecrets({ store, readCredentials: readDeviceCredentials }));
     // Cloud device sync runs: the supervisor of this user may hand its backlog export over.
     outbox.turnOutboxOn(log);
     const timers = { setTimeout: (fn: () => void, ms: number) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }, clearTimeout: (h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>) };
     return withOutbox(await withSprintViews(async (refreshProjects) => {
-      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, createRoleTextResolver, memberInstruction }, { loadCanonicalAgentSet, probeRemoteAgentHashes, remoteAgentsDir }, { installedAgentRelPath }, { getOsCommands }, { getAgentOS, getAgentShell }, { deviceSecrets }] = await Promise.all([
+      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, createRoleTextResolver, memberInstruction }, { loadCanonicalAgentSet, probeRemoteAgentHashes, remoteAgentsDir }, { installedAgentRelPath }, { getOsCommands }, { getAgentOS, getAgentShell }, { SPRINT_TEXTS_ENV_FILE, sprintTextsDataDir }] = await Promise.all([
         import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js'), import('./cloud-sprint-texts.js'),
-        import('./agent-provisioner.js'), import('../cli/agent-transform.js'), import('../os/index.js'), import('../utils/agent-helpers.js'), import('./cloud-texts-secrets.js'),
+        import('./agent-provisioner.js'), import('../cli/agent-transform.js'), import('../os/index.js'), import('../utils/agent-helpers.js'), import('./sprint-texts-files.js'),
       ]);
       type Provider = Parameters<typeof loadCanonicalAgentSet>[0];
       const agentById = (id: string) => getAllAgents().find((a) => a.id === id) ?? null;
@@ -1045,7 +1051,7 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
         setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
         clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
         switch: textsSwitch,
-        secretValues: () => deviceSecrets({ store, readCredentials: readDeviceCredentials }),
+        secretValues: () => deviceSecrets({ store, readCredentials: readDeviceCredentials, envCopyFile: path.join(sprintTextsDataDir(), SPRINT_TEXTS_ENV_FILE) }),
         secretsLost: () => store.unreadLost,
         secretsReady: () => secrets.complete,
         memberProvider: (name) => { const a = getAllAgents().find((x) => x.friendlyName === name); return a ? a.llmProvider ?? 'claude' : null; },

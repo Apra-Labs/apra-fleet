@@ -49,7 +49,7 @@ export function sprintTextsPaths(dataDir, runId) {
 }
 
 /**
- * @param {{ dataDir: string, runId: string, fs?: typeof fs, now?: () => number }} deps
+ * @param {{ dataDir: string, runId: string, fs?: typeof fs, now?: () => number, warn?: (line: string) => void }} deps
  */
 export function createPromptTextRecorder(deps) {
     const fsx = deps.fs ?? fs;
@@ -58,6 +58,14 @@ export function createPromptTextRecorder(deps) {
     let switchSeen = { at: -Infinity, on: false };
     /** The last number given, once read from `seq`. */
     let last = null;
+    let warned = false;
+    /** Says once that texts are missing, and why; the sprint goes on. */
+    const failed = (err) => {
+        if (warned) return;
+        warned = true;
+        const why = err?.code ?? err?.message ?? 'error';
+        try { (deps.warn ?? console.warn)(`sprint texts: a prompt, reply or log line could not be recorded (${why}); the sprint goes on, but its texts in the cloud are not complete`); } catch { /* no output */ }
+    };
 
     const switchOn = () => {
         const t = now();
@@ -97,7 +105,7 @@ export function createPromptTextRecorder(deps) {
             if (!switchOn()) return null;
             try {
                 const before = lastNumber();
-                if (before === null) return null;
+                if (before === null) { failed({ code: `the counter in ${path.join(p.runDir, SPRINT_TEXTS_SEQ_FILE)} is damaged or cannot be read` }); return null; }
                 const n = before + 1;
                 if (n > MAX_PROMPT_NUMBER) return null;
                 // The number is stored before it is used: never given twice, also after a crash.
@@ -125,7 +133,8 @@ export function createPromptTextRecorder(deps) {
                     task: typeof info.prompt === 'string' ? info.prompt : null,
                 });
                 return n;
-            } catch {
+            } catch (err) {
+                failed(err);
                 return null;
             }
         },
@@ -147,11 +156,11 @@ export function createPromptTextRecorder(deps) {
                     cost: typeof info.cost === 'number' && Number.isFinite(info.cost) ? info.cost : null,
                     model: typeof info.model === 'string' ? info.model : null,
                 });
-            } catch { /* the sprint goes on */ }
+            } catch (err) { failed(err); }
         },
         log(msg, time) {
             if (typeof msg !== 'string' || !switchOn()) return;
-            try { append(SPRINT_TEXTS_LOG_FILE, { at: iso(time ?? now()), msg }); } catch { /* the sprint goes on */ }
+            try { append(SPRINT_TEXTS_LOG_FILE, { at: iso(time ?? now()), msg }); } catch (err) { failed(err); }
         },
     };
 }

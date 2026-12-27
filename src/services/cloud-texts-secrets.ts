@@ -23,7 +23,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Agent } from '../types.js';
 import { FLEET_DIR } from '../paths.js';
-import { storedValueReader } from '../utils/crypto.js';
+import { encryptPassword, storedValueReader } from '../utils/crypto.js';
+import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { HUB_CREDENTIALS_PATH, type DeviceCredentials } from './cloud-joined.js';
 import type { CloudSecretStore } from './cloud-secret-store.js';
 import { localSecretsForRedaction, redactionMark, type RedactionSecret } from './credential-store.js';
@@ -44,6 +45,8 @@ export interface DeviceSecretSources {
   fleetKeyPath?: string;
   envDir?: string;
   hubCredentialsPath?: string;
+  /** Where the environment values are kept encrypted, so that an unchanged one is known again after a restart. None: they are not. */
+  envCopyFile?: string;
 }
 
 const SECRET_ENV_NAME = /TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|_KEY$|_PAT$/i;
@@ -51,8 +54,34 @@ const SECRET_ENV_NAME = /TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|API_?KEY|ACCES
 /** As cloud-text-cleaner.ts: a shorter value is not looked for. */
 const MIN_LENGTH = 8;
 
-/** The value of a variable is only in this process, so its mark is good for this process only. */
+/** For a variable without a stored copy: its mark is good for this process only. */
 const STARTED = Date.now();
+
+/**
+ * A mark for each environment value that stays the same as long as the value does, also over a
+ * restart: the values are kept encrypted like every stored secret, and the mark is the random
+ * number of that encryption. Throws when there are copies and the key cannot be read.
+ */
+function envMarks(file: string, values: Map<string, string>): Map<string, string> {
+  let old: Record<string, unknown> = {};
+  try { old = JSON.parse(fs.readFileSync(file, 'utf-8')) ?? {}; } catch { /* none, or damaged: all are new */ }
+  let read: ((enc: string) => string) | null = null;
+  // No key any more: nothing can be read again, so all are new.
+  if (Object.keys(old).length > 0) try { read = storedValueReader(); } catch (err: any) { if (err?.code !== 'ENOENT') throw err; }
+  const copies: Record<string, string> = {};
+  for (const [name, value] of values) {
+    const enc = old[name];
+    let same = false;
+    try { same = typeof enc === 'string' && read !== null && read(enc) === value; } catch { /* damaged */ }
+    copies[name] = same ? enc as string : encryptPassword(value);
+  }
+  const text = JSON.stringify(copies);
+  if (text !== JSON.stringify(old)) {
+    const tmp = `${file}.${process.pid}.tmp`;
+    try { fs.writeFileSync(tmp, text, { mode: 0o600 }); enforceOwnerOnly(tmp); fs.renameSync(tmp, file); } finally { fs.rmSync(tmp, { force: true }); }
+  }
+  return new Map(Object.entries(copies).map(([name, enc]) => [name, redactionMark(enc)]));
+}
 
 /** The text of a file with its write time; null when there is none. Any other failure throws. */
 function fileText(file: string): { text: string; mark: string } | null {
@@ -97,7 +126,8 @@ export function deviceSecrets(s: DeviceSecretSources): RedactionSecret[] {
   const envDir = s.envDir ?? path.join(path.dirname(FLEET_KEY_PATH), 'env');
   for (const name of filesIn(envDir)) {
     const file = path.join(envDir, name);
-    if (fs.statSync(file).isDirectory()) continue;
+    // A folder, or a link to nothing, holds no value.
+    if (fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() !== false) continue;
     const f = fileText(file);
     const line = f && /^export [A-Za-z0-9_]+="((?:[^"\\]|\\[\s\S])*)"/m.exec(f.text);
     if (line) out.push({ value: line[1].replace(/\\([\s\S])/g, '$1'), mark: f.mark });
@@ -109,9 +139,13 @@ export function deviceSecrets(s: DeviceSecretSources): RedactionSecret[] {
 
   // Last: a value another place has too goes by that mark, which holds over a restart.
   const elsewhere = new Set(out.map((o) => o.value));
+  const env = new Map<string, string>();
   for (const [name, value] of Object.entries(s.env ?? process.env)) {
     // A path to a secret is none, and neither is a short setting: it is not looked for in a text.
-    if (value && value.length >= MIN_LENGTH && !elsewhere.has(value) && SECRET_ENV_NAME.test(name) && !(path.isAbsolute(value) && fs.existsSync(value))) out.push({ value, mark: `env@${name}@${STARTED}` });
+    if (value && value.length >= MIN_LENGTH && !elsewhere.has(value) && SECRET_ENV_NAME.test(name) && !(path.isAbsolute(value) && fs.existsSync(value))) env.set(name, value);
   }
+  let marks = new Map<string, string>();
+  if (s.envCopyFile && (env.size > 0 || fs.existsSync(s.envCopyFile))) marks = envMarks(s.envCopyFile, env);
+  for (const [name, value] of env) out.push({ value, mark: marks.get(name) ?? `env@${name}@${STARTED}` });
   return out;
 }

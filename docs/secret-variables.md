@@ -292,7 +292,8 @@ the switch off, is not affected by any failure in the cloud code.
     with their options, recommendation and recorded answer; member names (also of members on other
     machines), their LLM provider and what to fix on them; how often knowledge and code tools were
     used.
-  - The final review is the one reply whose own texts are sent: the newest final review of a run,
+  - In the state row and the run details the final review is the one reply whose own texts are sent (sprint texts,
+    below, hold every reply): the newest final review of a run,
     as `finalReview` in the run details (never in the state row or a push message). It holds
     `result` (approved or failed, by the engine's verdict only; null when the sprint ended before the
     engine decided, with `forced` saying so), `at`, the reviewer's `notes`, `reopened` (item id and reason),
@@ -336,10 +337,11 @@ the switch off, is not affected by any failure in the cloud code.
     (`<n>.jsonl`, a line when it is sent and one when it ended, also on a failure, stop or timeout),
     `log.jsonl` and `seq`, the last number given. Readable by this user only: the folder is
     0700 on Linux and macOS, and on Windows its ACL grants only this user (inherited by its files). When that can not be
-    set, nothing is recorded. A direct command-line launch records nothing.
+    set, nothing is recorded. The file stays while the fleet server is stopped, so sprints go on recording then; the
+    server sends or deletes that at its next start. A text that cannot be written is left out, and the sprint's output says so once. A direct command-line launch records nothing.
   - Each prompt has a number from 1, unique in its sprint; a retry or a schema repair is a new prompt.
     The numbers are in the run details (`prompts` of an activity row), with `logParts`, the count of
-    log parts.
+    log parts begun; one that was dropped (below) is counted but not in the cloud.
   - Before a text leaves, the secret values of 8 characters or more that this computer knows and the usual shapes of keys and tokens become
     `[removed]`. A value is found as it is and in any mix of backslash escapes (as in JSON, five deep),
     percent escapes and HTML entities (three deep each, at most six in all), broken over lines, quoted for a shell, and in base64 or hex.
@@ -350,10 +352,12 @@ the switch off, is not affected by any failure in the cloud code.
     with the name of a secret (`*TOKEN*`, `*API_KEY*`, `*SECRET*`, `*PASSWORD*` and the like). When they, or the key
     they are encrypted with, cannot be read, no text is sent until they can. A value that is replaced or deleted is still looked for while
     recorded texts wait. After a server restart it no longer can be, nor can a value that was only in
-    memory (a session secret, a live token, an environment variable such as `GITHUB_TOKEN` that is stored in none of these places: with one, each restart during
+    memory (a session secret, a live token: with one, each restart during
     a sprint costs this): the texts of the sprints that waited while it was known are then deleted, with a log line
     for each sprint, and a reply that was still to come is not sent. Other sprints keep theirs. When `cloud-sprint-texts.json`, which
-    records this, is missing or cannot be read at the start, all texts that waited are deleted. Texts are recorded before
+    records this, is missing or cannot be read at the start, all texts that waited are deleted. To know an
+    environment variable again after a restart, its value is kept encrypted in `cloud-sprint-texts.env.json` while
+    sprint texts are on. Texts are recorded before
     secrets are filled in, so a prompt holds `{{secret.NAME}}`, not the value.
   - This is best effort. Sent in clear text, unless it has the shape of a known key or token: a value
     under 8 characters; a stored value of this computer other than a cloud secret that is damaged;

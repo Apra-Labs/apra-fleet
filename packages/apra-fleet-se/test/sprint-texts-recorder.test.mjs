@@ -83,6 +83,27 @@ describe('sprint texts recorder', () => {
         assert.deepStrictEqual(fs.readdirSync(runDir), [SPRINT_TEXTS_SEQ_FILE]);
     });
 
+    test('what cannot be recorded is said once, with the reason, and the sprint goes on; without the switch nothing is said', () => {
+        const said = [];
+        const full = { ...fs, appendFileSync: () => { throw Object.assign(new Error('x'), { code: 'ENOSPC' }); } };
+        const make = (over) => createPromptTextRecorder({ dataDir, runId: 'r', now, warn: (l) => said.push(l), ...over });
+        const off = make({ fs: full });
+        assert.strictEqual(off.sent({ prompt: 'x' }), null);
+        off.log('line');
+        assert.deepStrictEqual(said, []);
+        switchOn();
+        const r = make({ fs: full });
+        r.log('line');
+        assert.strictEqual(r.sent({ prompt: 'x' }), null);
+        r.log('line');
+        assert.strictEqual(said.length, 1);
+        assert.match(said[0], /ENOSPC/);
+        fs.writeFileSync(path.join(sprintTextsPaths(dataDir, 'r').runDir, SPRINT_TEXTS_SEQ_FILE), 'x');
+        assert.strictEqual(make({}).sent({ prompt: 'x' }), null);
+        assert.strictEqual(said.length, 2);
+        assert.match(said[1], /counter .* is damaged/);
+    });
+
     test('no reply and a failure: state no_reply with the problem', () => {
         switchOn();
         const r = createPromptTextRecorder({ dataDir, runId: 'r', now });

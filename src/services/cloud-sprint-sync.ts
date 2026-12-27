@@ -347,14 +347,15 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     // After a restart the row on disk may be old: it is sent again only once its end is known.
     if (l.run === null && (!begun.row || (!l.ended && !begun.final))) return;
     if (row) await readReplies(row, l);
+    const tellTexts = (rowTaken: boolean, ended: boolean): void => {
+      try { deps.texts?.sprint({ runId: id, viewId: begun.viewId, projectId: begun.projectId, generation: begun.generation, rowTaken, run: l.run, ended }); } catch { /* the texts never hold up the view */ }
+    };
+    // Known to the texts before the first run file is built: it can be the last, and names the log parts.
+    if (!rec) tellTexts(false, false);
     build(id, l, begun);
     await send(c, st, id, l, begun);
     // After the row: texts are only taken for a sprint whose state row the cloud has.
-    if (deps.texts) {
-      try {
-        deps.texts.sprint({ runId: id, viewId: begun.viewId, projectId: begun.projectId, generation: begun.generation, rowTaken: begun.seq >= 1, run: l.run, ended: begun.final === true || l.ended !== null });
-      } catch { /* the texts never hold up the view */ }
-    }
+    tellTexts(begun.seq >= 1, begun.final === true || l.ended !== null);
   }
 
   /** Reads the newest state of one sprint, as rarely as the paces allow. */
