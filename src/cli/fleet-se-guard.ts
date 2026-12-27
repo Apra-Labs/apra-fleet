@@ -18,9 +18,10 @@
  *
  * Signals:
  *   - sprints: every fleet-sprint engine run (supervisor-launched or a direct
- *     `apra-fleet workflow fleet-sprint`) holds a pidfile lock under
+ *     `apra-fleet workflow fleet-sprint`) holds a lock under
  *     APRA_FLEET_SPRINT_LOCK_DIR or <tmpdir>/apra-fleet-sprint-locks
- *     (fleet-sprint/sprint-lock.mjs). A lock whose pid is alive is a running
+ *     (fleet-sprint/sprint-lock.mjs): `<key>.lock.d/<start-time>-<pid>` and
+ *     the pidfile `<key>.lock`, which is all that an older version has. A lock whose pid is alive is a running
  *     sprint. isPidAlive() is false on EPERM, so another user's sprints in a
  *     shared /tmp do not count. A lock left behind by a killed run can name a
  *     pid since reused by an unrelated process, so the pid's command line must
@@ -217,6 +218,47 @@ function loggedSupervisorPort(probes: FleetSeProbes): number | null {
   return Number.isInteger(port) && port > 0 && port < 65536 ? port : null;
 }
 
+/** The pid in the name of a `<key>.lock.d/<start-time>-<pid>` entry, or null. A copy of ENTRY_NAME_RE in sprint-lock.mjs. */
+export function sprintLockEntryPid(name: string): number | null {
+  const m = /^\d+-(\d+)$/.exec(name);
+  return m ? Number(m[1]) : null;
+}
+
+/** "lock file <path>", or "lock files <path> and <path>" for an engine that has two. */
+export function lockFilesText(lockFile: string): string {
+  return `lock file${lockFile.includes(' and ') ? 's' : ''} ${lockFile}`;
+}
+
+export interface SprintLockFile {
+  /** `<branch>__<member+member>`, as sprint-lock.mjs writes it. */
+  key: string;
+  lockFile: string;
+  /** From the entry's name; null for a `<key>.lock` pidfile, whose content names the pid. */
+  pid: number | null;
+}
+
+/**
+ * Every sprint lock under `lockDir`: the entries of each `<key>.lock.d` and the
+ * `<key>.lock` pidfiles. A running engine has one of each. `onDirError` gets the
+ * error of a directory that cannot be listed, and that directory; unless it
+ * throws, that directory is skipped.
+ */
+export function listSprintLocks(lockDir: string, readDir: (dir: string) => string[], onDirError: (err: unknown, dir: string) => void): SprintLockFile[] {
+  const list = (dir: string): string[] => {
+    try { return readDir(dir); } catch (err) { onDirError(err, dir); return []; }
+  };
+  return list(lockDir).flatMap((f): SprintLockFile[] => {
+    const file = path.join(lockDir, f);
+    if (f.endsWith('.lock')) return [{ key: f.slice(0, -'.lock'.length), lockFile: file, pid: null }];
+    if (!f.endsWith('.lock.d')) return [];
+    const key = f.slice(0, -'.lock.d'.length);
+    return list(file).flatMap((name) => {
+      const pid = sprintLockEntryPid(name);
+      return pid === null ? [] : [{ key, lockFile: path.join(file, name), pid }];
+    });
+  });
+}
+
 /**
  * What fleet-se work is running for this OS user. Throws only on an
  * unexpected detection error (the caller then warns and proceeds).
@@ -226,13 +268,26 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
   const warnings: string[] = [];
 
   const lockDir = probes.lockDir();
-  let lockFiles: string[] = [];
-  try { lockFiles = probes.readDir(lockDir).filter(f => f.endsWith('.lock')); } catch (err) { if (!isEnoent(err)) throw err; }
-  for (const f of lockFiles) {
-    const lockFile = path.join(lockDir, f);
+  const locks = listSprintLocks(lockDir, probes.readDir, (err, dir) => {
+    // One directory that cannot be listed (an engine that ends removes its own)
+    // must not hide the other sprints.
+    if (isEnoent(err)) return;
+    if (dir === lockDir) throw err;
+    warnings.push(`could not list the sprint lock directory ${dir}: ${(err as Error).message}`);
+  });
+  const probed = new Set<number>();
+  for (const { lockFile: file, pid: entryPid } of locks) {
     let pid: number;
-    try { pid = parseInt(probes.readFile(lockFile).trim(), 10); } catch (err) { if (isEnoent(err)) continue; throw err; }
+    try { pid = entryPid ?? parseInt(probes.readFile(file).trim(), 10); } catch (err) { if (isEnoent(err)) continue; throw err; }
     if (!Number.isInteger(pid) || pid <= 0 || pid === probes.selfPid() || !probes.isPidAlive(pid)) continue;
+    if (probed.has(pid)) {
+      // Its other lock file: a stale lock is only gone when both are deleted.
+      const known = sprints.get(pid);
+      if (known) known.lockFile += ` and ${file}`;
+      continue;
+    }
+    probed.add(pid);
+    const lockFile = file;
     const cmd = probes.commandLine(pid);
     if (cmd === null) {
       // It may have exited between the two probes: then it is a stale lock.
@@ -313,7 +368,7 @@ export function fleetSeRefusalText(found: RunningFleetSe, opts: {
   if (sup) running.push(`  - fleet-sprint supervisor: pid ${sup.pid}, ${base}`);
   for (const s of found.sprints) {
     const what = s.sprintId ? `sprint ${s.sprintId}` : s.unverified ? 'possible fleet-sprint run' : 'fleet-sprint run';
-    running.push(`  - ${what}: pid ${s.pid}${s.lockFile ? ` (lock file ${s.lockFile})` : ''}`);
+    running.push(`  - ${what}: pid ${s.pid}${s.lockFile ? ` (${lockFilesText(s.lockFile)})` : ''}`);
     if (s.unverified && s.unattributed && !s.sprintId) {
       running.push(`      pid ${s.pid} is a fleet-sprint run whose command line names no install path, so it cannot`);
       running.push('      be ruled out as a sprint of this install. Stop it, or, if it belongs to another install,');
@@ -321,7 +376,7 @@ export function fleetSeRefusalText(found: RunningFleetSe, opts: {
     } else if (s.unverified && !s.sprintId) {
       running.push(`      pid ${s.pid} is alive but its command line could not be read, so it cannot be ruled out`);
       running.push('      as a sprint. Stop that process, or, if it is not a fleet-sprint (a stale lock whose pid');
-      running.push(`      was reused), delete the lock file ${s.lockFile ?? '(none recorded)'} and re-run.`);
+      running.push(`      was reused), delete the ${lockFilesText(s.lockFile ?? '(none recorded)')} and re-run.`);
     }
   }
   const steps: string[] = [];

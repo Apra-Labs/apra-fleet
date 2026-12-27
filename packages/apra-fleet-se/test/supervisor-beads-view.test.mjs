@@ -149,6 +149,18 @@ describe('cached beads view: tip-checked refresh', () => {
         assert.equal(snap.lastSkip, null);
     });
 
+    test('refresh({ forceList }) re-lists on an unchanged tip (edits in the clone not yet pushed)', async () => {
+        const member = fakeMember();
+        const list = fakeList();
+        const view = createBeadsView({ backlogMember: readyMember(), ledger: await realLedger(), command: member.command, repoRoot: REPO_ROOT, listAllBeads: list.listAllBeads, now: steppingClock(), logger: QUIET });
+        await view.refresh();
+        await view.refresh();
+        assert.equal(list.state.calls, 1, 'no re-list on an unchanged tip');
+        await view.refresh({ forceList: true });
+        assert.equal(list.state.calls, 2, 'forced re-list');
+        assert.equal(member.state.pulls, 1);
+    });
+
     test('changed tip: exactly one pull and one list, rows replaced, scope freshness is a number of seconds', async () => {
         const member = fakeMember();
         const list = fakeList();
@@ -536,4 +548,20 @@ describe('cached beads view: freshForLaunch', () => {
             assert.equal(list.state.calls, 0);
         });
     }
+});
+
+describe('launch rows fetcher: a running backlog export', () => {
+    test('before() is awaited first, and the launch check\'s time limit starts only after it', async () => {
+        const { createLaunchRowsFetcher } = await import('../src/supervisor/beads-view.mjs');
+        let clock = 0;
+        const order = [];
+        const view = { async freshForLaunch({ timeoutMs }) { order.push(`fresh:${timeoutMs}`); return [{ id: 'r' }]; } };
+        const fetchRows = createLaunchRowsFetcher(view, {
+            timeoutMs: 45_000,
+            now: () => clock,
+            before: async () => { order.push('before'); clock += 50_000; },
+        });
+        assert.deepEqual(await fetchRows(), [{ id: 'r' }]);
+        assert.deepEqual(order, ['before', 'fresh:45000']);
+    });
 });

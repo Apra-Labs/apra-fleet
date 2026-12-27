@@ -528,6 +528,22 @@ describe('launch: the same check', () => {
         assert.ok(w.commands.some((c) => c.cmd === 'bd where --json'));
     });
 
+    test('a wait before the checks (a running backlog export) is outside the budget: the beads identity checks still run', async () => {
+        let exportDone = false;
+        let readAfterExport = null;
+        const w = setup({
+            budgetMs: 300,
+            deps: {
+                beforeMemberChecks: async () => { await new Promise((r) => setTimeout(r, 500)); exportDone = true; },
+                checkBeadsPushed: async () => { readAfterExport = exportDone; return { pending: false }; },
+            },
+        });
+        const r = await w.launch();
+        assert.equal(readAfterExport, true);
+        assert.deepEqual(brief(r.findings), []);
+        assert.ok(w.commands.some((c) => c.cmd === 'bd where --json'));
+    });
+
     test('a slow unpushed-beads read is one warning that blames no member', async () => {
         const w = setup({ budgetMs: 200, deps: { checkBeadsPushed: async () => { await new Promise((r) => setTimeout(r, 500)); return { pending: false }; } } });
         const r = await w.launch();

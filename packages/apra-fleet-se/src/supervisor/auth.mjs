@@ -124,6 +124,9 @@ export const ROUTE_POLICY = Object.freeze([
     { method: 'POST', path: '/api/cloud-orders/:orderId/check', min: POLICY_LOCAL_ONLY },
     { method: 'POST', path: '/api/cloud-orders/:orderId/start', min: POLICY_LOCAL_ONLY },
     { method: 'POST', path: '/api/cloud-runs/:runId/stop', min: POLICY_LOCAL_ONLY },
+    // The backlog export for the cloud device sync, asked for by the fleet server of this computer.
+    { method: 'POST', path: '/api/cloud-backlog-export/refresh', min: POLICY_LOCAL_ONLY },
+    { method: 'GET', path: '/api/cloud-backlog-export/status', min: POLICY_LOCAL_ONLY },
 ]);
 
 function compilePolicyPattern(path) {
