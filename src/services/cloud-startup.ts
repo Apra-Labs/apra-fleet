@@ -42,6 +42,9 @@ export const realCloudStartupDeps: CloudStartupDeps = {
   usesCloud: deviceUsesCloud,
 };
 
+const CREDENTIAL_RETRIES = 2;
+const CREDENTIAL_RETRY_MS = 400;
+
 function reason(err: unknown): string {
   return (err as Error)?.message ?? String(err);
 }
@@ -62,6 +65,11 @@ export async function startCloudServices(
   try {
     const { startCloudSecretSyncIfEnabled } = await deps.importSync();
     sync = startCloudSecretSyncIfEnabled(log);
+    // Another program can hold the credential file for a moment: read it again. No secret is used meanwhile.
+    for (let i = 0; i < CREDENTIAL_RETRIES && !sync && deviceCredentialsUnusable() && blockSecretsWithoutCloudStore(); i++) {
+      await new Promise((r) => setTimeout(r, CREDENTIAL_RETRY_MS));
+      sync = startCloudSecretSyncIfEnabled(log);
+    }
   } catch (err) {
     syncFailure = `secret sync (${reason(err)})`;
   }

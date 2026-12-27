@@ -81,6 +81,11 @@ export function setActiveCloudSecretStore(store: CloudSecretStore | null): void 
 
 let blocked = false;
 
+/** Whether the sync applies to this device, also when its credential file cannot be read. */
+function cloudSyncApplies(): boolean {
+  return cloudDeviceSyncEnabled() || (cloudDeviceSyncSwitchOn() && deviceCredentialsUnusable());
+}
+
 /**
  * Called when the cloud secret sync could not load or start, so no sync runs. If the sync
  * applies to this device (joined, also when its credential file cannot be
@@ -92,7 +97,7 @@ let blocked = false;
  * (provision_kb_auth, provision-auth-kinds.ts). On any other device this does nothing. Returns
  * whether secrets are now blocked.
  */
-export function blockSecretsWithoutCloudStore(enabled: () => boolean = () => cloudDeviceSyncEnabled() || (cloudDeviceSyncSwitchOn() && deviceCredentialsUnusable())): boolean {
+export function blockSecretsWithoutCloudStore(enabled: () => boolean = cloudSyncApplies): boolean {
   // Whether the sync applies is unknown: a joined device is blocked, any other is not.
   try { blocked = enabled(); } catch { blocked = deviceHasJoined(); }
   // A start that threw half way may have left its empty store here.
@@ -164,7 +169,7 @@ export function resetCloudSecretsBlock(): void {
 export function cloudDetachOnLocalDelete(
   name: string,
   deletedLocally: boolean,
-  enabled: () => boolean = () => cloudDeviceSyncEnabled(),
+  enabled: () => boolean = cloudSyncApplies,
 ): boolean {
   const store = activeCloudSecretStore();
   if (store) return store.detachName(name);

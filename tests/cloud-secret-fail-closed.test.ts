@@ -8,7 +8,7 @@ import path from 'node:path';
 
 import { startCloudServices, realCloudStartupDeps, type CloudStartupDeps } from '../src/services/cloud-startup.js';
 import { HUB_CREDENTIALS_PATH, INSTALL_ID_PATH } from '../src/services/cloud-joined.js';
-import { cloudSecretsBlocked, resetCloudSecretsBlock, setActiveCloudSecretStore } from '../src/services/cloud-secret-gate.js';
+import { cloudDetachedPath, cloudSecretsBlocked, resetCloudSecretsBlock, setActiveCloudSecretStore } from '../src/services/cloud-secret-gate.js';
 import { CloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { credentialDelete, credentialList, credentialResolve, credentialSet, lookupServerSecret, lookupServerSecretMeta } from '../src/services/credential-store.js';
 import { resolveCommandSecret } from '../src/services/live-secret-cache.js';
@@ -150,6 +150,42 @@ describe('a joined device with cloud.deviceSync on whose credential file cannot 
     handle.stop();
     expect(credentialResolve(NAME, 'm')).toEqual({ denied: expect.stringContaining('the policy the cloud sets for this name is unknown'), unavailable: true });
     expect(logs.filter((l) => l.includes('hub-credentials.json') && l.includes('every secret is refused'))).toHaveLength(1);
+  });
+});
+
+describe('a credential file that another program holds for a moment', () => {
+  it('is read again: the sync starts, and no secret is used before that', async () => {
+    device({ joined: true, sync: true });
+    const good = fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8');
+    fs.rmSync(HUB_CREDENTIALS_PATH); fs.mkdirSync(HUB_CREDENTIALS_PATH);
+    const logs: string[] = [];
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let starts = 0;
+    const handle = await startCloudServices((m) => logs.push(m), deps(async () => ({ startCloudSecretSyncIfEnabled: () => {
+      if (++starts === 1) return null;
+      expect(credentialResolve(NAME, 'm')).toMatchObject({ unavailable: true });
+      fs.rmSync(HUB_CREDENTIALS_PATH, { recursive: true }); fs.writeFileSync(HUB_CREDENTIALS_PATH, good);
+      setActiveCloudSecretStore(new CloudSecretStore());
+      return { stop() {} };
+    } })));
+    expect(starts).toBe(2);
+    expect(logs.join()).not.toContain('every secret is refused');
+    expect(credentialResolve(NAME, 'm')).toMatchObject({ plaintext: 'fake-local-value' });
+    expect(said.mock.calls.join()).not.toContain('treated as not joined');
+    said.mockRestore();
+    handle.stop();
+  });
+
+  it('a local delete in another process is noted for the cloud also when the file cannot be read', () => {
+    device({ joined: true, sync: true });
+    fs.writeFileSync(HUB_CREDENTIALS_PATH, '{"ser');
+    fs.rmSync(cloudDetachedPath(), { force: true });
+    credentialDelete(NAME);
+    expect(fs.readFileSync(cloudDetachedPath(), 'utf-8')).toContain(NAME);
+    fs.rmSync(cloudDetachedPath(), { force: true });
+    fs.writeFileSync(HUB_CREDENTIALS_PATH, '{"hubUrl":"h","jwt":"j"}');
+    credentialDelete(SESSION);
+    expect(fs.existsSync(cloudDetachedPath())).toBe(false);
   });
 });
 

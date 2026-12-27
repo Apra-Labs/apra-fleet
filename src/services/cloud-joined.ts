@@ -99,7 +99,7 @@ export function readDeviceCredentials(): DeviceCredentials | null {
 function warnUnreadableOnce(): void {
   if (warnedUnreadableCredentials || !deviceHasJoined()) return;
   warnedUnreadableCredentials = true;
-  console.error(`cloud device credentials at ${HUB_CREDENTIALS_PATH} could not be read, so this device is treated as not joined. Run apra-fleet join with a new key.`);
+  console.error(`cloud device credentials at ${HUB_CREDENTIALS_PATH} could not be read. If this does not pass, run apra-fleet join with a new key.`);
 }
 
 /**
