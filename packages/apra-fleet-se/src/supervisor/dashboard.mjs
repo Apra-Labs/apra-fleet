@@ -248,14 +248,15 @@ function renderSprintProgressHtml(progress, nowMs) {
 }
 
 /**
- * "PR not opened: <reason>" marker (reason HTML-escaped); empty string when the
- * PR opened. Self-contained so SPRINT_STACK_LIVE_SCRIPT can embed it verbatim.
+ * "PR not opened: <reason>" marker (reason HTML-escaped; "or not confirmed" when
+ * the PR may be there all the same); empty string when the PR opened. Self-contained so SPRINT_STACK_LIVE_SCRIPT can embed it verbatim.
  * @param {{ reason: string }|null|undefined} prNotOpened
  * @returns {string}
  */
 export function renderPrNotOpenedHtml(prNotOpened) {
     if (!prNotOpened || typeof prNotOpened.reason !== 'string') return '';
-    return '<span class="pr-not-opened" style="color: #f59e0b; font-size: 12px;">PR not opened: ' + escapeHtml(prNotOpened.reason) + '</span>';
+    const unsure = prNotOpened.reason === 'pr-response-unmapped' || prNotOpened.reason === 'create-failed';
+    return '<span class="pr-not-opened" style="color: #f59e0b; font-size: 12px;">PR not opened' + (unsure ? ', or not confirmed' : '') + ': ' + escapeHtml(prNotOpened.reason) + '</span>';
 }
 
 /**

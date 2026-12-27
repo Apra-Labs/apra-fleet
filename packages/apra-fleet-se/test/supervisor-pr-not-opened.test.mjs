@@ -95,6 +95,12 @@ describe('dashboard: PR not opened', () => {
         assert.equal(lingering[0].prNotOpened, undefined);
     });
 
+    test('a PR that may be there all the same is not called unopened', () => {
+        const row = (reason) => renderSprintSection({ sprintId: 's7', status: 'finished', prNotOpened: { reason }, issueRoots: [], members: [] });
+        for (const reason of ['pr-response-unmapped', 'create-failed']) assert.ok(row(reason).includes('PR not opened, or not confirmed: ' + reason));
+        assert.ok(row('auth-failure').includes('PR not opened: auth-failure'));
+    });
+
     test('a reason containing < and & is HTML-escaped', () => {
         const html = renderSprintSection({ sprintId: 's6', status: 'finished', prNotOpened: { reason: 'a<b>&c' }, issueRoots: [], members: [] });
         assert.ok(html.includes('PR not opened: a&lt;b&gt;&amp;c'), html);

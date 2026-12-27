@@ -110,15 +110,14 @@ async function listCredentialStoreNames(fleetApi) {
         const unavailable = new Map();
         const availableSecrets = parsed
             // Of a cloud secret and a local one of the same name only the one that is used counts,
-            // and a cloud secret that cannot be used now is not available.
+            // and one that cannot be used now is not available.
             .map((entry) => {
                 if (!entry || typeof entry.name !== 'string') return null;
-                const cloud = entry.scope === 'cloud';
-                if (cloud && entry.unavailable) {
+                if (entry.unavailable) {
                     unavailable.set(entry.name, String(entry.unavailable));
                     return null;
                 }
-                return !entry.wins || entry.wins === (cloud ? 'cloud' : 'local') ? entry.name : null;
+                return !entry.wins || entry.wins === (entry.scope === 'cloud' ? 'cloud' : 'local') ? entry.name : null;
             })
             .filter((name) => name !== null);
         for (const name of availableSecrets) unavailable.delete(name);
