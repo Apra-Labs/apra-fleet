@@ -634,6 +634,10 @@ export function defaultBuildVersion() {
  *     Unpushed-beads launch preflight (see beads-pushed-check.mjs): pending
  *     true -> 409 with the push remedy; null -> launch proceeds with a
  *     warning; absent -> no check.
+ *   beforeMemberChecks?: () => Promise<unknown>,
+ *     Awaited (bounded by the caller) before the unpushed-beads read and the
+ *     member probes start, so that a wait for something else that holds the
+ *     beads lock (a backlog export) does not use up the probes' time budget.
  *   beadsSize?: { getWarning: () => string|null },
  *     src/supervisor/beads-size.mjs's createBeadsSizeMonitor() handle. When
  *     its cached last check is over threshold (or failed), launch() adds the
@@ -702,6 +706,7 @@ export function createSprintController(deps = {}) {
     // Launch preflight: () => Promise<{ pending: boolean|null, why?: string }>.
     // Absent (tests, older wiring) -> no unpushed-beads check.
     const checkBeadsPushed = typeof deps.checkBeadsPushed === 'function' ? deps.checkBeadsPushed : null;
+    const beforeMemberChecks = typeof deps.beforeMemberChecks === 'function' ? deps.beforeMemberChecks : null;
     // Beads database size (beads-size.mjs monitor): the CACHED last check's
     // message, never a new measurement on the launch path. Warn only.
     const beadsSizeHandle = deps.beadsSize && typeof deps.beadsSize.getWarning === 'function' ? deps.beadsSize : null;
@@ -1128,6 +1133,8 @@ export function createSprintController(deps = {}) {
         // beads database wait for the unpushed-beads read (one lock).
         // That read starts here too, so that a slow sprint name does not use up
         // the probes' time; its answer is judged at its own place below.
+        // Whatever else holds the beads lock ends first, outside the budget.
+        if (beforeMemberChecks && (checkBeadsPushed || checkMembers)) await Promise.resolve().then(beforeMemberChecks).catch(() => {});
         const beadsPushedRead = checkBeadsPushed
             ? Promise.resolve().then(checkBeadsPushed).catch((err) => ({ pending: null, why: `the probe threw: ${(err && err.message) || err}` }))
             : null;

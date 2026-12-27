@@ -201,6 +201,8 @@ export interface CloudSecretSyncDeps {
   signIns?: CloudSignIns;
   /** True when this computer left the workspace for certain (the credential file is gone). */
   hasLeft?(): boolean;
+  /** Told once when this computer left the workspace (after the secrets were deleted). */
+  onLeft?(): void;
 }
 
 export interface CloudSecretSyncHandle {
@@ -624,6 +626,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     try { deps.signIns?.endAll('left'); } catch { /* the records are looked at again at the next start */ }
     // Nothing more is recorded for a workspace this computer left.
     try { deps.sprintTexts?.learn(false); } catch { /* the server start removes it */ }
+    try { deps.onLeft?.(); } catch { /* removed at the next start */ }
   }
 
   async function pullOnce(reason: PullReason): Promise<PullResult> {
@@ -867,6 +870,7 @@ export function lazyBeadsSync(load: () => Promise<CloudBeadsSync>, log: (msg: st
   return {
     hint(seq) { if (real) real.hint(seq); else hintsWaiting.push(seq); },
     detect() { if (real) real.detect(); else detectWaiting = true; },
+    exportFile: async () => { await real?.exportFile(); },
     stop() { stopped = true; real?.stop(); },
     async idle() { await loaded; await real?.idle(); },
   };
@@ -891,8 +895,28 @@ export async function withSprintViews(
   return {
     hint: (seq) => real.hint(seq),
     detect: () => real.detect(),
+    exportFile: () => real.exportFile(),
     stop: () => { try { sprints?.stop(); } catch { /* the snapshots stop either way */ } real.stop(); },
     idle: () => real.idle(),
+  };
+}
+
+/**
+ * The backlog snapshots with the cloud outbox beside them (cloud-outbox.ts):
+ * a new backlog export file there starts a pass for the projects it serves;
+ * each periodic detection also looks at the outbox, in case the watch missed
+ * a file.
+ */
+export function withOutbox(sync: CloudBeadsSync, watcher: (handlers: { backlog: () => Promise<void> }) => { check(): Promise<void>; stop(): void; idle(): Promise<void> }, ensureOn: () => void = () => {}): CloudBeadsSync {
+  const w = watcher({ backlog: () => sync.exportFile() });
+  // A join after a leave, while the server ran: the switch comes back.
+  const on = () => { try { ensureOn(); } catch { /* the next hint or pass tries again */ } };
+  return {
+    hint: (seq) => { on(); sync.hint(seq); },
+    detect: () => { on(); sync.detect(); void w.check(); },
+    exportFile: () => sync.exportFile(),
+    stop: () => { try { w.stop(); } catch { /* the snapshots stop either way */ } sync.stop(); },
+    idle: async () => { await w.idle(); await sync.idle(); },
   };
 }
 
@@ -956,11 +980,16 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
   sprintTexts: textsSwitch,
   signIns: createCloudSignIns({ store, join: readDeviceCredentials, log, ...signInTimers }),
   hasLeft: () => cloudSyncEnded(() => false) === 'left',
+  // The supervisor stops handing files over: the switch, then the outbox.
+  onLeft: () => { void import('./cloud-outbox.js').then((m) => m.turnOutboxOff()).catch(() => { /* removed at the next start */ }); },
   onSecretsComplete: (v) => { secrets.complete = v; },
   beads: lazyBeadsSync(async () => {
-    const [{ beadsMemberRunner, createCloudBeadsSync }, { createCloneUseCheck }] = await Promise.all([import('./cloud-beads-sync.js'), import('./cloud-clone-use.js')]);
+    const [{ beadsMemberRunner, createCloudBeadsSync }, { createCloneUseCheck }, outbox] = await Promise.all([import('./cloud-beads-sync.js'), import('./cloud-clone-use.js'), import('./cloud-outbox.js')]);
     const secretValues = () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction);
-    return withSprintViews(async (refreshProjects) => {
+    // Cloud device sync runs: the supervisor of this user may hand its backlog export over.
+    outbox.turnOutboxOn(log);
+    const timers = { setTimeout: (fn: () => void, ms: number) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }, clearTimeout: (h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>) };
+    return withOutbox(await withSprintViews(async (refreshProjects) => {
       const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, createRoleTextResolver, memberInstruction }, { loadCanonicalAgentSet, probeRemoteAgentHashes, remoteAgentsDir }, { installedAgentRelPath }, { getOsCommands }, { getAgentOS, getAgentShell }] = await Promise.all([
         import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js'), import('./cloud-sprint-texts.js'),
         import('./agent-provisioner.js'), import('../cli/agent-transform.js'), import('../os/index.js'), import('../utils/agent-helpers.js'),
@@ -1047,10 +1076,12 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
       // (POSIX or PowerShell, local or remote), with fixed arguments only.
       runOnMember: beadsMemberRunner((agent) => getStrategy(agent).execCommand.bind(getStrategy(agent))),
       cloneUse: createCloneUseCheck(),
+      supervisedBacklog: outbox.createSupervisedBacklog({ fetch: (...a) => globalThis.fetch(...a), log }),
       secretValues,
       secretsReady: () => secrets.complete,
       minUploadIntervalSec: loadUserConfig().cloud?.beadsMinUploadIntervalSec,
-    }), log);
+    }), log), (handlers) => outbox.createOutboxWatcher({ handlers, log, ...timers }),
+    () => { if (!outbox.outboxSwitchOn() && readDeviceCredentials() && cloudSyncEnded() === null) outbox.turnOutboxOn(log); });
   }, log),
   orders,
   upload: createDeviceUploader({

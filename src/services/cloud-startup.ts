@@ -34,6 +34,8 @@ export interface CloudStartupDeps {
   importSignIns?: () => Promise<Pick<typeof import('./cloud-secret-signins.js'), 'endCloudSecrets'>>;
   /** True when the device uses the cloud, so a failure is worth a log line. */
   usesCloud: () => boolean;
+  /** Default: the real one. */
+  importOutbox?: () => Promise<Pick<typeof import('./cloud-outbox.js'), 'turnOutboxOff'>>;
 }
 
 export const realCloudStartupDeps: CloudStartupDeps = {
@@ -91,6 +93,16 @@ export async function startCloudServices(
   } catch (err) {
     log(`cloud secrets: what is left of them could not be removed (${reason(err)}); it is tried again when the server starts`);
   }
+
+  // Cloud device sync has ended for certain (left, or cloud.deviceSync off):
+  // the supervisor's cloud outbox goes with it (cloud-outbox.ts). Nothing
+  // is loaded or touched on a device that never joined.
+  try {
+    if (!sync && !syncFailure && cloudSyncEnded()) {
+      const { turnOutboxOff } = await (deps.importOutbox ?? (() => import('./cloud-outbox.js')))();
+      turnOutboxOff();
+    }
+  } catch { /* removed at a later start */ }
 
   // Fail closed: where the sync applies but did not start, the cloud's secret
   // policies are unknown, so no secret resolves (see cloud-secret-gate.ts).
