@@ -590,6 +590,7 @@ describe('the instance record and the placements', () => {
         const w = await warningsOf('```\nnode stop.mjs\n```\nCheck: nothing runs\n');
         assert.equal(w.length, 1);
         assert.match(w[0], /was not run by the engine: .*no command in backticks.*may still be up/);
+        assert.match((await warningsOf('Check: `node status.mjs`\n```\nnode stop.mjs\n'))[0], /is never closed/);
         assert.deepEqual(await warningsOf('Check: nothing runs on port 3001\n'), []);
         assert.deepEqual(await warningsOf('```\nif x; then\n  stop\nfi\n```\n'), []);
     });

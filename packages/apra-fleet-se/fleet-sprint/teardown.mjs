@@ -1302,7 +1302,7 @@ export function createTeardownController({
                 record({ cycle: 0, member, when: 'sprint start', status: 'not-runnable', message: `${why}.`, result: null });
                 // Commands and a Check line are there, so its author expects the
                 // engine to run it: that is no plain success.
-                if (parsedBase.issues.length > 0 && parsedBase.blocks.length > 0 && sectionText.split('\n').some(checkLike)) {
+                if (parsedBase.issues.length > 0 && [(l) => FENCE_LIKE.test(l), checkLike].every((is) => sectionText.split('\n').some(is))) {
                     note('malformed', `deploy.md's Teardown on origin/${baseBranch} was not run by the engine: ${why}. An instance this sprint deployed may still be up.`);
                 }
                 primaryRunnable = false;
