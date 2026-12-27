@@ -195,6 +195,48 @@ describe('acquireSprintLock', () => {
         assert.deepEqual(fs.readdirSync(entryDir), [`1-${LIVE_PID}`], 'a refused launcher removes its own entry only');
     });
 
+    test('an older version sees the lock: the shared pidfile is taken with the entry and removed with it', () => {
+        const lockDir = freshLockDir();
+        const branch = 'fleet-sprint/older';
+        const oldLock = path.join(lockDir, `${sprintLockKey(branch, ['local'])}.lock`);
+        const acquire = () => acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: engineCmd(branch) });
+        const lock = acquire();
+        assert.equal(fs.readFileSync(oldLock, 'utf8'), String(process.pid));
+        assert.throws(acquire, SprintLockHeldError);
+        assert.ok(fs.existsSync(oldLock), 'a refused launcher leaves it in place');
+        lock.release();
+        assert.deepEqual(fs.readdirSync(lockDir), []);
+
+        // An older engine that runs: refused, its lock stays, no entry is left.
+        fs.writeFileSync(oldLock, String(LIVE_PID));
+        assert.throws(acquire, (err) => err instanceof SprintLockHeldError && err.existingPid === LIVE_PID);
+        assert.equal(fs.readFileSync(oldLock, 'utf8'), String(LIVE_PID));
+        assert.deepEqual(fs.readdirSync(lockDir), [path.basename(oldLock)]);
+    });
+
+    test('creating the entry is retried when the directory was just removed or the name is taken', (t) => {
+        const lockDir = freshLockDir();
+        const branch = 'fleet-sprint/retry';
+        const acquire = () => acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: engineCmd(branch), log: () => {} });
+        const writeFileSync = fs.writeFileSync;
+        const failures = ['ENOENT', 'EINVAL', 'EPERM'];
+        t.mock.method(fs, 'writeFileSync', (...args) => {
+            const code = failures.shift();
+            if (code) throw Object.assign(new Error(code), { code });
+            return writeFileSync(...args);
+        });
+        acquire().release();
+        assert.deepEqual(failures, []);
+
+        const entryDir = path.join(lockDir, `${sprintLockKey(branch, ['local'])}.lock.d`);
+        t.mock.method(Date, 'now', () => 1000);
+        fs.mkdirSync(entryDir);
+        writeFileSync(path.join(entryDir, `1000-${process.pid}`), '');
+        const lock = acquire();
+        assert.equal(path.basename(lock.path), `1001-${process.pid}`);
+        lock.release();
+    });
+
     test('an entry left behind that names our own pid is stale', () => {
         const lockDir = freshLockDir();
         const branch = 'fleet-sprint/own-pid-entry';
@@ -299,6 +341,48 @@ describe('acquireSprintLock identity check on a live pid (recycled pid)', () => 
         });
     }
 
+    describe('the same checks for an entry of a lock directory', () => {
+        const branch = 'fleet-sprint/entry-identity';
+        const setup = () => {
+            const lockDir = mk();
+            const entry = path.join(lockDir, `${sprintLockKey(branch, ['local'])}.lock.d`, `1-${LIVE_PID}`);
+            fs.mkdirSync(path.dirname(entry));
+            fs.writeFileSync(entry, String(LIVE_PID));
+            return { lockDir, entry };
+        };
+
+        test('a recycled pid: deleted with a log line', () => {
+            const { lockDir, entry } = setup();
+            const logs = [];
+            const lock = acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: () => 'conhost.exe', log: (l) => logs.push(l) });
+            assert.ok(!fs.existsSync(entry));
+            assert.equal(logs.length, 1);
+            assert.ok(logs[0].includes(entry) && /not a fleet-sprint engine/.test(logs[0]), logs[0]);
+            lock.release();
+        });
+
+        test('an unreadable command line: refused, naming the entry', () => {
+            const { lockDir, entry } = setup();
+            assert.throws(
+                () => acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: () => null }),
+                (err) => err instanceof SprintLockHeldError && err.message.includes(entry) && /identity could not be verified/.test(err.message),
+            );
+            assert.ok(fs.existsSync(entry));
+        });
+
+        test('a launcher that exits while its command line is read: not refused', (t) => {
+            const { lockDir, entry } = setup();
+            let alive = true;
+            t.mock.method(process, 'kill', () => {
+                if (alive) return true;
+                throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+            });
+            const lock = acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: () => { alive = false; return null; } });
+            assert.ok(!fs.existsSync(entry));
+            lock.release();
+        });
+    });
+
     test('the written lock first line parses with parseInt to the pid; a legacy bare-pid lock is still honoured', () => {
         const lockDir = mk();
         const lock = acquireSprintLock({ branch: 'fleet-sprint/format', members: ['local'], lockDir });
@@ -373,7 +457,7 @@ describe('acquireSprintLock engine identity: only a real fleet-sprint engine hol
             const out = attempt(cmd);
             assert.equal(out.reclaimed, false);
             assert.ok(out.err instanceof SprintLockHeldError);
-            assert.match(out.err.message, /already running under pid/);
+            assert.match(out.err.message, /already running or starting under pid/);
             assert.ok(fs.existsSync(out.lp), 'the lock must be left in place');
         });
     }

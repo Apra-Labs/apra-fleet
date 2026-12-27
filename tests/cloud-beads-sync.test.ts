@@ -38,6 +38,7 @@ import { createSprintController, registerSprintRoutes } from '../packages/apra-f
 import { createHistory } from '../packages/apra-fleet-se/src/supervisor/history.mjs';
 import { createSupervisor } from '../packages/apra-fleet-se/src/supervisor/server.mjs';
 import { acquireSprintLock } from '../packages/apra-fleet-se/fleet-sprint/sprint-lock.mjs';
+import { listSprintLocks } from '../src/cli/fleet-se-guard.js';
 
 const SERVER = 'https://cloud.test';
 const PUT_URL = 'https://bucket.test/ws1/p1/beads.json.gz?sig=SIGNATURE-SECRET-123';
@@ -1163,6 +1164,23 @@ describe('whether a sprint uses a clone', () => {
     expect(await u.check(agent)).toBe('in-use');
     fs.renameSync(path.join(u.lockDir, 'feat__a__backlog+oak.lock.d'), path.join(u.lockDir, 'feat__a__oak.lock.d'));
     expect(await u.check(agent)).toBe('free');
+  });
+
+  it('the readers understand what the engine writes', () => {
+    const u = sprints();
+    const lock = acquireSprintLock({ branch: 'feat/a', members: ['oak'], pid: 4242, lockDir: u.lockDir });
+    const found = listSprintLocks(u.lockDir, (d) => fs.readdirSync(d), (err) => { throw err; });
+    expect(found).toEqual([
+      { key: 'feat_a__oak', lockFile: path.join(u.lockDir, 'feat_a__oak.lock'), pid: null },
+      { key: 'feat_a__oak', lockFile: lock.path, pid: 4242 },
+    ]);
+    lock.release();
+  });
+
+  it('a lock directory that cannot be listed: unknown', async () => {
+    const u = sprints();
+    u.lock('b__backlog.lock.d');
+    expect(await u.check(agent)).toBe('unknown');
   });
 
   it('left behind locks do not count: a dead process, one from before the start of the computer, an old empty file', async () => {

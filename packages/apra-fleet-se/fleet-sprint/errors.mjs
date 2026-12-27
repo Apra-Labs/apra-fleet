@@ -999,14 +999,14 @@ export class UsageLimitWaitExhaustedError extends WorkflowError {
 }
 
 // ---------------------------------------------------------------------------
-// apra-fleet-eft.75.2 -- sprint-launch machine-local pidfile mutex
+// apra-fleet-eft.75.2 -- sprint-launch machine-local mutex
 // ---------------------------------------------------------------------------
 
 /**
  * Thrown by sprint-lock.mjs's acquireSprintLock() when a duplicate `auto-
  * sprint` engine start is attempted for the SAME sprint (branch+members)
- * while a live process already holds that sprint's pidfile lock, OR when a
- * concurrent process wins a stale-pidfile reclaim race. Root incident
+ * while another live process holds, or is acquiring, that sprint's lock (so two
+ * starts at the same instant may both be refused). Root incident
  * (apra-fleet-eft.75): a duplicate concurrent runner was previously stopped
  * only by an ACCIDENTAL viewer-port-8080 collision (itself trivially avoided
  * with a different --viewer-port) -- this is the explicit, always-on mutex

@@ -20,8 +20,8 @@
  *   - sprints: every fleet-sprint engine run (supervisor-launched or a direct
  *     `apra-fleet workflow fleet-sprint`) holds a lock under
  *     APRA_FLEET_SPRINT_LOCK_DIR or <tmpdir>/apra-fleet-sprint-locks
- *     (fleet-sprint/sprint-lock.mjs): `<key>.lock.d/<start-time>-<pid>`, or
- *     the pidfile `<key>.lock` of an older version. A lock whose pid is alive is a running
+ *     (fleet-sprint/sprint-lock.mjs): `<key>.lock.d/<start-time>-<pid>` and
+ *     the pidfile `<key>.lock`, which is all that an older version has. A lock whose pid is alive is a running
  *     sprint. isPidAlive() is false on EPERM, so another user's sprints in a
  *     shared /tmp do not count. A lock left behind by a killed run can name a
  *     pid since reused by an unrelated process, so the pid's command line must
@@ -224,25 +224,34 @@ export function sprintLockEntryPid(name: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/** Every sprint lock and the pid it names (NaN when it names none). */
-function readSprintLocks(probes: FleetSeProbes): Array<{ lockFile: string; pid: number }> {
-  const read = <T>(fn: () => T, missing: T): T => {
-    try { return fn(); } catch (err) { if (isEnoent(err)) return missing; throw err; }
+export interface SprintLockFile {
+  /** `<branch>__<member+member>`, as sprint-lock.mjs writes it. */
+  key: string;
+  lockFile: string;
+  /** From the entry's name; null for a `<key>.lock` pidfile, whose content names the pid. */
+  pid: number | null;
+}
+
+/**
+ * Every sprint lock under `lockDir`: the entries of each `<key>.lock.d` and the
+ * `<key>.lock` pidfiles. A running engine has one of each. `onDirError` gets the
+ * error of a directory that cannot be listed; unless it throws, that directory
+ * is skipped.
+ */
+export function listSprintLocks(lockDir: string, readDir: (dir: string) => string[], onDirError: (err: unknown) => void): SprintLockFile[] {
+  const list = (dir: string): string[] => {
+    try { return readDir(dir); } catch (err) { onDirError(err); return []; }
   };
-  const lockDir = probes.lockDir();
-  const locks: Array<{ lockFile: string; pid: number }> = [];
-  for (const f of read(() => probes.readDir(lockDir), [])) {
-    const lockFile = path.join(lockDir, f);
-    if (f.endsWith('.lock')) {
-      locks.push({ lockFile, pid: parseInt(read(() => probes.readFile(lockFile), '').trim(), 10) });
-    } else if (f.endsWith('.lock.d')) {
-      for (const name of read(() => probes.readDir(lockFile), [])) {
-        const pid = sprintLockEntryPid(name);
-        if (pid !== null) locks.push({ lockFile: path.join(lockFile, name), pid });
-      }
-    }
-  }
-  return locks;
+  return list(lockDir).flatMap((f): SprintLockFile[] => {
+    const file = path.join(lockDir, f);
+    if (f.endsWith('.lock')) return [{ key: f.slice(0, -'.lock'.length), lockFile: file, pid: null }];
+    if (!f.endsWith('.lock.d')) return [];
+    const key = f.slice(0, -'.lock.d'.length);
+    return list(file).flatMap((name) => {
+      const pid = sprintLockEntryPid(name);
+      return pid === null ? [] : [{ key, lockFile: path.join(file, name), pid }];
+    });
+  });
 }
 
 /**
@@ -253,7 +262,10 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
   const sprints = new Map<number, RunningSprint>();
   const warnings: string[] = [];
 
-  for (const { lockFile, pid } of readSprintLocks(probes)) {
+  const locks = listSprintLocks(probes.lockDir(), probes.readDir, err => { if (!isEnoent(err)) throw err; });
+  for (const { lockFile, pid: entryPid } of locks) {
+    let pid: number;
+    try { pid = entryPid ?? parseInt(probes.readFile(lockFile).trim(), 10); } catch (err) { if (isEnoent(err)) continue; throw err; }
     if (!Number.isInteger(pid) || pid <= 0 || pid === probes.selfPid() || !probes.isPidAlive(pid)) continue;
     const cmd = probes.commandLine(pid);
     if (cmd === null) {

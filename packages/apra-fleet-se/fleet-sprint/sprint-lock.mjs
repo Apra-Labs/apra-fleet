@@ -42,9 +42,11 @@
 //     entry: a killed engine left it and the OS gave us its number (Windows
 //     reuses pids, a restarted container repeats them).
 //
-// Older versions keep one shared pidfile, `<key>.lock`, whose first line is a
-// bare pid. A live one still refuses the launch; a stale, unreadable or
-// corrupt one is deleted. An older version does not see the entries.
+// Older versions know only one shared pidfile, `<key>.lock`, whose first line is
+// a bare pid. The launcher whose entry won also takes that file, so that an
+// older engine or install guard sees it and an older engine that runs refuses
+// the launch. A stale, unreadable or corrupt one is replaced. Only the winner
+// touches it, so launchers of this version never compete over it.
 //
 // src/cli/fleet-se-guard.ts and src/services/cloud-clone-use.ts read both.
 
@@ -164,6 +166,10 @@ export function classifyEngineCommandLine(cmd, branch) {
 
 const ENTRY_NAME_RE = /^\d+-(\d+)$/;
 
+function pause(ms) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 /** Creates this launcher's own `<start-time>-<pid>` entry in `entryDir` and returns its path. */
 function createEntry(entryDir, pid) {
     let startTime = Date.now();
@@ -175,9 +181,11 @@ function createEntry(entryDir, pid) {
             return entryPath;
         } catch (err) {
             // EEXIST: an earlier attempt of this pid in the same millisecond.
-            // Others: the last holder removed the empty directory just now.
-            if (attempt >= 20 || !['EEXIST', 'ENOENT', 'EPERM', 'EBUSY'].includes(err?.code)) throw err;
+            // Others: the last holder is removing the empty directory (macOS
+            // can answer EINVAL meanwhile, Windows EPERM or EBUSY).
+            if (attempt >= 20 || !['EEXIST', 'ENOENT', 'EINVAL', 'EPERM', 'EBUSY'].includes(err?.code)) throw err;
             if (err.code === 'EEXIST') startTime++;
+            else if (err.code !== 'ENOENT') pause(25);
         }
     }
 }
@@ -214,6 +222,7 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
         let cmd = null;
         try { cmd = readCommandLine(existingPid); } catch { cmd = null; }
         if (typeof cmd !== 'string' || cmd.trim() === '') {
+            if (!isPidAlive(existingPid)) return; // it exited meanwhile
             throw new SprintLockHeldError(
                 `[Sprint Lock] ${sprint} lock ${lockPath} ` +
                 `names live pid ${existingPid}, but its identity could not be verified (command line unreadable). ` +
@@ -234,8 +243,9 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
         if (identity === 'same-branch') {
             throw new SprintLockHeldError(
                 `[Sprint Lock] ${sprint} is already ` +
-                `running under pid ${existingPid}. Refusing to start a second concurrent engine against the ` +
-                `same sprint -- wait for it to finish, or stop it first.`,
+                `running or starting under pid ${existingPid}. Refusing to start a second concurrent engine against the ` +
+                `same sprint -- wait for it to finish, or stop it first. If no sprint is running (two launches at the ` +
+                `same instant refuse each other), launch again.`,
                 { branch, members, existingPid },
             );
         }
@@ -246,9 +256,33 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
         try { fs.unlinkSync(lockPath); } catch { /* already gone -- fine */ }
     }
 
+    /** Takes the pidfile of older versions. Only for the launcher whose entry is the only live one. */
+    function takeOldLock() {
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            try {
+                fs.writeFileSync(oldLockPath, String(pid), { flag: 'wx' });
+                return;
+            } catch (err) {
+                if (err?.code !== 'EEXIST') throw err;
+            }
+            let existingPid = NaN;
+            try { existingPid = parseInt(fs.readFileSync(oldLockPath, 'utf8').trim(), 10); } catch { /* unreadable: stale */ }
+            assertStale(oldLockPath, existingPid);
+            remove(oldLockPath);
+        }
+        throw new SprintLockHeldError(
+            `[Sprint Lock] ${sprint} lock ${oldLockPath} could not be acquired: it could not be removed, or an older ` +
+            `apra-fleet version keeps claiming it.`,
+            { branch, members },
+        );
+    }
+
     const entryPath = createEntry(entryDir, pid);
     heldHere.add(entryPath);
+    let hasOldLock = false;
     const release = () => {
+        // First, while our entry still keeps other launchers away from it.
+        if (hasOldLock) { hasOldLock = false; remove(oldLockPath); }
         heldHere.delete(entryPath);
         remove(entryPath);
         try { fs.rmdirSync(entryDir); } catch { /* another launcher's entry is in it, or it is gone -- fine */ }
@@ -262,17 +296,8 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
             assertStale(other, Number(match[1]));
             remove(other);
         }
-
-        let oldLock = null;
-        try {
-            oldLock = fs.readFileSync(oldLockPath, 'utf8');
-        } catch (err) {
-            if (err?.code !== 'ENOENT') oldLock = ''; // unreadable: treat as stale
-        }
-        if (oldLock !== null) {
-            assertStale(oldLockPath, parseInt(oldLock.trim(), 10));
-            remove(oldLockPath);
-        }
+        takeOldLock();
+        hasOldLock = true;
     } catch (err) {
         release();
         throw err;

@@ -723,8 +723,9 @@ supervisor; only an explicit `--foreground` launch stays attached to it.
 `<key>.lock.d` (parent directory overridable with `APRA_FLEET_SPRINT_LOCK_DIR`;
 test sandboxes set it). Every engine creates its own entry in it, named
 `<start-time>-<pid>`, and starts only when that is the only live entry. Two
-launches at the same instant may both be refused; launch again. The single
-pidfile `<key>.lock` of older versions is still honoured. On a conflict the
+launches at the same instant may both be refused; launch again. It also takes
+the single pidfile `<key>.lock` of older versions, so an older and a newer engine
+do not run the same sprint together. On a conflict the
 engine inspects the live pid's command line. Only a real engine counts: the fleet-sprint
 `bin/cli.mjs` entry, `runner.js`, or `apra-fleet workflow fleet-sprint` (not
 the fleet server, the supervisor, or any other `cli.mjs`). An engine whose
