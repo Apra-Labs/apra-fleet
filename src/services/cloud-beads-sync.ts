@@ -365,6 +365,8 @@ interface Source {
   exportText(projectId: string): Promise<{ ok: true; stdout: string } | { ok: false; state: ReportedState; error: string }>;
   tip(): Promise<string>;
   exportedAt(): string;
+  /** File source: whether the export can hold the project's prefix (null: can not tell). */
+  holdsPrefix?(prefix: string): boolean | null;
 }
 
 interface Pending { snap: BuiltSnapshot; generation: number; setupFor?: number; refreshSeq: number; timer: unknown }
@@ -743,6 +745,11 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
       },
       async tip() { return h.remoteTip; },
       exportedAt: () => h.exportedAt,
+      holdsPrefix(prefix: string) {
+        if (h.issuePrefix === prefix) return true;
+        if (exp.text === null) return null;
+        return exp.text.includes(`"id":"${prefix}-`) || new RegExp(`"id"\\s*:\\s*"${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-`).test(exp.text);
+      },
     };
   }
 
@@ -912,7 +919,13 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     if (setup.mode !== 'checkout' && setup.mode !== 'seed') return;
     const agent = await memberFor(c, p, pass);
     if (!agent) return;
-    const src = await sourceFor(agent, pass);
+    let src = await sourceFor(agent, pass);
+    // An export that holds nothing of this project (the supervisor's backlog
+    // is another one): read with bd, as without a supervisor.
+    if (src.kind === 'file' && p.prefix && src.holdsPrefix?.(p.prefix) === false) {
+      once(`file-prefix:${p.projectId}:${p.prefix}`, `cloud beads: project ${logSafe(p.projectId)}: the supervisor's backlog export holds no issue with the project's prefix; the backlog is read with bd`);
+      src = memberSource(agent);
+    }
     // A pass started by an export file touches only projects read from it.
     if (pass.file && src.kind !== 'file') return;
     // A new request or a refresh from the console tries at once.

@@ -541,9 +541,9 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         command: createBeadsViewCommand({ executeFleetCommand, resolveConnection: resolveFleetServerConnection }),
     });
     // The backlog export for the cloud device sync (src/supervisor/backlog-export.mjs):
-    // written only while the fleet server of this computer keeps its switch
-    // file in <dataDir>/cloud-backlog/ (cloud device sync on); without it no
-    // trigger below runs a command or writes a file.
+    // written to <dataDir>/cloud-outbox/backlog/ only while the fleet server of
+    // this computer keeps its switch file <dataDir>/cloud-outbox.on (cloud
+    // device sync on); without it no trigger below runs a command or writes a file.
     const backlogExport = createBacklogExport({ dataDir: defaultSupervisorDataDir(), beadsView, repoRoot, backlogMember });
     // Dashboard and backlog read the view's cached rows (never spawn bd) and
     // kick a non-blocking background refresh when the cache is stale. The

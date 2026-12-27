@@ -278,47 +278,66 @@ export interface SupervisedBacklogDeps {
   liveness?(): SupervisorLiveness;
   fetch: typeof fetch;
   log(msg: string): void;
+  now?(): number;
 }
+
+/** An export whose last confirmation is older than this is not used (the backlog is read with bd). */
+export const STALE_EXPORT_MS = 15 * 60_000;
 
 /**
  * The supervisor's export of a member's clone, or null (then the backlog is
  * read with bd as before). Only for a local member, while the switch is there,
  * the supervisor of this user runs, and a backlog file of that member's clone
  * is in the outbox. `refresh`: ask the supervisor for a round first (normal
- * passes; a pass started by a new outbox file needs none).
+ * passes; a pass started by a new outbox file needs none). A normal pass uses
+ * the file only when the supervisor answers for that same clone; any file is
+ * used only while its last confirmation is recent (STALE_EXPORT_MS) and not
+ * far behind the supervisor's own view. Each reason to fall back is logged
+ * once.
  */
 export function createSupervisedBacklog(deps: SupervisedBacklogDeps): (agent: Agent, opts: { refresh: boolean }) => Promise<SupervisedExport | null> {
   const told = new Set<string>();
   const once = (k: string, m: string) => { if (!told.has(k)) { told.add(k); deps.log(m); } };
+  const now = deps.now ?? Date.now;
   return async (agent, opts) => {
     if (agent.agentType !== 'local' || !agent.workFolder) return null;
     if (!outboxSwitchOn(deps.dataDir)) return null;
     const l = (deps.liveness ?? (() => readSupervisorLiveness(deps.dataDir ? { dataDir: deps.dataDir } : {})))();
     if (l.state !== 'up' || !l.port) return null;
+    const who = `member ${agent.friendlyName}`;
     // A round that found the backlog unchanged writes no file; its answer says
     // when the supervisor's view last confirmed the clone current.
     let confirmedAt: string | null = null;
+    let viewAt = NaN;
     if (opts.refresh) {
+      let body: { written?: unknown; reason?: unknown; workFolder?: unknown; checkedAt?: unknown; status?: { viewCheckedAt?: unknown } } | null = null;
       try {
         const res = await deps.fetch(`http://127.0.0.1:${l.port}${BACKLOG_EXPORT_REFRESH_ROUTE}`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) });
-        if (res.status === 404) once('refresh:404', 'cloud beads: the supervisor of this computer keeps no backlog export (an older version); backlogs are read with bd as before');
-        if (res.ok) {
-          const body = await res.json().catch(() => null) as { written?: unknown; reason?: unknown; workFolder?: unknown; checkedAt?: unknown } | null;
-          if (body && (body.written === true || body.reason === 'unchanged') && typeof body.checkedAt === 'string' && typeof body.workFolder === 'string'
-            && sameFolder(body.workFolder, agent.workFolder) && Number.isFinite(Date.parse(body.checkedAt))) confirmedAt = body.checkedAt;
-        } else {
+        if (res.ok) body = await res.json().catch(() => null);
+        else {
           await res.body?.cancel().catch(() => {});
+          if (res.status === 404) { once('refresh:404', 'cloud beads: the supervisor of this computer keeps no backlog export (an older version); backlogs are read with bd as before'); return null; }
         }
-      } catch {
-        once('refresh:failed', 'cloud beads: the supervisor did not answer a backlog export refresh; its last export is used when there is one');
+      } catch { /* below */ }
+      if (!body) { once(`refresh:failed:${agent.id}`, `cloud beads: ${who}: the supervisor did not answer a backlog export refresh; the backlog is read with bd`); return null; }
+      if (typeof body.workFolder !== 'string' || !sameFolder(body.workFolder, agent.workFolder)) {
+        once(`refresh:other:${agent.id}`, `cloud beads: ${who}: the supervisor works in another clone; this backlog is read with bd`);
+        return null;
       }
+      if ((body.written === true || body.reason === 'unchanged') && typeof body.checkedAt === 'string' && Number.isFinite(Date.parse(body.checkedAt))) confirmedAt = body.checkedAt;
+      const v = body.status && typeof body.status.viewCheckedAt === 'string' ? Date.parse(body.status.viewCheckedAt) : NaN;
+      if (Number.isFinite(v)) viewAt = v;
     }
     for (const f of outboxFiles('backlog', deps.dataDir)) {
       const exp = readBacklogExport(f.file);
       if (!exp || !sameFolder(exp.header.workFolder, agent.workFolder)) continue;
-      const fileAt = typeof exp.header.checkedAt === 'string' ? Date.parse(exp.header.checkedAt) : NaN;
-      if (confirmedAt && !(Date.parse(confirmedAt) <= fileAt)) return { ...exp, header: { ...exp.header, checkedAt: confirmedAt } };
-      return exp;
+      const fileAt = Date.parse(exp.header.checkedAt ?? exp.header.exportedAt ?? '');
+      const at = confirmedAt && !(Date.parse(confirmedAt) <= fileAt) ? Date.parse(confirmedAt) : fileAt;
+      if (!Number.isFinite(at) || now() - at > STALE_EXPORT_MS || (Number.isFinite(viewAt) && viewAt - at > STALE_EXPORT_MS)) {
+        once(`stale:${agent.id}:${f.file}\n${f.mtimeMs}`, `cloud beads: ${who}: the supervisor's backlog export was last confirmed ${Number.isFinite(at) ? new Date(at).toISOString() : 'at an unknown time'}, too long ago; the backlog is read with bd`);
+        return null;
+      }
+      return at === fileAt ? exp : { ...exp, header: { ...exp.header, checkedAt: confirmedAt } };
     }
     return null;
   };

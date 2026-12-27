@@ -194,6 +194,9 @@ export function createBacklogExport(deps = {}) {
     let seq = 0;
     let writtenSeq = 0;
     let force = false;
+    /** The sequence number at the last force request: a round that started
+     *  before it never clears the request (a sprint end during a write). */
+    let forceSeq = 0;
     let lastHash = null;
     let timer = null;
     let timerAt = null;
@@ -209,6 +212,8 @@ export function createBacklogExport(deps = {}) {
     const exportExists = () => outbox.exists(BACKLOG_EXPORT_KIND, fileName);
     const owed = () => seq !== writtenSeq;
     const removeExport = () => outbox.remove(BACKLOG_EXPORT_KIND, fileName);
+    // At start: a write of an earlier run that never finished left its temporary file.
+    try { outbox.removeTemps(BACKLOG_EXPORT_KIND); } catch { /* the first round tries again */ }
 
     function schedule(ms) {
         if (stopped) return;
@@ -273,7 +278,9 @@ export function createBacklogExport(deps = {}) {
             if (exportExists()) removeExport();
             return { written: false, reason: 'off' };
         }
-        if (!exportExists()) force = true;
+        // Rounds run one at a time, so a temporary file here is a leftover.
+        outbox.removeTemps(BACKLOG_EXPORT_KIND);
+        if (!exportExists()) { force = true; forceSeq = Math.max(forceSeq, startSeq); }
         if (!owed() && !force) return { written: false, reason: 'nothing owed' };
         if (now() < pausedUntil) { schedule(pausedUntil - now()); return { written: false, reason: 'paused after a slow export' }; }
         const snap = await refreshView();
@@ -294,7 +301,7 @@ export function createBacklogExport(deps = {}) {
         if (out.ok) {
             lastHash = hash;
             writtenSeq = startSeq;
-            force = false;
+            if (forceSeq <= startSeq) force = false;
             retryMs = 0;
             pauseMs = 0;
             last = { exportedAt: out.header.exportedAt, rows: snap.rows.length };
@@ -337,8 +344,9 @@ export function createBacklogExport(deps = {}) {
         /** A sprint ended: one more export, even when nothing changed. */
         sprintEnded() {
             if (stopped || !switchOn()) return false;
-            force = true;
             seq += 1;
+            force = true;
+            forceSeq = seq;
             schedule(delayMs);
             return true;
         },
@@ -351,7 +359,9 @@ export function createBacklogExport(deps = {}) {
             return run();
         },
         status() {
-            return { switchOn: switchOn(), owed: owed(), force, running: running !== null, pausedUntil: pausedUntil || null, last };
+            let viewCheckedAt = null;
+            try { viewCheckedAt = isoOf(view.snapshot().asOf); } catch { /* no view */ }
+            return { switchOn: switchOn(), owed: owed(), force, running: running !== null, pausedUntil: pausedUntil || null, last, viewCheckedAt };
         },
         /** Resolves when no round runs (tests). */
         async idle() { while (running) await running; },
@@ -381,5 +391,9 @@ export function registerBacklogExportRoutes(supervisor, backlogExport, http) {
             out = { written: false, reason: String(err && err.message ? err.message : err) };
         }
         sendJson(res, 200, { ...out, status: backlogExport.status() });
+    });
+    // Read only: whether an export is owed, forced, running or paused.
+    supervisor.route('GET', '/api/cloud-backlog-export/status', async (req, res) => {
+        sendJson(res, 200, backlogExport.status());
     });
 }

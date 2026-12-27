@@ -1490,6 +1490,25 @@ describe("the supervisor's backlog export (cloud outbox)", () => {
     expect(cloud.puts).toHaveLength(1);
   });
 
+  it('an export holding nothing of the project\'s prefix is not used: today\'s bd path, logged once', async () => {
+    cloud.projects = [project({ prefix: 'baz' })];
+    const otherText = [JSON.stringify({ _type: 'fleet-backlog-export', schema: 1, ...header() }), issue('foo-f1')].join('\n');
+    const sync = makeSync({ supervisedBacklog: async () => ({ header: header(), text: otherText }) });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(commands).toContain(BEADS_COMMANDS.export);
+    expect(logs.filter((l) => l.includes('holds no issue with the project\'s prefix'))).toHaveLength(1);
+  });
+
+  it('an export whose bd prefix differs but that holds the project\'s issues is used', async () => {
+    cloud.projects = [project({ prefix: 'bar' })];
+    const sync = makeSync({ supervisedBacklog: async () => ({ header: header(), text: fileText() }) });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(commands).toEqual([]);
+    expect(JSON.parse(cloud.puts[0].text).issues.map((i: { id: string }) => i.id)).toEqual(['bar-z1']);
+  });
+
   it('a bd version off the pin in the header is a tool_version_mismatch', async () => {
     const sync = makeSync({ supervisedBacklog: async () => ({ header: header({ bdVersion: '1.2.0' }), text: fileText() }) });
     sync.hint(1);

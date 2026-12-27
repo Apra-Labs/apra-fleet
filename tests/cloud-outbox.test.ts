@@ -21,6 +21,7 @@ import {
   readBacklogExport,
   turnOutboxOff,
   turnOutboxOn,
+  STALE_EXPORT_MS,
 } from '../src/services/cloud-outbox.js';
 import { withOutbox } from '../src/services/cloud-secret-sync.js';
 import type { CloudBeadsSync } from '../src/services/cloud-beads-sync.js';
@@ -215,7 +216,7 @@ describe('the backlog kind', () => {
     turnOutboxOn(() => {}, dataDir);
     writeExport();
     const calls: string[] = [];
-    const fetchFn = (async (url: string, init: RequestInit) => { calls.push(`${init.method} ${url}`); return new Response('{}', { status: 200 }); }) as unknown as typeof fetch;
+    const fetchFn = (async (url: string, init: RequestInit) => { calls.push(`${init.method} ${url}`); return new Response(JSON.stringify({ written: true, workFolder, checkedAt: new Date().toISOString() }), { status: 200 }); }) as unknown as typeof fetch;
     const read = createSupervisedBacklog({ dataDir, liveness: up, fetch: fetchFn, log: () => {} });
     const exp = await read(agent, { refresh: true });
     expect(calls).toEqual([`POST http://127.0.0.1:8787${BACKLOG_EXPORT_REFRESH_ROUTE}`]);
@@ -226,20 +227,60 @@ describe('the backlog kind', () => {
   });
 
   it('an unchanged backlog: the time the supervisor confirmed it replaces the older time in the file', async () => {
+    const T0 = Date.parse('2026-12-01T10:00:00.000Z');
+    let clock = T0 + 5 * 60_000;
     turnOutboxOn(() => {}, dataDir);
     writeExport(undefined, { checkedAt: '2026-12-01T10:00:00.000Z' });
-    let answer: Record<string, unknown> = { written: false, reason: 'unchanged', workFolder, checkedAt: '2026-12-01T11:30:00.000Z' };
+    let answer: Record<string, unknown> = { written: false, reason: 'unchanged', workFolder, checkedAt: '2026-12-01T10:04:00.000Z' };
     const fetchFn = (async () => new Response(JSON.stringify(answer), { status: 200 })) as unknown as typeof fetch;
-    const read = createSupervisedBacklog({ dataDir, liveness: up, fetch: fetchFn, log: () => {} });
-    expect((await read(agent, { refresh: true }))?.header.checkedAt).toBe('2026-12-01T11:30:00.000Z');
-    // Only a refresh asked now counts, and only for this clone, and never an older time.
+    const read = createSupervisedBacklog({ dataDir, liveness: up, fetch: fetchFn, log: () => {}, now: () => clock });
+    expect((await read(agent, { refresh: true }))?.header.checkedAt).toBe('2026-12-01T10:04:00.000Z');
+    // Only a refresh asked now counts, and never an older time.
     expect((await read(agent, { refresh: false }))?.header.checkedAt).toBe('2026-12-01T10:00:00.000Z');
-    answer = { ...answer, workFolder: '/work/other' };
-    expect((await read(agent, { refresh: true }))?.header.checkedAt).toBe('2026-12-01T10:00:00.000Z');
     answer = { written: false, reason: 'unchanged', workFolder, checkedAt: '2026-12-01T09:00:00.000Z' };
     expect((await read(agent, { refresh: true }))?.header.checkedAt).toBe('2026-12-01T10:00:00.000Z');
-    answer = { written: false, reason: 'the beads view skipped its refresh', workFolder, checkedAt: '2026-12-01T12:00:00.000Z' };
+    answer = { written: false, reason: 'the beads view skipped its refresh', workFolder, checkedAt: '2026-12-01T10:04:30.000Z' };
     expect((await read(agent, { refresh: true }))?.header.checkedAt).toBe('2026-12-01T10:00:00.000Z');
+    // Kept fresh by confirmations, the file serves well past the bound.
+    clock = T0 + 60 * 60_000;
+    answer = { written: false, reason: 'unchanged', workFolder, checkedAt: new Date(clock - 1000).toISOString() };
+    expect((await read(agent, { refresh: true }))?.header.checkedAt).toBe(new Date(clock - 1000).toISOString());
+  });
+
+  it('a stale export is not used: the backlog is read with bd, and why is logged once', async () => {
+    const T0 = Date.parse('2026-12-01T10:00:00.000Z');
+    let clock = T0;
+    turnOutboxOn(() => {}, dataDir);
+    writeExport(undefined, { checkedAt: new Date(T0).toISOString() });
+    let answer: Record<string, unknown> | null = { written: false, reason: 'the beads view could not refresh', workFolder, status: { viewCheckedAt: new Date(T0).toISOString() } };
+    let status = 200;
+    const fetchFn = (async () => (answer === null ? Promise.reject(new Error('refused')) : new Response(JSON.stringify(answer), { status }))) as unknown as typeof fetch;
+    const logs: string[] = [];
+    const read = createSupervisedBacklog({ dataDir, liveness: up, fetch: fetchFn, log: (m) => logs.push(m), now: () => clock });
+    // Not confirmed in this pass but recent: used.
+    expect(await read(agent, { refresh: true })).not.toBeNull();
+    // 1. Not confirmed for longer than the bound (the supervisor's view is stuck): bd.
+    clock = T0 + STALE_EXPORT_MS + 1;
+    expect(await read(agent, { refresh: true })).toBeNull();
+    expect(await read(agent, { refresh: true })).toBeNull();
+    expect(await read(agent, { refresh: false })).toBeNull();
+    expect(logs.filter((l) => l.includes('too long ago'))).toHaveLength(1);
+    // 2. The supervisor's view confirmed a much newer state than the file: bd.
+    clock = T0 + 60_000;
+    answer = { written: false, reason: 'the beads view skipped its refresh', workFolder, status: { viewCheckedAt: new Date(T0 + STALE_EXPORT_MS + 1).toISOString() } };
+    expect(await read(agent, { refresh: true })).toBeNull();
+    // 3. The supervisor now works in another clone: bd, the file is not used.
+    answer = { written: false, reason: 'unchanged', workFolder: '/work/other', checkedAt: new Date(clock).toISOString() };
+    expect(await read(agent, { refresh: true })).toBeNull();
+    expect(logs.filter((l) => l.includes('another clone'))).toHaveLength(1);
+    // 4. No answer at all, or an older supervisor (404): bd.
+    answer = null;
+    expect(await read(agent, { refresh: true })).toBeNull();
+    answer = {};
+    status = 404;
+    expect(await read(agent, { refresh: true })).toBeNull();
+    expect(logs.some((l) => l.includes('did not answer'))).toBe(true);
+    expect(logs.some((l) => l.includes('older version'))).toBe(true);
   });
 
   it('no export (today\'s path): no switch, supervisor not up, a remote member, or another clone', async () => {

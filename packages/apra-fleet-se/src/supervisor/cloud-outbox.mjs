@@ -59,6 +59,23 @@ export function createCloudOutbox(deps) {
          * is renamed into place. Resolves the fill's result, or
          * `{ ok: false, off: true }` when the switch is not (or no longer) there.
          */
+        /**
+         * Removes the temporary files left in `<kind>/` by a write that never
+         * finished (a crash, or a stop during an export). Only the supervisor
+         * writes there, one write at a time: call it between writes.
+         * @returns {number} how many were removed
+         */
+        removeTemps(kind) {
+            if (!KIND_RE.test(kind)) throw new TypeError(`cloud outbox: bad kind ${JSON.stringify(kind)}`);
+            let names = [];
+            try { names = fsx.readdirSync(p.kindDir(kind)); } catch { return 0; }
+            let n = 0;
+            for (const f of names) {
+                if (!f.startsWith('.') || !f.endsWith('.tmp')) continue;
+                try { fsx.rmSync(path.join(p.kindDir(kind), f), { force: true }); n += 1; } catch { /* still open: the next round */ }
+            }
+            return n;
+        },
         async write(kind, name, fill) {
             const file = fileOf(kind, name);
             if (!switchOn()) return { ok: false, off: true };

@@ -10,6 +10,7 @@ import { createDoltMutex } from '../src/supervisor/dolt-mutex.mjs';
 import { ROUTE_POLICY } from '../src/supervisor/auth.mjs';
 import { EXPORT_MAX_MS } from '../src/supervisor/backlog-export.mjs';
 import { BEADS_IDENTITY_PROBE_TIMEOUT_S } from '../fleet-sprint/beads-identity-check.mjs';
+import { DOLT_BD_CHECK_TIMEOUT_S } from '../fleet-sprint/dolt-sync.mjs';
 
 // The supervisor's backlog export for the cloud device sync: written only
 // while the cloud outbox switch exists, after a push (mutex release), at a
@@ -225,6 +226,53 @@ describe('backlog export', () => {
         assert.equal(runners.calls.length, 2, 'the end of a sprint writes the file once more');
     });
 
+    test('temporary files a stopped or crashed write left behind are removed at start and at each round', async () => {
+        switchOn();
+        const kindDir = cloudOutboxPaths(dataDir).kindDir(BACKLOG_EXPORT_KIND);
+        fs.mkdirSync(kindDir, { recursive: true });
+        const left = path.join(kindDir, '.old.jsonl.999999.tmp');
+        fs.writeFileSync(left, 'partial');
+        const keep = path.join(kindDir, 'other.jsonl');
+        fs.writeFileSync(keep, '{}');
+        const view = fakeView();
+        const timers = fakeTimers();
+        const be = make(view, fakeRunners(), timers);
+        assert.equal(fs.existsSync(left), false, 'removed at start');
+        fs.writeFileSync(left, 'partial');
+        be.kick();
+        await timers.fire();
+        await be.idle();
+        assert.equal(fs.existsSync(left), false, 'removed at a round');
+        assert.equal(fs.existsSync(keep), true, 'a finished file stays');
+        assert.deepEqual(fs.readdirSync(kindDir).filter((f) => f.endsWith('.tmp')), []);
+    });
+
+    test('a sprint end during a write is not lost: the next round writes again although nothing changed', async () => {
+        switchOn();
+        const view = fakeView();
+        let release;
+        let first = true;
+        const runners = fakeRunners({
+            runExport: async ({ file, headerLine }) => {
+                if (first) { first = false; await new Promise((r) => { release = r; }); }
+                fs.writeFileSync(file, `${headerLine}\n{"id":"p-1"}\n`);
+                return { code: 0, stderr: '', timedOut: false };
+            },
+        });
+        const timers = fakeTimers();
+        const be = make(view, runners, timers);
+        be.kick();
+        await timers.fire();
+        for (let i = 0; i < 50 && !release; i++) await new Promise((r) => setImmediate(r));
+        assert.ok(release, 'the first export is running');
+        be.sprintEnded();
+        release();
+        await be.idle();
+        await timers.fire();
+        await be.idle();
+        assert.equal(runners.calls.length, 2, 'the forced export after the sprint end ran');
+    });
+
     test('a change another refresh already picked up (the dashboard) is still exported', async () => {
         switchOn();
         const view = fakeView();
@@ -318,5 +366,8 @@ describe('a sprint command outlasts a running export', () => {
     // limit; a sprint probe that gave up before that would fail a launch.
     test('the beads identity probes wait longer than the export limit plus their own run', () => {
         assert.ok(BEADS_IDENTITY_PROBE_TIMEOUT_S * 1000 >= EXPORT_MAX_MS * 2, `${BEADS_IDENTITY_PROBE_TIMEOUT_S} s vs export limit ${EXPORT_MAX_MS} ms`);
+    });
+    test('the bd reads of the push-landed and prune+flatten checks wait longer than the export limit plus their own run', () => {
+        assert.ok(DOLT_BD_CHECK_TIMEOUT_S * 1000 >= EXPORT_MAX_MS * 2, `${DOLT_BD_CHECK_TIMEOUT_S} s vs export limit ${EXPORT_MAX_MS} ms`);
     });
 });
