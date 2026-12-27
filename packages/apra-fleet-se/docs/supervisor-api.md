@@ -765,7 +765,8 @@ has released it (from the durable `finished` history event, which carries
    `pr-response-unmapped` or `create-failed`),
 2. the last beads changes did not reach the shared remote, or
 3. an instance may still be up (the PR was opened as usual): a `deploy.md`
-   Teardown failed or was not run, or an instance an earlier sprint left could
+   Teardown failed, or was not run although `deploy.md` has a `Check:` line or
+   could not be read, or an instance an earlier sprint left could
    not be torn down, or only the current Teardown passed for it, which may have
    stopped something else.
 

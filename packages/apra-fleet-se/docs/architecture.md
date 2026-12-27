@@ -1078,7 +1078,8 @@ credential without a GitHub App, any failed call) returns `status: 'success-with
 `prSkipped` and a `warnings` array (e.g. `PR not opened: VCS auth failure (reason:
 auth-failure)`); the verdict stays PASS. The same status, with `teardownWarnings`
 (also in `warnings` and the PR body), comes back when a `deploy.md` Teardown run
-by the engine failed, when the engine did not run the Teardown `deploy.md` has,
+by the engine failed, when the engine did not run the Teardown although
+`deploy.md` has a `Check:` line or could not be read,
 or when an instance an earlier sprint left may still be up (also after a
 teardown that passed, when only the current Teardown did). The supervisor's `GET /api/sprints/:id`
 for a finished sprint lifts `resultStatus` and `warnings` from `state.result`,

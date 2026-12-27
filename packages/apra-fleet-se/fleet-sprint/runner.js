@@ -375,7 +375,7 @@ import {
 import { createKbAuthKeeper } from './kb-auth-keeper.mjs';
 import {
     createTeardownController, createInstanceRecords, makeCommandExec, makeDirectExec, readBaseDeployMd,
-    extractTeardownSection, teardownLooksRunnable, repoKeyOf, TEARDOWN_MISSING_WARNING,
+    extractTeardownSection, hasCheckLine, teardownLooksRunnable, repoKeyOf, TEARDOWN_MISSING_WARNING,
 } from './teardown.mjs';
 import {
     ledgerOf, recordPlan, recordDeploy, recordTeardown, recordInteg, recordCommits, parseGitLogLines, newCommits,
@@ -4061,7 +4061,7 @@ async function runSprintCycle(context) {
                 teardownBaseDeployAbsent = true;
             } else if (!read.absent) {
                 const sectionText = extractTeardownSection(read.text);
-                base = { sha: read.sha, sectionText };
+                base = { sha: read.sha, sectionText, checkLine: hasCheckLine(read.text) };
                 if (sectionText === null) log(`[teardown] WARNING: ${TEARDOWN_MISSING_WARNING}`);
                 else if (teardownLooksRunnable(sectionText)) log(`[teardown] deploy.md's Teardown read at ${read.sha} (origin/${validated.baseBranch}).`);
             }

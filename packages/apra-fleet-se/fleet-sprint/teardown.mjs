@@ -203,8 +203,8 @@ function stripComments(line, state, index) {
     return out;
 }
 
-/** A heading title that means Teardown but is not that one word: `Teardown (notes)`, `4. Teardown`, `Tear down`. */
-const TEARDOWN_LIKE = /^[^A-Za-z]*tear[- ]?down\b/i;
+/** A heading title that means Teardown but is not that one word: `Teardown (notes)`, `4. Tear down`, `Stop / teardown`. */
+const TEARDOWN_LIKE = /^[^A-Za-z]*(?:the\s+|stop\s*(?:\/|&|and)\s*)?tear[- ]?down\b/i;
 
 function isTeardownTitle(text) {
     return String(text || '').trim().toLowerCase() === TEARDOWN_HEADING.toLowerCase();
@@ -333,6 +333,15 @@ function headingLike(lines, i) {
 /** A line that reads as a Check line once its indent, quote and list markers are removed. */
 function checkLike(text) {
     return parseCheckLine(String(text).replace(BLOCK_PREFIX, '')) !== null;
+}
+
+/**
+ * Whether deploy.md has a Check line anywhere. Only a project that writes its
+ * Teardown for the engine has one, so only there is a Teardown the engine
+ * does not run a warning in the sprint result.
+ */
+export function hasCheckLine(deployMd) {
+    return String(deployMd ?? '').split(/\r\n?|\n/).some(checkLike);
 }
 
 /**
@@ -1003,7 +1012,7 @@ export async function readRecordedDeployMd({ exec, member, sha, baseBranch, gitR
  * @param {{
  *   sprintId: string,
  *   repoKey: string|null,                 // repoKeyOf(); null: no records kept or acted on
- *   base: { sha: string|null, sectionText: string|null, unread?: boolean }, // unread: deploy.md could not be read
+ *   base: { sha: string|null, sectionText: string|null, unread?: boolean, checkLine?: boolean }, // unread: deploy.md could not be read; checkLine: hasCheckLine()
  *   baseBranch: string,
  *   gitRefPath?: (cmd: string) => string,
  *   exec: Function,                       // command()-backed exec (in-cycle)
@@ -1325,7 +1334,9 @@ export function createTeardownController({
             if (sectionText !== null && !looksRunnable) {
                 const why = teardownProblem(sectionText) || TEARDOWN_NOT_RUNNABLE;
                 record({ cycle: 0, member, when: 'sprint start', status: 'not-runnable', message: `${why}.`, result: null });
-                note('not-run', `deploy.md's Teardown on origin/${baseBranch} is not run by the engine: ${why}. An instance this sprint deploys may stay up.`);
+                const notRun = `deploy.md's Teardown on origin/${baseBranch} is not run by the engine: ${why}.`;
+                if (base.checkLine) note('not-run', `${notRun} An instance this sprint deploys may stay up.`);
+                else log(`[teardown] ${notRun} The deploy and test roles follow deploy.md and their playbooks as before.`);
                 primaryRunnable = false;
                 return false;
             }

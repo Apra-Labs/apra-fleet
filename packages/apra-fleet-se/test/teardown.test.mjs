@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
-    extractTeardownSection, parseTeardownSection, selectTeardown, teardownShellOf, runTeardown,
+    hasCheckLine, extractTeardownSection, parseTeardownSection, selectTeardown, teardownShellOf, runTeardown,
     formatTeardownResult, createInstanceRecords, createTeardownController, readBaseDeployMd,
     teardownLooksRunnable, TEARDOWN_NOT_RUNNABLE, parseCheckLine, teardownProblem, stdoutOfText, makeCommandExec,
     makeDirectExec, limitsFor, repoKeyOf, defaultInstanceRecordDir, incompleteCommand,
@@ -510,12 +510,12 @@ const DERIVE_OLD = {
 const NOT_AN_ANCESTOR = { [`git merge-base --is-ancestor ${OLD} origin/main`]: { ok: false, output: '', exitCode: 1, error: 'Exit code 1' } };
 const isGit = (c) => c.command.startsWith('git ');
 
-function controller({ dir = tmpDir(), answers = {}, sectionText = extractTeardownSection(CROSS), sprintId = 's1', target = LINUX, directExec = null, isStopped = () => false, isPidAlive = () => false, repoKey = REPO, exec = null } = {}) {
+function controller({ dir = tmpDir(), answers = {}, sectionText = extractTeardownSection(CROSS), checkLine = false, sprintId = 's1', target = LINUX, directExec = null, isStopped = () => false, isPidAlive = () => false, repoKey = REPO, exec = null } = {}) {
     const fx = fakeExec(answers);
     const records = createInstanceRecords({ dir });
     const logs = [];
     const ctl = createTeardownController({
-        sprintId, repoKey, base: { sha: BASE, sectionText }, baseBranch: 'main', exec: exec || fx.exec, directExec,
+        sprintId, repoKey, base: { sha: BASE, sectionText, checkLine }, baseBranch: 'main', exec: exec || fx.exec, directExec,
         resolveTarget: async () => target, records, log: (l) => logs.push(l), isStopped, isPidAlive,
     });
     return { ctl, records, calls: fx.calls, logs, dir };
@@ -583,27 +583,29 @@ describe('the instance record and the placements', () => {
         assert.equal(pre.events[0].status, 'verified');
     });
 
-    test('every Teardown the engine does not run is one result warning that says why; no Teardown is none', async () => {
+    test('a Teardown the engine does not run is one result warning that says why when deploy.md has a Check line, else only a log line', async () => {
         const warningsOf = async (deployMd) => {
-            const { ctl, calls } = controller({ sectionText: extractTeardownSection(deployMd) });
+            const { ctl, calls, logs } = controller({ sectionText: extractTeardownSection(deployMd), checkLine: hasCheckLine(deployMd) });
             assert.equal(await ctl.prepare('d'), false);
             assert.equal((await ctl.beforeDeploy({ member: 'd', cycle: 1 })).proceed, true);
             await ctl.afterDeploy({ member: 'd', cycle: 1 });
             assert.equal(calls.length, 0, 'nothing runs');
             assert.equal(ctl.publicWarnings().length, ctl.warnings().length);
+            lastLogs = logs;
             return ctl.warnings();
         };
+        let lastLogs = [];
         const body = '```\nnode stop.mjs\n```\nCheck: `node status.mjs`\n';
         for (const [deployMd, why] of [
             ['## Teardown\n```\nnode stop.mjs\n```\nCheck: nothing runs\n', /no command in backticks/],
             ['## Teardown\nCheck: `node status.mjs`\n```\nnode stop.mjs\n', /is never closed/],
-            ['## Teardown\nStop the server on port 3001.\n', /write commands and a Check line/],
             ['## Teardown\n```bat\nstop.bat\n```\n```cmd\nstop.cmd\n```\nCheck: `node status.mjs`\n', /runs only blocks tagged sh or powershell, or with no tag, not bat, cmd/],
             ['## Teardown\n```sh\nsh stop.sh\n```\nCheck (powershell): `node status.mjs`\n', /no command block has a Check line for the same shell/],
             ['1. ```sh\n   x\n   ```\n\n## Teardown\n' + body.slice(4), /only Teardown heading is inside the code fence that deploy\.md line 3 opens/],
             ['# Deploy\n### Teardown\n' + body, /deploy\.md line 2 \("### Teardown"\) is not read as the Teardown heading; write it as a level-2 heading/],
             ['## Teardown (stop the server)\n' + body, /deploy\.md line 1 \("## Teardown \(stop the server\)"\) is not read/],
             ['## 4. Tear down\n' + body, /line 1 .* is not read/],
+            ['## Stop / teardown\n' + body, /line 1 .* is not read/],
             ['##Teardown\n' + body, /line 1 .* is not read/],
             ['Teardown steps\n---\n' + body, /line 1 \("Teardown steps"\) is not read/],
         ]) {
@@ -611,6 +613,18 @@ describe('the instance record and the placements', () => {
             assert.equal(w.length, 1, deployMd);
             assert.match(w[0], why);
             assert.match(w[0], /is not run by the engine: .*may stay up/);
+        }
+        for (const [deployMd, why] of [
+            ['## Teardown\nStop the server on port 3001.\n', /write commands and a Check line/],
+            ['## Teardown\n```\nnode stop.mjs\n```\n', /write commands and a Check line/],
+            ['# Deploy\n### Teardown\nRun stop.sh.\n', /deploy\.md line 2 .* is not read/],
+        ]) {
+            assert.deepEqual(await warningsOf(deployMd), [], deployMd);
+            const said = lastLogs.filter((l) => /is not run by the engine/.test(l));
+            assert.equal(said.length, 1);
+            assert.match(said[0], why);
+            assert.match(said[0], /roles follow deploy\.md and their playbooks as before/);
+            assert.doesNotMatch(said[0], /WARNING|may stay up/);
         }
         for (const none of ['# Deploy\nThe teardown is by hand.\n', '## Deploy\n```\n### Teardown\n```\n', '## Smoke test before Teardown\n']) assert.deepEqual(await warningsOf(none), [], none);
     });
@@ -670,7 +684,7 @@ describe('the instance record and the placements', () => {
         }
         assert.deepEqual(fs.existsSync(dir) ? fs.readdirSync(dir) : [], []);
         assert.equal(calls.length, 0);
-        assert.equal(ctl.warnings().length, 1);
+        assert.equal(ctl.warnings().length, 0);
         assert.equal(ctl.events().filter((e) => e.status === 'not-runnable').length, 1, 'reported once');
         assert.ok(logs.some((l) => l.includes(TEARDOWN_NOT_RUNNABLE)));
     });
