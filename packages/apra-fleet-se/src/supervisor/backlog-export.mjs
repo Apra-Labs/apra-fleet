@@ -86,12 +86,15 @@ function bdSpawnArgs(args) {
  * `maxMs`. stdout goes to `stdoutFd` when given, else it is collected.
  * @returns {Promise<{ code: number|null, stdout: string, stderr: string, timedOut: boolean }>}
  */
-export function runBd(args, { cwd, maxMs, stdoutFd, signal } = {}) {
+/** After a tree kill, how long runBd waits for the process to close before it gives up on it. */
+export const KILL_GIVE_UP_MS = 10_000;
+
+export function runBd(args, { cwd, maxMs, stdoutFd, signal, spawnFn = spawn, killFn = killTree, giveUpMs = KILL_GIVE_UP_MS } = {}) {
     return new Promise((resolve) => {
         const how = bdSpawnArgs(args);
         let child;
         try {
-            child = spawn(how.file, how.args, {
+            child = spawnFn(how.file, how.args, {
                 cwd,
                 shell: how.shell,
                 windowsHide: true,
@@ -107,13 +110,35 @@ export function runBd(args, { cwd, maxMs, stdoutFd, signal } = {}) {
         let timedOut = false;
         if (child.stdout) child.stdout.on('data', (b) => { if (stdout.length < 1024 * 1024) stdout += b; });
         child.stderr.on('data', (b) => { if (stderr.length < 64 * 1024) stderr += b; });
-        const timer = setTimeout(() => { timedOut = true; killTree(child); }, maxMs);
+        let done = false;
+        let giveUp = null;
+        const finish = (code, extra = '') => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            if (giveUp) clearTimeout(giveUp);
+            signal?.removeEventListener?.('abort', onAbort);
+            resolve({ code, stdout, stderr: stderr + extra, timedOut });
+        };
+        // A process that outlives the tree kill (a failed kill, or a child
+        // that left the group) must not hold this call open: give up on it.
+        const kill = () => {
+            try { killFn(child); } catch { /* gone */ }
+            if (!giveUp) {
+                giveUp = setTimeout(() => {
+                    try { child.stdout?.destroy(); child.stderr?.destroy(); } catch { /* closed */ }
+                    finish(null, `\nbd did not end ${Math.round(giveUpMs / 1000)}s after it was killed; given up on`);
+                }, giveUpMs);
+                giveUp.unref?.();
+            }
+        };
+        const timer = setTimeout(() => { timedOut = true; kill(); }, maxMs);
         timer.unref?.();
         // A stop of the supervisor: the whole tree goes, so no bd keeps the lock.
-        const onAbort = () => killTree(child);
+        const onAbort = () => kill();
         if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }); }
         child.on('error', (err) => { stderr += String(err && err.message ? err.message : err); });
-        child.on('close', (code) => { clearTimeout(timer); signal?.removeEventListener?.('abort', onAbort); resolve({ code, stdout, stderr, timedOut }); });
+        child.on('close', (code) => finish(code));
     });
 }
 
@@ -216,6 +241,8 @@ export function createBacklogExport(deps = {}) {
     let pauseMs = 0;
     let pausedUntil = 0;
     let bdVersion = null;
+    /** The bd version in the last export written. */
+    let writtenVersion = null;
     let prefix = null;
     let last = null;
 
@@ -253,6 +280,7 @@ export function createBacklogExport(deps = {}) {
 
     async function writeExport(snap) {
         if (bdVersion === null) bdVersion = await runners.readVersion(repoRoot);
+        writtenVersion = bdVersion;
         if (prefix === null || force) prefix = (await runners.readPrefix(repoRoot)) ?? prefix;
         const remoteTip = await runners.readTip(repoRoot);
         const member = deps.backlogMember?.get?.()?.member?.name ?? null;
@@ -309,7 +337,15 @@ export function createBacklogExport(deps = {}) {
         if (snap.lastError && snap.lastError.at >= startedAt) { relist = relist || wantList; return retryLater(`the beads view could not refresh (${snap.lastError.message})`); }
         if (!Array.isArray(snap.rows)) return retryLater('the beads view has no rows yet');
         const hash = crypto.createHash('sha256').update(JSON.stringify(snap.rows)).digest('hex');
-        if (!force && hash === lastHash) {
+        // bd may have been changed (an upgrade to the pinned version): a round
+        // the fleet server asks for, or a sprint end, reads it again, and a new
+        // version rewrites the export although the backlog did not change.
+        if (wantList || bdVersion === null) {
+            const v = await runners.readVersion(repoRoot);
+            if (v) bdVersion = v;
+        }
+        const versionChanged = writtenVersion !== null && bdVersion !== null && bdVersion !== writtenVersion;
+        if (!force && !versionChanged && hash === lastHash) {
             writtenSeq = startSeq;
             retryMs = 0;
             if (owed()) schedule(delayMs);
@@ -399,7 +435,13 @@ export function createBacklogExport(deps = {}) {
          * Resolves when no `bd export` runs (at most its 60 s limit): a sprint
          * launch check waits for it before its own time limit starts.
          */
-        exportIdle() { return exporting ?? Promise.resolve(); },
+        exportIdle() {
+            if (!exporting) return Promise.resolve();
+            // Never longer than the export's limit plus the kill give-up and a margin.
+            return Promise.race([exporting, new Promise((r) => { const t = setTimeout(r, exportMaxMs + (deps.killGiveUpMs ?? KILL_GIVE_UP_MS) + (deps.idleMarginMs ?? 5_000)); t.unref?.(); })]);
+        },
+        /** The clone this supervisor exports (every refresh answer names it). */
+        workFolder: repoRoot,
         /** Resolves when no round runs (tests). */
         async idle() { while (running) await running; },
         /**
@@ -433,7 +475,9 @@ export function registerBacklogExportRoutes(supervisor, backlogExport, http) {
         } catch (err) {
             out = { written: false, reason: String(err && err.message ? err.message : err) };
         }
-        sendJson(res, 200, { ...out, status: backlogExport.status() });
+        // Every answer names the clone, so a busy or paused round is told apart
+        // from a supervisor that works in another clone.
+        sendJson(res, 200, { workFolder: backlogExport.workFolder ?? null, ...out, status: backlogExport.status() });
     });
     // Read only: whether an export is owed, forced, running or paused.
     supervisor.route('GET', '/api/cloud-backlog-export/status', async (req, res) => {

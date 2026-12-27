@@ -54,12 +54,6 @@ export function createCloudOutbox(deps) {
         exists: (kind, name) => { try { return fsx.existsSync(fileOf(kind, name)); } catch { return false; } },
         remove: (kind, name) => { try { fsx.rmSync(fileOf(kind, name), { force: true }); } catch { /* tried again later */ } },
         /**
-         * Writes `<kind>/<name>`: `fill(tmpPath)` writes the temporary file and
-         * resolves `{ ok: true, ... }` or `{ ok: false, ... }`; only an ok fill
-         * is renamed into place. Resolves the fill's result, or
-         * `{ ok: false, off: true }` when the switch is not (or no longer) there.
-         */
-        /**
          * Removes the temporary files left in `<kind>/` by a write that never
          * finished (a crash, or a stop during an export). Only the supervisor
          * writes there, one write at a time: call it between writes.
@@ -76,6 +70,12 @@ export function createCloudOutbox(deps) {
             }
             return n;
         },
+        /**
+         * Writes `<kind>/<name>`: `fill(tmpPath)` writes the temporary file and
+         * resolves `{ ok: true, ... }` or `{ ok: false, ... }`; only an ok fill
+         * is renamed into place. Resolves the fill's result, or
+         * `{ ok: false, off: true }` when the switch is not (or no longer) there.
+         */
         async write(kind, name, fill) {
             const file = fileOf(kind, name);
             if (!switchOn()) return { ok: false, off: true };

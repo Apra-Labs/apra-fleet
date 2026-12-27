@@ -19,6 +19,8 @@ import {
   createSupervisedBacklog,
   outboxFiles,
   readBacklogExport,
+  normalizeProjectFolder,
+  sameFolder,
   turnOutboxOff,
   turnOutboxOn,
   STALE_EXPORT_MS,
@@ -29,6 +31,7 @@ import type { Agent } from '../src/types.js';
 import * as seOutbox from '../packages/apra-fleet-se/src/supervisor/cloud-outbox.mjs';
 import * as seExport from '../packages/apra-fleet-se/src/supervisor/backlog-export.mjs';
 import { ROUTE_POLICY } from '../packages/apra-fleet-se/src/supervisor/auth.mjs';
+import * as seMember from '../packages/apra-fleet-se/src/supervisor/backlog-member.mjs';
 
 const ended = vi.hoisted(() => ({ value: null as null | 'left' | 'off' }));
 vi.mock('../src/services/cloud-joined.js', async (orig) => ({ ...(await orig<typeof import('../src/services/cloud-joined.js')>()), cloudSyncEnded: () => ended.value }));
@@ -124,6 +127,25 @@ describe('the watcher', () => {
     t.fire();
     await w.idle();
     expect(backlog).toHaveBeenCalledTimes(1);
+    w.stop();
+  });
+
+  it('a watch that could not be opened is tried again at the next check, and logged once', async () => {
+    turnOutboxOn(() => {}, dataDir);
+    const t = timers();
+    const logs: string[] = [];
+    let opens = 0;
+    let works = false;
+    const w = createOutboxWatcher({ dataDir, handlers: { backlog: async () => {} }, log: (m) => logs.push(m), ...t, watch: () => { opens += 1; return works ? () => {} : null; } });
+    await w.check();
+    await w.check();
+    expect(opens).toBe(3);
+    expect(logs.filter((l) => l.includes('can not be watched'))).toHaveLength(1);
+    works = true;
+    await w.check();
+    await w.check();
+    // Open now: not opened again.
+    expect(opens).toBe(4);
     w.stop();
   });
 
@@ -343,6 +365,60 @@ describe('the backlog kind', () => {
     expect(await read({ ...agent, agentType: 'remote' } as Agent, { refresh: false })).toBeNull();
     expect(await read({ ...agent, workFolder: '/work/other' } as Agent, { refresh: false })).toBeNull();
     expect(await read(agent, { refresh: false })).not.toBeNull();
+  });
+
+  it('a busy supervisor (its real refresh answer): a recent export is used, and the true reason is logged', async () => {
+    turnOutboxOn(() => {}, dataDir);
+    const view = {
+      rows: [{ id: 'foo-1', title: 'one' }], asOf: Date.now(), lastSkip: null as null | { reason: string; at: number }, lastError: null, refreshing: false,
+      skipNext: false,
+      snapshot() { return { rows: view.rows, asOf: view.asOf, lastSkip: view.lastSkip, lastError: view.lastError, refreshing: false }; },
+      async refresh() { if (view.skipNext) view.lastSkip = { reason: 'lock busy', at: Date.now() + 1 }; else view.asOf = Date.now(); return view.snapshot(); },
+    };
+    const runners = {
+      async runExport({ file, headerLine }: { file: string; headerLine: string }) { fs.writeFileSync(file, `${headerLine}\n{"id":"foo-1"}\n`); return { code: 0, stderr: '', timedOut: false }; },
+      async readPrefix() { return 'foo'; }, async readVersion() { return '1.3.4'; }, async readTip() { return 'abc'; },
+    };
+    const be = seExport.createBacklogExport({ dataDir, repoRoot: workFolder, beadsView: view, runners, logger: { log() {}, warn() {} }, setTimeout: () => null, clearTimeout: () => {} });
+    const routes: Record<string, (req: unknown, res: { code?: number; body?: unknown }) => Promise<void>> = {};
+    seExport.registerBacklogExportRoutes({ route: (m: string, pth: string, h: never) => { routes[`${m} ${pth}`] = h; } }, be, { sendJson: (res: { code?: number; body?: unknown }, code: number, body: unknown) => { res.code = code; res.body = body; } });
+    const fetchFn = (async () => { const res: { code?: number; body?: unknown } = {}; await routes[`POST ${BACKLOG_EXPORT_REFRESH_ROUTE}`]({}, res); return new Response(JSON.stringify(res.body), { status: res.code }); }) as unknown as typeof fetch;
+    const logs: string[] = [];
+    const read = createSupervisedBacklog({ dataDir, liveness: up, fetch: fetchFn, log: (m) => logs.push(m) });
+    expect((await read(agent, { refresh: true }))?.text).toContain('"foo-1"');
+    view.skipNext = true;
+    expect((await read(agent, { refresh: true }))?.text).toContain('"foo-1"');
+    expect(logs.some((l) => l.includes('another clone'))).toBe(false);
+    expect(logs.some((l) => l.includes('made no backlog export now') && l.includes('skipped'))).toBe(true);
+    await be.stop();
+  });
+
+  it('another clone\'s file: only its header is read', () => {
+    turnOutboxOn(() => {}, dataDir);
+    const f = writeExport('other.jsonl', { workFolder: '/work/other' }, 'x'.repeat(200_000));
+    const reads = vi.spyOn(fs, 'readSync');
+    try {
+      expect(readBacklogExport(f, undefined, workFolder)).toBeNull();
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(readBacklogExport(f, undefined, '/work/other')?.text).toContain('xxx');
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it('folders match as the supervisor matches them (.beads, .., trailing slash, /c/ and case on Windows)', () => {
+    const forms: Record<string, string[]> = {
+      win32: ['C:\\Work\\Repo', 'c:/work/repo/', '/c/Work/Repo/.beads', 'C:\\Work\\x\\..\\Repo\\', 'C:\\Work\\Other'],
+      linux: ['/work/repo', '/work/repo/', '/work/repo/.beads', '/work/x/../repo', '/Work/Repo'],
+    };
+    for (const [platform, list] of Object.entries(forms)) {
+      for (const a of list) {
+        expect(normalizeProjectFolder(a, platform as NodeJS.Platform)).toBe(seMember.normalizeProjectFolder(a, platform));
+        for (const b of list) expect([a, b, sameFolder(a, b, platform as NodeJS.Platform)]).toEqual([a, b, seMember.sameProjectFolder(a, b, platform)]);
+      }
+      expect(sameFolder(list[0], list[2], platform as NodeJS.Platform)).toBe(true);
+      expect(sameFolder(list[0], list[4], platform as NodeJS.Platform)).toBe(false);
+    }
   });
 
   it('a file over the size limit keeps its header but no text; a bad header is no export', () => {

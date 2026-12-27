@@ -235,12 +235,14 @@ the switch off, is not affected by any failure in the cloud code.
   folder (a few seconds of debounce) and uploads a new file at once, and also looks at it at each
   normal pass. Setup, version, prefix, remote tip and freshness come from the header. Without a
   running supervisor, or without a file of that clone, the project is read with bd as described
-  here; so it is when the supervisor does not answer a normal pass's request for that same clone,
-  when the export was last confirmed more than 15 minutes ago or 15 minutes before the
+  here; so it is when the supervisor does not answer a normal pass's request or answers for another
+  clone (a busy or paused supervisor still leaves a recent file in use), when the export was last confirmed more than 15 minutes ago or 15 minutes before the
   supervisor's own view, or when it holds no issue with the project's prefix (each logged once). When device sync ends (the computer left the workspace, or `cloud.deviceSync` is off) the
   switch and then the folder are removed, and the supervisor writes nothing; without the switch it
   never writes a file. A sprint's backlog commands wait for a running export (bd waits on its lock)
-  and then go on; the export is stopped after 60 seconds.
+  and then go on; the export is stopped after 60 seconds, and a sprint launch or push check waits
+  for it at most about 75 seconds. A changed bd version rewrites the export at the next requested
+  round.
 - No bd command of the cloud starts in a clone that a sprint uses, whatever asked for it: bd holds
   the beads lock while it runs, and a sprint fails when another process holds that lock for long.
   A clone is one work folder on one machine, with every member registered on it. A sprint is seen in

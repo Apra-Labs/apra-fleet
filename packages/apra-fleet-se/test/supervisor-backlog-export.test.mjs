@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createBacklogExport, backlogExportName, BACKLOG_EXPORT_KIND, registerBacklogExportRoutes } from '../src/supervisor/backlog-export.mjs';
+import { createBacklogExport, backlogExportName, BACKLOG_EXPORT_KIND, registerBacklogExportRoutes, runBd } from '../src/supervisor/backlog-export.mjs';
+import { EventEmitter } from 'node:events';
 import { cloudOutboxPaths, createCloudOutbox } from '../src/supervisor/cloud-outbox.mjs';
 import { createDoltMutex } from '../src/supervisor/dolt-mutex.mjs';
 import { ROUTE_POLICY } from '../src/supervisor/auth.mjs';
@@ -317,6 +318,75 @@ describe('backlog export', () => {
         await be.idle();
         assert.equal(runners.calls.length, 1);
         assert.equal(be.sprintEnded('s-2'), true, 'another sprint counts');
+    });
+
+    test('every refresh answer names the clone, a busy round too (real refreshNow through the route)', async () => {
+        switchOn();
+        const view = fakeView();
+        view.next.push({ skip: true });
+        const be = make(view, fakeRunners(), fakeTimers());
+        const routes = {};
+        registerBacklogExportRoutes({ route: (m, p, h) => { routes[`${m} ${p}`] = h; } }, be, { sendJson: (res, code, body) => { res.code = code; res.body = body; } });
+        const res = {};
+        await routes['POST /api/cloud-backlog-export/refresh']({}, res);
+        assert.equal(res.code, 200);
+        assert.match(res.body.reason, /skipped/);
+        assert.equal(res.body.workFolder, repoRoot);
+        await be.stop();
+    });
+
+    test('a new bd version rewrites the export at the next requested round, although the backlog did not change', async () => {
+        switchOn();
+        const view = fakeView();
+        let version = '1.3.4';
+        const runners = fakeRunners();
+        runners.readVersion = async () => version;
+        const timers = fakeTimers();
+        const be = make(view, runners, timers);
+        be.kick();
+        await timers.fire();
+        await be.idle();
+        assert.equal(runners.calls.length, 1);
+        assert.equal((await be.refreshNow()).reason, 'unchanged');
+        version = '1.3.5';
+        const out = await be.refreshNow();
+        assert.equal(out.written, true, JSON.stringify(out));
+        const file = path.join(cloudOutboxPaths(dataDir).kindDir(BACKLOG_EXPORT_KIND), backlogExportName(repoRoot));
+        assert.equal(JSON.parse(fs.readFileSync(file, 'utf-8').split('\n')[0]).bdVersion, '1.3.5');
+        await be.stop();
+    });
+
+    test('runBd gives up on a process that outlives the kill (no close event), so a timeout or stop always ends', async () => {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter(); child.stdout.destroy = () => {};
+        child.stderr = new EventEmitter(); child.stderr.destroy = () => {};
+        let killed = 0;
+        const started = Date.now();
+        // runBd's timers do not hold the process open (the server does); this test must.
+        const keep = setInterval(() => {}, 1000);
+        const r = await runBd(['export'], { cwd: dataDir, maxMs: 20, spawnFn: () => child, killFn: () => { killed += 1; }, giveUpMs: 50 }).finally(() => clearInterval(keep));
+        assert.equal(killed, 1);
+        assert.equal(r.timedOut, true);
+        assert.equal(r.code, null);
+        assert.match(r.stderr, /given up/);
+        assert.ok(Date.now() - started < 5000);
+    });
+
+    test('exportIdle() never waits longer than the export limit plus the give-up and a margin', async () => {
+        switchOn();
+        const view = fakeView();
+        let started;
+        const startedP = new Promise((r) => { started = r; });
+        const runners = fakeRunners({ runExport: () => { started(); return new Promise(() => {}); } });
+        const timers = fakeTimers();
+        const be = make(view, runners, timers, { exportMaxMs: 20, killGiveUpMs: 20, idleMarginMs: 20 });
+        be.kick();
+        await timers.fire();
+        await startedP;
+        const t0 = Date.now();
+        const keep = setInterval(() => {}, 1000);
+        await be.exportIdle().finally(() => clearInterval(keep));
+        assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
     });
 
     test('a stop during an export kills it (its signal aborts) and leaves no temporary file and no export', async () => {

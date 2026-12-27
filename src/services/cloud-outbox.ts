@@ -105,8 +105,8 @@ export interface OutboxWatcherDeps {
   debounceMs?: number;
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
-  /** fs.watch (tests inject one). Returns the stop. */
-  watch?(dir: string, onEvent: () => void): () => void;
+  /** fs.watch (tests inject one). Returns the stop, or null when the watch could not be opened (tried again at the next check). */
+  watch?(dir: string, onEvent: () => void): (() => void) | null;
 }
 
 export interface OutboxWatcher {
@@ -118,7 +118,7 @@ export interface OutboxWatcher {
   idle(): Promise<void>;
 }
 
-function realWatch(dir: string, onEvent: () => void, log: (m: string) => void, onDead: () => void): () => void {
+function realWatch(dir: string, onEvent: () => void, onDead: () => void): (() => void) | null {
   let w: fs.FSWatcher | null = null;
   const close = () => { try { w?.close(); } catch { /* closed */ } w = null; };
   try {
@@ -127,8 +127,10 @@ function realWatch(dir: string, onEvent: () => void, log: (m: string) => void, o
     // A removed folder ends the watch with an error on some systems: never
     // thrown, and the next look opens a new watch once the folder is back.
     w.on('error', () => { close(); onDead(); });
-  } catch (err: any) {
-    log(`cloud outbox: the folder can not be watched (${err?.code ?? 'error'}); its files are handled at the normal passes`);
+  } catch {
+    // Not open: the caller tries again at its next check (no onDead here,
+    // its callback reads the stop this call has not returned yet).
+    return null;
   }
   return close;
 }
@@ -144,6 +146,7 @@ export function createOutboxWatcher(deps: OutboxWatcherDeps): OutboxWatcher {
   let chain: Promise<void> = Promise.resolve();
   let stopped = false;
   let unwatch: (() => void) | null = null;
+  let toldUnwatchable = false;
 
   const closeWatch = () => { const u = unwatch; unwatch = null; u?.(); };
   const ensureWatch = () => {
@@ -152,7 +155,12 @@ export function createOutboxWatcher(deps: OutboxWatcherDeps): OutboxWatcher {
     if (unwatch) return;
     const dir = cloudOutboxPaths(deps.dataDir).dir;
     let dead = false;
-    const u = deps.watch ? deps.watch(dir, () => poke()) : realWatch(dir, () => poke(), deps.log, () => { dead = true; if (unwatch === u) unwatch = null; });
+    const u = deps.watch ? deps.watch(dir, () => poke()) : realWatch(dir, () => poke(), () => { dead = true; if (unwatch === u) unwatch = null; });
+    if (!u) {
+      if (!toldUnwatchable) { toldUnwatchable = true; deps.log('cloud outbox: the folder can not be watched; its files are handled at the normal passes, and the watch is tried again at each'); }
+      return;
+    }
+    toldUnwatchable = false;
     if (!dead) unwatch = u;
   };
 
@@ -242,7 +250,7 @@ function readHeader(line: string): BacklogExportHeader | null {
 }
 
 /** A backlog export file, or null when it is missing or not one (bad header). */
-export function readBacklogExport(file: string, maxBytes: number = MAX_SNAPSHOT_RAW_BYTES): SupervisedExport | null {
+export function readBacklogExport(file: string, maxBytes: number = MAX_SNAPSHOT_RAW_BYTES, forFolder?: string): SupervisedExport | null {
   let fd: number;
   try { fd = fs.openSync(file, 'r'); } catch { return null; }
   try {
@@ -252,6 +260,8 @@ export function readBacklogExport(file: string, maxBytes: number = MAX_SNAPSHOT_
     const nl = head.indexOf(0x0a);
     const header = readHeader((nl < 0 ? head : head.subarray(0, nl)).toString('utf-8'));
     if (!header) return null;
+    // Another clone's file: its body is never read.
+    if (forFolder !== undefined && !sameFolder(header.workFolder, forFolder)) return null;
     if (size > maxBytes) return { header, text: null };
     const all = Buffer.alloc(size);
     let off = 0;
@@ -264,13 +274,30 @@ export function readBacklogExport(file: string, maxBytes: number = MAX_SNAPSHOT_
   }
 }
 
-/** One folder on this computer, as cloud-clone-use.ts compares clones. */
-export function sameFolder(a: string, b: string): boolean {
-  const norm = (s: string) => {
-    const f = s.replace(/\\/g, '/').replace(/\/+$/, '');
-    return /^([A-Za-z]:|\/\/)/.test(f) ? f.toLowerCase() : f;
-  };
-  return norm(a) === norm(b);
+/**
+ * A project folder in its native absolute form, as the supervisor names its
+ * clone (normalizeProjectFolder in packages/apra-fleet-se/src/supervisor/backlog-member.mjs;
+ * tests/cloud-outbox.test.ts checks both agree): MSYS /c/... converted on
+ * win32, resolved, trailing separators dropped, a trailing .beads stripped.
+ */
+export function normalizeProjectFolder(folder: string, platform: NodeJS.Platform = process.platform): string {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  let text = String(folder);
+  const m = platform === 'win32' ? /^\/([a-zA-Z])\/(.*)$/.exec(text) : null;
+  if (m) text = `${m[1].toUpperCase()}:\\${m[2].replace(/\//g, '\\')}`;
+  let out = p.resolve(text);
+  const root = p.parse(out).root;
+  while (out.length > root.length && /[\\/]$/.test(out)) out = out.slice(0, -1);
+  if (p.basename(out) === '.beads') out = p.dirname(out);
+  return out;
+}
+
+/** One project folder on this computer (win32 compares case-insensitively), as the supervisor matches clones. */
+export function sameFolder(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (!a || !b) return false;
+  const na = normalizeProjectFolder(a, platform);
+  const nb = normalizeProjectFolder(b, platform);
+  return platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
 }
 
 export interface SupervisedBacklogDeps {
@@ -326,17 +353,24 @@ export function createSupervisedBacklog(deps: SupervisedBacklogDeps): (agent: Ag
         }
       } catch { /* below */ }
       if (!body) { once(`refresh:failed:${agent.id}`, `cloud beads: ${who}: the supervisor did not answer a backlog export refresh; the backlog is read with bd`); return null; }
-      if (typeof body.workFolder !== 'string' || !sameFolder(body.workFolder, agent.workFolder)) {
+      // Only an answer for a different clone rules the file out; a busy or
+      // paused round (no export now) still leaves a recent file usable.
+      if (typeof body.workFolder === 'string' && !sameFolder(body.workFolder, agent.workFolder)) {
         once(`refresh:other:${agent.id}`, `cloud beads: ${who}: the supervisor works in another clone; this backlog is read with bd`);
         return null;
       }
-      if ((body.written === true || body.reason === 'unchanged') && typeof body.checkedAt === 'string' && Number.isFinite(Date.parse(body.checkedAt))) confirmedAt = body.checkedAt;
+      const confirmed = body.written === true || body.reason === 'unchanged';
+      if (!confirmed) {
+        const why = typeof body.reason === 'string' && body.reason ? body.reason : 'no reason given';
+        once(`refresh:busy:${agent.id}:${why}`, `cloud beads: ${who}: the supervisor made no backlog export now (${why}); a recent export is used, else the backlog is read with bd`);
+      }
+      if (confirmed && typeof body.checkedAt === 'string' && Number.isFinite(Date.parse(body.checkedAt))) confirmedAt = body.checkedAt;
       const v = body.status && typeof body.status.viewCheckedAt === 'string' ? Date.parse(body.status.viewCheckedAt) : NaN;
       if (Number.isFinite(v)) viewAt = v;
     }
     for (const f of outboxFiles('backlog', deps.dataDir)) {
-      const exp = readBacklogExport(f.file);
-      if (!exp || !sameFolder(exp.header.workFolder, agent.workFolder)) continue;
+      const exp = readBacklogExport(f.file, MAX_SNAPSHOT_RAW_BYTES, agent.workFolder);
+      if (!exp) continue;
       const fileAt = Date.parse(exp.header.checkedAt ?? exp.header.exportedAt ?? '');
       const at = confirmedAt && !(Date.parse(confirmedAt) <= fileAt) ? Date.parse(confirmedAt) : fileAt;
       if (!Number.isFinite(at) || now() - at > STALE_EXPORT_MS || (Number.isFinite(viewAt) && viewAt - at > STALE_EXPORT_MS)) {
