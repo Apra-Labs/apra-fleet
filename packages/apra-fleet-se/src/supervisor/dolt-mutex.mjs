@@ -74,6 +74,7 @@ function nextToken(sprintId) {
  *   setInterval?: typeof setInterval,
  *   clearInterval?: typeof clearInterval,
  *   logger?: { log?: Function, error?: Function },
+ *   onRelease?: (info: { sprintId: string, reclaimed: boolean }) => void,
  * }} [deps]
  */
 export function createDoltMutex(deps = {}) {
@@ -85,6 +86,14 @@ export function createDoltMutex(deps = {}) {
     const clearIntervalFn = deps.clearInterval ?? clearInterval;
     const logger = deps.logger ?? console;
     const log = (...a) => logger.log?.(...a);
+    // Told after every release and every reclaim (the supervisor's backlog
+    // export refreshes after a sprint's push). Fire and forget: it never
+    // delays or breaks a release.
+    const onRelease = typeof deps.onRelease === 'function' ? deps.onRelease : null;
+    function told(sprintId, reclaimed) {
+        if (!onRelease) return;
+        try { onRelease({ sprintId, reclaimed }); } catch (err) { logger.error?.(`[dolt-mutex] release listener failed: ${err && err.message ? err.message : err}`); }
+    }
 
     /**
      * The single current holder, or null when the mutex is free.
@@ -141,8 +150,10 @@ export function createDoltMutex(deps = {}) {
         const pidDead = holder.pid != null && !probe(holder.pid);
         if (!leaseExpired && !pidDead) return false;
         log(`[dolt-mutex] reclaiming ${leaseExpired ? 'expired' : 'dead-pid'} holder '${holder.sprintId}' (pid ${holder.pid ?? 'n/a'}); ${waiters.length} waiter(s) queued`);
+        const sprintId = holder.sprintId;
         holder = null;
         pump();
+        told(sprintId, true);
         return true;
     }
 
@@ -183,8 +194,10 @@ export function createDoltMutex(deps = {}) {
     function release(token) {
         if (holder === null || holder.token !== token) return false;
         log(`[dolt-mutex] '${holder.sprintId}' released; ${waiters.length} waiter(s) queued`);
+        const sprintId = holder.sprintId;
         holder = null;
         pump();
+        told(sprintId, false);
         return true;
     }
 

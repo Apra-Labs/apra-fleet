@@ -63,6 +63,8 @@ export const NOT_RUN_BY_NPM_TEST = [
 
 /** Full lane only, on every OS. */
 export const FULL_ONLY_VITEST = [
+    // Real bd on a throwaway database: each backlog command started while the supervisor's export runs.
+    'tests/integration/backlog-export-lock-wait.test.ts',
     'tests/sandbox-deploy.test.ts',
     'tests/run-all-tests-timeout.test.ts',
     'tests/supervisor-liveness-e2e.test.ts',

@@ -1487,6 +1487,13 @@ const lastSyncedTips = new Map();
  *  hangs has to fall through to the real pull quickly, not stall the bracket. */
 const DOLT_TIP_PROBE_TIMEOUT_S = 30;
 
+/** The bd reads of the push-landed and in-sync prune+flatten checks
+ *  (`bd vc status`, `bd diff`). bd waits on the beads lock while another bd
+ *  process holds it, and a supervisor's backlog export may hold it for up to
+ *  60 s (its own limit): these reads must outlast that wait plus their own run,
+ *  unlike the git ls-remote probes above, which never touch the lock. */
+export const DOLT_BD_CHECK_TIMEOUT_S = 120;
+
 /** The ref every `bd dolt push` advances on a git-transport Dolt remote. */
 const DOLT_DATA_REF = 'refs/dolt/data';
 
@@ -1916,7 +1923,7 @@ async function readBranchDiffWith(runBd) {
 async function readUnpushedDoltChanges(member, { command }) {
     return readUnpushedWith((cmd, what) => command(cmd, {
         member_name: member, silent: true, failSoft: true,
-        label: `D-push landed check: ${what} for '${member}'`, timeout_s: DOLT_TIP_PROBE_TIMEOUT_S,
+        label: `D-push landed check: ${what} for '${member}'`, timeout_s: DOLT_BD_CHECK_TIMEOUT_S,
     }));
 }
 
@@ -1928,7 +1935,7 @@ async function readUnpushedDoltChanges(member, { command }) {
 async function readKeptClosedBeads(member, { command }) {
     const diff = await readBranchDiffWith((cmd, what) => command(cmd, {
         member_name: member, silent: true, failSoft: true,
-        label: `in-sync prune+flatten check: ${what} for '${member}'`, timeout_s: DOLT_TIP_PROBE_TIMEOUT_S,
+        label: `in-sync prune+flatten check: ${what} for '${member}'`, timeout_s: DOLT_BD_CHECK_TIMEOUT_S,
     }));
     if (diff.output === null) return { suspect: null, why: diff.why };
     const suspect = parseBdDiffKeptClosed(diff.output);
