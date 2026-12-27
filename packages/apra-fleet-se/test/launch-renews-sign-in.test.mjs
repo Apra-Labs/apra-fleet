@@ -7,6 +7,9 @@
 // bin/cli.mjs, "an expired sign-in ..." ends with "failed authentication".
 import { test, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { whyNotAppSignIn } from '../fleet-sprint/app-sign-in-renewal.mjs';
 import { createSignInRetry } from '../fleet-sprint/git-topology.mjs';
 import { GITHUB, REFUSED, credential, launchSprint as launch, pauseAndResume, endLaunches, removeLaunchDirs } from './helpers/launch-sprint.mjs';
@@ -32,6 +35,21 @@ test('a launch whose sign-ins work renews nothing and asks for nothing more', { 
     const r = await launch('works');
     assert.equal(r.end, 'begun', r.output);
     assert.deepEqual([r.provisions.length, r.fetches('alice'), r.fetches('bob')], [0, 2, 2]);
+});
+
+test('each launch has a lock folder of its own: none is left where the sprints of this machine keep theirs', { timeout: 60_000 }, async () => {
+    const prior = process.env.APRA_FLEET_SPRINT_LOCK_DIR;
+    const shared = await fsp.mkdtemp(path.join(os.tmpdir(), 'launch-shared-locks-'));
+    process.env.APRA_FLEET_SPRINT_LOCK_DIR = shared;
+    try {
+        const r = await launch('own-locks');
+        assert.equal(r.end, 'begun', r.output);
+        assert.deepEqual(await fsp.readdir(shared), []);
+    } finally {
+        if (prior === undefined) delete process.env.APRA_FLEET_SPRINT_LOCK_DIR; else process.env.APRA_FLEET_SPRINT_LOCK_DIR = prior;
+        await endLaunches();
+        await fsp.rm(shared, { recursive: true, force: true });
+    }
 });
 
 test('a sign-in that cannot be renewed keeps the refusal text', { timeout: 60_000 }, async () => {

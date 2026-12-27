@@ -94,7 +94,7 @@ export async function launchSprint(name, { expired = [], refusal = REFUSED, cred
         },
     });
     cleanups.push(() => fleet.close());
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, APRA_FLEET_DATA_DIR: dataDir, FLEET_SPRINT_FAILURE_GRACE_MS: '0' };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, APRA_FLEET_DATA_DIR: dataDir, APRA_FLEET_SPRINT_LOCK_DIR: await fsp.mkdtemp(path.join(dir, 'locks-')), FLEET_SPRINT_FAILURE_GRACE_MS: '0' };
     for (const k of ['NODE_TEST_CONTEXT', 'APRA_FLEET_TRANSPORT', 'APRA_FLEET_SERVER_CMD', 'APRA_FLEET_SERVER_BIN']) delete env[k];
     const child = spawn(process.execPath, [CLI, '--issue', 'PROJ-1', '--members', members.join(','), ...(roleMap ? ['--role-map', JSON.stringify(roleMap)] : []), '--branch', 'feat/x', '--base', 'main', '--viewer-port', String(viewerPort)],
         { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
