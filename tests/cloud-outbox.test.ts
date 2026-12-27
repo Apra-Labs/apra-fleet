@@ -178,6 +178,36 @@ describe('the watcher', () => {
   });
 });
 
+describe('the real watch', () => {
+  const waitFor = async (ok: () => boolean, ms = 10_000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) if (ok()) return true;
+    return ok();
+  };
+
+  it('a file written by temp name and rename is handed over; switching off while watched removes the folder without a crash; on again watches again', async () => {
+    turnOutboxOn(() => {}, dataDir);
+    const backlog = vi.fn(async () => {});
+    const logs: string[] = [];
+    const w = createOutboxWatcher({ dataDir, handlers: { backlog }, log: (m) => logs.push(m), debounceMs: 50, setTimeout, clearTimeout });
+    const write = async (name: string) => {
+      const out = await seOutbox.createCloudOutbox({ dataDir }).write('backlog', name, async (tmp: string) => { fs.writeFileSync(tmp, `${JSON.stringify({ _type: BACKLOG_EXPORT_HEADER_TYPE, schema: 1, workFolder })}\n`); return { ok: true }; });
+      expect(out.ok).toBe(true);
+    };
+    await write('a.jsonl');
+    expect(await waitFor(() => backlog.mock.calls.length === 1)).toBe(true);
+    turnOutboxOff(dataDir);
+    expect(fs.existsSync(p().dir)).toBe(false);
+    await w.check();
+    await new Promise((r) => setTimeout(r, 200));
+    turnOutboxOn(() => {}, dataDir);
+    await w.check();
+    await write('b.jsonl');
+    expect(await waitFor(() => backlog.mock.calls.length === 2)).toBe(true);
+    w.stop();
+    expect(logs.filter((l) => l.includes('can not be watched'))).toEqual([]);
+  });
+});
+
 describe('the backlog kind', () => {
   const up = () => ({ state: 'up', file: 'x', pid: 1, port: 8787, updatedAt: 'x', ageMs: 1 }) as const;
 
@@ -193,6 +223,23 @@ describe('the backlog kind', () => {
     expect(exp?.text).toContain('"foo-1"');
     expect(await read(agent, { refresh: false })).not.toBeNull();
     expect(calls).toHaveLength(1);
+  });
+
+  it('an unchanged backlog: the time the supervisor confirmed it replaces the older time in the file', async () => {
+    turnOutboxOn(() => {}, dataDir);
+    writeExport(undefined, { checkedAt: '2026-12-01T10:00:00.000Z' });
+    let answer: Record<string, unknown> = { written: false, reason: 'unchanged', workFolder, checkedAt: '2026-12-01T11:30:00.000Z' };
+    const fetchFn = (async () => new Response(JSON.stringify(answer), { status: 200 })) as unknown as typeof fetch;
+    const read = createSupervisedBacklog({ dataDir, liveness: up, fetch: fetchFn, log: () => {} });
+    expect((await read(agent, { refresh: true }))?.header.checkedAt).toBe('2026-12-01T11:30:00.000Z');
+    // Only a refresh asked now counts, and only for this clone, and never an older time.
+    expect((await read(agent, { refresh: false }))?.header.checkedAt).toBe('2026-12-01T10:00:00.000Z');
+    answer = { ...answer, workFolder: '/work/other' };
+    expect((await read(agent, { refresh: true }))?.header.checkedAt).toBe('2026-12-01T10:00:00.000Z');
+    answer = { written: false, reason: 'unchanged', workFolder, checkedAt: '2026-12-01T09:00:00.000Z' };
+    expect((await read(agent, { refresh: true }))?.header.checkedAt).toBe('2026-12-01T10:00:00.000Z');
+    answer = { written: false, reason: 'the beads view skipped its refresh', workFolder, checkedAt: '2026-12-01T12:00:00.000Z' };
+    expect((await read(agent, { refresh: true }))?.header.checkedAt).toBe('2026-12-01T10:00:00.000Z');
   });
 
   it('no export (today\'s path): no switch, supervisor not up, a remote member, or another clone', async () => {

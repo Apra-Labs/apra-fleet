@@ -8,6 +8,8 @@ import { createBacklogExport, backlogExportName, BACKLOG_EXPORT_KIND, registerBa
 import { cloudOutboxPaths, createCloudOutbox } from '../src/supervisor/cloud-outbox.mjs';
 import { createDoltMutex } from '../src/supervisor/dolt-mutex.mjs';
 import { ROUTE_POLICY } from '../src/supervisor/auth.mjs';
+import { EXPORT_MAX_MS } from '../src/supervisor/backlog-export.mjs';
+import { BEADS_IDENTITY_PROBE_TIMEOUT_S } from '../fleet-sprint/beads-identity-check.mjs';
 
 // The supervisor's backlog export for the cloud device sync: written only
 // while the cloud outbox switch exists, after a push (mutex release), at a
@@ -210,6 +212,13 @@ describe('backlog export', () => {
         await timers.fire();
         await be.idle();
         assert.equal(runners.calls.length, 1, 'same rows: no new export');
+        // A refresh asked by the fleet server says when the unchanged backlog was confirmed.
+        view.asOf = 0;
+        const out = await be.refreshNow();
+        assert.equal(out.reason, 'unchanged');
+        assert.equal(out.workFolder, repoRoot);
+        assert.ok(Date.parse(out.checkedAt) >= Date.now() - 5000, out.checkedAt);
+        assert.equal(runners.calls.length, 1);
         be.sprintEnded();
         await timers.fire();
         await be.idle();
@@ -301,5 +310,13 @@ describe('backlog export', () => {
         switchOn();
         const ob = createCloudOutbox({ dataDir });
         await assert.rejects(ob.write('backlog', '../x', async () => ({ ok: true })), TypeError);
+    });
+});
+
+describe('a sprint command outlasts a running export', () => {
+    // bd waits on the beads lock while the export holds it, up to the export's
+    // limit; a sprint probe that gave up before that would fail a launch.
+    test('the beads identity probes wait longer than the export limit plus their own run', () => {
+        assert.ok(BEADS_IDENTITY_PROBE_TIMEOUT_S * 1000 >= EXPORT_MAX_MS * 2, `${BEADS_IDENTITY_PROBE_TIMEOUT_S} s vs export limit ${EXPORT_MAX_MS} ms`);
     });
 });

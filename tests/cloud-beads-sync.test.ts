@@ -1518,6 +1518,24 @@ describe("the supervisor's backlog export (cloud outbox)", () => {
     expect(commands).toEqual([]);
   });
 
+  it('a new export file inside the upload interval is held and sent when it ends, with no further pass', async () => {
+    cloud.projects = [project({ setup: { mode: 'checkout', requestedAt: 2000, state: 'ready' } })];
+    writeBeadsState(stateFile, { version: 1, binding: { deviceId: 'dev-1', workspaceId: 'ws1' }, projects: { p1: { generation: 1, setupDoneFor: 2000, seenRequestedAt: 2000, handledRefreshSeq: 0, state: 'ready' } } });
+    let text = fileText();
+    const sync = makeSync({ supervisedBacklog: async () => ({ header: header(), text }) });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.puts).toHaveLength(1);
+    text = [JSON.stringify({ _type: 'fleet-backlog-export', schema: 1, ...header() }), issue('foo-f1'), issue('foo-f3')].join('\n');
+    await advance(sync, 10_000);
+    await sync.exportFile();
+    await sync.idle();
+    expect(cloud.puts).toHaveLength(1);
+    await advance(sync, 60_000);
+    expect(cloud.puts).toHaveLength(2);
+    expect(JSON.parse(cloud.puts[1].text).issues.map((i: { id: string }) => i.id)).toEqual(['foo-f1', 'foo-f3']);
+  });
+
   it('a new export file before any list: a normal pass runs instead', async () => {
     const sync = makeSync({ supervisedBacklog: async () => ({ header: header(), text: fileText() }) });
     await sync.exportFile();

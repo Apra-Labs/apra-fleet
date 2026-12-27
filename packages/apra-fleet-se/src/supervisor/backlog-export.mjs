@@ -246,7 +246,7 @@ export function createBacklogExport(deps = {}) {
             workFolder: repoRoot,
             member: typeof member === 'string' ? member : null,
             exportedAt: new Date(now()).toISOString(),
-            checkedAt: typeof snap.asOf === 'number' ? new Date(snap.asOf).toISOString() : null,
+            checkedAt: isoOf(snap.asOf),
             remoteTip,
             bdVersion,
             issuePrefix: prefix,
@@ -285,7 +285,9 @@ export function createBacklogExport(deps = {}) {
             writtenSeq = startSeq;
             retryMs = 0;
             if (owed()) schedule(delayMs);
-            return { written: false, reason: 'unchanged' };
+            // The file still holds this backlog: say when the view last
+            // confirmed it, so a reader does not take the export time for it.
+            return { written: false, reason: 'unchanged', workFolder: repoRoot, checkedAt: isoOf(snap.asOf) };
         }
         if (!switchOn()) return { written: false, reason: 'off' };
         const out = await writeExport(snap);
@@ -298,7 +300,7 @@ export function createBacklogExport(deps = {}) {
             last = { exportedAt: out.header.exportedAt, rows: snap.rows.length };
             log(`[backlog-export] wrote the backlog export (${snap.rows.length} issues listed)`);
             if (owed()) schedule(delayMs);
-            return { written: true, exportedAt: out.header.exportedAt };
+            return { written: true, exportedAt: out.header.exportedAt, workFolder: repoRoot, checkedAt: out.header.checkedAt };
         }
         if (out.off) { writtenSeq = seq; force = false; return { written: false, reason: 'off' }; }
         if (out.timedOut) {
@@ -365,6 +367,10 @@ export function createBacklogExport(deps = {}) {
  * POST /api/cloud-backlog-export/refresh (the fleet server of this computer
  * only): one export round now; answers when it is done.
  */
+function isoOf(ms) {
+    return typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
 export function registerBacklogExportRoutes(supervisor, backlogExport, http) {
     const { sendJson } = http;
     supervisor.route('POST', '/api/cloud-backlog-export/refresh', async (req, res) => {

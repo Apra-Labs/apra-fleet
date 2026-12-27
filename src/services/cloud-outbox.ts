@@ -118,16 +118,19 @@ export interface OutboxWatcher {
   idle(): Promise<void>;
 }
 
-function realWatch(dir: string, onEvent: () => void, log: (m: string) => void): () => void {
+function realWatch(dir: string, onEvent: () => void, log: (m: string) => void, onDead: () => void): () => void {
   let w: fs.FSWatcher | null = null;
+  const close = () => { try { w?.close(); } catch { /* closed */ } w = null; };
   try {
     // recursive: the kind folders sit under one folder (Windows, macOS, and Linux on current Node).
     try { w = fs.watch(dir, { persistent: false, recursive: true }, () => onEvent()); } catch { w = fs.watch(path.join(dir, 'backlog'), { persistent: false }, () => onEvent()); }
-    w.on('error', () => { try { w?.close(); } catch { /* closed */ } w = null; });
+    // A removed folder ends the watch with an error on some systems: never
+    // thrown, and the next look opens a new watch once the folder is back.
+    w.on('error', () => { close(); onDead(); });
   } catch (err: any) {
     log(`cloud outbox: the folder can not be watched (${err?.code ?? 'error'}); its files are handled at the normal passes`);
   }
-  return () => { try { w?.close(); } catch { /* closed */ } };
+  return close;
 }
 
 /**
@@ -142,14 +145,20 @@ export function createOutboxWatcher(deps: OutboxWatcherDeps): OutboxWatcher {
   let stopped = false;
   let unwatch: (() => void) | null = null;
 
+  const closeWatch = () => { const u = unwatch; unwatch = null; u?.(); };
   const ensureWatch = () => {
-    if (unwatch || stopped || !outboxSwitchOn(deps.dataDir)) return;
+    if (stopped) return;
+    if (!outboxSwitchOn(deps.dataDir)) { closeWatch(); return; }
+    if (unwatch) return;
     const dir = cloudOutboxPaths(deps.dataDir).dir;
-    unwatch = deps.watch ? deps.watch(dir, () => poke()) : realWatch(dir, () => poke(), deps.log);
+    let dead = false;
+    const u = deps.watch ? deps.watch(dir, () => poke()) : realWatch(dir, () => poke(), deps.log, () => { dead = true; if (unwatch === u) unwatch = null; });
+    if (!dead) unwatch = u;
   };
 
   async function handle(): Promise<void> {
-    if (stopped || !outboxSwitchOn(deps.dataDir)) return;
+    if (stopped) return;
+    if (!outboxSwitchOn(deps.dataDir)) { closeWatch(); handled.clear(); return; }
     for (const kind of CLOUD_OUTBOX_KINDS) {
       const fn = deps.handlers[kind];
       const newest = outboxFiles(kind, deps.dataDir)[0];
@@ -181,8 +190,7 @@ export function createOutboxWatcher(deps: OutboxWatcherDeps): OutboxWatcher {
       stopped = true;
       if (timer !== null) deps.clearTimeout(timer);
       timer = null;
-      unwatch?.();
-      unwatch = null;
+      closeWatch();
     },
     async idle() {
       for (let i = 0; i < 50 && (timer !== null || chain); i++) {
@@ -287,18 +295,30 @@ export function createSupervisedBacklog(deps: SupervisedBacklogDeps): (agent: Ag
     if (!outboxSwitchOn(deps.dataDir)) return null;
     const l = (deps.liveness ?? (() => readSupervisorLiveness(deps.dataDir ? { dataDir: deps.dataDir } : {})))();
     if (l.state !== 'up' || !l.port) return null;
+    // A round that found the backlog unchanged writes no file; its answer says
+    // when the supervisor's view last confirmed the clone current.
+    let confirmedAt: string | null = null;
     if (opts.refresh) {
       try {
         const res = await deps.fetch(`http://127.0.0.1:${l.port}${BACKLOG_EXPORT_REFRESH_ROUTE}`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) });
-        await res.body?.cancel().catch(() => {});
         if (res.status === 404) once('refresh:404', 'cloud beads: the supervisor of this computer keeps no backlog export (an older version); backlogs are read with bd as before');
+        if (res.ok) {
+          const body = await res.json().catch(() => null) as { written?: unknown; reason?: unknown; workFolder?: unknown; checkedAt?: unknown } | null;
+          if (body && (body.written === true || body.reason === 'unchanged') && typeof body.checkedAt === 'string' && typeof body.workFolder === 'string'
+            && sameFolder(body.workFolder, agent.workFolder) && Number.isFinite(Date.parse(body.checkedAt))) confirmedAt = body.checkedAt;
+        } else {
+          await res.body?.cancel().catch(() => {});
+        }
       } catch {
         once('refresh:failed', 'cloud beads: the supervisor did not answer a backlog export refresh; its last export is used when there is one');
       }
     }
     for (const f of outboxFiles('backlog', deps.dataDir)) {
       const exp = readBacklogExport(f.file);
-      if (exp && sameFolder(exp.header.workFolder, agent.workFolder)) return exp;
+      if (!exp || !sameFolder(exp.header.workFolder, agent.workFolder)) continue;
+      const fileAt = typeof exp.header.checkedAt === 'string' ? Date.parse(exp.header.checkedAt) : NaN;
+      if (confirmedAt && !(Date.parse(confirmedAt) <= fileAt)) return { ...exp, header: { ...exp.header, checkedAt: confirmedAt } };
+      return exp;
     }
     return null;
   };

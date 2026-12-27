@@ -22,7 +22,7 @@ function hasBd(): boolean {
   try { execFileSync('bd', ['version'], { stdio: 'ignore', shell: process.platform === 'win32', timeout: 30_000 }); return true; } catch { return false; }
 }
 
-const ISSUES = 1000;
+const ISSUES = 3000;
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bd-lock-wait-'));
 const home = path.join(root, 'home');
 const db = path.join(root, 'db');
@@ -65,7 +65,16 @@ const COMMANDS = [
   `bd dolt push`,
 ];
 
-const run = hasBd() ? describe : describe.skip;
+// Every bd this file starts, the supervisor's runner included (it inherits
+// process.env), sees only the temp folders.
+const ENV_KEYS = ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'APRA_FLEET_DATA_DIR', 'FLEET_SE_DATA_DIR', 'BEADS_ACTOR'] as const;
+const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+for (const k of ENV_KEYS) process.env[k] = env[k];
+
+const restoreEnv = () => { for (const k of ENV_KEYS) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; } };
+const bdHere = hasBd();
+const run = bdHere ? describe : describe.skip;
+if (!bdHere) { restoreEnv(); fs.rmSync(root, { recursive: true, force: true }); }
 
 run('backlog commands wait while the supervisor export runs (real bd)', () => {
   beforeAll(async () => {
@@ -87,7 +96,10 @@ run('backlog commands wait while the supervisor export runs (real bd)', () => {
     expect((await sh('bd dolt push')).code).toBe(0);
   }, 600_000);
 
-  afterAll(() => { fs.rmSync(root, { recursive: true, force: true }); });
+  afterAll(() => {
+    restoreEnv();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
 
   it.each(COMMANDS)('%s', async (cmd) => {
     const file = path.join(root, `export-${Date.now()}.jsonl`);
@@ -95,7 +107,7 @@ run('backlog commands wait while the supervisor export runs (real bd)', () => {
     const holder = realBacklogExportRunners.runExport({ cwd: db, file, headerLine: '{"_type":"fleet-backlog-export"}', maxMs: 60_000 });
     let holderEnd = 0;
     void holder.then(() => { holderEnd = Date.now(); });
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => setTimeout(r, 100));
     const r = await sh(cmd);
     const h = await holder;
     // The export ran when the command started, and both finished well.
