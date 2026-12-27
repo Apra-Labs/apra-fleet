@@ -325,6 +325,10 @@ the switch off, is not affected by any failure in the cloud code.
   sent its list again: the rules it held are unknown. The refusal, `credential_store_list` and the fleet
   log say so. Turning `cloud.deviceSync` off ends this too, but it also removes the git sign-ins made from cloud
   secrets from the members.
+- **If the cloud credential of this computer cannot be read** when the server starts (`hub-credentials.json`
+  is there but damaged or not readable), the sync cannot start and the cloud's rules are unknown: no secret
+  is used, local ones included, until a restart with a readable file (`apra-fleet join` with a new key writes
+  one) or with `cloud.deviceSync` off. The fleet log names the file.
 - **When the cloud refuses this computer** (its own 401, for example after the computer was revoked),
   the cloud secrets are held back at once and the cloud is asked again after 5 minutes. If it refuses
   again, they are deleted and the git sign-ins made from them are removed. When a heartbeat is accepted

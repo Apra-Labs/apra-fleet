@@ -293,7 +293,9 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
     expiryTimer = null;
     const next = cloudRecords(agents()).filter(({ rec }) => !rec.cloudSecret.removal && rec.cloudSecret.expiresAt !== undefined).map(({ rec }) => rec.cloudSecret.expiresAt!);
     if (stopped || next.length === 0) return;
-    expiryTimer = deps.setTimeout(() => { expiryTimer = null; reconcile(); }, Math.min(MAX_TIMER_MS, Math.max(0, Math.min(...next) - now())));
+    const ms = Math.min(...next) - now();
+    // Past and still not marked: the records could not be written. Not at once again.
+    expiryTimer = deps.setTimeout(() => { expiryTimer = null; reconcile(); }, ms > 0 ? Math.min(MAX_TIMER_MS, ms) : RETRY_FIRST_MS);
   }
 
   /** The work of one member, by the records as they are when it starts. */

@@ -113,3 +113,18 @@ export function cloudDeviceSyncEnabled(
 ): boolean {
   return switchOn() && joined();
 }
+
+/**
+ * True when this device has joined and its credential file is there but cannot
+ * be used, so the sync cannot start although it may apply. A missing file (it
+ * left) and the file of the retired join flow are not that.
+ */
+export function deviceCredentialsUnusable(): boolean {
+  if (!deviceHasJoined()) return false;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8')) as { jwt?: unknown } | null;
+    return typeof parsed?.jwt !== 'string' && readDeviceCredentials() === null;
+  } catch (err: any) {
+    return err?.code !== 'ENOENT';
+  }
+}

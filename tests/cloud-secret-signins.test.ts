@@ -309,6 +309,20 @@ describe('the sign-in follows the cloud secret', () => {
     expect(logs.join('\n')).toMatch(new RegExp(`build-box was removed: .*${text}`));
   });
 
+  it('expired while the records cannot be written: looked at again after a while, not at once and without end', async () => {
+    store.applyManifest([entry({ expiresAt: clock + 1000 })]); signIns.reconcile(); await signIns.idle();
+    clock += 1000;
+    const due = timers.find((t) => t.ms === 1000)!;
+    timers = [];
+    const write = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); });
+    try { due.fn(); await signIns.idle(); } finally { write.mockRestore(); }
+    expect(signInOf()?.removal).toBeUndefined();
+    expect(timers.length).toBeGreaterThan(0);
+    expect(timers.filter((t) => t.ms < RETRY_FIRST_MS)).toEqual([]);
+    timers[0].fn(); await signIns.idle();
+    expect(fileOf()).toBeUndefined();
+  });
+
   it('shared with nobody any more: removed also from a member whose cloud id is not known', async () => {
     await github();
     await list(entry({ deviceLinked: false, members: [] }));

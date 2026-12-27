@@ -387,6 +387,17 @@ describe('stored on the computer', () => {
     expect(JSON.stringify(await credentialStoreUpdate({ name: NAME, network_policy: 'allow' }))).toContain('in the cloud console');
   });
 
+  it('credential_store_update: its advice to delete says when a local secret of that name goes with it', async () => {
+    const refusal = async () => JSON.stringify(await credentialStoreUpdate({ name: NAME, network_policy: 'allow' }));
+    secret({ updatedAt: Date.now() + 60_000 });
+    await start();
+    expect(await refusal()).toContain('detaches it from this computer only.');
+    credentialSet(NAME, 'local-value', true, 'allow');
+    expect(await refusal()).toContain('it also deletes the local secret of the same name');
+    credentialDelete(NAME);
+    expect(credentialList().map((c) => c.name)).not.toContain(NAME);
+  });
+
   it('deleted here: gone from the file and still gone after a restart without a connection, also when the command line did it', async () => {
     secret();
     secret({ id: 's2', name: 'CLI_KEY' });

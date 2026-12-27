@@ -22,8 +22,9 @@ export async function credentialStoreUpdate(input: CredentialStoreUpdateInput): 
   }
 
   // A cloud secret that counts here, or would as soon as its value arrives.
-  if (cloudSecretList().some((c) => c.meta.name === input.name && (c.wins !== 'local' || c.newer))) {
-    return toolRefusal(`[FAIL] '${input.name}' is a secret of the cloud workspace and cannot be changed on this computer. Change its members, expiry or network policy in the cloud console. To stop using it here, delete it with credential_store_delete: that detaches it from this computer only.`);
+  const cloud = cloudSecretList().find((c) => c.meta.name === input.name && (c.wins !== 'local' || c.newer));
+  if (cloud) {
+    return toolRefusal(`[FAIL] '${input.name}' is a secret of the cloud workspace and cannot be changed on this computer. Change its members, expiry or network policy in the cloud console. To stop using it here, delete it with credential_store_delete: that detaches it from this computer only${cloud.wins ? ', but it also deletes the local secret of the same name' : ''}.`);
   }
 
   const existing = credentialResolve(input.name);

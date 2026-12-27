@@ -18,7 +18,7 @@
  * This module imports no cloud module at load time on purpose.
  */
 import fs from 'node:fs';
-import { cloudSyncEnded, deviceUsesCloud } from './cloud-joined.js';
+import { cloudSyncEnded, deviceCredentialsUnusable, deviceUsesCloud } from './cloud-joined.js';
 import { blockSecretsWithoutCloudStore, cloudSecretsPath } from './cloud-secret-gate.js';
 import { anyCloudSignIn } from './vcs-credential-record.js';
 
@@ -81,7 +81,7 @@ export async function startCloudServices(
   // Fail closed: where the sync applies but did not start, the cloud's secret
   // policies are unknown, so no secret resolves (see cloud-secret-gate.ts).
   if (!sync && blockSecretsWithoutCloudStore()) {
-    try { log('cloud secret sync is on but did not start: every secret is refused until the server restarts with it working, or with cloud.deviceSync off'); } catch { /* never stops the server */ }
+    try { log(`cloud secret sync is on but did not start${deviceCredentialsUnusable() ? ' (hub-credentials.json, the cloud credential of this computer, cannot be read; if a restart does not help, run apra-fleet join with a new key)' : ''}: every secret is refused until the server restarts with it working, or with cloud.deviceSync off`); } catch { /* never stops the server */ }
   }
 
   // Keeps a joined device marked Connected in the cloud (apra-fleet join).

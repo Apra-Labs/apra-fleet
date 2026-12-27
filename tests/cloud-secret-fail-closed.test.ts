@@ -43,7 +43,7 @@ beforeEach(() => {
 afterEach(() => {
   setActiveCloudSecretStore(null);
   resetCloudSecretsBlock();
-  for (const f of [CONFIG, INSTALL_ID_PATH, HUB_CREDENTIALS_PATH]) fs.rmSync(f, { force: true });
+  for (const f of [CONFIG, INSTALL_ID_PATH, HUB_CREDENTIALS_PATH]) fs.rmSync(f, { recursive: true, force: true });
   _resetCache();
   credentialDelete(NAME);
   credentialDelete(SESSION);
@@ -139,7 +139,34 @@ describe('the backlog snapshots fail to load on a joined device with cloud.devic
   });
 });
 
+describe('a joined device with cloud.deviceSync on whose credential file cannot be used', () => {
+  it.each([['damaged', '{"ser'], ['empty', ''], ['incomplete', '{"server":"https://cloud.invalid"}'], ['unreadable', null]])('%s: every secret is refused, and the log names the file', async (_what, content) => {
+    device({ joined: true, sync: true });
+    fs.rmSync(HUB_CREDENTIALS_PATH);
+    if (content === null) fs.mkdirSync(HUB_CREDENTIALS_PATH); else fs.writeFileSync(HUB_CREDENTIALS_PATH, content);
+    const logs: string[] = [];
+    // The real sync: without a credential it does not start.
+    const handle = await startCloudServices((m) => logs.push(m), deps(realCloudStartupDeps.importSync));
+    handle.stop();
+    expect(credentialResolve(NAME, 'm')).toEqual({ denied: expect.stringContaining('the policy the cloud sets for this name is unknown'), unavailable: true });
+    expect(logs.filter((l) => l.includes('hub-credentials.json') && l.includes('every secret is refused'))).toHaveLength(1);
+  });
+});
+
 describe('any other device', () => {
+  it.each([
+    ['left: no credential file', true, null],
+    ['the file of the retired join flow', true, '{"hubUrl":"h","jwt":"j"}'],
+    ['never joined, a damaged file', false, '{"ser'],
+    ['cloud.deviceSync off, a damaged file', true, '{"ser', false],
+  ] as [string, boolean, string | null, boolean?][])('%s: no secret is refused', async (_what, joined, content, sync = true) => {
+    device({ joined, sync });
+    fs.rmSync(HUB_CREDENTIALS_PATH, { force: true });
+    if (content !== null) fs.writeFileSync(HUB_CREDENTIALS_PATH, content);
+    (await startCloudServices(vi.fn(), deps(realCloudStartupDeps.importSync))).stop();
+    expect(credentialResolve(NAME, 'm')).toMatchObject({ plaintext: 'fake-local-value' });
+  });
+
   it.each([
     ['never joined', { joined: false, sync: false }],
     ['never joined, cloud.deviceSync on', { joined: false, sync: true }],
