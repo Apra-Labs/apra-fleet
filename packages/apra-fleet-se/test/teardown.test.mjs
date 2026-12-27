@@ -844,6 +844,19 @@ describe('the instance record and the placements', () => {
         assert.ok(ctl.warnings().some((t) => t.includes(dir)), 'the sprint result names the record');
     });
 
+    test('the pull request gets at most five short warnings, however many teardowns failed', async () => {
+        const section = `\`\`\`\nnode stop.mjs ${'x'.repeat(500)}\n\`\`\`\nCheck: \`node status.mjs\`\n`;
+        const { ctl } = controller({ sectionText: section, answers: { 'node stop.mjs': { ok: false, output: '', exitCode: 1, error: 'Exit code 1' } } });
+        await ctl.prepare('d');
+        await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        for (let i = 0; i < 8; i++) await ctl.afterDeploy({ member: 'd', cycle: 1 });
+        assert.equal(ctl.warnings().length, 8);
+        const pub = ctl.publicWarnings();
+        assert.equal(pub.length, 6);
+        assert.equal(pub[5], '3 more; see the sprint log.');
+        assert.ok(pub.every((w) => w.length <= 303), JSON.stringify(pub.map((w) => w.length)));
+    });
+
     test('a member without a fitting block: the pull request warning names no record file', async () => {
         const { ctl, dir } = controller({ sectionText: '\n```sh\nsh stop.sh\n```\nCheck: `sh status.sh`\n', target: WIN_PS });
         await ctl.prepare('d');
