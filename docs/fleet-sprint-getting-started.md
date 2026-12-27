@@ -208,7 +208,11 @@ own role definition):
   The teardown passed when every command exited 0 and the check command
   exited 0 and printed the expected text. A failed teardown is reported
   (member, commands, check output) as a sprint warning; the next deploy on that
-  member runs the teardown first and is not started if it fails again. Rules:
+  member runs the teardown first and is not started if it fails again. When a
+  deploy fails with nothing left to develop and the teardown after it passed,
+  the deploy and the integration test run once more in the same cycle; if that
+  deploy fails too, the sprint ends as not passed, naming the deploy failure,
+  and the work stays on its branch. Rules:
   stopping nothing must succeed (running it twice, or with nothing up, must
   exit 0 -- so use a check that exits 0 when everything is gone); stop what the
   deploy started (a pid file or the project's own stop script), never

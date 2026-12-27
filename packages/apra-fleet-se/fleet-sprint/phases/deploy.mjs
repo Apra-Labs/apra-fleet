@@ -183,6 +183,30 @@ export function shouldRetryDeployInCycle({ deployedThisCycle, nothingLeftToDevel
 }
 
 /**
+ * END RULE: the deploy failed twice in one cycle -- the attempt and its
+ * in-cycle retry (shouldRetryDeployInCycle) -- with nothing left to develop
+ * (no ready bead before the deploy, and no open bead at goal outside the
+ * verify set after it).
+ * No later cycle can change that, so the sprint ends now as not passed,
+ * naming the deploy failure; the work stays on its branch (nothing is
+ * reverted). The caller exits the cycle loop to the finish phases, where
+ * the deploy-failure verdict gate forces FAIL. Kept in this one function
+ * and its one call site so it can be changed on its own.
+ *
+ * @returns {{ reason: string }|null}
+ */
+export function repeatedDeployFailureEnd({ deployRetriedThisCycle, lastDeployFailure, nothingLeftToDevelop, developableOpenIds = [] }) {
+    if (!deployRetriedThisCycle || !lastDeployFailure || !nothingLeftToDevelop) return null;
+    // Open work at goal outside the verify set (a blocked bead, a bug that
+    // needs planning) can still move: the existing bounded paths handle it.
+    if (Array.isArray(developableOpenIds) && developableOpenIds.length > 0) return null;
+    return {
+        reason: `the deploy failed twice in cycle ${lastDeployFailure.cycle} (the attempt and its retry after a teardown that passed) ` +
+            `with nothing left to develop. ${formatDeployFailureReason(lastDeployFailure)}`,
+    };
+}
+
+/**
  * Runs the per-cycle Deploy phase.
  *
  * @param {object} state Explicit phase state; see this file's header.

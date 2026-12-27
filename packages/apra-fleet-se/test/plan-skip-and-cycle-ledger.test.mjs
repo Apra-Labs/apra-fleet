@@ -6,7 +6,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { planSkipDecision } from '../fleet-sprint/plan-skip.mjs';
-import { shouldRetryDeployInCycle } from '../fleet-sprint/phases/deploy.mjs';
+import { shouldRetryDeployInCycle, repeatedDeployFailureEnd } from '../fleet-sprint/phases/deploy.mjs';
 import {
     ledgerOf, recordPlan, recordReview, recordDeploy, recordTeardown, recordInteg, recordCommits,
     renderCycleLedger, parseGitLogLines, newCommits, LEDGER_MAX_COMMITS,
@@ -76,6 +76,24 @@ describe('in-cycle deploy retry rule', () => {
         assert.equal(shouldRetryDeployInCycle({ ...base, nothingLeftToDevelop: false }), false);
         assert.equal(shouldRetryDeployInCycle({ ...base, deploySetAside: { reason: 'permissions' } }), false);
         assert.equal(shouldRetryDeployInCycle({ ...base, stopped: true }), false);
+    });
+});
+
+describe('end rule: a deploy that failed twice in one cycle with nothing left to develop', () => {
+    const failure = { cycle: 2, notes: 'port 3001 in use' };
+    test('ends the sprint and names the deploy failure', () => {
+        const end = repeatedDeployFailureEnd({ deployRetriedThisCycle: true, lastDeployFailure: failure, nothingLeftToDevelop: true });
+        assert.match(end.reason, /failed twice in cycle 2/);
+        assert.match(end.reason, /Deploy FAILED in the last cycle \(C2\)/);
+        assert.match(end.reason, /port 3001 in use/);
+    });
+    test('does not fire without a retry, when the retry passed, or with work left', () => {
+        assert.equal(repeatedDeployFailureEnd({ deployRetriedThisCycle: false, lastDeployFailure: failure, nothingLeftToDevelop: true }), null);
+        assert.equal(repeatedDeployFailureEnd({ deployRetriedThisCycle: true, lastDeployFailure: null, nothingLeftToDevelop: true }), null);
+        assert.equal(repeatedDeployFailureEnd({ deployRetriedThisCycle: true, lastDeployFailure: failure, nothingLeftToDevelop: false }), null);
+        // The ready set was empty, but open work at goal outside the verify set remains.
+        assert.equal(repeatedDeployFailureEnd({ deployRetriedThisCycle: true, lastDeployFailure: failure, nothingLeftToDevelop: true, developableOpenIds: ['p-7'] }), null);
+        assert.ok(repeatedDeployFailureEnd({ deployRetriedThisCycle: true, lastDeployFailure: failure, nothingLeftToDevelop: true, developableOpenIds: [] }));
     });
 });
 

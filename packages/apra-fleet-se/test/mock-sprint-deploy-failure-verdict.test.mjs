@@ -287,3 +287,53 @@ test('mock sprint: deploy.md Teardown -- teardown right after a failed deploy, a
         assert.ok(run.result.warnings.some((w) => /Teardown FAILED on local/.test(w)), JSON.stringify(run.result.warnings));
     });
 });
+
+// End rule: with a Teardown that passes, a failed deploy with nothing left to
+// develop runs once more in the same cycle; when that fails too the sprint
+// ends at once as not passed, naming the deploy failure, and the branch keeps
+// its work (nothing reverted or deleted).
+test('mock sprint: a deploy that fails twice in one cycle with nothing left to develop ends the sprint as not passed, naming the deploy failure', async () => {
+    await withScenarioMarkers('deploytwicefail', async () => {
+        const TD_SHA = 'a'.repeat(40);
+        const order = [];
+        const onCommand = async ({ command }) => {
+            if (command === 'git rev-parse --verify origin/main') return mockCmdResult(0, `${TD_SHA}\n`, '');
+            if (command === `git ls-tree --name-only ${TD_SHA} -- deploy.md`) return mockCmdResult(0, 'deploy.md\n', '');
+            if (command === `git show ${TD_SHA}:deploy.md`) {
+                return mockCmdResult(0, '## Deploy\n```\nnpm publish\n```\n## Teardown\n```\nnode scripts/server.mjs stop\n```\nCheck: `node scripts/server.mjs status` prints `stopped`\n', '');
+            }
+            if (command === 'node scripts/server.mjs stop') { order.push('teardown'); return mockCmdResult(0, '', ''); }
+            if (command === 'node scripts/server.mjs status') return mockCmdResult(0, 'stopped\n', '');
+            return undefined;
+        };
+        let deployCalls = 0;
+        const run = await runDevelopLoopScenario('deploytwicefail', {
+            onCommand,
+            members: ['local'],
+            taskSpecs: [{ title: 'Task: work that is done but cannot be deployed' }],
+            maxCycles: 3,
+            withRunbooks: true,
+            doerHandler: closeAssignedDoer,
+            reviewerHandler: approvingReviewer,
+            deployHandler: async () => {
+                deployCalls++;
+                order.push('deploy');
+                return { content: [{ text: JSON.stringify({ deployed: false, notes: DEPLOY_NOTES }) }] };
+            },
+            finalReviewHandler: rubberStampPass,
+        });
+        assert.ok(!run.error, `ends, does not crash: ${run.error && run.error.message}`);
+        assert.equal(deployCalls, 2, 'the attempt and one retry, both in cycle 1');
+        assert.deepEqual(order, ['deploy', 'teardown', 'deploy', 'teardown'], JSON.stringify(order));
+        assert.ok(run.logs.some((l) => /Cycle 1: ending the sprint as not passed -- the deploy failed twice in cycle 1/.test(l) && l.includes(DEPLOY_NOTES)),
+            JSON.stringify(run.logs.filter((l) => /ending the sprint/.test(l))));
+        assert.ok(!run.dispatched.some((d) => d.agent === 'integ-test-runner'), 'no integration test against a failed deploy');
+        assert.equal(run.result.verdict, 'FAIL');
+        assert.equal(run.result.status, 'failed', 'not passed: neither success-with-warnings nor a crash');
+        assert.match(run.result.notes, /Deploy FAILED in the last cycle \(C1\)/);
+        assert.ok(run.result.notes.includes(DEPLOY_NOTES));
+        // The work stays on its branch: no reset, revert or branch deletion.
+        assert.ok(!run.commandLog.some((c) => /git (reset|revert)\b|push\b.*(--delete|:refs\/heads)|branch -D/.test(c)), 'nothing is reverted or deleted');
+        assert.ok(findPrCreate(run.commandLog), 'the finish phases still publish the branch');
+    });
+});

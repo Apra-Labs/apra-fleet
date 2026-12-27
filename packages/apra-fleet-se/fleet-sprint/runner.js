@@ -173,7 +173,7 @@ import { runDevelopPhase, plannedDoerTiers } from './phases/develop.mjs';
 // around Deploy, and the dashboard/still-open loop control after Review,
 // stayed here.
 import { runReviewPhase, runReviewCatchUpPhase } from './phases/review.mjs';
-import { runDeployPhase, latestDeployFailure, formatDeployFailureReason, formatDeploySetAsideNotes, DEPLOY_RETRY_CYCLE_LIMIT, shouldRetryDeployInCycle } from './phases/deploy.mjs';
+import { runDeployPhase, latestDeployFailure, formatDeployFailureReason, formatDeploySetAsideNotes, DEPLOY_RETRY_CYCLE_LIMIT, shouldRetryDeployInCycle, repeatedDeployFailureEnd } from './phases/deploy.mjs';
 import { collectSetAsideEntries, evaluateSetAsideStall, formatSetAsideStallMessage, stuckBehindSetAside, collectWaitEntries, closedWorkThisRun, stallSettlementSummary, buildSetAsideCarryOver, buildPlanRejectedCarryOver, formatCarryOverNotes } from './set-aside.mjs';
 import { NEEDS_EXTERNAL_EVIDENCE_CYCLE_LIMIT, recordInconclusiveVerifyCycle, stillOpenVerifyIdsForExit, syncDeferredVerifyIds, buildVerifyCarryOver, formatVerifyCarryOverNotes } from './verify-carry-over.mjs';
 // apra-fleet-3swo.6.8: the next two phase() boundaries -- the per-cycle Integ
@@ -5102,6 +5102,20 @@ async function runSprintCycle(context) {
         if (cycleStall && cycleStall.carryOver) {
             carryOverExit = cycleStall.carryOver;
             log(`Cycle ${cycle}: ${formatCarryOverNotes(carryOverExit)} Exiting cycle loop to Finalization${carryOverExit.atGoalIds.length > 0 ? '; the sprint verdict will be FAIL' : ''}.`);
+            endGroup();
+            break;
+        }
+
+        // End rule (repeatedDeployFailureEnd): the deploy failed twice in
+        // this cycle with nothing left to develop -- end as not passed now,
+        // naming the deploy failure; Final Review's deploy-failure gate forces
+        // FAIL and the branch keeps its work.
+        const deployFailureEnd = repeatedDeployFailureEnd({
+            deployRetriedThisCycle, lastDeployFailure, nothingLeftToDevelop,
+            developableOpenIds: openAtGoal.map((b) => b.id).filter((id) => !verifySetThisCycle.includes(id)),
+        });
+        if (deployFailureEnd) {
+            log(`Cycle ${cycle}: ending the sprint as not passed -- ${deployFailureEnd.reason} The work stays on its branch.`);
             endGroup();
             break;
         }
