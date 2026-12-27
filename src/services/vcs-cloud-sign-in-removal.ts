@@ -5,7 +5,7 @@
  */
 import type { Agent } from '../types.js';
 import { getOsCommands } from '../os/index.js';
-import { GIT_HELPER_GONE, GIT_HELPER_SHA256, gitCredentialHelperStem } from '../os/os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_SHA256, GIT_HELPER_THERE, gitCredentialHelperStem } from '../os/os-commands.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { decryptPassword } from '../utils/crypto.js';
 import { getAgent } from './registry.js';
@@ -20,9 +20,10 @@ import { cancelCredentialCleanup } from './credential-cleanup.js';
  * with the record goes the only thing that knows of their files. Of a sign-in
  * that may hold a cloud value (a deploy over it broke off) the file goes only
  * when it does hold it. No other sign-in is touched. Returns the ones that are
- * still there, as text.
+ * still there, as text. `mustBeThere`: this may be another computer, so a file
+ * that is not there was not removed (its name has the member's id in it).
  */
-export async function takeAwayCloudSignIns(agent: Agent, reachable: boolean): Promise<string[]> {
+export async function takeAwayCloudSignIns(agent: Agent, reachable: boolean, mustBeThere = false): Promise<string[]> {
   const left: string[] = [];
   const suffix = getAgentOS(agent) === 'windows' ? '.bat' : '';
   for (const [label, rec] of Object.entries(getAgent(agent.id)?.vcsCredentials ?? {})) {
@@ -39,6 +40,7 @@ export async function takeAwayCloudSignIns(agent: Agent, reachable: boolean): Pr
             if (r.code !== 0) throw new Error('the command failed on the member');
             return r.stdout;
           };
+          if (mustBeThere && !(await exec(cmds.gitCredentialHelperCheck(label, agent.id))).includes(GIT_HELPER_THERE)) return false;
           if (rec.unsettled) {
             const out = await exec(cmds.gitCredentialHelperDigest(label, agent.id));
             if (!out.includes(GIT_HELPER_SHA256 + decryptPassword(rec.unsettled.digest))) return out.includes(GIT_HELPER_SHA256) || out.includes(GIT_HELPER_GONE);
@@ -59,14 +61,15 @@ export async function takeAwayCloudSignIns(agent: Agent, reachable: boolean): Pr
  * Before a member is pointed at another computer or account: its sign-ins from
  * cloud secrets are taken off the old one, and their records dropped either
  * way, so that nothing is later looked for, or called removed, on the new one.
- * Returns what to tell the person.
+ * What could not be removed there is looked for at the new address: it can be
+ * the same computer. Returns what to tell the person.
  */
-export async function cloudSignInsBeforeMove(agent: Agent): Promise<string[]> {
+export async function cloudSignInsBeforeMove(agent: Agent, moved: Agent): Promise<string[]> {
   const labels = Object.entries(getAgent(agent.id)?.vcsCredentials ?? {}).filter(([, r]) => r.cloudSecret || r.unsettled);
   if (labels.length === 0) return [];
-  let reachable = false;
-  try { reachable = (await getStrategy(agent).testConnection()).ok; } catch { /* not reachable */ }
-  const left = await takeAwayCloudSignIns(agent, reachable);
+  const reachable = async (a: Agent): Promise<boolean> => { try { return (await getStrategy(a).testConnection()).ok; } catch { return false; } };
+  let left = await takeAwayCloudSignIns(agent, await reachable(agent));
+  if (left.length > 0 && await reachable(moved)) left = await takeAwayCloudSignIns(moved, true, true);
   for (const [label] of labels) {
     changeVcsRecord(agent.id, label, (r) => { const { unsettled: _note, ...rest } = r; return r.cloudSecret ? null : rest; });
     if (!getAgent(agent.id)?.vcsCredentials?.[label]) cancelCredentialCleanup(agent.id, label);

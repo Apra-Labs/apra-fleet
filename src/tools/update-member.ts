@@ -297,7 +297,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   }
 
   if (existing.agentType === 'remote' && (hostChanged || portChanged || (!!input.username && input.username !== existing.username))) {
-    warnings.push(...await cloudSignInsBeforeMove(existing));
+    warnings.push(...await cloudSignInsBeforeMove(existing, { ...existing, ...updates }));
   }
 
   const updated = updateInRegistry(existing.id, updates);

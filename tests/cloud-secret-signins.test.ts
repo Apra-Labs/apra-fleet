@@ -41,6 +41,8 @@ vi.mock('../src/services/cloud-joined.js', async (orig) => ({ ...(await orig() a
 /** The helper files on each fake member, and which members are away. */
 const files = new Map<string, Map<string, string>>();
 const away = new Set<string>();
+/** Addresses where nothing answers (any more). */
+const deadHosts = new Set<string>();
 const hangs = new Set<string>();
 /** Members where a write command ends well and changes nothing. */
 const deaf = new Set<string>();
@@ -52,10 +54,10 @@ const sent: { id: string; cmd: string }[] = [];
 let onSend: ((id: string, cmd: string) => void) | null = null;
 
 vi.mock('../src/services/strategy.js', () => ({
-  getStrategy: (agent: { id: string }) => ({
-    testConnection: async () => { if (hangs.has(agent.id)) await new Promise(() => {}); return { ok: !away.has(agent.id), latencyMs: 1 }; },
+  getStrategy: (agent: { id: string; host?: string }) => ({
+    testConnection: async () => { if (deadHosts.has(agent.host!)) return { ok: false, latencyMs: 1 }; if (hangs.has(agent.id)) await new Promise(() => {}); return { ok: !away.has(agent.id), latencyMs: 1 }; },
     execCommand: async (cmd: string) => {
-      if (away.has(agent.id)) throw new Error(`cannot reach it: ${cmd}`);
+      if (away.has(agent.id) || deadHosts.has(agent.host!)) throw new Error(`cannot reach it: ${cmd}`);
       sent.push({ id: agent.id, cmd });
       onSend?.(agent.id, cmd);
       const held = files.get(agent.id) ?? files.set(agent.id, new Map()).get(agent.id)!;
@@ -115,7 +117,7 @@ beforeEach(async () => {
   backupAndResetRegistry();
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-signins-'));
   clock = Date.now();
-  logs = []; files.clear(); away.clear(); hangs.clear(); deaf.clear(); lost.clear(); odd.clear(); sent.length = 0; onSend = null; joined.ended = null;
+  logs = []; files.clear(); away.clear(); hangs.clear(); deaf.clear(); lost.clear(); odd.clear(); deadHosts.clear(); sent.length = 0; onSend = null; joined.ended = null;
   member = makeTestAgent({ friendlyName: 'build-box', os: 'linux' });
   addAgent(member);
   newServer();
@@ -590,6 +592,26 @@ describe('update_member to another host, port or user', () => {
     await list();
     expect(fileOf()).toBeDefined();
     expect(logs.join('\n')).not.toContain('was removed');
+  });
+
+  it.each([['made from a cloud secret', false], ['that may hold a cloud value', true]])('the same computer has a new address: a sign-in %s is removed there', async (_n, noted) => {
+    if (noted) { signIns.stop(); await github({ token: 'typed-by-hand' }); lost.add(member.id); }
+    await github();
+    lost.clear();
+    expect(fileOf()).toContain(`v1-${MARK}`);
+    deadHosts.add(member.host!);
+    const text = String(await updateMember({ member_id: member.id, host: 'new-address.example' } as any));
+    expect(fileOf()).toBeUndefined();
+    expect(text).not.toContain('could not be removed');
+    expect(getAgent(member.id)!.vcsCredentials).toEqual({});
+  });
+
+  it('another computer at the new address: no file there is no removal, the answer names the one that stays', async () => {
+    await github();
+    deadHosts.add(member.host!);
+    files.delete(member.id);
+    expect(String(await updateMember({ member_id: member.id, host: 'other.example' } as any))).toContain('could not be removed from');
+    expect(sent.filter((s) => s.cmd.startsWith('rm -f') && s.cmd.includes('credential-github.'))).toEqual([]);
   });
 
   it('another change of the member leaves them alone', async () => {
