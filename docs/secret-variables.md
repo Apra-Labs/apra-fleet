@@ -320,6 +320,13 @@ the switch off, is not affected by any failure in the cloud code.
     secrets are filled in, so a prompt holds `{{secret.NAME}}`, not the value. This is best effort:
     a secret that nobody declared can slip through. **Names, e-mail addresses, folder names and the
     project's source code that prompts and replies quote are sent as they are.**
+  - The text of the role is the one the member has installed: the server compares the hash of the
+    member's role file with its own (one look per member and version an hour, local members in this
+    user's home, remote ones over their connection) and sends its own text when they match, the
+    member's file when not, and none when it cannot tell. This never delays a dispatch.
+  - When the cloud answers that the project's supervisor generation changed, the server reads the
+    project list again and sends with the new one; when this computer no longer supervises the
+    project, that sprint's recorded texts are deleted at once.
   - A prompt is uploaded when it is sent and again when it ended, then its file is deleted. The log
     goes in numbered parts: a part is closed at 5,000 lines or 2,000,000 bytes and never changes again;
     the open part is sent at most every 60 seconds and once at the end; at most 100 parts. Upload

@@ -8,9 +8,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
-  createCloudSprintTexts, memberInstruction, buildPromptFile, fitPromptFile, cutMiddle, fillPart, parseLocalPrompt, stepAt, textCleaner,
+  createCloudSprintTexts, createRoleTextResolver, memberInstruction, buildPromptFile, logLine, fitPromptFile, cutMiddle, fillPart, parseLocalPrompt, stepAt, textCleaner,
   type CloudSprintTexts, type CloudSprintTextsDeps,
 } from '../src/services/cloud-sprint-texts.js';
 import { createTextsSwitch, type TextsSwitch } from '../src/services/cloud-texts-switch.js';
@@ -68,7 +69,7 @@ function make(over: Partial<CloudSprintTextsDeps> = {}): CloudSprintTexts {
     setTimeout: (fn, ms) => { const id = ++nextId; timers.push({ at: clock + ms, fn, id }); return id; },
     clearTimeout: (h) => { timers = timers.filter((t) => t.id !== h); },
     switch: sw, secretValues: () => [SECRET, 'DEVICE-CRED'], now: () => clock, random: () => 1, dataDir: dir,
-    memberProvider: () => 'claude', roleText: (_p, role) => `You are the ${role}. ${SECRET}`, instruction: (r) => `Read the task file${r ? ' again' : ''}.`,
+    memberProvider: () => 'claude', roleText: (_m, _p, role) => `You are the ${role}. ${SECRET}`, instruction: (r) => `Read the task file${r ? ' again' : ''}.`,
     endRecord: () => null,
     ...over,
   });
@@ -221,6 +222,18 @@ describe('cleaning', () => {
   it('a log line belongs to the step whose time holds it; between two steps the one before; null before the first', () => {
     const steps = [{ id: 's1', startMs: 10 }, { id: 's2', startMs: 20 }];
     expect([stepAt(5, steps), stepAt(10, steps), stepAt(15, steps), stepAt(25, steps), stepAt(null, steps)]).toEqual([null, 's1', 's1', 's2', null]);
+  });
+
+  it('a log line is cleaned, then cut in the middle at 4,000 characters, and says so', () => {
+    const msg = `${'a'.repeat(3000)} ${SECRET} ${'b'.repeat(2000)}`;
+    const line = logLine({ atMs: null, msg }, [], textCleaner([SECRET]));
+    expect(line.text).toHaveLength(4000);
+    expect(line.text).not.toContain(SECRET);
+    expect(line.text.startsWith('aaa')).toBe(true);
+    expect(line.text.endsWith('bbb')).toBe(true);
+    const cleanedLength = msg.length - SECRET.length + '[removed]'.length;
+    expect(line.cut).toEqual({ at: 2000, left: cleanedLength - 4000 });
+    expect('cut' in logLine({ atMs: null, msg: 'short' }, [], (x) => x)).toBe(false);
   });
 
   it('a part is full at 5,000 lines or 2,000,000 bytes', () => {
@@ -501,5 +514,98 @@ describe('uploads', () => {
     await advance(t, 3_600_000);
     expect(calls).toEqual([]);
     expect(fs.readdirSync(dir)).toEqual([]);
+  });
+});
+
+describe('the role text a member really used', () => {
+  const sha = (t: string) => createHash('sha256').update(t, 'utf-8').digest('hex');
+  const CANON = 'canonical doer text\n';
+  const file = { relPath: 'doer.md', content: CANON, sha256: sha(CANON) };
+  const setup = (installed: Map<string, string> | null | 'hang', readText: string | null = null) => {
+    const probes: string[] = [];
+    const reads: string[] = [];
+    const resolve = createRoleTextResolver({
+      member: (name) => (name === 'oak' ? { id: 'id-oak', provider: 'claude' } : null),
+      canonical: (_p, role) => (role === 'doer' ? file : null),
+      agentsDir: () => '.claude/agents',
+      probe: async (id) => { probes.push(id); return installed === 'hang' ? new Promise(() => {}) : installed; },
+      read: async (id, _d, rel) => { reads.push(`${id}:${rel}`); return readText; },
+      now: () => clock,
+      timeoutMs: 50,
+    });
+    return { resolve, probes, reads };
+  };
+
+  it('the installed file has the canonical hash: the canonical text; one probe per member and version', async () => {
+    const { resolve, probes, reads } = setup(new Map([['doer.md', sha(CANON)]]));
+    expect(await resolve('oak', 'claude', 'doer')).toBe(CANON);
+    expect(await resolve('oak', 'claude', 'doer')).toBe(CANON);
+    expect(probes).toEqual(['id-oak']);
+    expect(reads).toEqual([]);
+  });
+
+  it('the installed file differs: its own text, when what was read has the hash the member gave', async () => {
+    const OLD = 'older doer text\n';
+    const { resolve, reads } = setup(new Map([['doer.md', sha(OLD)]]), OLD);
+    expect(await resolve('oak', 'claude', 'doer')).toBe(OLD);
+    expect(reads).toEqual(['id-oak:doer.md']);
+  });
+
+  it('cannot tell: null (read text with another hash, file missing, probe failed or too slow, unknown member or role)', async () => {
+    expect(await setup(new Map([['doer.md', sha('x')]]), 'not x').resolve('oak', 'claude', 'doer')).toBeNull();
+    expect(await setup(new Map()).resolve('oak', 'claude', 'doer')).toBeNull();
+    expect(await setup(null).resolve('oak', 'claude', 'doer')).toBeNull();
+    expect(await setup('hang').resolve('oak', 'claude', 'doer')).toBeNull();
+    expect(await setup(new Map([['doer.md', sha(CANON)]])).resolve('elm', 'claude', 'doer')).toBeNull();
+    expect(await setup(new Map([['doer.md', sha(CANON)]])).resolve('oak', 'claude', 'planner')).toBeNull();
+    expect(await setup(new Map([['doer.md', sha(CANON)]])).resolve('oak', 'claude', '../x')).toBeNull();
+  });
+});
+
+describe('409 stale_generation', () => {
+  it('the project list is read again and the text sent with its generation', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const n = r.sent({ prompt: 'a' }); r.reply(n, { reply: 'A' });
+    answers.link.push([409, { error: { code: 'stale_generation' } }]);
+    let asked = 0;
+    const t = make({ refreshProjects: () => { asked++; } });
+    t.sprint(target());
+    await advance(t, 0);
+    expect(asked).toBe(1);
+    expect(stored.size).toBe(0);
+    t.generations([{ projectId: 'proj-shop', generation: 4 }]);
+    await advance(t, 0);
+    expect(links().map((b) => b.generation)).toEqual([3, 4]);
+    expect(stored.get(`p${n}`)!.reply.text).toBe('A');
+  });
+
+  it('the project is no longer in the list (not the supervisor): texts deleted at once, no more links', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const n = r.sent({ prompt: 'a' }); r.reply(n, { reply: 'A' });
+    answers.link.push([409, { error: { code: 'stale_generation' } }]);
+    const t = make({ refreshProjects: () => {} });
+    t.sprint(target());
+    await advance(t, 0);
+    t.generations([{ projectId: 'proj-other', generation: 1 }]);
+    expect(fs.existsSync(runDir())).toBe(false);
+    r.sent({ prompt: 'b' });
+    await advance(t, 3_600_000);
+    expect(links()).toHaveLength(1);
+  });
+
+  it('still the refused generation after two lists: stopped as well', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const n = r.sent({ prompt: 'a' }); r.reply(n, { reply: 'A' });
+    answers.link.push([409, { error: { code: 'stale_generation' } }]);
+    const t = make({ refreshProjects: () => {} });
+    t.sprint(target());
+    await advance(t, 0);
+    t.generations([{ projectId: 'proj-shop', generation: 3 }]);
+    expect(fs.existsSync(runDir())).toBe(true);
+    t.generations([{ projectId: 'proj-shop', generation: 3 }]);
+    expect(fs.existsSync(runDir())).toBe(false);
   });
 });

@@ -60,6 +60,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { FLEET_DIR } from '../paths.js';
 import type { DeviceCredentials } from './cloud-device.js';
 import { readDeviceCredentials } from './cloud-device.js';
@@ -959,10 +960,51 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
     const [{ beadsMemberRunner, createCloudBeadsSync }, { createCloneUseCheck }] = await Promise.all([import('./cloud-beads-sync.js'), import('./cloud-clone-use.js')]);
     const secretValues = () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction);
     return withSprintViews(async (refreshProjects) => {
-      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, memberInstruction }, { loadCanonicalAgentSet }, { installedAgentRelPath }] = await Promise.all([
+      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, createRoleTextResolver, memberInstruction }, { loadCanonicalAgentSet, probeRemoteAgentHashes, remoteAgentsDir }, { installedAgentRelPath }, { getOsCommands }, { getAgentOS, getAgentShell }] = await Promise.all([
         import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js'), import('./cloud-sprint-texts.js'),
-        import('./agent-provisioner.js'), import('../cli/agent-transform.js'),
+        import('./agent-provisioner.js'), import('../cli/agent-transform.js'), import('../os/index.js'), import('../utils/agent-helpers.js'),
       ]);
+      type Provider = Parameters<typeof loadCanonicalAgentSet>[0];
+      const agentById = (id: string) => getAllAgents().find((a) => a.id === id) ?? null;
+      const canonicalSets = new Map<string, ReturnType<typeof loadCanonicalAgentSet>>();
+      // The role a member really used: its installed file, compared with the canonical one by hash.
+      const roleText = createRoleTextResolver({
+        member: (name) => { const a = getAllAgents().find((x) => x.friendlyName === name); return a ? { id: a.id, provider: a.llmProvider ?? 'claude' } : null; },
+        canonical: (provider, role) => {
+          if (!canonicalSets.has(provider)) canonicalSets.set(provider, loadCanonicalAgentSet(provider as Provider));
+          const rel = installedAgentRelPath(provider as Provider, `${role}.md`);
+          return canonicalSets.get(provider)!.find((f) => f.relPath === rel) ?? null;
+        },
+        agentsDir: (provider) => remoteAgentsDir(provider as Provider),
+        probe: async (id, dir) => {
+          const a = agentById(id);
+          if (!a) return null;
+          if (a.agentType === 'local') {
+            // A local member uses this user's own home.
+            const root = path.join(os.homedir(), dir);
+            const out = new Map<string, string>();
+            let names: string[] = [];
+            try { names = fs.readdirSync(root, { recursive: true }) as string[]; } catch { return out; }
+            for (const n of names) {
+              try {
+                const f = path.join(root, n);
+                if (fs.statSync(f).isFile()) out.set(n.replace(/\\/g, '/'), createHash('sha256').update(fs.readFileSync(f)).digest('hex'));
+              } catch { /* left out */ }
+            }
+            return out;
+          }
+          const { hashes } = await probeRemoteAgentHashes(a, dir);
+          return hashes;
+        },
+        read: async (id, dir, relPath) => {
+          const a = agentById(id);
+          if (!a) return null;
+          if (a.agentType === 'local') { try { return fs.readFileSync(path.join(os.homedir(), dir, relPath), 'utf-8'); } catch { return null; } }
+          const r = await getStrategy(a).execCommand(getOsCommands(getAgentOS(a), getAgentShell(a)).readTextFile(`${dir}/${relPath}`), 15000);
+          return r.code === 0 ? r.stdout : null;
+        },
+        now: () => Date.now(),
+      });
       const texts = createCloudSprintTexts({
         fetch: (...a) => globalThis.fetch(...a),
         readCredentials: readDeviceCredentials,
@@ -973,15 +1015,10 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
         secretValues,
         secretsReady: () => secrets.complete,
         memberProvider: (name) => { const a = getAllAgents().find((x) => x.friendlyName === name); return a ? a.llmProvider ?? 'claude' : null; },
-        // The role as the members of that provider have it installed.
-        roleText: (provider, role) => {
-          if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(role)) return null;
-          const p = (provider ?? 'claude') as Parameters<typeof loadCanonicalAgentSet>[0];
-          const rel = installedAgentRelPath(p, `${role}.md`);
-          return loadCanonicalAgentSet(p).find((f) => f.relPath === rel)?.content ?? null;
-        },
+        roleText,
         instruction: memberInstruction,
         endRecord: (id) => readEndRecord(id),
+        refreshProjects,
       });
       return createCloudSprintSync({
         texts,

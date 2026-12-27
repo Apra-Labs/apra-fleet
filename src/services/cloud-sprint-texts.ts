@@ -92,6 +92,74 @@ export function memberInstruction(resumed: boolean, provider: string | null, rol
   return null;
 }
 
+/** A role file of the canonical set, as it is installed on a member of a provider. */
+export interface RoleFile { relPath: string; content: string; sha256: string }
+export interface RoleTextDeps {
+  /** The registered member of that name; null when it is not known. */
+  member(name: string): { id: string; provider: string } | null;
+  canonical(provider: string, role: string): RoleFile | null;
+  /** Home-relative folder of the provider's role files; null when the provider has none. */
+  agentsDir(provider: string): string | null;
+  /** sha256 of every file under `dir` on the member (one round trip); null when it could not be read. */
+  probe(memberId: string, dir: string): Promise<Map<string, string> | null>;
+  /** The text of one installed file; null when it could not be read. */
+  read(memberId: string, dir: string, relPath: string): Promise<string | null>;
+  now(): number;
+  timeoutMs?: number;
+}
+const ROLE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const ROLE_PROBE_TTL_MS = 60 * 60_000;
+const ROLE_PROBE_FAILED_TTL_MS = 10 * 60_000;
+
+/**
+ * The text of the role a member really used: the canonical text when the
+ * member's installed file has its hash, else the installed text (when what was
+ * read has the hash the member reported), else null. One probe per member and
+ * role version an hour (10 minutes after a failure), each bounded; it runs in
+ * the texts loop, never on a dispatch.
+ */
+export function createRoleTextResolver(deps: RoleTextDeps): (member: string | null, provider: string | null, role: string) => Promise<string | null> {
+  const limit = deps.timeoutMs ?? 20_000;
+  const probes = new Map<string, { at: number; ttl: number; hashes: Promise<Map<string, string> | null> }>();
+  const reads = new Map<string, Promise<string | null>>();
+  const bounded = <T>(p: Promise<T>): Promise<T | null> => new Promise((resolve) => {
+    const t = setTimeout(() => resolve(null), limit);
+    (t as { unref?(): void }).unref?.();
+    p.then((v) => { clearTimeout(t); resolve(v); }, () => { clearTimeout(t); resolve(null); });
+  });
+  const sha = (text: string) => createHash('sha256').update(text, 'utf-8').digest('hex');
+  return async (memberName, _provider, role) => {
+    try {
+      if (!memberName || !ROLE_NAME_RE.test(role)) return null;
+      const m = deps.member(memberName);
+      if (!m) return null;
+      const canonical = deps.canonical(m.provider, role);
+      const dir = deps.agentsDir(m.provider);
+      if (!canonical || !dir) return null;
+      const key = `${m.id}|${m.provider}|${canonical.sha256}`;
+      let entry = probes.get(key);
+      if (!entry || deps.now() - entry.at > entry.ttl) {
+        const hashes = bounded(deps.probe(m.id, dir));
+        entry = { at: deps.now(), ttl: ROLE_PROBE_TTL_MS, hashes };
+        probes.set(key, entry);
+        const e = entry;
+        void hashes.then((h) => { if (!h) e.ttl = ROLE_PROBE_FAILED_TTL_MS; });
+      }
+      const hashes = await entry.hashes;
+      const installed = hashes?.get(canonical.relPath);
+      if (!installed) return null;
+      if (installed === canonical.sha256) return canonical.content;
+      const rkey = `${m.id}|${canonical.relPath}|${installed}`;
+      if (!reads.has(rkey)) reads.set(rkey, bounded(deps.read(m.id, dir, canonical.relPath)));
+      const text = await reads.get(rkey)!;
+      if (typeof text !== 'string') { reads.delete(rkey); return null; }
+      return sha(text) === installed ? text : sha(text.replace(/\r?\n$/, '')) === installed ? text.replace(/\r?\n$/, '') : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
 export function textCleaner(secretValues: readonly string[]): Clean {
   const forms = prepareClean(secretValues, null).secrets;
   return (s) => redactTokenShapes(replaceSecrets(s, forms, REMOVED, FLAT_SEARCH_MAX), REMOVED);
@@ -259,6 +327,10 @@ interface TextsRecord {
   pending: PendingPart[];
   /** The open part is in the cloud with some of its lines: if the local log begins anew, it stays a part of its own. */
   openSent?: true;
+  /** The generation the cloud refused (409 stale_generation): waits for the project list. */
+  staleGen?: number;
+  /** Project lists seen since, that still had that generation. */
+  staleLists?: number;
   /** sha256 of the first line of the local log, to tell a log that began anew after a restart. */
   logHead?: string;
   /** No more links: texts_closed, or another device's or a gone sprint. */
@@ -285,6 +357,7 @@ export function readTextsState(file: string, c: DeviceCredentials): TextsState {
       pending: Array.isArray(r.pending) ? r.pending.filter((x): x is PendingPart => isObj(x) && Number.isInteger(x.part) && Number.isInteger(x.start) && Number.isInteger(x.count)) : [],
       ...(r.shut === true ? { shut: true as const } : {}),
       ...(r.openSent === true ? { openSent: true as const } : {}),
+      ...(Number.isInteger(r.staleGen) ? { staleGen: r.staleGen as number, staleLists: int(r.staleLists) } : {}),
       ...(typeof r.logHead === 'string' && /^[0-9a-f]{64}$/.test(r.logHead) ? { logHead: r.logHead } : {}),
     };
   }
@@ -305,11 +378,14 @@ export interface CloudSprintTextsDeps {
   /** The provider of a member, by its name; null when unknown. */
   memberProvider?(member: string): string | null;
   /** The text of a role as that provider's members have it; null when unknown. */
-  roleText?(provider: string | null, role: string): string | null;
+  /** The text of the role as the member has it installed; null when it can not be told. Bounded, never throws. */
+  roleText?(member: string | null, provider: string | null, role: string): Promise<string | null> | string | null;
   /** What the member's agent is started with; null when it can not be told exactly. */
   instruction?(resumed: boolean, provider: string | null, role: string | null): string | null;
   /** The end record of a run (for the steps of a sprint that left the supervisor). */
   endRecord?(runId: string): Obj | null;
+  /** Reads `GET device/beads` again (single flight); its list comes back through generations(). */
+  refreshProjects?(): void;
   now?(): number;
   random?(): number;
   dataDir?: string;
@@ -343,7 +419,7 @@ export interface CloudSprintTexts {
   idle(): Promise<void>;
 }
 
-type Outcome = { kind: 'done' } | { kind: 'retry'; afterMs?: number } | { kind: 'drop' } | { kind: 'too_large' } | { kind: 'shut' } | { kind: 'off' } | { kind: 'wait' };
+type Outcome = { kind: 'done' } | { kind: 'retry'; afterMs?: number } | { kind: 'drop' } | { kind: 'too_large' } | { kind: 'shut' } | { kind: 'off' } | { kind: 'wait' } | { kind: 'stale' };
 
 interface LiveLog {
   offset: number;
@@ -383,7 +459,8 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   let limitDay = '';
   let sweptAt = -Infinity;
   let cleanCache: { key: string; fn: Clean; gen: number } | null = null;
-  const roleCache = new Map<string, string | null>();
+  /** run id + n -> the role text the prompt was first sent with, so its final version says the same. */
+  const roleOfPrompt = new Map<string, string | null>();
 
   const once = (key: string, msg: string): void => { if (!said.has(key)) { if (said.size > 1000) said.clear(); said.add(key); deps.log(msg); } };
   const liveOf = (id: string): Live => {
@@ -426,6 +503,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     if (keepRecord && st.sprints[id]) st.sprints[id].shut = true;
     else delete st.sprints[id];
     live.delete(id);
+    for (const k of [...roleOfPrompt.keys()]) if (k.startsWith(`${id}|`)) roleOfPrompt.delete(k);
     save();
   }
 
@@ -582,32 +660,38 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         return { kind: 'shut' };
       }
       if (r.status === 409 && code === 'no_sprint') return { kind: 'wait' };
+      if (r.status === 409 && code === 'stale_generation') return { kind: 'stale' };
       if (r.status === 413) return { kind: 'too_large' };
       if (r.status === 400) {
         once(`${rec.viewId}:400:${what}:${String(err.field ?? '')}`, `cloud sprint texts: ${what} of sprint view ${rec.viewId} was refused (${logSafe(code)}${typeof err.field === 'string' ? `, field ${logSafe(err.field)}` : ''}); it is dropped`);
         return { kind: 'drop' };
       }
-      // A 401, a 409 stale_generation, a 403 or 404 of a gateway without a known code: later.
+      // A 401, a 403 or 404 of a gateway without a known code: later.
       return { kind: 'retry', ...(r.status === 401 ? { afterMs: RETRY_MAX_MS } : {}) };
     }
     return { kind: 'retry' };
   }
 
-  function promptExtras(sent: Obj): PromptExtras {
+  async function promptExtras(id: string, n: number, sent: Obj): Promise<PromptExtras> {
     const member = str(sent.member);
     let provider: string | null = null;
     try { provider = member && deps.memberProvider ? deps.memberProvider(member) : null; } catch { provider = null; }
     const role = str(sent.role);
     let roleText: string | null = null;
     if (role && deps.roleText) {
-      const key = `${provider ?? ''}|${role}`;
-      if (!roleCache.has(key)) { try { roleCache.set(key, deps.roleText(provider, role)); } catch { roleCache.set(key, null); } }
-      roleText = roleCache.get(key) ?? null;
+      const key = `${id}|${n}`;
+      if (!roleOfPrompt.has(key)) {
+        let v: string | null = null;
+        try { v = await deps.roleText(member, provider, role); } catch { v = null; }
+        roleOfPrompt.set(key, typeof v === 'string' ? v : null);
+      }
+      roleText = roleOfPrompt.get(key) ?? null;
     }
     let instruction: string | null = null;
     try { instruction = deps.instruction ? deps.instruction(sent.resumed === true, provider, role) : null; } catch { instruction = null; }
     return { instruction, role: roleText, provider };
   }
+
 
   /** One sprint's prompts and log. 'stop': nothing more this pass for it. */
   async function sendSprint(c: DeviceCredentials, st: TextsState, id: string, rec: TextsRecord, l: Live): Promise<Outcome> {
@@ -666,7 +750,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       try { local = parseLocalPrompt(fs.readFileSync(file, 'utf-8')); } catch { continue; }
       if (!local.sent) continue;
       done++;
-      const built = buildPromptFile(n, { sent: local.sent, reply: local.reply }, promptExtras(local.sent), clean, settled);
+      const built = buildPromptFile(n, { sent: local.sent, reply: local.reply }, await promptExtras(id, n, local.sent), clean, settled);
       const waiting = built.state === 'waiting';
       let max = MAX_PROMPT_BYTES;
       let a: Outcome = { kind: 'too_large' };
@@ -731,6 +815,12 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       // After a restart the row of an ended sprint was taken before; of a running one the views tell.
       if (!l.rowTaken && rec.endedAt === null) continue;
       if (now() < l.retryAt) continue;
+      if (rec.staleGen !== undefined && l.retryAt === 0) {
+        // Waiting for the project list; asked again when it did not come.
+        try { deps.refreshProjects?.(); } catch { /* asked again later */ }
+        l.retryAt = now() + RETRY_MAX_MS;
+        continue;
+      }
       let a: Outcome;
       try {
         a = await sendSprint(c, st, id, rec, l);
@@ -741,6 +831,15 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       if (a.kind === 'off') { deps.switch.learn(false); return; }
       if (a.kind === 'shut') { dropSprint(st, id, true); continue; }
       if (a.kind === 'wait') { l.retryAt = now() + POLL_MS; continue; }
+      if (a.kind === 'stale') {
+        // The contract: read device/beads again and send with its generation.
+        rec.staleGen = rec.generation;
+        rec.staleLists = 0;
+        save();
+        try { deps.refreshProjects?.(); } catch { /* asked again later */ }
+        l.retryAt = now() + RETRY_MAX_MS;
+        continue;
+      }
       if (a.kind === 'retry') {
         const step = Math.min(RETRY_MIN_MS * 2 ** Math.min(l.attempt, 10), RETRY_MAX_MS);
         l.attempt++;
@@ -749,6 +848,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       }
       l.attempt = 0;
       l.retryAt = 0;
+      if (rec.staleGen !== undefined) { delete rec.staleGen; delete rec.staleLists; save(); }
       if (finished(id, rec, l)) dropSprint(st, id);
     }
     sweepOrphans(st);
@@ -841,11 +941,33 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         if (!state) { const c = deps.readCredentials(); if (!c) return; loadState(c); }
         if (!state) return;
         let changed = false;
-        for (const rec of Object.values(state.sprints)) {
+        let go = false;
+        for (const [id, rec] of Object.entries(state.sprints)) {
+          if (rec.shut) continue;
           const p = list.find((x) => x.projectId === rec.projectId);
+          if (rec.staleGen !== undefined) {
+            // The list has only the projects this device supervises: without the project, or still at
+            // the refused generation after two lists, this device is no longer its supervisor.
+            const still = p && p.generation === rec.staleGen && (rec.staleLists ?? 0) + 1 >= 2;
+            if (!p || still) {
+              once(`${rec.viewId}:shut:stale`, `cloud sprint texts: this device no longer supervises the project of sprint view ${rec.viewId}; its recorded texts are deleted`);
+              dropSprint(state, id, true);
+              continue;
+            }
+            if (p.generation === rec.staleGen) { rec.staleLists = (rec.staleLists ?? 0) + 1; changed = true; continue; }
+            rec.generation = p.generation;
+            delete rec.staleGen;
+            delete rec.staleLists;
+            const l = live.get(id);
+            if (l) { l.retryAt = 0; l.attempt = 0; }
+            changed = true;
+            go = true;
+            continue;
+          }
           if (p && Number.isInteger(p.generation) && p.generation !== rec.generation) { rec.generation = p.generation; changed = true; }
         }
         if (changed) save();
+        if (go) schedule(0);
       } catch { /* the next list */ }
     },
     stop() { stopped = true; if (timer !== null) deps.clearTimeout(timer); timer = null; },

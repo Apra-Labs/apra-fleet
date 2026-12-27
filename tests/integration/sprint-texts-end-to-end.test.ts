@@ -89,7 +89,7 @@ describe('sprint texts end to end', () => {
       fetch: fakeFetch, readCredentials: () => creds, log: (m) => logs.push(m),
       setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
       switch: sw, secretValues: () => [SECRET], dataDir: dir,
-      roleText: (_p, role) => `role text of ${role}`, instruction: () => 'Read the task file.',
+      roleText: (_m, _p, role) => `role text of ${role}`, instruction: () => 'Read the task file.',
     });
     texts.sprint({ runId: RUN, viewId: VIEW, projectId: 'proj-1', generation: 1, rowTaken: true, run: null, ended: true });
     for (let i = 0; i < 50 && uploaded.size < 2; i++) { await new Promise((r) => setTimeout(r, 20)); await texts.idle(); }
