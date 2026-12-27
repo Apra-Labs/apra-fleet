@@ -76,7 +76,9 @@ test('mock sprint: a passed:true integ cycle emits exactly one PASSED summary lo
         if (command === `git ls-tree --name-only ${BASE_SHA} -- deploy.md`) return mockCmdResult(0, 'deploy.md\n', '');
         if (command === `git show ${BASE_SHA}:deploy.md`) return mockCmdResult(0, BASE_DEPLOY_MD, '');
         if (command === 'node scripts/server.mjs stop') { order.push('teardown'); return mockCmdResult(0, '', ''); }
-        if (command === 'node scripts/server.mjs status') { order.push('check'); return mockCmdResult(0, 'stopped\n', ''); }
+        // The status command exits non-zero once the server is gone: with an
+        // expected text the text decides, through the real command() path.
+        if (command === 'node scripts/server.mjs status') { order.push('check'); return mockCmdResult(7, 'stopped\n', 'not running\n'); }
         return undefined;
     };
     let finalReviewPrompt = null;

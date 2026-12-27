@@ -566,9 +566,8 @@ export function createTeardownController({
     const looksRunnable = sectionText !== null && teardownLooksRunnable(sectionText);
     /** Every teardown outcome this sprint, in order. */
     const events = [];
-    /** Warnings that are no failed teardown (a member the Teardown cannot run on). */
-    const notes = [];
-    const noted = new Set();
+    /** Warnings that are no failed teardown (a member the Teardown cannot run on), by key. */
+    const notes = new Map();
     /** member -> settled target; only real answers are kept (a failed lookup is retried). */
     const targets = new Map();
     /** members with a deploy of this sprint and no passed teardown since. */
@@ -592,9 +591,8 @@ export function createTeardownController({
     }
 
     function note(key, message) {
-        if (noted.has(key)) return;
-        noted.add(key);
-        notes.push(message);
+        if (notes.has(key)) return;
+        notes.set(key, message);
         log(`[teardown] WARNING: ${message}`);
         try { publish({ events: events.map((e) => ({ cycle: e.cycle, member: e.member, when: e.when, status: e.status, message: e.message, foreignSprintId: e.foreignSprintId || null })), warnings: warnings() }); } catch { /* best-effort */ }
     }
@@ -632,6 +630,11 @@ export function createTeardownController({
         return message;
     }
 
+    /** The member's shell now fits a block: a warning from a failed earlier lookup no longer holds. */
+    function clearShellNotes(member) {
+        for (const key of [...notes.keys()]) if (key.startsWith(`shell:${member}:`)) notes.delete(key);
+    }
+
     function track(member, fn) {
         const promise = (async () => fn())();
         inFlight.set(member, promise);
@@ -651,7 +654,9 @@ export function createTeardownController({
             r = { status: 'failed', member, shell: describeShell(target, teardownShellOf(target)), reason: err && err.message ? err.message : String(err), commands: [], check: null, ran: true };
         }
         if (r.cancelled) {
-            log(`[teardown] the teardown on ${member} was cut short by the stop; it runs again before the end of the sprint is reported.`);
+            log(foreignSprintId
+                ? `[teardown] the teardown of the instance sprint ${foreignSprintId} left on ${member} was cut short by the stop; its record is kept for the next sprint.`
+                : `[teardown] the teardown on ${member} was cut short by the stop; it runs again before the end of the sprint is reported.`);
             return { cycle, member, when, status: 'interrupted', message: null, result: r, foreignSprintId, ran: true, interrupted: true };
         }
         if (r.status === 'not-runnable' || r.status === 'absent') {
@@ -678,6 +683,7 @@ export function createTeardownController({
                 const message = noteNotRunnableHere(member, fit);
                 return { cycle, member, when, status: 'not-runnable', message, result: null, ran: false };
             }
+            clearShellNotes(member);
             const ev = await runOne({ member, text: sectionText, when, cycle, deadline, target: fit.target });
             if (ev.status === 'verified') {
                 pending.delete(member);
@@ -752,7 +758,7 @@ export function createTeardownController({
         // Failed teardowns (including "nothing could be run") and members the
         // Teardown cannot run on. A prose Teardown is reported in the log and
         // the run state only: such a target ends as it did before.
-        return [...notes, ...events.filter((e) => e.status === 'failed').map((e) => e.message)];
+        return [...notes.values(), ...events.filter((e) => e.status === 'failed').map((e) => e.message)];
     }
 
     return {
@@ -808,6 +814,7 @@ export function createTeardownController({
             const runnableHere = !!(fit && fit.sel.runnable);
             primaryRunnable = runnableHere;
             if (fit && !runnableHere) noteNotRunnableHere(member, fit);
+            if (runnableHere) clearShellNotes(member);
             const steps = [];
             if (pending.has(member) && runnableHere) steps.push({ own: true });
             for (const rec of foreignRecords(member)) steps.push({ own: false, rec });
@@ -857,8 +864,14 @@ export function createTeardownController({
                     continue;
                 }
                 const ev = await tearDownOwn({ member, when, cycle, deadline });
+                if (ev.interrupted && deadline === null) {
+                    // The sprint's own end (before the Final Review) was cut by
+                    // a stop: still pending, the stopped end runs it again.
+                    out.push(ev);
+                    continue;
+                }
                 if (ev.interrupted) {
-                    // A stop during an end-of-sprint run: nothing more is started.
+                    // A stop during the stopped end itself: nothing more is started.
                     const failed = { ...ev, status: 'failed', message: `Teardown FAILED on ${member}: the sprint was stopped during the teardown; the instance may still be up.`, interrupted: false };
                     record(failed);
                     out.push(failed);

@@ -446,7 +446,9 @@ describe('the instance record and the placements', () => {
     test('a base commit that cannot be re-derived: nothing runs, the record is kept, the message names sprint and member, once', async () => {
         const dir = tmpDir();
         writeRawRecord(dir, 'd', REPO, { sprintId: 'old', pid: 999999, baseSha: OLD, teardown: '```\necho INJECTED\n```\nCheck: `echo INJECTED`\n' });
-        const { ctl, calls, records } = controller({ dir, sprintId: 'new', answers: { ...NOT_AN_ANCESTOR, ...OK } });
+        // deploy.md is readable at that sha in this clone, but the sha is not
+        // on the base branch (it could name text pushed to any branch).
+        const { ctl, calls, records } = controller({ dir, sprintId: 'new', answers: { ...DERIVE_OLD, ...NOT_AN_ANCESTOR, ...OK } });
         await ctl.prepare('d');
         const [ev] = await ctl.recoverLeftover({ member: 'd' });
         assert.equal(ev.status, 'failed');
@@ -580,6 +582,41 @@ describe('the instance record and the placements', () => {
         const out = await end;
         assert.equal(out[0].status, 'verified');
         assert.deepEqual(order.slice(0, 3), ['in-cycle start', 'in-cycle cut', 'direct sh scripts/stop.sh'], JSON.stringify(order));
+    });
+
+    test('a stop during the sprint\'s own end (before the Final Review) is no failure: the stopped end runs it again', async () => {
+        let stopped = false;
+        const direct = [];
+        const directExec = async ({ command }) => { direct.push(command); return { ok: true, output: 'stopped', exitCode: 0 }; };
+        const exec = async ({ command }) => {
+            if (command === 'sh scripts/stop.sh') { stopped = true; return { ok: false, output: '', exitCode: null, error: 'cancelled', cancelled: true }; }
+            return { ok: true, output: '', exitCode: 0 };
+        };
+        const { ctl } = controller({ exec, directExec, isStopped: () => stopped });
+        await ctl.prepare('d');
+        await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        const [first] = await ctl.atEnd({ members: ['d'] });
+        assert.equal(first.status, 'interrupted');
+        assert.deepEqual(ctl.warnings(), []);
+        const [second] = await ctl.atEnd({ members: ['d'], deadline: Date.now() + 30_000 });
+        assert.equal(second.status, 'verified');
+        assert.deepEqual(ctl.warnings(), [], 'no FAILED left behind by the cut attempt');
+        assert.equal(ctl.events().filter((e) => e.status === 'failed').length, 0);
+    });
+
+    test('a shell lookup that failed at start and works later: the teardown runs and the start warning is dropped', async () => {
+        let n = 0;
+        const fx = fakeExec({ 'node scripts/server.mjs status': { ok: true, output: 'stopped', exitCode: 0 } });
+        const ctl = createTeardownController({
+            sprintId: 's1', repoKey: REPO, base: { sha: BASE, sectionText: extractTeardownSection(CROSS) }, baseBranch: 'main', exec: fx.exec,
+            resolveTarget: async () => (++n === 1 ? null : LINUX), records: createInstanceRecords({ dir: tmpDir() }),
+        });
+        assert.equal(await ctl.prepare('d'), false);
+        assert.equal(ctl.warnings().length, 1);
+        const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.equal(pre.engineTeardown, true);
+        assert.equal((await ctl.afterDeploy({ member: 'd', cycle: 1 })).status, 'verified');
+        assert.deepEqual(ctl.warnings(), []);
     });
 
     test('sprint end with no time left keeps the record for the next sprint', async () => {
