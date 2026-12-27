@@ -1555,6 +1555,23 @@ describe("the supervisor's backlog export (cloud outbox)", () => {
     expect(JSON.parse(cloud.puts[1].text).issues.map((i: { id: string }) => i.id)).toEqual(['foo-f1', 'foo-f3']);
   });
 
+  it('a new export file does not run a setup again that this device answered since the last list', async () => {
+    // The list shows the default setup request as queued, and keeps showing it so.
+    let text = fileText();
+    const sync = makeSync({ supervisedBacklog: async () => ({ header: header(), text }) });
+    sync.hint(1);
+    await advance(sync, 10);
+    const steps = () => cloud.reports.filter((r) => (r.beads as Record<string, unknown>).state === 'checking-tools').length;
+    expect(steps()).toBe(1);
+    expect(cloud.puts).toHaveLength(1);
+    text = [JSON.stringify({ _type: 'fleet-backlog-export', schema: 1, ...header() }), issue('foo-f1'), issue('foo-f4')].join('\n');
+    await advance(sync, 120_000);
+    await sync.exportFile();
+    await sync.idle();
+    expect(steps()).toBe(1);
+    expect(cloud.puts).toHaveLength(2);
+  });
+
   it('a new export file before any list: a normal pass runs instead', async () => {
     const sync = makeSync({ supervisedBacklog: async () => ({ header: header(), text: fileText() }) });
     await sync.exportFile();

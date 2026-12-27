@@ -179,6 +179,27 @@ describe('the watcher', () => {
   });
 });
 
+describe('leave and join again while the server runs', () => {
+  it('the switch comes back at the next hint or pass of a joined device, and not while it is away', async () => {
+    turnOutboxOn(() => {}, dataDir);
+    let joined = true;
+    const sync = { hint: vi.fn(), detect: vi.fn(), exportFile: vi.fn(async () => {}), stop: vi.fn(), idle: async () => {} } as unknown as CloudBeadsSync;
+    const wrapped = withOutbox(sync, (handlers) => createOutboxWatcher({ dataDir, handlers, log: () => {}, setTimeout, clearTimeout, watch: () => () => {} }),
+      () => { if (joined && !fs.existsSync(p().switchFile)) turnOutboxOn(() => {}, dataDir); });
+    // Left: the switch and the outbox are removed; a pass meanwhile does not bring them back.
+    joined = false;
+    turnOutboxOff(dataDir);
+    wrapped.detect();
+    expect(fs.existsSync(p().switchFile)).toBe(false);
+    // Joined again: the next hint turns the switch on.
+    joined = true;
+    wrapped.hint(7);
+    expect(fs.existsSync(p().switchFile)).toBe(true);
+    expect(sync.hint).toHaveBeenCalledWith(7);
+    wrapped.stop();
+  });
+});
+
 describe('the real watch', () => {
   const waitFor = async (ok: () => boolean, ms = 10_000) => {
     for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) if (ok()) return true;
@@ -245,6 +266,34 @@ describe('the backlog kind', () => {
     clock = T0 + 60 * 60_000;
     answer = { written: false, reason: 'unchanged', workFolder, checkedAt: new Date(clock - 1000).toISOString() };
     expect((await read(agent, { refresh: true }))?.header.checkedAt).toBe(new Date(clock - 1000).toISOString());
+  });
+
+  it('the refresh request passes the supervisor\'s request guard (real HTTP, real fetch); a refused request is logged and read with bd', async () => {
+    const http = await import('node:http');
+    const { checkMutatingRequest } = await import('../packages/apra-fleet-workflow/src/viewer/request-guard.mjs');
+    turnOutboxOn(() => {}, dataDir);
+    writeExport();
+    let refuseWith = 0;
+    const server = http.createServer((req, res) => {
+      const refused = checkMutatingRequest(req, { bindHost: '127.0.0.1' });
+      const status = refused ? refused.status : refuseWith || 200;
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(status === 200 ? { written: true, workFolder, checkedAt: new Date().toISOString() } : { error: refused?.error ?? 'refused' }));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const logs: string[] = [];
+      const live = () => ({ state: 'up', file: 'x', pid: 1, port, updatedAt: 'x', ageMs: 1 }) as const;
+      const read = createSupervisedBacklog({ dataDir, liveness: live, fetch: (...a) => globalThis.fetch(...a), log: (m) => logs.push(m) });
+      expect(await read(agent, { refresh: true })).not.toBeNull();
+      expect(logs).toEqual([]);
+      refuseWith = 503;
+      expect(await read(agent, { refresh: true })).toBeNull();
+      expect(logs.some((l) => l.includes('HTTP 503'))).toBe(true);
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
   });
 
   it('a stale export is not used: the backlog is read with bd, and why is logged once', async () => {

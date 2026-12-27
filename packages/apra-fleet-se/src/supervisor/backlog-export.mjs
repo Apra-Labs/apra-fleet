@@ -86,7 +86,7 @@ function bdSpawnArgs(args) {
  * `maxMs`. stdout goes to `stdoutFd` when given, else it is collected.
  * @returns {Promise<{ code: number|null, stdout: string, stderr: string, timedOut: boolean }>}
  */
-export function runBd(args, { cwd, maxMs, stdoutFd } = {}) {
+export function runBd(args, { cwd, maxMs, stdoutFd, signal } = {}) {
     return new Promise((resolve) => {
         const how = bdSpawnArgs(args);
         let child;
@@ -109,19 +109,22 @@ export function runBd(args, { cwd, maxMs, stdoutFd } = {}) {
         child.stderr.on('data', (b) => { if (stderr.length < 64 * 1024) stderr += b; });
         const timer = setTimeout(() => { timedOut = true; killTree(child); }, maxMs);
         timer.unref?.();
+        // A stop of the supervisor: the whole tree goes, so no bd keeps the lock.
+        const onAbort = () => killTree(child);
+        if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }); }
         child.on('error', (err) => { stderr += String(err && err.message ? err.message : err); });
-        child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr, timedOut }); });
+        child.on('close', (code) => { clearTimeout(timer); signal?.removeEventListener?.('abort', onAbort); resolve({ code, stdout, stderr, timedOut }); });
     });
 }
 
 /** The default collaborators that touch bd and git (tests inject their own). */
 export const realBacklogExportRunners = Object.freeze({
     /** Streams `bd export` after `headerLine` into `file` (created owner-only). */
-    async runExport({ cwd, file, headerLine, maxMs }) {
+    async runExport({ cwd, file, headerLine, maxMs, signal }) {
         const fd = fs.openSync(file, 'w', 0o600);
         try {
             fs.writeSync(fd, `${headerLine}\n`);
-            return await runBd(['export'], { cwd, maxMs, stdoutFd: fd });
+            return await runBd(['export'], { cwd, maxMs, stdoutFd: fd, signal });
         } finally {
             fs.closeSync(fd);
         }
@@ -197,6 +200,14 @@ export function createBacklogExport(deps = {}) {
     /** The sequence number at the last force request: a round that started
      *  before it never clears the request (a sprint end during a write). */
     let forceSeq = 0;
+    /** The next round re-lists the clone (see refreshView). */
+    let relist = false;
+    /** Aborted by stop(): kills a running export's process tree. */
+    const stopping = new AbortController();
+    /** Sprints whose end was counted (bounded). */
+    const endedSprints = new Set();
+    /** Settles when the running `bd export` ends (null: none runs). */
+    let exporting = null;
     let lastHash = null;
     let timer = null;
     let timerAt = null;
@@ -231,12 +242,12 @@ export function createBacklogExport(deps = {}) {
         return { written: false, reason };
     }
 
-    async function refreshView() {
+    async function refreshView(forceList) {
         // A check already running may predate the push that triggered this
         // round: wait for it, then check again.
         const joined = view.snapshot?.()?.refreshing === true;
-        let snap = await view.refresh();
-        if (joined) snap = await view.refresh();
+        let snap = await view.refresh({ forceList: forceList && !joined });
+        if (joined) snap = await view.refresh({ forceList });
         return snap;
     }
 
@@ -258,11 +269,16 @@ export function createBacklogExport(deps = {}) {
         };
         return outbox.write(BACKLOG_EXPORT_KIND, fileName, async (tmp) => {
             let res;
+            const ran = (async () => runners.runExport({ cwd: repoRoot, file: tmp, headerLine: JSON.stringify(header), maxMs: exportMaxMs, signal: stopping.signal }))();
+            exporting = ran.then(() => {}, () => {});
             try {
-                res = await runners.runExport({ cwd: repoRoot, file: tmp, headerLine: JSON.stringify(header), maxMs: exportMaxMs });
+                res = await ran;
             } catch (err) {
                 res = { code: null, stderr: String(err && err.message ? err.message : err), timedOut: false };
+            } finally {
+                exporting = null;
             }
+            if (stopped) return { ok: false, error: 'the supervisor stopped' };
             if (res.timedOut) return { ok: false, timedOut: true };
             if (res.code !== 0) return { ok: false, error: `bd export exited ${res.code}: ${String(res.stderr || '').trim().slice(0, 300) || '(no output)'}` };
             return { ok: true, header };
@@ -283,9 +299,14 @@ export function createBacklogExport(deps = {}) {
         if (!exportExists()) { force = true; forceSeq = Math.max(forceSeq, startSeq); }
         if (!owed() && !force) return { written: false, reason: 'nothing owed' };
         if (now() < pausedUntil) { schedule(pausedUntil - now()); return { written: false, reason: 'paused after a slow export' }; }
-        const snap = await refreshView();
-        if (snap.lastSkip && snap.lastSkip.at >= startedAt) return retryLater(`the beads view skipped its refresh (${snap.lastSkip.reason})`);
-        if (snap.lastError && snap.lastError.at >= startedAt) return retryLater(`the beads view could not refresh (${snap.lastError.message})`);
+        // The view lists again only when the remote tip moved: a round the fleet
+        // server asks for, or a sprint end, re-lists, so edits made in the clone
+        // and not yet pushed are exported too.
+        const wantList = relist;
+        relist = false;
+        const snap = await refreshView(wantList);
+        if (snap.lastSkip && snap.lastSkip.at >= startedAt) { relist = relist || wantList; return retryLater(`the beads view skipped its refresh (${snap.lastSkip.reason})`); }
+        if (snap.lastError && snap.lastError.at >= startedAt) { relist = relist || wantList; return retryLater(`the beads view could not refresh (${snap.lastError.message})`); }
         if (!Array.isArray(snap.rows)) return retryLater('the beads view has no rows yet');
         const hash = crypto.createHash('sha256').update(JSON.stringify(snap.rows)).digest('hex');
         if (!force && hash === lastHash) {
@@ -341,12 +362,22 @@ export function createBacklogExport(deps = {}) {
             schedule(delayMs);
             return true;
         },
-        /** A sprint ended: one more export, even when nothing changed. */
-        sprintEnded() {
+        /**
+         * A sprint ended: one more export, even when nothing changed. Several
+         * paths see the same end (the child's exit, the watchdog): with
+         * `sprintId`, an end already counted is not counted again.
+         */
+        sprintEnded(sprintId) {
             if (stopped || !switchOn()) return false;
+            if (typeof sprintId === 'string' && sprintId) {
+                if (endedSprints.has(sprintId)) return false;
+                endedSprints.add(sprintId);
+                if (endedSprints.size > 500) endedSprints.delete(endedSprints.values().next().value);
+            }
             seq += 1;
             force = true;
             forceSeq = seq;
+            relist = true;
             schedule(delayMs);
             return true;
         },
@@ -355,6 +386,7 @@ export function createBacklogExport(deps = {}) {
             if (stopped) return { written: false, reason: 'stopped' };
             if (!switchOn()) return round();
             seq += 1;
+            relist = true;
             if (timer !== null) { clearTimer(timer); timer = null; timerAt = null; }
             return run();
         },
@@ -363,12 +395,23 @@ export function createBacklogExport(deps = {}) {
             try { viewCheckedAt = isoOf(view.snapshot().asOf); } catch { /* no view */ }
             return { switchOn: switchOn(), owed: owed(), force, running: running !== null, pausedUntil: pausedUntil || null, last, viewCheckedAt };
         },
+        /**
+         * Resolves when no `bd export` runs (at most its 60 s limit): a sprint
+         * launch check waits for it before its own time limit starts.
+         */
+        exportIdle() { return exporting ?? Promise.resolve(); },
         /** Resolves when no round runs (tests). */
         async idle() { while (running) await running; },
-        stop() {
+        /**
+         * Stops the rounds; a running export is killed (process tree) and its
+         * temporary file removed. Resolves when the round has ended.
+         */
+        async stop() {
             stopped = true;
             if (timer !== null) clearTimer(timer);
             timer = null;
+            stopping.abort();
+            if (running) await running.catch(() => {});
         },
     };
 }

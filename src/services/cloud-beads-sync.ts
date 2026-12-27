@@ -931,7 +931,11 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     // A new request or a refresh from the console tries at once.
     if (ps.handledRefreshSeq !== p.refreshSeq || ps.setupDoneFor !== setup.requestedAt) slow.delete(p.projectId);
     else if (now() < (slow.get(p.projectId)?.until ?? 0)) return;
+    // A pass started by an export file works from the last list, which still
+    // shows a request this device has answered since as queued.
+    const answered = ps.setupDoneFor === setup.requestedAt;
     if (setup.mode === 'seed' && setup.state !== 'ready') {
+      if (pass.file && answered) return;
       // Answered once per request: the owner then picks checkout or updates apra-fleet.
       if (ps.setupDoneFor === setup.requestedAt && setup.state === 'unsupported') return;
       ps.state = 'unsupported';
@@ -946,7 +950,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     if (src.kind === 'member') await mustBeFree(agent);
     // Setup runs on a queued request, and on any request this device has not
     // answered itself (a newly assigned supervisor), whatever state it shows.
-    if (setup.state === 'queued' || ps.setupDoneFor !== setup.requestedAt) {
+    if ((setup.state === 'queued' && !(pass.file && answered)) || !answered) {
       if (isKnown(p)) await checkout(c, state, p, ps, agent, src, setup.requestedAt, pass);
       else await readPrefix(c, state, p, ps, agent, src, setup.requestedAt, pass);
       return;

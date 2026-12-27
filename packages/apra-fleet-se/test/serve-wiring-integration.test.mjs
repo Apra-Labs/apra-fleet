@@ -397,9 +397,11 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
     test('serve.mjs ends a sprint into the backlog export from both sprint-end paths (spawned child, re-adopted sprint)', () => {
         const src = fs.readFileSync(SERVE_BIN, 'utf-8');
         assert.match(src, /createDoltMutex\(\{[^}]*onRelease:\s*\(\)\s*=>\s*backlogExport\.kick\(\)/);
-        assert.match(src, /onChildExit: async[^\n]*\n[^\n]*\n\s*backlogExport\.sprintEnded\(\);/);
-        assert.match(src, /recordFinished:\s*\(info\)\s*=>\s*\{\s*defaultRecordFinished\(info\);\s*backlogExport\.sprintEnded\(\);/);
+        assert.match(src, /onChildExit: async[^\n]*\n[^\n]*\n\s*backlogExport\.sprintEnded\(runId\);/);
+        assert.match(src, /recordFinished:\s*\(info\)\s*=>\s*\{\s*defaultRecordFinished\(info\);\s*backlogExport\.sprintEnded\(info\.sprintId\);/);
+        assert.match(src, /recordTerminalError:\s*\(info\)\s*=>\s*\{\s*defaultRecordTerminalError\(info\);\s*backlogExport\.sprintEnded\(info\.sprintId\);/);
         assert.match(src, /registerBacklogExportRoutes\(supervisor, backlogExport/);
         assert.match(src, /backlogExport\.stop\(\)/);
+        assert.match(src, /createLaunchScopeGuard\(\{ ledger, beadsView, launchFetchOpts: \{ before: \(\) => backlogExport\.exportIdle\(\) \} \}\)/);
     });
 });

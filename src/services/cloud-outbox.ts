@@ -312,11 +312,17 @@ export function createSupervisedBacklog(deps: SupervisedBacklogDeps): (agent: Ag
     if (opts.refresh) {
       let body: { written?: unknown; reason?: unknown; workFolder?: unknown; checkedAt?: unknown; status?: { viewCheckedAt?: unknown } } | null = null;
       try {
-        const res = await deps.fetch(`http://127.0.0.1:${l.port}${BACKLOG_EXPORT_REFRESH_ROUTE}`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) });
+        // The supervisor refuses a mutating request without a JSON content type (415).
+        const res = await deps.fetch(`http://127.0.0.1:${l.port}${BACKLOG_EXPORT_REFRESH_ROUTE}`, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: '{}',
+        });
         if (res.ok) body = await res.json().catch(() => null);
         else {
           await res.body?.cancel().catch(() => {});
           if (res.status === 404) { once('refresh:404', 'cloud beads: the supervisor of this computer keeps no backlog export (an older version); backlogs are read with bd as before'); return null; }
+          once(`refresh:status:${res.status}:${agent.id}`, `cloud beads: ${who}: the supervisor refused a backlog export refresh (HTTP ${res.status}); the backlog is read with bd`);
+          return null;
         }
       } catch { /* below */ }
       if (!body) { once(`refresh:failed:${agent.id}`, `cloud beads: ${who}: the supervisor did not answer a backlog export refresh; the backlog is read with bd`); return null; }

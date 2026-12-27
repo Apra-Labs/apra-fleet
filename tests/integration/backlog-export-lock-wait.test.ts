@@ -283,5 +283,19 @@ run('backlog commands wait on the beads lock (real bd)', () => {
     expect(r.startedAt, `export ${holderEnd - holderStart} ms, command ${r.endedAt - r.startedAt} ms`).toBeLessThan(holderEnd);
   }, 180_000);
 
+  it('a stopped export (the supervisor stops) ends at once and frees the lock', async () => {
+    const file = path.join(root, `export-stopped-${Date.now()}.jsonl`);
+    const ac = new AbortController();
+    const started = Date.now();
+    const holder = realBacklogExportRunners.runExport({ cwd: db, file, headerLine: '{}', maxMs: 60_000, signal: ac.signal });
+    await new Promise((r) => setTimeout(r, 300));
+    ac.abort();
+    const h = await holder;
+    expect(h.timedOut).toBe(false);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    const r = await sh('bd update lw-8 --add-label after-stop');
+    expect(r.code, r.err).toBe(0);
+  }, 120_000);
+
   for (const c of RENAME_CASES) heldLockCase(c);
 });

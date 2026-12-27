@@ -44,8 +44,13 @@ function fakeView(rows = [{ id: 'p-1', title: 'one' }]) {
         /** The next refresh's outcome. */
         next: [],
         snapshot() { return { rows: v.rows, asOf: v.asOf, lastSkip: v.lastSkip, lastError: v.lastError, refreshing: v.refreshing }; },
-        async refresh() {
+        forced: [],
+        /** Rows only a forced re-list sees (an edit in the clone, not pushed). */
+        local: null,
+        async refresh(opts = {}) {
             v.refreshes += 1;
+            v.forced.push(!!opts.forceList);
+            if (opts.forceList && v.local) { v.rows = v.local; v.local = null; }
             const n = v.next.shift();
             if (n?.skip) v.lastSkip = { reason: 'lock busy', at: Date.now() + 1 };
             else if (n?.rows) { v.rows = n.rows; v.lastSkip = null; }
@@ -61,9 +66,9 @@ function fakeRunners(over = {}) {
     const calls = [];
     return {
         calls,
-        async runExport({ file, headerLine }) {
+        async runExport({ file, headerLine, signal }) {
             calls.push({ file });
-            if (over.runExport) return over.runExport({ file, headerLine });
+            if (over.runExport) return over.runExport({ file, headerLine, signal });
             fs.writeFileSync(file, `${headerLine}\n{"id":"p-1","title":"one"}\n`);
             return { code: 0, stderr: '', timedOut: false };
         },
@@ -245,6 +250,98 @@ describe('backlog export', () => {
         assert.equal(fs.existsSync(left), false, 'removed at a round');
         assert.equal(fs.existsSync(keep), true, 'a finished file stays');
         assert.deepEqual(fs.readdirSync(kindDir).filter((f) => f.endsWith('.tmp')), []);
+    });
+
+    test('an edit in the clone not yet pushed: a push trigger does not re-list, the fleet server\'s round and a sprint end do, and export it', async () => {
+        switchOn();
+        const view = fakeView();
+        const runners = fakeRunners();
+        const timers = fakeTimers();
+        const be = make(view, runners, timers);
+        be.kick();
+        await timers.fire();
+        await be.idle();
+        assert.equal(runners.calls.length, 1);
+        assert.deepEqual(view.forced, [false]);
+        view.local = [{ id: 'p-1', title: 'one' }, { id: 'p-2', title: 'local only' }];
+        const out = await be.refreshNow();
+        assert.equal(out.written, true, JSON.stringify(out));
+        assert.equal(view.forced.at(-1), true);
+        assert.equal(runners.calls.length, 2);
+        be.sprintEnded();
+        await timers.fire();
+        await be.idle();
+        assert.equal(view.forced.at(-1), true);
+    });
+
+    test('exportIdle() resolves at once without an export, and only after a running export ends', async () => {
+        switchOn();
+        const view = fakeView();
+        let finish;
+        let started;
+        const startedP = new Promise((r) => { started = r; });
+        const runners = fakeRunners({
+            runExport: ({ file, headerLine }) => new Promise((resolve) => {
+                started();
+                finish = () => { fs.writeFileSync(file, `${headerLine}\n`); resolve({ code: 0, stderr: '', timedOut: false }); };
+            }),
+        });
+        const timers = fakeTimers();
+        const be = make(view, runners, timers);
+        await be.exportIdle();
+        be.kick();
+        await timers.fire();
+        await startedP;
+        let idle = false;
+        const p = be.exportIdle().then(() => { idle = true; });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(idle, false, 'waits for the running export');
+        finish();
+        await p;
+        assert.equal(idle, true);
+        await be.idle();
+    });
+
+    test('one sprint end seen twice (child exit, then the watchdog) exports once', async () => {
+        switchOn();
+        const view = fakeView();
+        const runners = fakeRunners();
+        const timers = fakeTimers();
+        const be = make(view, runners, timers);
+        assert.equal(be.sprintEnded('s-1'), true);
+        await timers.fire();
+        await be.idle();
+        assert.equal(runners.calls.length, 1);
+        assert.equal(be.sprintEnded('s-1'), false, 'the second sighting is not counted');
+        await timers.fire();
+        await be.idle();
+        assert.equal(runners.calls.length, 1);
+        assert.equal(be.sprintEnded('s-2'), true, 'another sprint counts');
+    });
+
+    test('a stop during an export kills it (its signal aborts) and leaves no temporary file and no export', async () => {
+        switchOn();
+        const view = fakeView();
+        let started;
+        const startedP = new Promise((r) => { started = r; });
+        let abortedSeen = false;
+        const runners = fakeRunners({
+            runExport: ({ file, headerLine, signal }) => new Promise((resolve) => {
+                fs.writeFileSync(file, `${headerLine}\n`);
+                started();
+                signal.addEventListener('abort', () => { abortedSeen = true; resolve({ code: null, stderr: 'killed', timedOut: false }); }, { once: true });
+            }),
+        });
+        const timers = fakeTimers();
+        const be = make(view, runners, timers);
+        be.kick();
+        await timers.fire();
+        await startedP;
+        await be.stop();
+        assert.equal(abortedSeen, true, 'the running export was told to stop');
+        const kindDir = cloudOutboxPaths(dataDir).kindDir(BACKLOG_EXPORT_KIND);
+        assert.deepEqual(fs.readdirSync(kindDir), [], 'no temporary file and no export');
+        assert.equal(be.kick(), false, 'stopped');
     });
 
     test('a sprint end during a write is not lost: the next round writes again although nothing changed', async () => {

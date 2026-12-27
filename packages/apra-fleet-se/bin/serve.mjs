@@ -43,7 +43,7 @@ import { AuthConfigError, resolveAuthConfig, validateAuthConfig } from '../src/s
 // dashboard/backlog/launch-form (eft.6.*), and the six sprint/member/backlog
 // operator endpoints (eft.4.4). These were fully implemented and unit-tested
 // but never imported/registered here -- this is that wiring.
-import { createWatchdog, defaultHasTerminalState, defaultRecordFinished } from '../src/supervisor/watchdog.mjs';
+import { createWatchdog, defaultHasTerminalState, defaultRecordFinished, defaultRecordTerminalError } from '../src/supervisor/watchdog.mjs';
 import { createBacklogExport, registerBacklogExportRoutes } from '../src/supervisor/backlog-export.mjs';
 import { createBacklog, registerBacklogRoutes } from '../src/supervisor/backlog.mjs';
 // launch-form.mjs (renderLaunchFormHtml/buildLaunchRequestBody) has no
@@ -600,7 +600,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         },
         onChildExit: async ({ runId, exitCode, signal, at, logPath }) => {
             if (!runId) return;
-            backlogExport.sprintEnded();
+            backlogExport.sprintEnded(runId);
             try {
                 await history.record({ sprintId: runId, event: HISTORY_EVENTS.CHILD_EXITED, exitCode, signal, at, logPath });
             } catch (err) {
@@ -676,7 +676,9 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // A re-adopted sprint is no child of this process: its end is seen here.
     const watchdog = createWatchdog({
         ledger, resolvePort: resolveSprintPort, history,
-        recordFinished: (info) => { defaultRecordFinished(info); backlogExport.sprintEnded(); },
+        recordFinished: (info) => { defaultRecordFinished(info); backlogExport.sprintEnded(info.sprintId); },
+        // A re-adopted sprint that crashed ended too.
+        recordTerminalError: (info) => { defaultRecordTerminalError(info); backlogExport.sprintEnded(info.sprintId); },
     });
 
     // eft.6.2: the Backlog-last tree (full tracker minus every active
@@ -794,7 +796,8 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // error shape) -- extracted as its own export so the composition is
     // directly unit-testable without booting this whole process.
     const memberOverlapGuard = defaultMemberOverlapGuard(ledger, listMembersForLaunch);
-    const scopeGuard = createLaunchScopeGuard({ ledger, beadsView });
+    // A backlog export holding the beads lock ends before the launch check's own time limit starts.
+    const scopeGuard = createLaunchScopeGuard({ ledger, beadsView, launchFetchOpts: { before: () => backlogExport.exportIdle() } });
     const beforeLaunch = composeBeforeLaunch({ memberOverlapGuard, scopeGuard });
 
     // Supervisor commands (src/supervisor/commands/): one registry behind
@@ -931,7 +934,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // Awaited: stops an in-flight size check (walk aborted, git tree killed
     // and reaped) so nothing it holds in the project dir outlives the exit.
     try { await beadsSize.stop(); } catch (err) { console.error('[supervisor] beadsSize stop failed:', err); }
-    try { backlogExport.stop(); } catch (err) { console.error('[supervisor] backlogExport stop failed:', err); }
+    try { await backlogExport.stop(); } catch (err) { console.error('[supervisor] backlogExport stop failed:', err); }
     try { beadsView.stop(); } catch (err) { console.error('[supervisor] beadsView stop failed:', err); }
     try { if (typeof backlogMember.stop === 'function') backlogMember.stop(); } catch (err) { console.error('[supervisor] backlogMember stop failed:', err); }
     const hung = supervisor.hungSeams;

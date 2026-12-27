@@ -898,11 +898,13 @@ export async function withSprintViews(
  * each periodic detection also looks at the outbox, in case the watch missed
  * a file.
  */
-export function withOutbox(sync: CloudBeadsSync, watcher: (handlers: { backlog: () => Promise<void> }) => { check(): Promise<void>; stop(): void; idle(): Promise<void> }): CloudBeadsSync {
+export function withOutbox(sync: CloudBeadsSync, watcher: (handlers: { backlog: () => Promise<void> }) => { check(): Promise<void>; stop(): void; idle(): Promise<void> }, ensureOn: () => void = () => {}): CloudBeadsSync {
   const w = watcher({ backlog: () => sync.exportFile() });
+  // A join after a leave, while the server ran: the switch comes back.
+  const on = () => { try { ensureOn(); } catch { /* the next hint or pass tries again */ } };
   return {
-    hint: (seq) => sync.hint(seq),
-    detect: () => { sync.detect(); void w.check(); },
+    hint: (seq) => { on(); sync.hint(seq); },
+    detect: () => { on(); sync.detect(); void w.check(); },
     exportFile: () => sync.exportFile(),
     stop: () => { try { w.stop(); } catch { /* the snapshots stop either way */ } sync.stop(); },
     idle: async () => { await w.idle(); await sync.idle(); },
@@ -1008,7 +1010,8 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
       secretValues,
       secretsReady: () => secrets.complete,
       minUploadIntervalSec: loadUserConfig().cloud?.beadsMinUploadIntervalSec,
-    }), log), (handlers) => outbox.createOutboxWatcher({ handlers, log, ...timers }));
+    }), log), (handlers) => outbox.createOutboxWatcher({ handlers, log, ...timers }),
+    () => { if (!outbox.outboxSwitchOn() && readDeviceCredentials() && cloudSyncEnded() === null) outbox.turnOutboxOn(log); });
   }, log),
   orders,
   upload: createDeviceUploader({
