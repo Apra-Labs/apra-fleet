@@ -760,10 +760,16 @@ of the response, on both read paths: while the ledger reservation is still
 held (from the persisted terminal state's `result`), and after the watchdog
 has released it (from the durable `finished` history event, which carries
 `resultStatus` and `warnings`). `resultStatus` is `success` or
-`success-with-warnings`; the latter is returned when the branch was pushed but
-the PR was skipped (reason `auth-failure`, `pr-response-unmapped` or
-`create-failed`), and `warnings` then holds the
-reason (e.g. `PR not opened: VCS auth failure ... auth-failure`). The verdict
+`success-with-warnings`; the latter is returned for a PASS when
+1. the branch was pushed but the PR was skipped (reason `auth-failure`,
+   `pr-response-unmapped` or `create-failed`),
+2. the last beads changes did not reach the shared remote, or
+3. a `deploy.md` Teardown failed or could not run, so an instance may still be
+   up (the PR was opened as usual).
+
+`warnings` holds each reason (e.g. `PR not opened: VCS auth failure ...
+auth-failure`, or `Teardown FAILED on <member> ...`); read it
+before reporting a missing PR. The verdict
 is unchanged (a PASS stays PASS) and `success-with-warnings` is a success, not
 a failure. `warnings` is omitted when empty. Terminal sprints are not listed
 by `GET /api/sprints` (live only); read them by id.
