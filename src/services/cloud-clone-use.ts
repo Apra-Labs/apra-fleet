@@ -37,7 +37,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isFleetSprintCommandLine, realFleetSeProbes } from '../cli/fleet-se-guard.js';
+import { isFleetSprintCommandLine, listSprintLocks, realFleetSeProbes } from '../cli/fleet-se-guard.js';
 import { readSupervisorLiveness, type SupervisorLiveness } from '../cli/supervisor-liveness.js';
 import { windowsExecutable } from '../os/windows-executable.js';
 import { NATIVE_CMDLINE_CS } from '../utils/process-utils.js';
@@ -114,9 +114,9 @@ function cloneKey(a: Agent): string {
 /** As sprint-lock.mjs writes a member into a lock file name. */
 const lockName = (s: string) => s.replace(/[^a-zA-Z0-9._+-]/g, '_');
 
-/** `<branch>__<member+member>.lock`. The branch may hold `__` too: every split counts. */
-function lockNames(file: string, name: string): boolean {
-  const parts = file.slice(0, -'.lock'.length).split('__');
+/** `<branch>__<member+member>`. The branch may hold `__` too: every split counts. */
+function lockNames(key: string, name: string): boolean {
+  const parts = key.split('__');
   return parts.slice(1).some((_, i) => parts.slice(i + 1).join('__').split('+').includes(name));
 }
 
@@ -132,24 +132,26 @@ const nothing = (): Seen => ({ named: false, unknown: false, live: [] });
 
 /** `reused`: the lock's process id is now that of a program that is no sprint. */
 async function locks(deps: CloneUseDeps, names: string[], reused: (file: string, written: number, pid: number) => Promise<boolean>, listed: (number | string)[]): Promise<Seen> {
-  const dir = deps.lockDir();
   const seen = nothing();
-  let files: string[];
-  try { files = fs.readdirSync(dir); } catch (err: any) { seen.unknown = err?.code !== 'ENOENT'; return seen; }
-  for (const f of files) {
-    if (!f.endsWith('.lock')) continue;
-    const named = names.some((n) => lockNames(f, lockName(n)));
+  /** An engine has two lock files: its process is asked about once. */
+  const answers = new Map<number, boolean>();
+  const isReused = async (file: string, written: number, pid: number): Promise<boolean> => {
+    if (!answers.has(pid)) answers.set(pid, await reused(file, written, pid));
+    return answers.get(pid)!;
+  };
+  const failed = (err: any) => { if (err?.code !== 'ENOENT') seen.unknown = true; };
+  for (const { key, lockFile: file, pid: entryPid } of listSprintLocks(deps.lockDir(), (d) => fs.readdirSync(d), failed)) {
+    const named = names.some((n) => lockNames(key, lockName(n)));
     try {
-      const file = path.join(dir, f);
       const written = fs.statSync(file).mtimeMs;
       if (written < deps.bootedAt()) continue;
-      const pid = Number(fs.readFileSync(file, 'utf8').trim());
+      const pid = entryPid ?? Number(fs.readFileSync(file, 'utf8').trim());
       if (Number.isInteger(pid) && pid > 0) {
         // A live sprint that the supervisor lists needs no look at its process.
-        if (deps.isPidAlive(pid) && (listed.includes(pid) || !await reused(file, written, pid))) { seen.live.push(pid); seen.named ||= named; }
+        if (deps.isPidAlive(pid) && (listed.includes(pid) || !await isReused(file, written, pid))) { if (!seen.live.includes(pid)) seen.live.push(pid); seen.named ||= named; }
       } else if (deps.now() - written < LEFT_BEHIND_MS) seen.unknown = true;
     } catch (err: any) {
-      if (err?.code !== 'ENOENT') seen.unknown = true;
+      failed(err);
     }
   }
   return seen;

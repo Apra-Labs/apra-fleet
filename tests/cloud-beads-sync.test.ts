@@ -38,6 +38,7 @@ import { createSprintController, registerSprintRoutes } from '../packages/apra-f
 import { createHistory } from '../packages/apra-fleet-se/src/supervisor/history.mjs';
 import { createSupervisor } from '../packages/apra-fleet-se/src/supervisor/server.mjs';
 import { acquireSprintLock } from '../packages/apra-fleet-se/fleet-sprint/sprint-lock.mjs';
+import { listSprintLocks } from '../src/cli/fleet-se-guard.js';
 
 const SERVER = 'https://cloud.test';
 const PUT_URL = 'https://bucket.test/ws1/p1/beads.json.gz?sig=SIGNATURE-SECRET-123';
@@ -1147,6 +1148,60 @@ describe('whether a sprint uses a clone', () => {
     // A sprint the supervisor does not list (command line) may name this member in its role map only.
     u.state.up = [];
     expect(await u.check(agent)).toBe('in-use');
+  });
+
+  it('an entry of a lock directory counts as a lock does', async () => {
+    const u = sprints();
+    fs.mkdirSync(path.join(u.lockDir, 'feat__a__backlog+oak.lock.d'), { recursive: true });
+    expect(await u.check(agent)).toBe('free');
+    const dead = u.lock(path.join('feat__a__backlog+oak.lock.d', '1-999'), 999);
+    expect(await u.check(agent)).toBe('free');
+    u.lock(path.join('feat__a__backlog+oak.lock.d', '2-4242'));
+    expect(await u.check(agent)).toBe('in-use');
+    fs.rmSync(dead);
+    // Listed by the supervisor: only the clones of its members are in use.
+    u.state.up = [{ sprintId: 's1', live: true, childPid: 4242, members: ['oak'] }];
+    expect(await u.check(agent)).toBe('in-use');
+    fs.renameSync(path.join(u.lockDir, 'feat__a__backlog+oak.lock.d'), path.join(u.lockDir, 'feat__a__oak.lock.d'));
+    expect(await u.check(agent)).toBe('free');
+  });
+
+  it('the readers understand what the engine writes', () => {
+    const u = sprints();
+    const lock = acquireSprintLock({ branch: 'feat/a', members: ['oak'], pid: 4242, lockDir: u.lockDir });
+    const found = listSprintLocks(u.lockDir, (d) => fs.readdirSync(d), (err) => { throw err; });
+    expect(found).toEqual([
+      { key: 'feat_a__oak', lockFile: path.join(u.lockDir, 'feat_a__oak.lock'), pid: null },
+      { key: 'feat_a__oak', lockFile: lock.path, pid: 4242 },
+    ]);
+    lock.release();
+  });
+
+  it('the two lock files of one engine: its process is asked about once', async () => {
+    const u = sprints();
+    const lock = acquireSprintLock({ branch: 'feat/x', members: ['backlog'], pid: 4242, lockDir: u.lockDir });
+    expect(await u.check(agent)).toBe('in-use');
+    expect(u.state.probes).toBe(1);
+    lock.release();
+
+    const reused = sprints();
+    acquireSprintLock({ branch: 'feat/x', members: ['backlog'], pid: 4242, lockDir: reused.lockDir });
+    reused.state.commandLine = 'C:/Windows/notepad.exe';
+    expect(await reused.check(agent)).toBe('free');
+    expect(reused.state.probes).toBe(1);
+  });
+
+  it('a lock directory that is gone when it is listed: free', async () => {
+    const u = sprints();
+    fs.mkdirSync(u.lockDir, { recursive: true });
+    fs.symlinkSync(path.join(u.lockDir, 'gone'), path.join(u.lockDir, 'b__backlog.lock.d'), 'junction');
+    expect(await u.check(agent)).toBe('free');
+  });
+
+  it('a lock directory that cannot be listed: unknown', async () => {
+    const u = sprints();
+    u.lock('b__backlog.lock.d');
+    expect(await u.check(agent)).toBe('unknown');
   });
 
   it('left behind locks do not count: a dead process, one from before the start of the computer, an old empty file', async () => {
