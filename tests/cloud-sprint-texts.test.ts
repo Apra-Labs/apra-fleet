@@ -260,6 +260,36 @@ describe('uploads', () => {
     expect(t.logParts(RUN, run())).toBe(1);
   });
 
+  it('a secret in the problem of a failed prompt is removed too', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const n = r.sent({ prompt: 'p', member: `oak-${SECRET}` });
+    r.reply(n, { reply: null, problem: `connect failed: token=${SECRET}` });
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    expect(stored.get(`p${n}`)).toMatchObject({ state: 'no_reply', problem: 'connect failed: token=[removed]', member: 'oak-[removed]' });
+    expect(JSON.stringify(calls)).not.toContain(SECRET);
+  });
+
+  it('a rejoin while the server runs: texts of the old join are not sent under the new one', async () => {
+    let join = { deviceId: 'dev-1', workspaceId: 'ws1' };
+    let c: DeviceCredentials = creds;
+    sw = createTextsSwitch({ log: () => {}, dataDir: dir, binding: () => join });
+    sw.learn(true);
+    const r = recorder();
+    const n = r.sent({ prompt: 'old' }); r.reply(n, { reply: 'R' });
+    join = { deviceId: 'dev-9', workspaceId: 'ws2' };
+    c = { ...creds, deviceId: 'dev-9', workspaceId: 'ws2' };
+    const t = make({ readCredentials: () => c });
+    t.sprint(target());
+    await advance(t, 600_000);
+    expect(calls).toEqual([]);
+    // The new workspace's word: the old texts go, the counter stays.
+    sw.learn(true);
+    expect(fs.readdirSync(runDir())).toEqual(['seq']);
+  });
+
   it('nothing is asked for before the cloud took the state row', async () => {
     sw.learn(true);
     recorder().sent({ prompt: 'x' });

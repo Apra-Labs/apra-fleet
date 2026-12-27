@@ -838,6 +838,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     },
     generations(list) {
       try {
+        if (!state) { const c = deps.readCredentials(); if (!c) return; loadState(c); }
         if (!state) return;
         let changed = false;
         for (const rec of Object.values(state.sprints)) {

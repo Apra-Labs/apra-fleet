@@ -65,26 +65,37 @@ export function createTextsSwitch(deps: { log(msg: string): void; dataDir?: stri
 
   // A switch left by another join (a rejoin while the server was down) is no word of this workspace.
   let on = false;
+  /** The join the switch was turned on for; a rejoin while the server runs makes it off until the cloud's next word. */
+  let boundTo: TextsBinding | null = null;
+  const idsOf = (f: Obj | null): TextsBinding | null => (f && typeof f.deviceId === 'string' && typeof f.workspaceId === 'string' ? { deviceId: f.deviceId, workspaceId: f.workspaceId } : null);
   const found = readFile();
   if (found) {
-    if (sameJoin(found, binding())) on = true;
+    if (sameJoin(found, binding())) { on = true; boundTo = idsOf(found); }
     else { try { fs.rmSync(p.switchFile, { force: true }); } catch { /* the next word */ } deleteRecordedTexts(dataDir); }
   }
 
+  const effective = (): boolean => {
+    if (!on) return false;
+    const b = binding();
+    return !b || !boundTo || (b.deviceId === boundTo.deviceId && b.workspaceId === boundTo.workspaceId);
+  };
   const tell = (v: boolean): void => { for (const fn of listeners) { try { fn(v); } catch { /* a listener never stops the switch */ } } };
   const learn = (want: boolean, d?: unknown): void => {
     if (typeof d === 'number' && Number.isInteger(d) && d > 0 && d <= 3650) days = d;
-    const was = on;
+    const was = effective();
     if (want) {
       try {
-        const b = binding();
         const cur = readFile();
+        // Credentials that can not be read for a moment keep the join the file names.
+        const b = binding() ?? idsOf(cur) ?? boundTo;
         // Recorded for another join: deleted before this one records.
         if (cur && !sameJoin(cur, b)) deleteRecordedTexts(dataDir);
+        else if (!cur && boundTo && b && !sameJoin(boundTo as unknown as Obj, b)) deleteRecordedTexts(dataDir);
         ownerOnlyDir(p.root);
         const text = JSON.stringify({ days, ...(b ? { deviceId: b.deviceId, workspaceId: b.workspaceId } : {}) });
         if (!cur || JSON.stringify(cur) !== text) { fs.writeFileSync(p.switchFile, text, { mode: 0o600 }); enforceOwnerOnly(p.switchFile); }
         on = true;
+        boundTo = b;
       } catch (err: any) {
         on = false;
         if (said !== false) deps.log(`cloud sprint texts: the switch could not be written (${logSafe(err?.code ?? 'error')}); prompts and logs of sprints are not recorded`);
@@ -101,7 +112,7 @@ export function createTextsSwitch(deps: { log(msg: string): void; dataDir?: stri
       if (said !== null || on) deps.log(on ? `cloud sprint texts: on; prompts, replies and logs of sprints are kept in the cloud for ${days} days` : 'cloud sprint texts: off; prompts, replies and logs of sprints are not recorded');
       said = on;
     }
-    if (was !== on) tell(on);
+    if (was !== effective()) tell(effective());
   };
   return {
     learn,
@@ -109,7 +120,7 @@ export function createTextsSwitch(deps: { log(msg: string): void; dataDir?: stri
       if (isObj(raw) && raw.on === true) learn(true, raw.days);
       else learn(false);
     },
-    on: () => on,
+    on: effective,
     days: () => days,
     subscribe(fn) { listeners.push(fn); },
   };

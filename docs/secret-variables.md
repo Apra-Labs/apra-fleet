@@ -310,8 +310,8 @@ the switch off, is not affected by any failure in the cloud code.
   - The server keeps the cloud's word as `cloud-sprint-texts.on` in the data dir. While it exists, a
     sprint launched by the supervisor appends to `cloud-sprint-texts/<sprint>/`: one file per prompt
     (`<n>.jsonl`, a line when it is sent and one when it ended, also on a failure, stop or timeout),
-    `log.jsonl` and `seq`, the last number given. Owner-only. A direct command-line launch records
-    nothing.
+    `log.jsonl` and `seq`, the last number given. On Linux and macOS readable by this user only; on
+    Windows they have the permissions of the data dir. A direct command-line launch records nothing.
   - Each prompt has a number from 1, unique in its sprint; a retry or a schema repair is a new prompt.
     The numbers are in the run details (`prompts` of an activity row), with `logParts`, the count of
     log parts.
