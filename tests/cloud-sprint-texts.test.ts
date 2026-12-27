@@ -626,9 +626,14 @@ describe('round 3: local texts never outlive their limit, residue after off, own
     const fresh = plantRun('fresh-run', 1);
     const ticks: (() => void)[] = [];
     const s2 = createTextsSwitch({ log: () => {}, dataDir: dir, now: () => clock, setInterval: (fn, ms) => { expect(ms).toBe(HOUSEKEEP_MS); ticks.push(fn); return 1; }, clearInterval: () => {} });
-    expect(fs.existsSync(old)).toBe(false);
-    expect(fs.existsSync(fresh)).toBe(true);
+    expect(fs.readdirSync(old)).toEqual(['seq']);
+    expect(fs.readdirSync(fresh).sort()).toEqual(['1.jsonl', 'log.jsonl', 'seq']);
     clock += 7 * 86_400_000;
+    ticks[0]();
+    // The texts go; the number counter stays, so a sprint paused for more than a week never repeats a number.
+    expect(fs.readdirSync(fresh)).toEqual(['seq']);
+    // The real clock moved the folder's time when its files went: set it back to the fake one.
+    age(fresh, 31); age(path.join(fresh, 'seq'), 31);
     ticks[0]();
     expect(fs.existsSync(fresh)).toBe(false);
     s2.stop();
@@ -660,6 +665,35 @@ describe('round 3: local texts never outlive their limit, residue after off, own
     expect(ran).toEqual([['icacls', [path.join(dir, files.SPRINT_TEXTS_DIR), '/inheritance:r', '/grant:r', 'PC\\me:(OI)(CI)F']]]);
     s2.learn(true);
     expect(ran).toHaveLength(1);
+  });
+
+  it('off then on during a running sprint: the new log is read from its start, nothing from before off goes again', async () => {
+    sw.learn(true);
+    const r = recorder();
+    r.log('old one', Date.parse(at(2)));
+    r.log('old two', Date.parse(at(2)));
+    const t = make();
+    t.sprint(target({ run: run({ updatedAt: at(300) }) }));
+    await advance(t, 0);
+    expect(stored.get('log-1')!.lines.map((l: Obj) => l.text)).toEqual(['old one', 'old two']);
+    sw.learn(false);
+    sw.learn(true);
+    clock += 2000;
+    // The new log grows past the old read position before the first pass after on.
+    for (let i = 0; i < 5; i++) r.log(`new line ${i} ${'x'.repeat(40)}`, Date.parse(at(3)));
+    await advance(t, 61_000);
+    expect(stored.get('log-1')!.lines.map((l: Obj) => l.text)).toEqual(['old one', 'old two']);
+    expect(stored.get('log-2')!.lines.map((l: Obj) => l.text.slice(0, 10))).toEqual(['new line 0', 'new line 1', 'new line 2', 'new line 3', 'new line 4']);
+  });
+
+  it('a texts folder that can not be made owner-only: nothing is recorded', () => {
+    const logs2: string[] = [];
+    const s2 = createTextsSwitch({ log: (m) => logs2.push(m), dataDir: dir, setInterval: () => 0, clearInterval: () => {}, ownerOnly: { platform: 'win32', windowsUser: 'PC\\me', execFile: () => { throw new Error('icacls failed'); } } });
+    s2.learn(true);
+    expect(s2.on()).toBe(false);
+    expect(fs.existsSync(path.join(dir, files.SPRINT_TEXTS_SWITCH_FILE))).toBe(false);
+    expect(recorder().sent({ prompt: 'x' })).toBeNull();
+    expect(logs2.some((l) => l.includes('could not restrict'))).toBe(true);
   });
 
   it('only the open part of the log is held, and each line is cleaned once', async () => {

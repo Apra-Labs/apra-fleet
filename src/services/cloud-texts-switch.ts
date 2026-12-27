@@ -18,6 +18,8 @@ import { SPRINT_TEXTS_SEQ_FILE, sprintTextsDataDir, sprintTextsPaths } from './s
 export const DEFAULT_DAYS = 90;
 /** Recorded texts never stay longer than this after a sprint's last write (its end), uploaded or not. */
 export const TEXTS_KEEP_MS = 7 * 24 * 60 * 60_000;
+/** A sprint folder with only its number counter left goes this long after its last write. */
+export const SEQ_KEEP_MS = 30 * 24 * 60 * 60_000;
 /** How often the recorded texts are looked over, also while no cloud sprint is known. */
 export const HOUSEKEEP_MS = 10 * 60_000;
 
@@ -56,7 +58,11 @@ export function sweepOldTexts(dataDir: string | undefined, nowMs: number, keepMs
     try {
       let newest = fs.statSync(dir).mtimeMs;
       for (const f of fs.readdirSync(dir)) { try { newest = Math.max(newest, fs.statSync(path.join(dir, f)).mtimeMs); } catch { /* gone meanwhile */ } }
-      if (nowMs - newest > keepMs) { fs.rmSync(dir, { recursive: true, force: true }); removed++; }
+      if (nowMs - newest > SEQ_KEEP_MS) { fs.rmSync(dir, { recursive: true, force: true }); removed++; continue; }
+      if (nowMs - newest > keepMs) {
+        // The texts go; the number counter stays a while longer, so a sprint paused longer than a week never gives a number twice.
+        for (const f of fs.readdirSync(dir)) if (f !== SPRINT_TEXTS_SEQ_FILE) { fs.rmSync(path.join(dir, f), { recursive: true, force: true }); removed++; }
+      }
     } catch { /* the next look */ }
   }
   return removed;
@@ -133,7 +139,8 @@ export function createTextsSwitch(deps: TextsSwitchDeps): TextsSwitch {
           if (!was) deleteRecordedTexts(dataDir);
           // Owner-only, on Windows by its ACL; what fleet-sprint writes below inherits it.
           const problems = ensureOwnerOnlyDir(p.root, deps.ownerOnly);
-          if (problems.length) deps.log(`cloud sprint texts: ${logSafe(problems[0])}`);
+          // Not owner-only: nothing is recorded (the switch stays off and says why).
+          if (problems.length) { deps.log(`cloud sprint texts: ${logSafe(problems[0])}`); throw Object.assign(new Error('not owner-only'), { code: 'not_owner_only' }); }
         }
         const text = JSON.stringify({ days, ...(b ? { deviceId: b.deviceId, workspaceId: b.workspaceId } : {}) });
         if (!cur || JSON.stringify(cur) !== text) { fs.writeFileSync(p.switchFile, text, { mode: 0o600 }); enforceOwnerOnly(p.switchFile); }

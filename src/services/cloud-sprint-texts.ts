@@ -1063,7 +1063,18 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     async idle() { while (running) await running; },
   };
   // Texts that wait from before a restart are sent without waiting for news of their sprint.
-  deps.switch.subscribe((on) => { if (on) schedule(0); });
+  deps.switch.subscribe((on) => {
+    if (on) { schedule(0); return; }
+    // Off deletes the local files: what was read of them is forgotten, so a later on starts from the new files.
+    for (const l of live.values()) {
+      resetLog(l.log);
+      l.log.sentLines = 0;
+      l.log.sentAt = 0;
+      l.log.sentFinal = false;
+      l.sentPrompts.clear();
+    }
+    roleOfPrompt.clear();
+  });
   if (deps.switch.on()) schedule(0);
   return api;
 }
