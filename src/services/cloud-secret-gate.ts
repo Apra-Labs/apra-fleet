@@ -77,6 +77,8 @@ export function activeCloudSecretStore(): CloudSecretStore | null {
 
 export function setActiveCloudSecretStore(store: CloudSecretStore | null): void {
   active = store;
+  // A sync that started after all replaces the block of an earlier try, also once it stops.
+  if (store) blocked = false;
 }
 
 let blocked = false;

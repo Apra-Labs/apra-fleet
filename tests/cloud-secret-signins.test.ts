@@ -42,6 +42,8 @@ vi.mock('../src/services/cloud-joined.js', async (orig) => ({ ...(await orig() a
 /** The helper files on each fake member, and which members are away. */
 const files = new Map<string, Map<string, string>>();
 const away = new Set<string>();
+/** The next look whether a member answers waits for this. */
+let slowOnce: Promise<void> | null = null;
 /** A sign-in file that gives no password. */
 const EMPTY_FILE = 'no password in here';
 /** Addresses where nothing answers (any more). */
@@ -58,7 +60,7 @@ let onSend: ((id: string, cmd: string) => void) | null = null;
 
 vi.mock('../src/services/strategy.js', () => ({
   getStrategy: (agent: { id: string; host?: string }) => ({
-    testConnection: async () => { if (deadHosts.has(agent.host!)) return { ok: false, latencyMs: 1 }; if (hangs.has(agent.id)) await new Promise(() => {}); return { ok: !away.has(agent.id), latencyMs: 1 }; },
+    testConnection: async () => { const wait = slowOnce; slowOnce = null; await wait; if (deadHosts.has(agent.host!)) return { ok: false, latencyMs: 1 }; if (hangs.has(agent.id)) await new Promise(() => {}); return { ok: !away.has(agent.id), latencyMs: 1 }; },
     execCommand: async (cmd: string) => {
       if (away.has(agent.id) || deadHosts.has(agent.host!)) throw new Error(`cannot reach it: ${cmd}`);
       sent.push({ id: agent.id, cmd });
@@ -559,6 +561,22 @@ describe('the sign-in follows the cloud secret', () => {
     expect(fileOf()).toContain(`v1-${MARK}`);
     expect(signInOf()).toMatchObject({ id: 's1' });
     expect(getAgent(member.id)!.vcsCredentials!.github.expiresAt).toBeUndefined();
+    expect(_getCleanupTimers().size).toBe(0);
+  });
+
+  it('provision_vcs_auth while the clean-up waits for the member to answer: the record is read again, and the new one stays', async () => {
+    const expiresAt = expireNow();
+    let answer!: () => void;
+    slowOnce = new Promise<void>((r) => { answer = r; });
+    scheduleCredentialCleanup(member.id, 'github', expiresAt);
+    await vi.waitFor(() => expect(slowOnce).toBeNull());
+    expect(((await github()) as any).structuredContent).toMatchObject({ ok: true });
+    sent.length = 0;
+    answer();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(sent).toEqual([]);
+    expect(fileOf()).toContain(`v1-${MARK}`);
+    expect(signInOf()).toMatchObject({ id: 's1' });
     expect(_getCleanupTimers().size).toBe(0);
   });
 

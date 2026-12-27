@@ -174,6 +174,31 @@ describe('a credential file that another program holds for a moment', () => {
     expect(said.mock.calls.join()).not.toContain('treated as not joined');
     said.mockRestore();
     handle.stop();
+    // The sync stops later (the switch is turned off): the first try left no block behind.
+    setActiveCloudSecretStore(null);
+    expect(credentialResolve(NAME, 'm')).toMatchObject({ plaintext: 'fake-local-value' });
+  });
+
+  it.each([
+    ['it is gone', null],
+    ['it is of the retired join flow', '{"hubUrl":"h","jwt":"j"}'],
+  ])('and then %s: secrets work, as on any computer that has not joined', async (_what, content) => {
+    device({ joined: true, sync: true });
+    fs.rmSync(HUB_CREDENTIALS_PATH); fs.mkdirSync(HUB_CREDENTIALS_PATH);
+    const logs: string[] = [];
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let starts = 0;
+    await startCloudServices((m) => logs.push(m), deps(async () => ({ startCloudSecretSyncIfEnabled: () => {
+      if (++starts === 2) {
+        fs.rmSync(HUB_CREDENTIALS_PATH, { recursive: true });
+        if (content) fs.writeFileSync(HUB_CREDENTIALS_PATH, content);
+      }
+      return null;
+    } })));
+    said.mockRestore();
+    expect(starts).toBe(2);
+    expect(logs.join()).not.toContain('every secret is refused');
+    expect(credentialResolve(NAME, 'm')).toMatchObject({ plaintext: 'fake-local-value' });
   });
 
   it('a local delete in another process is noted for the cloud also when the file cannot be read', () => {
