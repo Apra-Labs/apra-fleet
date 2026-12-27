@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   createCloudSprintTexts, createRoleTextResolver, memberInstruction, buildPromptFile, logLine, fitPromptFile, cutMiddle, fillPart, parseLocalPrompt, stepAt, textCleaner,
   type CloudSprintTexts, type CloudSprintTextsDeps,
@@ -35,7 +35,9 @@ const { createPromptTextRecorder } = recorderModule as any;
 
 let dir: string;
 let clock: number;
-let timers: { at: number; fn: () => void; id: number }[];
+let timers: { at: number; ms: number; fn: () => void; id: number }[];
+/** The sender's own loop; the look at the secrets once a minute goes on while texts are on. */
+const loops = () => timers.filter((t) => t.ms < 60_000);
 let nextId: number;
 let logs: string[];
 let calls: { what: string; url: string; body: any; headers: Obj }[];
@@ -71,7 +73,7 @@ const run = (over: Obj = {}): Obj => ({
 function make(over: Partial<CloudSprintTextsDeps> = {}): CloudSprintTexts {
   return createCloudSprintTexts({
     fetch: fakeFetch, readCredentials: () => creds, log: (m) => logs.push(m),
-    setTimeout: (fn, ms) => { const id = ++nextId; timers.push({ at: clock + ms, fn, id }); return id; },
+    setTimeout: (fn, ms) => { const id = ++nextId; timers.push({ at: clock + ms, ms, fn, id }); return id; },
     clearTimeout: (h) => { timers = timers.filter((t) => t.id !== h); },
     switch: sw, secretValues: () => known(SECRET, 'DEVICE-CRED'), now: () => clock, random: () => 1, dataDir: dir,
     memberProvider: () => 'claude', roleText: (_m, _p, role) => `You are the ${role}. ${SECRET}`, instruction: (r) => `Read the task file${r ? ' again' : ''}.`,
@@ -752,6 +754,17 @@ describe('secrets that could be missed', () => {
     }
   });
 
+  it('a secret in JSON three strings deep, with other letters escaped in capitals, or with an escaped slash', () => {
+    const V = 'pa"ss/wo\\rd\nline-two-\u00e9\u00fc';
+    const esc = (s: string, up = false) => s.replace(/[^\x00-\x7f]/g, (c) => { const h = c.charCodeAt(0).toString(16).padStart(4, '0'); return `\\u${up ? h.toUpperCase() : h}`; });
+    const j = (k: string) => JSON.stringify({ k });
+    const clean = textCleaner([V]);
+    for (const text of [j(j(j(V))), esc(j(V), true), j(esc(j(V))), j(V).replace(/\//g, '\\/'), j(j(V).replace(/\//g, '\\/')), j(j(V.replace(/\n/g, '\r\n')))]) {
+      expect(clean(text)).toMatch(/^\{[\\"]*k[\\"]*:.*\[removed\][\\"}]*$/);
+      expect(clean(text)).not.toContain('line-two');
+    }
+  });
+
   it('while the secrets can not be read nothing is asked for or sent; it goes on once they can', async () => {
     sw.learn(true);
     const n = record(`x ${SECRET}`);
@@ -840,6 +853,169 @@ describe('secrets that could be missed', () => {
   });
 });
 
+describe('which texts a restart deletes', () => {
+  const S = (value: string, mark: string) => ({ value, mark });
+  const filesOf = (id = RUN) => { try { return fs.readdirSync(files.sprintTextsPaths(dir).runDir(id)).filter((f) => f !== 'seq').sort(); } catch { return []; } };
+  const deleted = () => logs.filter((l) => l.includes('are deleted')).length;
+  const stop = (t: CloudSprintTexts) => { t.stop(); expect(timers).toEqual([]); };
+  const begin = () => { const r = recorder(); const n = r.sent({ prompt: 'p' }); r.log('x', Date.parse(at(2))); return n; };
+
+  it('an idle restart after a session secret, the cloud secrets complete only later: a new sprint keeps its texts', async () => {
+    sw.learn(true);
+    stop(make({ secretValues: () => [S(SECRET, 'a'), S('session-value-1', 'sess')] }));
+    let ready = false;
+    const t = make({ secretValues: () => [S(SECRET, 'a')], secretsReady: () => ready });
+    await advance(t, 1000);
+    ready = true;
+    await advance(t, 60 * 60_000);
+    const n = begin();
+    t.sprint(target()); t.mark(RUN);
+    await advance(t, 0);
+    expect([filesOf(), deleted()]).toEqual([[`${n}.jsonl`, 'log.jsonl'], 0]);
+  });
+
+  it('a sprint that begins right after the start, before the cloud secrets are complete, keeps its texts; an older one loses them', async () => {
+    sw.learn(true);
+    const n = begin();
+    stop(make({ secretValues: () => [S(SECRET, 'a'), S('session-value-1', 'sess')] }));
+    let ready = false;
+    const t = make({ secretValues: () => [S(SECRET, 'a')], secretsReady: () => ready });
+    const other = createPromptTextRecorder({ dataDir: dir, runId: 'later-1', now: () => clock });
+    const m = other.sent({ prompt: 'q' });
+    await advance(t, 20_000);
+    expect(filesOf()).toContain(`${n}.jsonl`);
+    ready = true;
+    // No news of any sprint is needed for the check.
+    await advance(t, 10_000);
+    expect([filesOf(), filesOf('later-1'), deleted()]).toEqual([[], [`${m}.jsonl`], 1]);
+  });
+
+  it('a secret deleted while nothing waited, then a sprint and a restart: the texts stay', async () => {
+    sw.learn(true);
+    let now_ = [S(SECRET, 'a'), S('old-value-123', 'old')];
+    const t = make({ secretValues: () => now_ });
+    await advance(t, 60_000);
+    now_ = [S(SECRET, 'a')];
+    await advance(t, 24 * 60 * 60_000);
+    const n = begin();
+    t.sprint(target());
+    await advance(t, 0);
+    t.mark(RUN);
+    stop(t);
+    const t2 = make({ secretValues: () => now_ });
+    t2.sprint(target());
+    await advance(t2, 0);
+    expect([filesOf().includes(`${n}.jsonl`), deleted()]).toEqual([true, 0]);
+  });
+
+  it('a secret deleted while one sprint waited: only that one loses its texts at the restart, not a later one', async () => {
+    sw.learn(true);
+    let now_ = [S(SECRET, 'a'), S('old-value-123', 'old')];
+    begin();
+    const t = make({ secretValues: () => now_ });
+    now_ = [S(SECRET, 'a')];
+    await advance(t, 2 * 60_000);
+    const m = createPromptTextRecorder({ dataDir: dir, runId: 'later-1', now: () => clock }).sent({ prompt: 'q' });
+    await advance(t, 2 * 60_000);
+    stop(t);
+    const t2 = make({ secretValues: () => now_ });
+    await advance(t2, 0);
+    expect([filesOf(), filesOf('later-1')]).toEqual([[], [`${m}.jsonl`]]);
+  });
+
+  it('a secret deleted just before the first look at a new sprint counts as one of its own', async () => {
+    sw.learn(true);
+    let now_ = [S(SECRET, 'a'), S('old-value-123', 'old')];
+    const t = make({ secretValues: () => now_ });
+    const r = recorder();
+    const n = r.sent({ prompt: 'p' });
+    r.reply(n, { reply: 'has old-value-123' });
+    now_ = [S(SECRET, 'a')];
+    clock += 11_000;
+    t.mark(RUN);
+    stop(t);
+    const t2 = make({ secretValues: () => now_ });
+    t2.sprint(target());
+    await advance(t2, 60_000);
+    expect(calls).toEqual([]);
+    expect(filesOf()).toEqual([]);
+  });
+
+  it('the same value stored again, then a restart: the texts stay', async () => {
+    sw.learn(true);
+    let now_ = [S(SECRET, 'enc1')];
+    const t = make({ secretValues: () => now_ });
+    const n = begin();
+    t.sprint(target());
+    await advance(t, 0);
+    now_ = [S(SECRET, 'enc2')];
+    t.secretsChanged();
+    stop(t);
+    const t2 = make({ secretValues: () => now_ });
+    t2.sprint(target());
+    await advance(t2, 0);
+    expect([filesOf().includes(`${n}.jsonl`), deleted()]).toEqual([true, 0]);
+  });
+
+  it('a running sprint, a session secret and a restart: the reply that comes later is not sent either', async () => {
+    sw.learn(true);
+    const t = make({ secretValues: () => [S(SECRET, 'a'), S('session-value-1', 'sess')] });
+    const n = begin();
+    t.sprint(target());
+    await advance(t, 0);
+    stop(t);
+    const t2 = make({ secretValues: () => [S(SECRET, 'a')] });
+    t2.sprint(target());
+    await advance(t2, 0);
+    recorder().reply(n, { reply: 'uses session-value-1' });
+    await advance(t2, 120_000);
+    expect(JSON.stringify([...stored.values()])).not.toContain('session-value-1');
+  });
+
+  it('off and on before the check: the old texts are gone, and those of the same sprint after it stay', async () => {
+    sw.learn(true);
+    begin();
+    stop(make({ secretValues: () => [S(SECRET, 'a'), S('session-value-1', 'sess')] }));
+    let ready = false;
+    const t = make({ secretValues: () => [S(SECRET, 'a')], secretsReady: () => ready });
+    sw.learn(false);
+    sw.learn(true);
+    clock += 2000;
+    const n = begin();
+    ready = true;
+    await advance(t, 10_000);
+    expect([filesOf(), deleted()]).toEqual([[`${n}.jsonl`, 'log.jsonl'], 0]);
+  });
+
+  it('texts that can not be deleted are not sent either; tried again until they are gone', async () => {
+    sw.learn(true);
+    begin();
+    stop(make({ secretValues: () => [S(SECRET, 'a'), S('session-value-1', 'sess')] }));
+    const rm = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+    let t: CloudSprintTexts;
+    try {
+      t = make({ secretValues: () => [S(SECRET, 'a')] });
+      t.sprint(target());
+      await advance(t, 60_000);
+      expect(calls).toEqual([]);
+      expect(filesOf()).toHaveLength(2);
+    } finally { rm.mockRestore(); }
+    await advance(t, 60_000);
+    expect(calls).toEqual([]);
+    expect(filesOf()).toEqual([]);
+  });
+
+  it('a state file with damaged marks deletes rather than sends', async () => {
+    sw.learn(true);
+    begin();
+    fs.writeFileSync(path.join(dir, 'cloud-sprint-texts.json'), JSON.stringify({ version: 1, binding: { deviceId: 'dev-1', workspaceId: 'ws1' }, sprints: {}, marks: [], runs: { [RUN]: 7 } }));
+    const t = make();
+    t.sprint(target());
+    await advance(t, 60_000);
+    expect([calls, filesOf()]).toEqual([[], []]);
+  });
+});
+
 describe('the end of a sprint', () => {
   it('texts_off as a late answer to an earlier join deletes nothing of this one', async () => {
     sw.learn(true);
@@ -875,7 +1051,7 @@ describe('the end of a sprint', () => {
     await advance(t, 5 * 60_000);
     expect(texts('log-1')).toEqual(['one', 'last words']);
     expect(fs.existsSync(runDir())).toBe(false);
-    expect(timers).toEqual([]);
+    expect(loops()).toEqual([]);
   });
 
   it('a sprint that ends while texts are off is not waited for when they come back', async () => {
@@ -890,7 +1066,7 @@ describe('the end of a sprint', () => {
     sw.learn(true);
     await advance(t, 3 * 60_000);
     expect(stateNow().sprints[RUN].shut).toBe(true);
-    expect(timers).toEqual([]);
+    expect(loops()).toEqual([]);
   });
 
   it('a record without any news of its sprint keeps no loop going, and goes after 30 days', async () => {
@@ -903,7 +1079,7 @@ describe('the end of a sprint', () => {
     timers = [];
     const t2 = make();
     await advance(t2, 60_000);
-    expect(timers).toEqual([]);
+    expect(loops()).toEqual([]);
     clock += 31 * 24 * 60 * 60_000;
     const t3 = make();
     await advance(t3, 0);

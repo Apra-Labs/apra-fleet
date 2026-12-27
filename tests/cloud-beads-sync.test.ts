@@ -778,11 +778,44 @@ describe('the real member runner and secret set', () => {
   it('the secret set of sprint texts also has what the member registry holds, and throws when a store cannot be read', () => {
     const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd5.json') });
     const agent = { encryptedPassword: encryptPassword('ssh-password-1'), encryptedEnvVars: { SOME_KEY: encryptPassword('provider-key-2') }, encryptedMemberMcpSecret: encryptPassword('access-secret-3') };
-    const got = textsSecretValues(store, () => creds, () => [{ value: 'local-value-1234', mark: 'a' }], () => [agent]);
+    const got = textsSecretValues(store, () => creds, () => [{ value: 'local-value-1234', mark: 'a' }], () => [agent], () => 'device@1');
+    expect(got.at(-1)).toEqual({ value: creds.credential, mark: 'device@1' });
     expect(got.map((s) => s.value)).toEqual(['local-value-1234', 'ssh-password-1', 'access-secret-3', 'provider-key-2', creds.credential]);
     expect(new Set(got.map((s) => s.mark)).size).toBe(5);
-    expect(() => textsSecretValues(store, () => creds, () => { throw new Error('locked'); }, () => [])).toThrow('locked');
-    expect(() => textsSecretValues(store, () => creds, () => [], () => { throw new Error('registry'); })).toThrow('registry');
+    expect(() => textsSecretValues(store, () => creds, () => { throw new Error('locked'); }, () => [], () => 'd')).toThrow('locked');
+    expect(() => textsSecretValues(store, () => creds, () => [], () => { throw new Error('registry'); }, () => 'd')).toThrow('registry');
+  });
+
+  it.each([['stored secrets', () => credentialSet('TEXTS_KEY', 'local-value-1234', true, 'allow'), []], ['the member registry', () => {}, [1]]] as const)('the encryption key cannot be read (%s): sprint texts get no list, at once; a snapshot goes on as before', (_n, prepare, agents) => {
+    prepare();
+    const list = agents.map(() => ({ encryptedPassword: encryptPassword('ssh-password-1') }));
+    const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd6.json') });
+    const get = () => textsSecretValues(store, () => creds, localSecretsForRedaction, () => list, () => 'd');
+    const salt = path.join(process.env.APRA_FLEET_DATA_DIR!, 'salt');
+    const old = fs.readFileSync(salt);
+    try {
+      expect(get().length).toBe(2);
+      fs.writeFileSync(salt, 'partial');
+      const t0 = Date.now();
+      expect(get).toThrow('key');
+      fs.rmSync(salt);
+      expect(get).toThrow();
+      // Looking makes no new key.
+      expect(fs.existsSync(salt)).toBe(false);
+      expect(Date.now() - t0).toBeLessThan(400);
+      fs.writeFileSync(salt, 'partial');
+      if (agents.length === 0) expect(beadsSecretValues(store, () => creds, localSecretValuesForRedaction)).toEqual([creds.credential]);
+    } finally {
+      fs.writeFileSync(salt, old);
+      credentialDelete('TEXTS_KEY');
+    }
+    expect(get().map((s) => s.value)).toContain(creds.credential);
+  });
+
+  it('one damaged record is skipped, the others are still in the list', () => {
+    const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd7.json') });
+    const list = [{ encryptedPassword: '00:00:00' }, { encryptedPassword: encryptPassword('ssh-password-1') }];
+    expect(textsSecretValues(store, () => creds, () => [], () => list, () => 'd').map((s) => s.value)).toEqual(['ssh-password-1', creds.credential]);
   });
 
   it('a stored secret is told at once, and its mark changes with its value and names no part of it', () => {

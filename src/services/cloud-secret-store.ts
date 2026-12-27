@@ -194,7 +194,7 @@ export class CloudSecretStore {
   private wasUnstored = false;
   private suspended: Suspension | null = null;
   /** Memory only, and only to redact: a value that expired here can still work at its service. */
-  private readonly expiredValues = new Set<string>();
+  private readonly expiredValues = new Map<string, string>();
   private copies: CopyNote[] = [];
   /** Ids the last manifest listed, also those of entries that were not understood. */
   private listedIds = new Set<string>();
@@ -359,7 +359,7 @@ export class CloudSecretStore {
     for (const h of this.byId.values()) {
       if (!this.isExpired(h.entry) || (h.value === undefined && h.enc === undefined)) continue;
       const value = this.valueOf(h);
-      if (value !== undefined) this.expiredValues.add(value);
+      if (value !== undefined) this.expiredValues.set(value, `${h.entry.id}@${h.valueVersion ?? ''}`);
       this.dropValue(h.entry.id);
     }
     this.flush();
@@ -745,7 +745,7 @@ export class CloudSecretStore {
 
   /** Every value held in memory, for redacting text that leaves the device (the cloud beads snapshot). Never logged. */
   heldValues(): string[] {
-    const out: string[] = [...this.expiredValues];
+    const out: string[] = [...this.expiredValues.keys()];
     for (const h of this.byId.values()) { const v = this.valueOf(h); if (v !== undefined) out.push(v); }
     return out;
   }
@@ -755,7 +755,7 @@ export class CloudSecretStore {
    * a stored value cannot be decrypted now: a caller that must not miss one waits.
    */
   heldSecrets(): { value: string; mark: string }[] {
-    const out = [...this.expiredValues].map((value) => ({ value, mark: '' }));
+    const out = [...this.expiredValues].map(([value, mark]) => ({ value, mark }));
     for (const h of this.byId.values()) {
       const value = this.valueOf(h);
       if (value !== undefined) out.push({ value, mark: `${h.entry.id}@${h.valueVersion ?? ''}` });

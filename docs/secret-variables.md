@@ -340,12 +340,13 @@ the switch off, is not affected by any failure in the cloud code.
     The numbers are in the run details (`prompts` of an activity row), with `logParts`, the count of
     log parts.
   - Before a text leaves, the secret values of 8 characters or more that this computer knows (in the
-    forms a text may quote them, also inside JSON) and the usual shapes of keys and tokens become
+    forms a text may quote them, also inside JSON up to three strings deep) and the usual shapes of keys and tokens become
     `[removed]`. Known are: the static secrets stored here and those of the cloud, SSH passwords and
-    provider keys kept for members, and this computer's cloud credential. When they cannot be read,
-    no text is sent until they can. A value that is replaced or deleted is still looked for while
+    provider keys kept for members, and this computer's cloud credential. When they, or the key
+    they are encrypted with, cannot be read, no text is sent until they can. A value that is replaced or deleted is still looked for while
     recorded texts wait. After a server restart it no longer can be, nor can a value that was only in
-    memory: the texts that waited are then deleted, with one log line. Texts are recorded before
+    memory: the texts of the sprints that waited while it was known are then deleted, with a log line
+    for each sprint, and a reply that was still to come is not sent. Other sprints keep theirs. Texts are recorded before
     secrets are filled in, so a prompt holds `{{secret.NAME}}`, not the value.
   - This is best effort. Sent in clear text, unless it has the shape of a known key or token: a value
     under 8 characters, a token of a live secret, a value of this computer that cannot be decrypted,

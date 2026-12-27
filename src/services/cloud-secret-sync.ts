@@ -84,13 +84,13 @@ import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type 
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
 import { loadUserConfig } from './user-config.js';
 import { getAllAgents, peekAgents } from './registry.js';
-import { decryptPassword } from '../utils/crypto.js';
+import { storedValueReader } from '../utils/crypto.js';
 import type { Agent } from '../types.js';
 import type { CloudBeadsSync } from './cloud-beads-sync.js';
 import type { CloudSprintSync } from './cloud-sprint-sync.js';
 import type { CloudOrders } from './cloud-orders.js';
 import { getStrategy } from './strategy.js';
-import { cloudSyncEnded, sameJoin } from './cloud-joined.js';
+import { HUB_CREDENTIALS_PATH, cloudSyncEnded, sameJoin } from './cloud-joined.js';
 import { localSecretsForRedaction, localSecretValuesForRedaction, redactionMark, setSecretStoredListener, type RedactionSecret } from './credential-store.js';
 import { createTextsSwitch, type TextsSwitch } from './cloud-texts-switch.js';
 
@@ -977,18 +977,21 @@ export function beadsSecretValues(store: CloudSecretStore, readCreds: () => Devi
 /**
  * What a sprint text is stripped of: as beadsSecretValues, plus what the member
  * registry holds (SSH passwords, stored provider keys, member access secrets).
- * Unlike there, a store that cannot be read throws: no text leaves then.
+ * Unlike there, a store or key that cannot be read throws: no text leaves then.
+ * `deviceMark` names the stored credential without saying anything about it.
  */
-export function textsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => RedactionSecret[], agents: () => Pick<Agent, 'encryptedPassword' | 'encryptedEnvVars' | 'encryptedMemberMcpSecret'>[]): RedactionSecret[] {
+export function textsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => RedactionSecret[], agents: () => Pick<Agent, 'encryptedPassword' | 'encryptedEnvVars' | 'encryptedMemberMcpSecret'>[], deviceMark: () => string): RedactionSecret[] {
   const out = [...local(), ...store.heldSecrets()];
+  let read: ((enc: string) => string) | null = null;
   for (const a of agents()) {
     for (const enc of [a.encryptedPassword, a.encryptedMemberMcpSecret, ...Object.values(a.encryptedEnvVars ?? {})]) {
       if (!enc) continue;
-      try { out.push({ value: decryptPassword(enc), mark: redactionMark(enc) }); } catch { /* unreadable, so nobody here can use it */ }
+      read ??= storedValueReader();
+      try { out.push({ value: read(enc), mark: redactionMark(enc) }); } catch { /* damaged, so nobody here can use it */ }
     }
   }
   const device = readCreds()?.credential;
-  if (device) out.push({ value: device, mark: redactionMark(device) });
+  if (device) out.push({ value: device, mark: deviceMark() });
   return out;
 }
 
@@ -1064,7 +1067,7 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
         setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
         clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
         switch: textsSwitch,
-        secretValues: () => textsSecretValues(store, readDeviceCredentials, localSecretsForRedaction, peekAgents),
+        secretValues: () => textsSecretValues(store, readDeviceCredentials, localSecretsForRedaction, peekAgents, () => `device@${fs.statSync(HUB_CREDENTIALS_PATH).mtimeMs}`),
         secretsReady: () => secrets.complete,
         memberProvider: (name) => { const a = getAllAgents().find((x) => x.friendlyName === name); return a ? a.llmProvider ?? 'claude' : null; },
         roleText,

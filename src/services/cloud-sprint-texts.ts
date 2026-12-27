@@ -19,7 +19,8 @@
  *    addresses and folders stay, as the contract says. When the secrets cannot
  *    be read, nothing is sent. A value that is replaced or deleted is still
  *    looked for while texts wait; after a restart it can not be, so then the
- *    texts that wait are deleted (their marks in the state file tell).
+ *    texts recorded while it was known are deleted (marks in the state file
+ *    tell, kept for each sprint with texts that wait).
  *  - Its own single-flight loop and backoff: a slow upload never holds up a
  *    state row, and nothing here ever slows or stops a sprint. Every failure
  *    is contained: one log line, tried again later, or the text is dropped.
@@ -30,11 +31,11 @@ import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import type { DeviceCredentials } from './cloud-device.js';
 import { logSafe, readJsonCapped } from './cloud-http.js';
-import { iso, parsePhaseTitle, prepareClean, replaceSecrets, stepTimes, streakIds } from './cloud-sprint-view.js';
+import { iso, lineEndVariants, parsePhaseTitle, prepareClean, replaceSecrets, stepTimes, streakIds } from './cloud-sprint-view.js';
 import { redactTokenShapes } from '../utils/redact-known-secrets.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { SPRINT_TEXTS_LOG_FILE, SPRINT_TEXTS_SEQ_FILE, sprintTextsDataDir, sprintTextsPaths } from './sprint-texts-files.js';
-import { deleteRecordedTexts, type TextsSwitch } from './cloud-texts-switch.js';
+import type { TextsSwitch } from './cloud-texts-switch.js';
 import { taskInstruction } from '../utils/task-instruction.js';
 import { FLEET_TASK_PROMPT_FILE } from '../os/os-commands.js';
 import { getProvider } from '../providers/index.js';
@@ -65,6 +66,8 @@ const END_GRACE_MS = 60 * 1000;
 const NEVER_ENDED_MS = 30 * DAY_MS;
 /** The secrets are looked at at least this often while a sprint runs. */
 const SAMPLE_MS = 10 * 1000;
+/** While no sprint runs, so that a secret removed long before a sprint is not taken for one of its own. */
+const IDLE_SAMPLE_MS = 60 * 1000;
 const RETRY_MIN_MS = 5 * 1000;
 const RETRY_MAX_MS = 5 * 60 * 1000;
 const CLOUD_TIMEOUT_MS = 30 * 1000;
@@ -168,6 +171,23 @@ export function createRoleTextResolver(deps: RoleTextDeps): (member: string | nu
   };
 }
 
+/**
+ * A value as JSON text holds it, up to three strings deep: other letters as they
+ * are or as \u with small or capital digits, a slash with or without a backslash.
+ */
+function jsonForms(value: string): Set<string> {
+  const quote = (s: string) => JSON.stringify(s).slice(1, -1);
+  const escape = (s: string, up: boolean) => s.replace(/[^\x00-\x7f]/g, (c) => { const h = c.charCodeAt(0).toString(16).padStart(4, '0'); return `\\u${up ? h.toUpperCase() : h}`; });
+  const all = new Set<string>();
+  let level = new Set([value]);
+  for (let depth = 0; depth < 3; depth++) {
+    const next = new Set<string>();
+    for (const s of level) for (const q of [quote(s), quote(s).replace(/\//g, '\\/')]) for (const e of [q, escape(q, false), escape(q, true)]) { next.add(e); all.add(e); }
+    level = next;
+  }
+  return all;
+}
+
 /** Every known secret value, in all its forms, and the usual token shapes become [removed]. Line breaks stay. */
 export function textCleaner(secretValues: readonly string[]): Clean {
   const all = new Set(prepareClean(secretValues, null).secrets);
@@ -178,6 +198,7 @@ export function textCleaner(secretValues: readonly string[]): Clean {
     all.add(once.replace(/[^\x00-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
     all.add(JSON.stringify(once).slice(1, -1));
   }
+  for (const v of secretValues) for (const f of lineEndVariants(v)) for (const e of jsonForms(f)) all.add(e);
   const forms = [...all].sort((a, b) => b.length - a.length);
   return (s) => redactTokenShapes(replaceSecrets(s, forms, REMOVED, FLAT_SEARCH_MAX), REMOVED);
 }
@@ -358,18 +379,26 @@ interface TextsRecord {
   shut?: true;
 }
 
-/** `marks`: of every secret value known while texts wait (no value, no hash of one). */
-interface TextsState { version: 1; binding: { deviceId: string; workspaceId: string }; sprints: Record<string, TextsRecord>; marks: string[] }
+/**
+ * `marks`: of the secrets known at the last look. `runs`: for each folder with texts that wait, of those
+ * known since its first text. A mark is a random or running number stored with a secret, never made from
+ * its value; GONE stands for a value that is only in memory any more.
+ */
+interface TextsState { version: 1; binding: { deviceId: string; workspaceId: string }; sprints: Record<string, TextsRecord>; marks: string[]; runs: Record<string, string[]> }
+const GONE = 'gone';
 
 const VIEW_ID_RE = /^[0-9]{13}-[0-9a-f]{24}$/;
 const PROJECT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 export function readTextsState(file: string, c: DeviceCredentials): TextsState {
-  const out: TextsState = { version: 1, binding: { deviceId: c.deviceId, workspaceId: c.workspaceId }, sprints: {}, marks: [] };
+  const out: TextsState = { version: 1, binding: { deviceId: c.deviceId, workspaceId: c.workspaceId }, sprints: {}, marks: [], runs: {} };
   let raw: unknown;
   try { raw = JSON.parse(fs.readFileSync(file, 'utf-8')); } catch { return out; }
   if (!isObj(raw) || !isObj(raw.binding) || raw.binding.deviceId !== c.deviceId || raw.binding.workspaceId !== c.workspaceId || !isObj(raw.sprints)) return out;
-  if (Array.isArray(raw.marks)) out.marks = raw.marks.filter((m): m is string => typeof m === 'string');
+  // What is not a mark matches no secret, as GONE.
+  const marksOf = (v: unknown[]) => v.map((m) => (typeof m === 'string' ? m : GONE));
+  if (Array.isArray(raw.marks)) out.marks = marksOf(raw.marks);
+  if (isObj(raw.runs)) for (const [dir, v] of Object.entries(raw.runs)) out.runs[dir] = Array.isArray(v) ? marksOf(v) : [GONE];
   for (const [id, r] of Object.entries(raw.sprints)) {
     if (!isObj(r) || typeof r.viewId !== 'string' || !VIEW_ID_RE.test(r.viewId) || typeof r.projectId !== 'string' || !PROJECT_ID_RE.test(r.projectId) || !Number.isInteger(r.generation)) continue;
     const int = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : 0);
@@ -525,63 +554,103 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       once('state', `cloud sprint texts: the state could not be stored (${logSafe(err?.code ?? 'error')}); after a restart the log may be sent again from its start`);
     }
   }
-  /** Every secret value known since the texts that wait were recorded. In memory only. */
-  const kept = new Set<string>();
-  const keptMarks = new Set<string>();
-  /** The marks of the last server process were compared with the secrets of this one. */
-  let marksChecked = false;
+  /** The secrets of the last look: each value with its marks. In memory only, as all values here. */
+  let known = new Map<string, string[]>();
+  /** For each folder with texts that wait: every value known since its first text (and at the look before it). */
+  const runValues = new Map<string, Set<string>>();
+  /** The folders whose texts wait from an earlier server process, with their marks of then (null: not read yet). */
+  const unchecked = new Map<string, string[] | null>([...waitingRuns()].map((d) => [d, null]));
+  /** Every mark seen while some are unchecked. */
+  const marksHere = new Set<string>();
   let sampledAt = -Infinity;
+  let lookTimer: unknown = null;
 
-  function textsWait(): boolean {
+  function waitingRuns(): Set<string> {
     let runs: string[] = [];
-    try { runs = fs.readdirSync(paths.root); } catch { return false; }
-    return runs.some((r) => { try { return fs.readdirSync(path.join(paths.root, r)).some((f) => f !== SPRINT_TEXTS_SEQ_FILE); } catch { return false; } });
+    try { runs = fs.readdirSync(paths.root); } catch { return new Set(); }
+    return new Set(runs.filter((r) => { try { return fs.readdirSync(path.join(paths.root, r)).some((f) => f !== SPRINT_TEXTS_SEQ_FILE); } catch { return false; } }));
   }
 
-  /** What was read of the local files is forgotten: they are deleted. */
-  function forgetLive(): void {
-    for (const l of live.values()) {
+  /** What was read of the local files is forgotten: they are deleted. `dirs`: only of these folders. */
+  function forgetLive(dirs?: Set<string>): void {
+    for (const [id, l] of live) {
+      if (dirs && !dirs.has(path.basename(runDir(id)))) continue;
       resetLog(l.log);
       l.log.sentLines = 0;
       l.log.sentAt = 0;
       l.log.sentFinal = false;
       l.sentPrompts.clear();
     }
-    roleOfPrompt.clear();
+    if (!dirs) roleOfPrompt.clear();
+  }
+
+  /** Deletes the texts that wait from before the start when a secret of then is not known any more. */
+  function checkOld(): void {
+    const lost = [...unchecked].filter(([, old]) => old?.some((m) => !marksHere.has(m))).map(([d]) => d);
+    for (const d of [...unchecked.keys()]) if (!lost.includes(d)) unchecked.delete(d);
+    for (const d of lost) {
+      let all = true;
+      for (const f of fs.readdirSync(path.join(paths.root, d))) if (f !== SPRINT_TEXTS_SEQ_FILE) { try { fs.rmSync(path.join(paths.root, d, f), { force: true }); } catch { all = false; } }
+      // What could not be deleted is not sent (cleaner) and tried again at the next look.
+      if (!all) continue;
+      unchecked.delete(d);
+      runValues.delete(d);
+      forgetLive(new Set([d]));
+      deps.log(`cloud sprint texts: a secret was replaced or removed, or its value was only in memory, before the server started again; the texts of sprint ${logSafe(d)} recorded until now could show it and are deleted`);
+    }
+    if (unchecked.size === 0) marksHere.clear();
   }
 
   /** Takes up the secrets known now, beside the earlier ones while texts wait. Throws when they can not be read. */
   function sample(): void {
     if (!state) { const c = deps.readCredentials(); if (!c) return; loadState(c); }
     const st = state!;
-    let known: { value: string; mark: string }[];
-    try { known = deps.secretValues(); } catch (err: any) {
+    const now_ = new Map<string, string[]>();
+    try {
+      for (const s of deps.secretValues()) now_.set(s.value, [...(now_.get(s.value) ?? []), ...(s.mark ? [s.mark] : [])]);
+    } catch (err: any) {
       const code = /^[A-Za-z_]{1,40}$/.test(String(err?.code)) ? ` (${err.code})` : '';
       throw Object.assign(new Error('the secrets of this computer can not be read'), { code: `the secrets of this computer can not be read${code}` });
     }
     sampledAt = now();
-    const wait = textsWait();
-    if (marksChecked && !wait) { kept.clear(); keptMarks.clear(); }
-    for (const s of known) { kept.add(s.value); if (s.mark) keptMarks.add(s.mark); }
-    if (!marksChecked && (!deps.secretsReady || deps.secretsReady())) {
-      marksChecked = true;
-      if (wait && st.marks.some((m) => !keptMarks.has(m))) {
-        deps.log('cloud sprint texts: a secret was replaced or removed, or its value was only in memory, before the server started again; the texts recorded until now could show it and are deleted');
-        deleteRecordedTexts(dataDir);
-        forgetLive();
-      }
+    const waiting = waitingRuns();
+    for (const d of [...runValues.keys()]) if (!waiting.has(d)) runValues.delete(d);
+    for (const d of waiting) {
+      // A folder that is new may hold what was removed since the last look.
+      const values = runValues.get(d) ?? new Set(known.keys());
+      for (const v of now_.keys()) values.add(v);
+      runValues.set(d, values);
     }
-    const marks = [...new Set([...(marksChecked ? [] : st.marks), ...keptMarks])].sort();
-    if (JSON.stringify(marks) !== JSON.stringify(st.marks)) { st.marks = marks; save(); }
+    known = now_;
+    if (unchecked.size) {
+      for (const marks of now_.values()) for (const m of marks) marksHere.add(m);
+      for (const [d, old] of [...unchecked]) {
+        if (!waiting.has(d)) unchecked.delete(d);
+        else if (old === null) unchecked.set(d, st.runs[d] ?? st.marks);
+      }
+      if (!deps.secretsReady || deps.secretsReady()) checkOld();
+    }
+    const marks = [...new Set([...now_.values()].flat())].sort();
+    const runs: Record<string, string[]> = {};
+    for (const [d, values] of runValues) runs[d] = [...new Set([...(unchecked.get(d) ?? []), ...[...values].flatMap((v) => now_.get(v) ?? [GONE])])].sort();
+    if (JSON.stringify([marks, runs]) !== JSON.stringify([st.marks, st.runs])) { st.marks = marks; st.runs = runs; save(); }
   }
   /** As sample(), where the texts can wait: the next pass tries again. */
   function trySample(minMs = 0): void {
     try { if (!stopped && deps.switch.on() && now() - sampledAt >= minMs) sample(); } catch { /* nothing is sent until they can be read */ }
   }
+  /** Looks at the secrets also while no sprint runs; more often until the texts from before the start are checked. */
+  function look(): void {
+    if (lookTimer !== null) deps.clearTimeout(lookTimer);
+    lookTimer = null;
+    if (stopped || !deps.switch.on()) return;
+    lookTimer = deps.setTimeout(() => { lookTimer = null; trySample(SAMPLE_MS / 2); look(); }, unchecked.size ? SAMPLE_MS / 2 : IDLE_SAMPLE_MS);
+  }
 
-  function cleaner(): Clean {
+  function cleaner(id: string): Clean {
     sample();
-    const values = [...kept].sort();
+    if (unchecked.has(path.basename(runDir(id)))) throw Object.assign(new Error('texts from before the start wait for a check'), { code: 'not_checked' });
+    const values = [...new Set([...known.keys(), ...[...runValues.values()].flatMap((s) => [...s])])].sort();
     const key = JSON.stringify(values);
     if (!cleanCache || cleanCache.key !== key) cleanCache = { key, fn: textCleaner(values), gen: (cleanCache?.gen ?? 0) + 1 };
     return cleanCache.fn;
@@ -721,7 +790,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   /** Closes the parts that are full; the open part is from openStart to `limit`. Each line is cleaned once per cleaning and step list. */
   function splitLog(id: string, rec: TextsRecord, l: Live): LogLine[] {
     // Here, so that the kept lines are always marked with the cleaning that made them.
-    const clean = cleaner();
+    const clean = cleaner(id);
     const log = l.log;
     const reset = readLog(id, log, rec);
     if (reset || rec.openStart > log.count) {
@@ -890,7 +959,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         if (!rec.pending.length) open = splitLog(id, rec, l);
         continue;
       }
-      const clean = cleaner();
+      const clean = cleaner(id);
       const part = { schema: LOG_SCHEMA, part: p.part, lines: entries.map((e) => logLine(e, steps, clean)) };
       const packed = packText(part);
       const a = packed.raw > MAX_LOG_PART_BYTES ? { kind: 'too_large' as const } : await upload(c, rec, `log part ${p.part}`, { piece: 'log', part: p.part }, packed);
@@ -941,7 +1010,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       if (!local.sent) continue;
       done++;
       const extras = await promptExtras(id, n, local.sent);
-      const built = buildPromptFile(n, { sent: local.sent, reply: local.reply }, extras, cleaner(), settled);
+      const built = buildPromptFile(n, { sent: local.sent, reply: local.reply }, extras, cleaner(id), settled);
       const waiting = built.state === 'waiting';
       let max = MAX_PROMPT_BYTES;
       let a: Outcome = { kind: 'too_large' };
@@ -1166,15 +1235,15 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         if (go) schedule(0);
       } catch { /* the next list */ }
     },
-    stop() { stopped = true; if (timer !== null) deps.clearTimeout(timer); timer = null; },
+    stop() { stopped = true; if (timer !== null) deps.clearTimeout(timer); timer = null; if (lookTimer !== null) deps.clearTimeout(lookTimer); lookTimer = null; },
     async idle() { while (running) await running; },
   };
   // Texts that wait from before a restart are sent without waiting for news of their sprint.
   deps.switch.subscribe((on) => {
-    if (on) { trySample(); schedule(0); return; }
+    if (on) { trySample(); look(); schedule(0); return; }
     // Off deletes the local files: what was read of them is forgotten, so a later on starts from the new files.
     forgetLive();
   });
-  if (deps.switch.on()) { trySample(); schedule(0); }
+  if (deps.switch.on()) { trySample(); look(); schedule(0); }
   return api;
 }

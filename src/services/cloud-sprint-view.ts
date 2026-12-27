@@ -77,7 +77,7 @@ export function prepareClean(secretValues: readonly string[], user: string | nul
 const withLf = (s: string) => s.replace(/\r\n?/g, '\n');
 
 /** A secret as a text may quote it: with either line ends, and without the line breaks around it. */
-function lineEndVariants(secret: string): string[] {
+export function lineEndVariants(secret: string): string[] {
   if (typeof secret !== 'string') return [];
   const lf = withLf(secret);
   const all = [secret, lf, lf.replace(/\n/g, '\r\n'), lf.trim(), lf.trim().replace(/\n/g, '\r\n')];

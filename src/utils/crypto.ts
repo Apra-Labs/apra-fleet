@@ -96,11 +96,27 @@ export function encryptPassword(plaintext: string): string {
 }
 
 export function decryptPassword(ciphertext: string): string {
+  return decryptWith(getOrCreateKey, ciphertext);
+}
+
+/**
+ * Decrypts stored values with the key read once, now. Throws at once when the
+ * key file is missing or cannot be read, and never makes one: a caller that
+ * must not miss a value can tell that from a single damaged value.
+ */
+export function storedValueReader(): (ciphertext: string) => string {
+  const hex = fs.readFileSync(SALT_PATH, 'utf-8').trim();
+  if (!/^[0-9a-f]{64}$/i.test(hex)) throw Object.assign(new Error('the encryption key file cannot be used'), { code: 'key_unreadable' });
+  const key = Buffer.from(hex, 'hex');
+  return (ciphertext) => decryptWith(() => key, ciphertext);
+}
+
+function decryptWith(keyOf: () => Buffer, ciphertext: string): string {
   const [ivHex, authTagHex, encrypted] = ciphertext.split(':');
   const iv = Buffer.from(ivHex, 'hex');
   const authTag = Buffer.from(authTagHex, 'hex');
 
-  const key = getOrCreateKey();
+  const key = keyOf();
   const decipher = crypto.createDecipheriv(ALGORITHM, key, iv);
   decipher.setAuthTag(authTag);
   let decrypted = decipher.update(encrypted, 'hex', 'utf8');

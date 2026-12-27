@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { encryptPassword, decryptPassword } from '../utils/crypto.js';
+import { storedValueReader, encryptPassword, decryptPassword } from '../utils/crypto.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { FLEET_DIR } from '../paths.js';
 import { findExecutableOnPath } from '../utils/find-on-path.js';
@@ -936,23 +936,32 @@ export function readBoundSecret(name: string): BoundSecretRead {
  * skipped.
  */
 export function localSecretValuesForRedaction(): string[] {
-  return localSecretsForRedaction().map((s) => s.value);
+  const out: string[] = [];
+  const take = (enc: string, decrypt: (e: string) => string) => { try { out.push(decrypt(enc)); } catch { /* unreadable: skipped */ } };
+  for (const entry of sessionStore.values()) take(entry.encryptedValue, sessionDecrypt);
+  for (const rec of Object.values(loadCredentialFile().credentials)) if (!isLiveRecord(rec)) take(rec.encryptedValue, decryptPassword);
+  return out;
 }
 
 /** A secret value to look for in a text, and a mark that names this value without saying anything about it. */
 export interface RedactionSecret { value: string; mark: string }
 
-/** The mark of an encrypted value: a hash of its ciphertext, which has a random part. */
+/** The mark of an encrypted value: the random number it was encrypted with, which is stored in front of it. */
 export function redactionMark(encrypted: string): string {
-  return crypto.createHash('sha256').update(encrypted).digest('hex').slice(0, 32);
+  return encrypted.split(':', 1)[0];
 }
 
-/** localSecretValuesForRedaction with a mark for each value. Throws when credentials.json cannot be read. */
+/**
+ * As localSecretValuesForRedaction, with a mark for each value, for a caller
+ * that must not miss one: throws when credentials.json or the encryption key
+ * cannot be read. Only a single damaged record is skipped.
+ */
 export function localSecretsForRedaction(): RedactionSecret[] {
   const out: RedactionSecret[] = [];
-  const take = (enc: string, decrypt: (e: string) => string) => { try { out.push({ value: decrypt(enc), mark: redactionMark(enc) }); } catch { /* unreadable: skipped */ } };
+  const take = (enc: string, decrypt: (e: string) => string) => { try { out.push({ value: decrypt(enc), mark: redactionMark(enc) }); } catch { /* damaged: skipped */ } };
   for (const entry of sessionStore.values()) take(entry.encryptedValue, sessionDecrypt);
-  for (const rec of Object.values(loadCredentialFile().credentials)) if (!isLiveRecord(rec)) take(rec.encryptedValue, decryptPassword);
+  const stored = Object.values(loadCredentialFile().credentials).flatMap((rec) => (isLiveRecord(rec) ? [] : [rec.encryptedValue]));
+  if (stored.length) { const read = storedValueReader(); for (const enc of stored) take(enc, read); }
   return out;
 }
 
