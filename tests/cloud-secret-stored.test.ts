@@ -377,6 +377,20 @@ describe('stored on the computer', () => {
     expect(lookupServerSecret(NAME)).toEqual({ status: 'missing', why: expect.stringContaining('ambiguous') });
   });
 
+  it('the note of a copy outlives a restart, and that of a member that is gone does not', async () => {
+    let agents = [{ id: 'm1', friendlyName: 'box-one' }, { id: 'm2', friendlyName: 'box-two' }];
+    const over = { listAgents: () => agents };
+    secret();
+    await start(over);
+    for (const id of ['m1', 'm2']) store.noteCopy({ id: 's1', valueVersion: 1 }, NAME, 'ssh-password', id);
+    agents = [agents[0]];
+    secret({ valueVersion: 2 });
+    await start(over);
+    const said = logs.filter((l) => l.includes('a copy of the old value is still used'));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('box-one');
+  });
+
   it('it is no local secret: not in credentials.json, not uploaded, and it can be changed in the cloud only', async () => {
     secret();
     await start();

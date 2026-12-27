@@ -137,6 +137,19 @@ describe('tools that take a cloud secret', () => {
     expect(await ask('no_such_name')).toContain('does not exist. Set it with');
   });
 
+  it('the KB token: a cloud secret that is held back is named with its reason, not as one that does not exist', async () => {
+    const { HttpKbProvider } = await import('../src/services/knowledge/http-provider.js');
+    cloud('v');
+    store.suspend({ credential: 'x', at401: Date.now() });
+    // The secret is read before any request.
+    const ask = (secretName: string) => (new HttpKbProvider('http://127.0.0.1:9', { secretName }) as any).resolveToken().then(String, (e: Error) => e.message);
+    const text = await ask(NAME);
+    expect(text).toContain('cannot be read now. ');
+    expect(text).toContain('cannot be used now');
+    expect(text).not.toContain('does not exist');
+    expect(await ask('no_such_name')).toContain('does not exist');
+  });
+
   it('refused by its members list: nothing is delivered and nothing is noted', async () => {
     const { provisionAuth } = await import('../src/tools/provision-auth.js');
     const m = makeTestAgent({ friendlyName: 'llm-box' }); addAgent(m);

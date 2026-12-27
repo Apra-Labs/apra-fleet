@@ -366,7 +366,9 @@ the switch off, is not affected by any failure in the cloud code.
   the secret, and the next version is tried.
   `remove_member` removes these sign-ins too, on a local member as well, and names those it could not
   remove. When `update_member` points a member at another host, port or user, they are taken off the old one
-  first and must be provisioned again; the answer names those that could not be removed there. Only sign-ins made from that cloud secret are touched, never one made by hand, from a local
+  first and must be provisioned again; one that could not be removed there is removed at the new address when
+  its file is there (the same computer), else the answer names it. `revoke_vcs_auth` reports a failure and
+  keeps the record while the file is still there. Only sign-ins made from that cloud secret are touched, never one made by hand, from a local
   secret or by the GitHub App. The `gh` command line is not logged in with a cloud secret, whatever `gh_login`
   says: that login is shared by the whole user account and could not be taken back for one member.
 - **Other copies** made from a cloud secret (the SSH password of a member, a provisioned AI key or KB
