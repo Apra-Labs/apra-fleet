@@ -809,6 +809,22 @@ describe('sprint texts', () => {
     expect(stored.files[0].logParts).toBe(3);
   });
 
+  it('the switch in a late row answer to an earlier join is not passed on', async () => {
+    const said: boolean[] = [];
+    let now_ = creds;
+    const texts = { sprint: () => {}, rowSaid: (on: boolean) => { said.push(on); }, logParts: () => 0, mark: () => '', generations: () => {}, stop: () => {}, idle: async () => {} };
+    runs();
+    answers.row.push([200, { texts: true }]);
+    const sync = make({
+      texts, readCredentials: () => now_,
+      fetch: (async (u: any, i: any) => { const r = await fakeFetch(u, i); if (i?.method === 'PUT' && String(u).includes('/device/projects/')) now_ = { ...creds, workspaceId: 'ws2', credential: 'other' }; return r; }) as typeof fetch,
+    });
+    sync.projects([SHOP], 1);
+    await advance(sync, 0);
+    expect(stored.rows).toHaveLength(1);
+    expect(said).toEqual([]);
+  });
+
   it('a texts part that throws never holds up the view', async () => {
     const texts = { sprint: () => { throw new Error('boom'); }, rowSaid: () => { throw new Error('boom'); }, logParts: () => 0, mark: () => { throw new Error('boom'); }, generations: () => { throw new Error('boom'); }, stop: () => {}, idle: async () => {} };
     runs();

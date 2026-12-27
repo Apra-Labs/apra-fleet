@@ -635,7 +635,8 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     const r = await cloud(c, 'PUT', `/device/projects/${rec.projectId}/sprints/${rec.viewId}`, { generation: rec.generation, seq, ...row });
     if (r?.status === 200) {
       rec.seq = seq;
-      if (typeof r.body?.texts === 'boolean') { try { deps.texts?.rowSaid(r.body.texts); } catch { /* the heartbeat tells again */ } }
+      // Not the late answer to an earlier join.
+      if (typeof r.body?.texts === 'boolean' && deps.readCredentials()?.credential === c.credential) { try { deps.texts?.rowSaid(r.body.texts); } catch { /* the heartbeat tells again */ } }
       return { kind: 'done' };
     }
     const err = isObj(r?.body?.error) ? r.body.error : {};

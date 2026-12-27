@@ -377,6 +377,20 @@ describe('heartbeat reply handling', () => {
     hb.stop();
   });
 
+  it('sprintTexts of a late answer to an earlier join is not handed on', async () => {
+    let creds = CREDS;
+    const fetchMock = vi.fn().mockImplementation(async () => { creds = { ...CREDS, workspaceId: 'ws-other', credential: 'other' }; return { ok: true, status: 200, json: async () => ({ serverTime: 1, sprintTexts: { on: true, days: 90 } }) }; });
+    const { deps } = makeFullDeps(fetchMock);
+    deps.readCredentials = () => creds;
+    const got: unknown[] = [];
+    deps.onSprintTexts = (v) => { got.push(v); };
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(got).toEqual([]);
+    hb.stop();
+  });
+
   it('hands beadsSeq beside changeSeq; a redirected reply hands neither', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, changeSeq: 4, beadsSeq: 7 }) })

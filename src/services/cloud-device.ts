@@ -579,7 +579,8 @@ function createBeat(deps: HeartbeatDeps, announce = false, keepTrying = false): 
         if (deps.onAdvert) {
           try { deps.onAdvert(advert); } catch { /* never fails the beat */ }
         }
-        if (sprintTexts !== undefined && deps.onSprintTexts) {
+        // A late answer to the credential of an earlier join is no word of this one.
+        if (sprintTexts !== undefined && deps.onSprintTexts && deps.readCredentials()?.credential === creds.credential) {
           try { deps.onSprintTexts(sprintTexts); } catch { /* never fails the beat */ }
         }
       }
