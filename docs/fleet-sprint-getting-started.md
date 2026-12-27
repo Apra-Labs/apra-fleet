@@ -212,8 +212,9 @@ own role definition):
 
   The commands run exactly as they stand. `deploy.md`, its Teardown included,
   must also work when you run it by hand without a sprint, so its commands find
-  what they stop by themselves: by a fixed name or port of the project's own, or
-  a file the deploy wrote.
+  what they stop by themselves: by a file the deploy wrote in its work folder, or
+  by a name only this project uses. Every sprint on a machine shares a fixed
+  name, so one sprint's Teardown can then stop another's instance.
 
   The engine reads this section more strictly than a Markdown viewer, so a
   line runs only when every reader sees it as a command:
@@ -309,7 +310,8 @@ own role definition):
   test phase; the `## Teardown` above stops it afterwards (without one, your
   test playbooks own its teardown). Every phase's dispatch prompt carries the
   sprint's own `sprintId` line, so a runbook can key the instance's location
-  on it.
+  on it. A Teardown gets no such line: let the deploy write that location to a
+  file the Teardown reads.
 
 Write every step as plain commands. Recent Claude Code CLIs in headless mode
 refuse shell `for`/`while` loops and `$(...)` command substitution even when each
