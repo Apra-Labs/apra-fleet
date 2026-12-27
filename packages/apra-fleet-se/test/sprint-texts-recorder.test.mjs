@@ -76,6 +76,11 @@ describe('sprint texts recorder', () => {
         assert.strictEqual(createPromptTextRecorder({ dataDir, runId: 'r', now, fs: fsx }).sent({ prompt: 'z' }), 8);
         assert.ok(!written.includes(seq));
         assert.strictEqual(fs.readFileSync(seq, 'utf-8'), '8');
+        // A rename that fails leaves nothing that would count as a waiting text.
+        const busy = { ...fs, renameSync: () => { throw new Error('EBUSY'); } };
+        fs.rmSync(path.join(runDir, '8.jsonl'));
+        assert.strictEqual(createPromptTextRecorder({ dataDir, runId: 'r', now, fs: busy }).sent({ prompt: 'z' }), null);
+        assert.deepStrictEqual(fs.readdirSync(runDir), [SPRINT_TEXTS_SEQ_FILE]);
     });
 
     test('no reply and a failure: state no_reply with the problem', () => {

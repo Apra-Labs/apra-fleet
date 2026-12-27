@@ -87,6 +87,15 @@ const count = (v: unknown): number | null => (typeof v === 'number' && Number.is
 // ------------------------------------------------------------------ cleaning and shapes
 
 export type Clean = (s: string) => string;
+/** A Clean that can also work in short pieces, between which the server does its other work. */
+export interface TextCleaner extends Clean { later(s: string): Promise<string> }
+
+/** In place of a text that takes too much work to check. */
+export const LEFT_OUT = '[This text was left out: it could not be checked for secrets in a reasonable time]';
+/** How long cleaning holds the server at a stretch, as far as one step allows. */
+const SLICE_MS = 20;
+/** The most log lines that are cleaned at once when the views ask for the number of parts. */
+const CLEAN_AT_ONCE = 200;
 
 /**
  * The sentence the member's LLM CLI is started with, as its provider builds it,
@@ -178,9 +187,23 @@ function lastWrite(dir: string): number {
 }
 
 /** Every known secret value, however the text writes it, and the usual token shapes become [removed]. Line breaks stay. */
-export function textCleaner(secretValues: readonly string[]): Clean {
+export function textCleaner(secretValues: readonly string[]): TextCleaner {
   const clean = secretCleaner(secretValues, REMOVED);
-  return (s) => redactTokenShapes(clean(s), REMOVED);
+  const done = (s: string | null) => (s === null ? LEFT_OUT : redactTokenShapes(s, REMOVED));
+  let since = performance.now();
+  const now_ = (s: string): string => {
+    const g = clean(s);
+    for (;;) { const r = g.next(); if (r.done) return done(r.value); }
+  };
+  const later = async (s: string): Promise<string> => {
+    const g = clean(s);
+    for (;;) {
+      if (performance.now() - since > SLICE_MS) { await new Promise<void>((go) => { setImmediate(go); }); since = performance.now(); }
+      const r = g.next();
+      if (r.done) return done(r.value);
+    }
+  };
+  return Object.assign(now_, { later });
 }
 
 export interface Text { text: string; cut?: { at: number; left: number } }
@@ -462,8 +485,10 @@ export interface CloudSprintTexts {
 type Outcome = { kind: 'done' } | { kind: 'retry'; afterMs?: number } | { kind: 'drop' } | { kind: 'too_large' } | { kind: 'shut' } | { kind: 'off' } | { kind: 'wait' } | { kind: 'stale'; generation: number };
 
 /** A line of the open part: kept raw (for a new cleaning) and as cleaned once. */
-interface LogItem extends LogEntry { byteStart: number; byteEnd: number; line?: LogLine; lineKey?: string }
+interface LogItem extends LogEntry { byteStart: number; byteEnd: number; line?: LogLine; lineKey?: string; cleaned?: { by: Clean; text: string } }
 interface LiveLog {
+  /** The local file began anew and splitLog has not heard of it yet. */
+  anew?: boolean;
   /** Bytes of the local log read so far, and lines in them. */
   offset: number;
   count: number;
@@ -503,7 +528,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   let running: Promise<void> | null = null;
   let stopped = false;
   let limitDay = '';
-  let cleanCache: { key: string; fn: Clean; gen: number } | null = null;
+  let cleanCache: { key: string; fn: TextCleaner; gen: number } | null = null;
   /** Log lines cleaned so far (each once per cleaning and step list). */
   let cleanedLines = 0;
   /** run id + n -> the role text the prompt was first sent with, so its final version says the same. */
@@ -557,6 +582,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
 
   /** What was read of the local files is forgotten: they are deleted. `dirs`: only of these folders. */
   function forgetLive(dirs?: Set<string>): void {
+    forgotten++;
     for (const [id, l] of live) {
       if (dirs && !dirs.has(path.basename(runDir(id)))) continue;
       resetLog(l.log);
@@ -650,13 +676,50 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     lookTimer = deps.setTimeout(() => { lookTimer = null; trySample(SAMPLE_MS / 2); look(); }, unchecked.size ? SAMPLE_MS / 2 : IDLE_SAMPLE_MS);
   }
 
-  function cleaner(id: string): Clean {
+  function cleaner(id: string): TextCleaner {
     sample();
     if (unchecked.has(path.basename(runDir(id)))) throw Object.assign(new Error('texts from before the start wait for a check'), { code: 'not_checked' });
     const values = [...new Set([...known.keys(), ...[...runValues.values()].flatMap((s) => [...s])])].sort();
     const key = JSON.stringify(values);
     if (!cleanCache || cleanCache.key !== key) cleanCache = { key, fn: textCleaner(values), gen: (cleanCache?.gen ?? 0) + 1 };
     return cleanCache.fn;
+  }
+  /** Counts each time recorded texts are deleted, so that what was read of them before is not sent. */
+  let forgotten = 0;
+  /** The texts of a sprint may still be sent, as they were at `seen`. */
+  const goesOn = (st: TextsState, id: string, rec: TextsRecord, seen: number): boolean => !stopped && forgotten === seen && st === state && st.sprints[id] === rec && !rec.shut && deps.switch.on();
+  const noteLeftOut = (rec: TextsRecord, text: string): void => {
+    if (text === LEFT_OUT) once(`${rec.viewId}:leftout`, `cloud sprint texts: a text of sprint view ${rec.viewId} takes too long to check for secrets; it is left out, with a note in its place`);
+  };
+  /**
+   * What `build` makes with cleaned texts, cleaned in short pieces beforehand. Null: the texts were
+   * deleted or turned off meanwhile. Secrets that came meanwhile count: then it is done again.
+   */
+  async function cleaned<T>(st: TextsState, id: string, rec: TextsRecord, build: (clean: Clean) => T): Promise<T | null> {
+    const seen = forgotten;
+    for (;;) {
+      const clean = cleaner(id);
+      if (!goesOn(st, id, rec, seen)) return null;
+      const texts = new Map<string, string>();
+      build((s) => { texts.set(s, ''); return s; });
+      for (const s of texts.keys()) { const t = await clean.later(s); noteLeftOut(rec, t); texts.set(s, t); }
+      const same = cleaner(id) === clean;
+      if (!goesOn(st, id, rec, seen)) return null;
+      if (same) return build((s) => texts.get(s)!);
+    }
+  }
+  /** Reads the new log lines and cleans them in short pieces, so that splitLog finds them done. False: as `cleaned` null. */
+  async function cleanLog(st: TextsState, id: string, rec: TextsRecord, l: Live): Promise<boolean> {
+    const seen = forgotten;
+    for (;;) {
+      const clean = cleaner(id);
+      if (!goesOn(st, id, rec, seen)) return false;
+      if (readLog(id, l.log, rec)) l.log.anew = true;
+      if (rec.closedParts >= MAX_LOG_PARTS) return true;
+      const todo = l.log.entries.filter((e) => e.cleaned?.by !== clean);
+      if (todo.length === 0) return true;
+      for (const e of todo) { const text = await clean.later(e.msg); noteLeftOut(rec, text); e.cleaned = { by: clean, text }; }
+    }
   }
   const runDir = (id: string) => paths.runDir(id);
   /** Everything of a sprint goes: its folder and its record. */
@@ -795,7 +858,8 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     // Here, so that the kept lines are always marked with the cleaning that made them.
     const clean = cleaner(id);
     const log = l.log;
-    const reset = readLog(id, log, rec);
+    const reset = readLog(id, log, rec) || log.anew === true;
+    delete log.anew;
     if (reset || rec.openStart > log.count) {
       // The local log began anew (texts were off meanwhile): what of the open part is in the cloud stays a part of its own.
       if (rec.openSent && rec.closedParts < MAX_LOG_PARTS) rec.closedParts++;
@@ -816,7 +880,12 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     const item = (i: number): LogItem => log.entries[i - log.base];
     const lineAt = (i: number): LogLine => {
       const it = item(i);
-      if (it.lineKey !== lineKey || !it.line) { it.line = logLine(it, steps, clean); it.lineKey = lineKey; cleanedLines++; }
+      if (it.lineKey !== lineKey || !it.line) { 
+        if (it.cleaned?.by !== clean) { it.cleaned = { by: clean, text: clean(it.msg) }; noteLeftOut(rec, it.cleaned.text); }
+        const { text } = it.cleaned;
+        it.line = logLine(it, steps, () => text);
+        it.lineKey = lineKey; cleanedLines++;
+      }
       return it.line;
     };
     let limit = log.count;
@@ -951,6 +1020,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
 
     // Closed parts of the log first: they never change. The views may close the open part during an
     // upload, so the log is split again until none is left. The secrets are looked at for every text.
+    if (!await cleanLog(st, id, rec, l)) return { kind: 'retry' };
     let open = splitLog(id, rec, l);
     while (rec.pending.length) {
       const p = rec.pending[0];
@@ -963,13 +1033,15 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         if (!rec.pending.length) open = splitLog(id, rec, l);
         continue;
       }
-      const clean = cleaner(id);
-      const part = { schema: LOG_SCHEMA, part: p.part, lines: entries.map((e) => logLine(e, steps, clean)) };
+      const lines = await cleaned(st, id, rec, (clean) => entries.map((e) => logLine(e, steps, clean)));
+      if (!lines) return { kind: 'retry' };
+      const part = { schema: LOG_SCHEMA, part: p.part, lines };
       const packed = packText(part);
       const a = packed.raw > MAX_LOG_PART_BYTES ? { kind: 'too_large' as const } : await upload(c, rec, `log part ${p.part}`, { piece: 'log', part: p.part }, packed);
       if (a.kind === 'too_large') { once(`${rec.viewId}:part:${p.part}`, `cloud sprint texts: log part ${p.part} of sprint view ${rec.viewId} is too large; it is dropped`); }
       else if (a.kind !== 'done' && a.kind !== 'drop') return a;
       if (rec.pending[0] === p) { rec.pending.shift(); save(); }
+      if (!await cleanLog(st, id, rec, l)) return { kind: 'retry' };
       if (!rec.pending.length) open = splitLog(id, rec, l);
     }
     // The open part: at most every 60 s on new lines, and once at the end.
@@ -1014,7 +1086,9 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       if (!local.sent) continue;
       done++;
       const extras = await promptExtras(id, n, local.sent);
-      const built = buildPromptFile(n, { sent: local.sent, reply: local.reply }, extras, cleaner(id), settled);
+      const { sent, reply } = local;
+      const built = await cleaned(st, id, rec, (clean) => buildPromptFile(n, { sent, reply }, extras, clean, settled));
+      if (!built) return { kind: 'retry' };
       const waiting = built.state === 'waiting';
       let max = MAX_PROMPT_BYTES;
       let a: Outcome = { kind: 'too_large' };
@@ -1190,6 +1264,13 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         if (!rec || rec.shut) return 0;
         const l = liveOf(runId);
         if (run) l.run = run;
+        // Many lines to clean (after a restart or a new secret): the next pass does it without holding the
+        // server, and only then a part can turn out full. The last word on a sprint counts them all now.
+        if (!run?.endedAt && rec.endedAt === null && rec.closedParts < MAX_LOG_PARTS) {
+          const by = cleaner(runId);
+          if (readLog(runId, l.log, rec)) l.log.anew = true;
+          if (l.log.entries.filter((e) => e.cleaned?.by !== by).length > CLEAN_AT_ONCE) { schedule(0); return partsOf(rec, l.log.entries.length); }
+        }
         return partsOf(rec, splitLog(runId, rec, l).length);
       } catch {
         return 0;

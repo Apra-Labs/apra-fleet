@@ -11,7 +11,7 @@ import { gunzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
-  createCloudSprintTexts, createRoleTextResolver, memberInstruction, buildPromptFile, logLine, fitPromptFile, cutMiddle, fillPart, parseLocalPrompt, stepAt, textCleaner,
+  createCloudSprintTexts, createRoleTextResolver, memberInstruction, buildPromptFile, logLine, fitPromptFile, cutMiddle, fillPart, parseLocalPrompt, stepAt, textCleaner, LEFT_OUT,
   type CloudSprintTexts, type CloudSprintTextsDeps,
 } from '../src/services/cloud-sprint-texts.js';
 import { createTextsSwitch, HOUSEKEEP_MS, type TextsSwitch } from '../src/services/cloud-texts-switch.js';
@@ -256,6 +256,94 @@ describe('cleaning', () => {
     const other = `C:\\new\\table "a\\u003cb" 100%25 &lt;p&gt; ${b64('nothing to hide here')}\nline`;
     expect(clean(other)).toBe(other);
   });
+
+  /** Pieces of every kind of escape in random order: each order of decoding gives another text. */
+  const tangled = (length: number): string => {
+    const pieces = ['\\', '%', '&', 'u005c', '25', '#92;', 'amp;', '5c', 'x26'];
+    let seed = 7;
+    let out = '';
+    while (out.length < length) { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; out += pieces[(seed >> 8) % pieces.length]; }
+    return out;
+  };
+
+  // The square of these lengths takes far longer (47 s for spaces); the limit is wide for a slow machine.
+  it.each([
+    ['spaces', ' '], ['tabs', '\t'], ['newlines', '\n'], ['blank lines', ' \n'], ['CR', '\r'], ['backslashes', '\\'], ['percent', '%'], ['%25', '%25'], ['ampersands', '&'], ['&amp;', '&amp;'],
+    ['&#', '&#1'], ['base64 letters', 'QUJD'], ['scheme letters', 'a-'], ['token starts', 'eyJ-'], ['token starts with a dot', 'eyJabcdefgh.'], ['key headers', '-----BEGIN PRIVATE KEY'], ['Bearer', 'Bearer '],
+  ])('a long run of %s takes no more than a moment, and a value after it is still found', (_n, unit) => {
+    const clean = textCleaner([SECRET]);
+    const run = unit.repeat(Math.ceil(200_000 / unit.length));
+    const t0 = performance.now();
+    const out = clean(`x${run} "${SECRET}" y`);
+    expect(performance.now() - t0).toBeLessThan(5000);
+    expect(out).not.toContain(SECRET);
+  }, 300_000);
+
+  it('blanks and empty lines inside a broken value, and token shapes, are found as before', () => {
+    const clean = textCleaner(['first-half-second-half']);
+    expect(clean('a first-half- \t\n\n  \r\n\t second-half b')).toBe('a [removed] b');
+    const jwt = `eyJ${'a'.repeat(20)}.eyJ${'b'.repeat(20)}.sig-1`;
+    expect(clean(`x ${jwt} eyJab.${jwt} id-${jwt} eyJ${'c'.repeat(30)} end`)).toBe(`x [removed] eyJab.[removed] id-[removed] eyJ${'c'.repeat(30)} end`);
+    expect(clean('go to git+https://jo:pass-word@host/x and https://host:80/a')).toBe('go to git+https://[removed]@host/x and https://host:80/a');
+  });
+
+  it('a text over the work limit is left out with a note, soon; ordinary long ones are not', () => {
+    const clean = textCleaner([SECRET]);
+    const t0 = performance.now();
+    expect(clean(`${tangled(150_000)} ${SECRET}`)).toBe(LEFT_OUT);
+    expect(performance.now() - t0).toBeLessThan(20_000);
+    const code = `const a = "x\\n" + foo(bar) { "k": "va\\"lue" }; // ${SECRET}\n`;
+    const out = clean(JSON.stringify(JSON.stringify(code.repeat(20_000))));
+    expect(out).toContain('[removed]');
+    expect(out).not.toContain(SECRET);
+  }, 60_000);
+
+  it('cleaning in pieces gives the same and lets the server work between them', async () => {
+    const clean = textCleaner([SECRET]);
+    const text = `${'a "b\\\\n" %20 &lt; c\n'.repeat(60_000)}${SECRET}`;
+    let turns = 0;
+    let going = true;
+    const tick = (): void => { turns++; if (going) setImmediate(tick); };
+    setImmediate(tick);
+    const out = await clean.later(text);
+    going = false;
+    expect(turns).toBeGreaterThan(3);
+    expect(out).toBe(clean(text));
+    expect(out).not.toContain(SECRET);
+  }, 60_000);
+
+  it('a reply that cannot be checked goes with a note in its place and one log line; the rest of the prompt goes', async () => {
+    sw.learn(true);
+    const r = recorder();
+    for (let i = 0; i < 2; i++) r.reply(r.sent({ prompt: 'the task', member: 'm', role: 'doer', label: 'l', phase: 'p' }), { reply: `${tangled(150_000)} ${SECRET}` });
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    const sent = [...stored.values()].filter((f) => f.reply);
+    expect(sent.map((f) => f.reply)).toEqual([{ text: LEFT_OUT }, { text: LEFT_OUT }]);
+    expect(sent[0].sent.task).toEqual({ text: 'the task' });
+    expect(logs.filter((l) => l.includes('too long to check'))).toHaveLength(1);
+  }, 60_000);
+
+  it('texts deleted or a secret stored while a text is cleaned: nothing old is sent, the new secret is not in it', async () => {
+    const long = `${'a "b\\\\n" %20 &lt; c\n'.repeat(20_000)}late-value-333`;
+    for (const what of ['off', 'secret']) {
+      sw.learn(true);
+      const r = recorder();
+      clock += 2000;
+      r.reply(r.sent({ prompt: 'x', role: 'doer', label: 'l', phase: 'p' }), { reply: long });
+      let now_ = known(SECRET);
+      const t = make({ secretValues: () => now_ });
+      t.sprint(target());
+      calls = [];
+      setImmediate(() => { if (what === 'off') sw.learn(false); else { now_ = known(SECRET, 'late-value-333'); t.secretsChanged(); } });
+      await advance(t, 0);
+      if (what === 'off') expect(calls).toEqual([]);
+      else expect(calls.filter((c) => c.what === 'PUT bucket').map((c) => c.body.reply?.text.endsWith('[removed]'))).toEqual([true]);
+      t.stop();
+      timers = [];
+    }
+  }, 60_000);
 
   it('the instruction is the one the provider starts its CLI with, or null where it can not be told', () => {
     expect(memberInstruction(false, 'claude', 'doer')).toMatch(/\.fleet-task\.md in the current directory/);

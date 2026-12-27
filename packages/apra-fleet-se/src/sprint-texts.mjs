@@ -103,8 +103,14 @@ export function createPromptTextRecorder(deps) {
                 // The number is stored before it is used: never given twice, also after a crash.
                 // Renamed into place, so a crash never leaves half a number.
                 const seq = path.join(runDir(), SPRINT_TEXTS_SEQ_FILE);
-                fsx.writeFileSync(`${seq}.tmp`, String(n), { mode: 0o600 });
-                fsx.renameSync(`${seq}.tmp`, seq);
+                try {
+                    fsx.writeFileSync(`${seq}.tmp`, String(n), { mode: 0o600 });
+                    fsx.renameSync(`${seq}.tmp`, seq);
+                } catch (err) {
+                    // A leftover would count as a text that waits.
+                    fsx.rmSync(`${seq}.tmp`, { force: true });
+                    throw err;
+                }
                 last = n;
                 append(`${n}.jsonl`, {
                     kind: 'sent', n,

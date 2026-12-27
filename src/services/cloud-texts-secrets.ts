@@ -8,6 +8,7 @@
  *  - the member registry: SSH passwords, provider keys, member access secrets
  *  - files: the access secret and signing key of this install, the encryption
  *    key, KB tokens, SSH keys made here, the GitHub App key
+ *  - provider keys stored for this user (~/.apra-fleet/env)
  *  - environment variables of this server with the name of a secret
  *
  * Not here, and named in docs/secret-variables.md: what other programs keep
@@ -41,10 +42,14 @@ export interface DeviceSecretSources {
   env?: NodeJS.ProcessEnv;
   dataDir?: string;
   fleetKeyPath?: string;
+  envDir?: string;
   hubCredentialsPath?: string;
 }
 
 const SECRET_ENV_NAME = /TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|_KEY$|_PAT$/i;
+
+/** As cloud-text-cleaner.ts: a shorter value is not looked for. */
+const MIN_LENGTH = 8;
 
 /** The value of a variable is only in this process, so its mark is good for this process only. */
 const STARTED = Date.now();
@@ -58,6 +63,11 @@ function fileText(file: string): { text: string; mark: string } | null {
     if (err?.code === 'ENOENT') return null;
     throw err;
   }
+}
+
+/** The names in a folder; none when there is no folder. Any other failure throws. */
+function filesIn(dir: string): string[] {
+  try { return fs.readdirSync(dir); } catch (err: any) { if (err?.code === 'ENOENT') return []; throw err; }
 }
 
 export function deviceSecrets(s: DeviceSecretSources): RedactionSecret[] {
@@ -81,13 +91,20 @@ export function deviceSecrets(s: DeviceSecretSources): RedactionSecret[] {
   plainFile(path.join(dataDir, 'salt'));
   plainFile(path.join(dataDir, 'github-app.pem'));
   const keys = path.join(dataDir, 'keys');
-  let names: string[] = [];
-  try { names = fs.readdirSync(keys); } catch (err: any) { if (err?.code !== 'ENOENT') throw err; }
-  for (const f of names) if (!f.endsWith('.pub') && fs.statSync(path.join(keys, f)).isFile()) plainFile(path.join(keys, f));
+  for (const f of filesIn(keys)) if (!f.endsWith('.pub') && fs.statSync(path.join(keys, f)).isFile()) plainFile(path.join(keys, f));
+
+  // One file per variable: export NAME="value" # marker, written by `apra-fleet auth` and the provider sign-in.
+  const envDir = s.envDir ?? path.join(path.dirname(FLEET_KEY_PATH), 'env');
+  for (const name of filesIn(envDir)) {
+    const f = fileText(path.join(envDir, name));
+    const line = f && /^export [A-Za-z0-9_]+="((?:[^"\\]|\\[\s\S])*)"/m.exec(f.text);
+    if (line) out.push({ value: line[1].replace(/\\([\s\S])/g, '$1'), mark: f.mark });
+    else if (f?.text) out.push({ value: f.text.replace(/^export [A-Za-z0-9_]+=/, ''), mark: f.mark });
+  }
 
   for (const [name, value] of Object.entries(s.env ?? process.env)) {
-    // A path to a secret is none.
-    if (value && SECRET_ENV_NAME.test(name) && !(path.isAbsolute(value) && fs.existsSync(value))) out.push({ value, mark: `env@${name}@${STARTED}` });
+    // A path to a secret is none, and neither is a short setting: it is not looked for in a text.
+    if (value && value.length >= MIN_LENGTH && SECRET_ENV_NAME.test(name) && !(path.isAbsolute(value) && fs.existsSync(value))) out.push({ value, mark: `env@${name}@${STARTED}` });
   }
   const device = s.readCredentials()?.credential;
   if (device) out.push({ value: device, mark: `device@${fs.statSync(s.hubCredentialsPath ?? HUB_CREDENTIALS_PATH).mtimeMs}` });

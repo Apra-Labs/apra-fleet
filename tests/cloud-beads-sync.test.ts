@@ -782,7 +782,7 @@ describe('the real member runner and secret set', () => {
     const dataDir = path.join(tmp, 'secret-files');
     const hub = path.join(tmp, 'hub.json');
     fs.writeFileSync(hub, '{}');
-    return deviceSecrets({ store, readCredentials: () => creds, local: () => [], live: () => [], agents: () => [], env: {}, dataDir, fleetKeyPath: path.join(dataDir, 'fleet.key'), hubCredentialsPath: hub, ...over });
+    return deviceSecrets({ store, readCredentials: () => creds, local: () => [], live: () => [], agents: () => [], env: {}, dataDir, fleetKeyPath: path.join(dataDir, 'fleet.key'), envDir: path.join(dataDir, 'env'), hubCredentialsPath: hub, ...over });
   };
 
   it('the secret set of sprint texts has every place this install keeps one, each with its own mark', () => {
@@ -797,10 +797,11 @@ describe('the real member runner and secret set', () => {
     put('keys/m1_rsa.pub', 'public-half-of-it');
     put('knowledge/config.json', JSON.stringify({ token_encrypted: encryptPassword('kb-client-token') }));
     put('knowledge/kb-server.token', encryptPassword('kb-server-token'));
-    const env = { SOME_API_KEY: 'env-api-key-1', PATH: 'not-a-secret-name', KEY_FILE_TOKEN: path.join(dataDir, 'salt') };
-    const over = { dataDir, fleetKeyPath: path.join(dataDir, 'fleet.key'), env, live: () => [{ value: 'live-token-1', mark: 'live@x@1' }] };
+    put('env/SOME_API_KEY', 'export SOME_API_KEY="stored-$key\\\\1" # apra-fleet\n'.replace('$', '\\$'));
+    const env = { MAX_OUTPUT_TOKENS: '32000', TOKENIZERS_PARALLELISM: 'false', SOME_API_KEY: 'env-api-key-1', PATH: 'not-a-secret-name', KEY_FILE_TOKEN: path.join(dataDir, 'salt') };
+    const over = { dataDir, envDir: path.join(dataDir, 'env'), fleetKeyPath: path.join(dataDir, 'fleet.key'), env, live: () => [{ value: 'live-token-1', mark: 'live@x@1' }] };
     const got = secretsOf(store, over);
-    expect(got.map((s) => s.value).sort()).toEqual(['access-key-of-install', 'signing-key-of-install', 'encryption-key-of-install', 'app-key-of-install', 'ssh-key-of-member', 'kb-client-token', 'kb-server-token', 'env-api-key-1', 'live-token-1', creds.credential].sort());
+    expect(got.map((s) => s.value).sort()).toEqual(['access-key-of-install', 'signing-key-of-install', 'encryption-key-of-install', 'app-key-of-install', 'ssh-key-of-member', 'kb-client-token', 'kb-server-token', 'env-api-key-1', 'stored-$key\\1', 'live-token-1', creds.credential].sort());
     expect(new Set(got.map((s) => s.mark)).size).toBe(got.length);
     for (const g of got) for (const o of got) expect(g.mark).not.toContain(o.value);
     // There but unreadable is not the same as missing.
