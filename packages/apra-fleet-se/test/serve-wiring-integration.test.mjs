@@ -402,7 +402,7 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
         assert.match(src, /recordTerminalError:\s*\(info\)\s*=>\s*\{\s*defaultRecordTerminalError\(info\);\s*backlogExport\.sprintEnded\(info\.sprintId\);/);
         assert.match(src, /registerBacklogExportRoutes\(supervisor, backlogExport/);
         assert.match(src, /backlogExport\.stop\(\)/);
-        assert.match(src, /checkBeadsPushed:[^\n]*await backlogExport\.exportIdle\(\); return probe\(\);/);
+        assert.match(src, /checkBeadsPushed: \(\(\) => \{[^\n]*\n\s+const probe = createBeadsPushedProbe\([^\n]*await backlogExport\.exportIdle\(\); return probe\(\);/);
         assert.match(src, /createLaunchScopeGuard\(\{ ledger, beadsView, launchFetchOpts: \{ before: \(\) => backlogExport\.exportIdle\(\) \} \}\)/);
     });
 });

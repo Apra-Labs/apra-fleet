@@ -828,8 +828,8 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         beadsIdentity,
         beadsSize,
         backlogMember,
-        // Like the scope check: a running backlog export ends before the probe's own limits start.
-        checkBeadsPushed: (() => { const probe = createBeadsPushedProbe({ cwd: repoRoot }); return async () => { await backlogExport.exportIdle(); return probe(); }; })(),
+        checkBeadsPushed: (() => { // like the scope check: a running backlog export ends before the probe's own limits start
+            const probe = createBeadsPushedProbe({ cwd: repoRoot }); return async () => { await backlogExport.exportIdle(); return probe(); }; })(),
         releaseMemberReservation,
         checkMembers: createMemberCheck({
             openSession: () => openFleetSession({ resolveConnection: resolveFleetServerConnection }),
