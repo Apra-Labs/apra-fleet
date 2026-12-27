@@ -4055,6 +4055,7 @@ async function runSprintCycle(context) {
             repoKey = origin && origin.ok ? repoKeyOf(origin.output) : null;
             const read = await (context.readBaseDeployMd ?? readBaseDeployMd)({ exec, member: deployer, baseBranch: validated.baseBranch, gitRefPath });
             if (!read.ok) {
+                base = { ...base, unread: true };
                 log(`[teardown] WARNING: deploy.md could not be read at origin/${validated.baseBranch} (${read.error}); the engine runs no deploy.md Teardown this sprint (an instance record an earlier sprint left is still torn down).`);
             } else if (read.absent) {
                 teardownBaseDeployAbsent = true;
@@ -4065,6 +4066,7 @@ async function runSprintCycle(context) {
                 else if (teardownLooksRunnable(sectionText)) log(`[teardown] deploy.md's Teardown read at ${read.sha} (origin/${validated.baseBranch}).`);
             }
         } catch (err) {
+            base = { ...base, unread: true };
             log(`[teardown] WARNING: reading deploy.md's Teardown at origin/${validated.baseBranch} failed (${err && err.message ? err.message : String(err)}); the engine runs no deploy.md Teardown this sprint.`);
         }
         const fleetApi = (args && typeof args.callTool === 'function') ? sprintScopedFleetApi({ callTool: args.callTool, log }) : undefined;

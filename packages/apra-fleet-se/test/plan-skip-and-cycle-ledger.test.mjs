@@ -6,6 +6,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { planSkipDecision, decidePlanSkip } from '../fleet-sprint/plan-skip.mjs';
+import { classifyVerifySet } from '../fleet-sprint/beads-scope.mjs';
 import { shouldRetryDeployInCycle, repeatedDeployFailureEnd } from '../fleet-sprint/phases/deploy.mjs';
 import {
     ledgerOf, recordPlan, recordReview, recordDeploy, recordTeardown, recordInteg, recordCommits,
@@ -71,9 +72,14 @@ describe('Plan skip', () => {
         assert.equal(reads, 0);
     });
 
-    test('a deferred bead neither blocks nor forces planning', () => {
-        const d = planSkipDecision({ allBeads: [epic, task('p-2', 'closed'), task('p-3', 'deferred')], targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 2 });
-        assert.equal(d.skip, true);
+    test('a deferred bead of its own neither blocks nor forces planning; a parent with a deferred child keeps Plan', () => {
+        const decide = (allBeads, targetIssues) => planSkipDecision({ allBeads, targetIssues, verifyIds: classifyVerifySet(allBeads, targetIssues).verifyIds, cycle: 2 });
+        const other = { id: 'q-1', status: 'deferred', issue_type: 'task' };
+        assert.equal(decide([epic, task('p-2', 'closed'), other], ['p-1', 'q-1']).skip, true);
+        assert.equal(decide([epic, task('p-2', 'closed'), task('p-3', 'deferred')], ['p-1']).skip, false);
+        // Also next to a parent that is verify-routed.
+        const second = [{ id: 'r-1', status: 'open', issue_type: 'feature' }, { id: 'r-2', status: 'closed', parent: 'r-1', issue_type: 'task' }];
+        assert.deepEqual(decide([epic, task('p-2', 'closed'), task('p-3', 'deferred'), ...second], ['p-1', 'r-1']).needsPlanIds, ['p-1']);
     });
 });
 

@@ -252,9 +252,13 @@ own role definition):
      `<#` comment.
 
   When the Teardown is not runnable nothing in it runs, and the warning names
-  the line (counted from the line after the Teardown heading). When it has
-  commands and a Check line, a passed sprint then ends as
-  `success-with-warnings`; a Teardown in prose only gets a log warning.
+  the line (counted from the line after the Teardown heading). A passed sprint
+  then ends as `success-with-warnings` and says why. That holds for every
+  Teardown the engine does not run: one in prose, blocks with a tag it does not
+  know (`cmd`, `bat`), no block for the member's shell, a heading such as
+  `### Teardown` or `## Teardown (notes)`, or a `deploy.md` it could not read
+  at the start. Only a `deploy.md` with no Teardown at all gets just the
+  warning at start.
 
   ````markdown
   ## Teardown

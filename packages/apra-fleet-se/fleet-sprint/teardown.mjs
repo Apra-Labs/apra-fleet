@@ -60,8 +60,8 @@
 // command output and local paths; `publicMessage` never does, and is the only
 // one that may reach a prompt, the verdict notes or the pull request.
 //
-// This module holds no command() call of its own: every member command goes
-// through the injected `exec` (see makeCommandExec / makeDirectExec).
+// The only command() call of this module is in makeCommandExec: every member
+// command goes through the injected `exec` (that one, or makeDirectExec).
 // =============================================================================
 
 import fs from 'node:fs';
@@ -203,6 +203,9 @@ function stripComments(line, state, index) {
     return out;
 }
 
+/** A heading title that means Teardown but is not that one word: `Teardown (notes)`, `4. Teardown`, `Tear down`. */
+const TEARDOWN_LIKE = /^[^A-Za-z]*tear[- ]?down\b/i;
+
 function isTeardownTitle(text) {
     return String(text || '').trim().toLowerCase() === TEARDOWN_HEADING.toLowerCase();
 }
@@ -251,7 +254,7 @@ const LIST_OR_QUOTE = /^ {0,3}(?:>|(?:[-*+]|\d{1,9}[.)])[ \t])/;
  * list item or a quote (or its further lines) it is a rule, not a heading.
  */
 function setextLevelAt(cls, i) {
-    if (i < 1 || cls[i].kind !== 'text') return 0;
+    if (i < 1 || i >= cls.length || cls[i].kind !== 'text') return 0;
     const m = cls[i].text.match(UNDERLINE);
     if (!m) return 0;
     const prev = cls[i - 1];
@@ -275,7 +278,8 @@ function teardownStartAt(cls, i) {
  * Teardown heading in deploy.md is appended to the body as a `## Teardown`
  * line, which parseTeardownSection() reports as an issue; so is the only
  * Teardown heading when it is inside a code fence or a comment that opens in
- * the middle of a line or never closes, and so are code fences in deploy.md
+ * the middle of a line or never closes, a heading that only looks like it
+ * (another level, more words) when there is no other, and so are code fences in deploy.md
  * that do not pair up. A comment left open
  * on the heading line is carried into the body (`<!--` before its first
  * line), and a setext heading whose text is a Check line stays in the body,
@@ -295,6 +299,10 @@ export function extractTeardownSection(deployMd) {
         // a Teardown somebody turned off.
         const meant = (c) => /^ {0,3}<!--/.test(lines[c.commentLine]) && !cls[cls.length - 1].commentOpen;
         const hidden = cls.find((c) => (c.kind === 'fence' || (c.kind === 'comment' && !meant(c))) && isTeardownTitle((c.raw.match(/^##[ \t]+(.*)$/) || [])[1]));
+        // Nor for a heading of another level or with more words in it.
+        const near = cls.findIndex((c, i) => TEARDOWN_LIKE.test(c.kind === 'atx' ? c.title
+            : c.kind !== 'text' ? '' : setextLevelAt(cls, i + 1) > 0 ? c.text : (c.text.match(/^ {0,3}#{1,6}([^# \t].*)$/) || [])[1] || ''));
+        if (!hidden && near >= 0) return `## ${TEARDOWN_HEADING} (deploy.md line ${near + 1} reads ${clipLine(lines[near])})`;
         if (!hidden) return null;
         return `## ${TEARDOWN_HEADING} (inside the ${hidden.kind === 'fence' ? 'code fence' : 'HTML comment'} that deploy.md line ${(hidden.kind === 'fence' ? hidden.fenceLine : hidden.commentLine) + 1} opens)`;
     }
@@ -389,7 +397,9 @@ export function parseTeardownSection(section) {
         if (atx && atx[1].length <= 2) {
             const hidden = String(atx[2] || '').match(/\(inside the (code fence|HTML comment) that (deploy\.md line \d+) opens\)$/);
             const unpaired = String(atx[2] || '').match(/\(code fence without its own end, (deploy\.md line \d+)\)$/);
-            if (hidden) issues.push(`the only Teardown heading is inside the ${hidden[1]} that ${hidden[2]} opens; write and close that ${hidden[1] === 'code fence' ? 'fence' : 'comment'} at the start of a line`);
+            const near = String(atx[2] || '').match(/\((deploy\.md line \d+) reads (.*)\)$/);
+            if (near) issues.push(`${near[1]} ("${near[2]}") is not read as the Teardown heading; write that line as ## ${TEARDOWN_HEADING}`);
+            else if (hidden) issues.push(`the only Teardown heading is inside the ${hidden[1]} that ${hidden[2]} opens; write and close that ${hidden[1] === 'code fence' ? 'fence' : 'comment'} at the start of a line`);
             else if (unpaired) issues.push(`the code fence that ${unpaired[1]} opens has no end of its own, so where the Teardown ends is not certain; close every fence`);
             else issues.push(isTeardownTitle(String(atx[2] || '').replace(/\s*\(a second Teardown heading.*$/, ''))
                 ? `deploy.md has more than one Teardown section: "${clipLine(raw)}"`
@@ -548,7 +558,13 @@ export function teardownProblem(sectionText) {
     if (sectionText == null) return null;
     const parsed = parseTeardownSection(sectionText);
     if (parsed.issues.length > 0) return `teardown is not runnable: ${parsed.issues.join('; ')}`;
-    return teardownLooksRunnable(sectionText) ? null : TEARDOWN_NOT_RUNNABLE;
+    if (teardownLooksRunnable(sectionText)) return null;
+    const blocks = parsed.blocks.filter((b) => b.commands.length > 0);
+    if (blocks.length === 0 || parsed.checks.length === 0) return TEARDOWN_NOT_RUNNABLE;
+    const unknown = [...new Set(blocks.filter((b) => b.shell === 'other').map((b) => b.tag))];
+    return unknown.length > 0
+        ? `teardown is not runnable: the engine runs only blocks tagged sh or powershell, or with no tag, not ${unknown.join(', ')}`
+        : 'teardown is not runnable: no command block has a Check line for the same shell';
 }
 
 /**
@@ -609,9 +625,21 @@ function quoted(text) {
     return "'" + text + "'";
 }
 
+/** Most characters handed to the redaction at once. */
+const REDACT_MAX = 8000;
+
 function clip(text) {
-    const s = redactCommandSecrets(String(text ?? '')).replace(/\s+$/, '');
+    const s = redactCommandSecrets(String(text ?? '').slice(0, REDACT_MAX)).replace(/\s+$/, '');
     return s.length > OUTPUT_MAX ? `${s.slice(0, OUTPUT_MAX)}...(cut)` : s;
+}
+
+/** The same for command output: its start (the exit code) and its end, where the error is. */
+function clipOutput(text) {
+    const raw = String(text ?? '').trimEnd();
+    const head = redactCommandSecrets(raw.slice(0, REDACT_MAX));
+    if (raw.length <= REDACT_MAX && head.length <= OUTPUT_MAX) return head;
+    const tail = raw.length <= REDACT_MAX ? head : redactCommandSecrets(raw.slice(-REDACT_MAX));
+    return `${head.slice(0, 100)}...(cut)...${tail.slice(100 - OUTPUT_MAX)}`;
 }
 
 /**
@@ -653,7 +681,7 @@ export async function runTeardown({ sectionText, member, target, sprintId = null
             res = { ok: false, output: '', error: err && err.message ? err.message : String(err), exitCode: null };
         }
         if (res && res.cancelled) { cancelled = true; break; }
-        const entry = { command: clip(command), ok: !!(res && res.ok), output: clip(res && res.ok ? res.output : (res && (res.error || res.output))) };
+        const entry = { command: clip(command), ok: !!(res && res.ok), output: clipOutput(res && res.ok ? res.output : (res && (res.error || res.output))) };
         results.push(entry);
         log(`[teardown] ${member}: '${entry.command}' -> ${entry.ok ? 'ok' : 'FAILED'}${entry.output ? `: ${entry.output}` : ''}`);
         if (!entry.ok && !failed) failed = `command '${entry.command}' failed`;
@@ -676,7 +704,7 @@ export async function runTeardown({ sectionText, member, target, sprintId = null
         const ranToExit = !!(res && (res.ok || typeof res.exitCode === 'number'));
         const stdout = ranToExit ? String(res.output ?? '') : '';
         const ok = sel.check.expect !== null ? (ranToExit && stdout.includes(sel.check.expect)) : !!(res && res.ok);
-        check = { command: clip(sel.check.command), expect: sel.check.expect, ok, output: clip(ranToExit && stdout ? stdout : (res && (res.error || res.output))) };
+        check = { command: clip(sel.check.command), expect: sel.check.expect, ok, output: clipOutput(ranToExit && stdout && (ok || res.ok) ? stdout : (res && (res.error || res.output))) };
         const expects = check.expect !== null ? ' (expects ' + quoted(check.expect) + ')' : '';
         const printed = check.output ? ': ' + check.output : '';
         log(`[teardown] ${member}: check ${quoted(check.command)}${expects} -> ${ok ? 'passed' : 'FAILED'}${printed}`);
@@ -933,7 +961,7 @@ export async function readBaseDeployMd({ exec, member, baseBranch, gitRefPath = 
     const fail = (error, sha = null) => ({ ok: false, sha, text: null, absent: false, error });
     const rev = await exec({ member, command: `git rev-parse --verify origin/${baseBranch}`, label: 'Teardown: base commit' });
     const sha = rev && rev.ok ? String(rev.output || '').trim().split(/\s+/)[0] : '';
-    if (!SHA_RE.test(sha)) return fail(`origin/${baseBranch} did not resolve to a commit (${clip(rev && (rev.error || rev.output)) || 'no output'})`);
+    if (!SHA_RE.test(sha)) return fail(`origin/${baseBranch} did not resolve to a commit (${clipOutput(rev && (rev.error || rev.output)) || 'no output'})`);
     return readDeployMdAt({ exec, member, sha, gitRefPath });
 }
 
@@ -945,10 +973,10 @@ function unanswered(res) {
 async function readDeployMdAt({ exec, member, sha, gitRefPath = (c) => c }) {
     const fail = (error, res) => ({ ok: false, sha, text: null, absent: false, error, ...unanswered(res) });
     const ls = await exec({ member, command: `git ls-tree --name-only ${sha} -- deploy.md`, label: 'Teardown: deploy.md at base' });
-    if (!ls || !ls.ok) return fail(`could not list deploy.md at ${sha} (${clip(ls && (ls.error || ls.output))})`, ls);
+    if (!ls || !ls.ok) return fail(`could not list deploy.md at ${sha} (${clipOutput(ls && (ls.error || ls.output))})`, ls);
     if (String(ls.output || '').trim() === '') return { ok: true, sha, text: null, absent: true, error: null };
     const show = await exec({ member, command: gitRefPath(`git show ${sha}:deploy.md`), label: 'Teardown: read deploy.md at base' });
-    if (!show || !show.ok) return fail(`could not read deploy.md at ${sha} (${clip(show && (show.error || show.output))})`, show);
+    if (!show || !show.ok) return fail(`could not read deploy.md at ${sha} (${clipOutput(show && (show.error || show.output))})`, show);
     return { ok: true, sha, text: String(show.output || ''), absent: false, error: null };
 }
 
@@ -975,7 +1003,7 @@ export async function readRecordedDeployMd({ exec, member, sha, baseBranch, gitR
  * @param {{
  *   sprintId: string,
  *   repoKey: string|null,                 // repoKeyOf(); null: no records kept or acted on
- *   base: { sha: string|null, sectionText: string|null },
+ *   base: { sha: string|null, sectionText: string|null, unread?: boolean }, // unread: deploy.md could not be read
  *   baseBranch: string,
  *   gitRefPath?: (cmd: string) => string,
  *   exec: Function,                       // command()-backed exec (in-cycle)
@@ -1269,8 +1297,6 @@ export function createTeardownController({
         return out;
     }
 
-    // A prose Teardown (no commands with a Check line) is reported in the log and the run state only: such a
-    // target ends as it did before.
     function warnings() {
         return open().map((w) => w.message);
     }
@@ -1298,13 +1324,8 @@ export function createTeardownController({
         async prepare(member) {
             if (sectionText !== null && !looksRunnable) {
                 const why = teardownProblem(sectionText) || TEARDOWN_NOT_RUNNABLE;
-                log(`[teardown] WARNING: deploy.md's Teardown on the base branch is not run: ${why}.`);
                 record({ cycle: 0, member, when: 'sprint start', status: 'not-runnable', message: `${why}.`, result: null });
-                // Commands and a Check line are there, so its author expects the
-                // engine to run it: that is no plain success.
-                if (parsedBase.issues.length > 0 && [(l) => FENCE_LIKE.test(l), checkLike].every((is) => sectionText.split('\n').some(is))) {
-                    note('malformed', `deploy.md's Teardown on origin/${baseBranch} was not run by the engine: ${why}. An instance this sprint deployed may still be up.`);
-                }
+                note('not-run', `deploy.md's Teardown on origin/${baseBranch} is not run by the engine: ${why}. An instance this sprint deploys may stay up.`);
                 primaryRunnable = false;
                 return false;
             }
@@ -1343,6 +1364,7 @@ export function createTeardownController({
             primaryRunnable = runnableHere;
             if (fit && !runnableHere) noteNotRunnableHere(member, fit);
             if (runnableHere) clearShellNotes(member);
+            if (base && base.unread) note('unread', `deploy.md could not be read at origin/${baseBranch} at sprint start, so the engine runs no Teardown. An instance this sprint deploys may stay up.`);
             const steps = [];
             if (pending.has(member) && runnableHere) steps.push({ own: true });
             for (const rec of foreignRecords(member)) steps.push({ own: false, rec });

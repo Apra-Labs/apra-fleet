@@ -764,8 +764,10 @@ has released it (from the durable `finished` history event, which carries
 1. the branch was pushed but the PR was skipped (reason `auth-failure`,
    `pr-response-unmapped` or `create-failed`),
 2. the last beads changes did not reach the shared remote, or
-3. a `deploy.md` Teardown with commands and a Check line failed or could not
-   run, so an instance may still be up (the PR was opened as usual).
+3. an instance may still be up (the PR was opened as usual): a `deploy.md`
+   Teardown failed or was not run, or an instance an earlier sprint left could
+   not be torn down, or only the current Teardown passed for it, which may have
+   stopped something else.
 
 `warnings` holds each reason (e.g. `PR not opened: VCS auth failure ...
 auth-failure`, or `Teardown FAILED on <member> ...`); read it

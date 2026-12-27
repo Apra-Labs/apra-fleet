@@ -3,7 +3,7 @@
 // instance record (crash, failed teardown), and the end-of-sprint run. Fake
 // exec only -- no member, server or process is touched.
 
-import { test, describe } from 'node:test';
+import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -60,9 +60,12 @@ function fakeExec(answers = {}) {
     return { exec, calls };
 }
 
+const tmpDirs = [];
 function tmpDir() {
-    return fs.mkdtempSync(path.join(os.tmpdir(), 'teardown-test-'));
+    tmpDirs.push(fs.mkdtempSync(path.join(os.tmpdir(), 'teardown-test-')));
+    return tmpDirs[tmpDirs.length - 1];
 }
+after(() => { for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true }); });
 
 describe('parsing the Teardown section', () => {
     test('the section ends at the next level-2 heading and CRLF is read', () => {
@@ -580,19 +583,55 @@ describe('the instance record and the placements', () => {
         assert.equal(pre.events[0].status, 'verified');
     });
 
-    test('a Teardown with commands and a Check line that does not parse is a result warning; prose, or commands without a Check line, is not', async () => {
-        const warningsOf = async (sectionText) => {
-            const { ctl } = controller({ sectionText });
+    test('every Teardown the engine does not run is one result warning that says why; no Teardown is none', async () => {
+        const warningsOf = async (deployMd) => {
+            const { ctl, calls } = controller({ sectionText: extractTeardownSection(deployMd) });
             assert.equal(await ctl.prepare('d'), false);
             assert.equal((await ctl.beforeDeploy({ member: 'd', cycle: 1 })).proceed, true);
+            await ctl.afterDeploy({ member: 'd', cycle: 1 });
+            assert.equal(calls.length, 0, 'nothing runs');
+            assert.equal(ctl.publicWarnings().length, ctl.warnings().length);
             return ctl.warnings();
         };
-        const w = await warningsOf('```\nnode stop.mjs\n```\nCheck: nothing runs\n');
-        assert.equal(w.length, 1);
-        assert.match(w[0], /was not run by the engine: .*no command in backticks.*may still be up/);
-        assert.match((await warningsOf('Check: `node status.mjs`\n```\nnode stop.mjs\n'))[0], /is never closed/);
-        assert.deepEqual(await warningsOf('Check: nothing runs on port 3001\n'), []);
-        assert.deepEqual(await warningsOf('```\nif x; then\n  stop\nfi\n```\n'), []);
+        const body = '```\nnode stop.mjs\n```\nCheck: `node status.mjs`\n';
+        for (const [deployMd, why] of [
+            ['## Teardown\n```\nnode stop.mjs\n```\nCheck: nothing runs\n', /no command in backticks/],
+            ['## Teardown\nCheck: `node status.mjs`\n```\nnode stop.mjs\n', /is never closed/],
+            ['## Teardown\nStop the server on port 3001.\n', /write commands and a Check line/],
+            ['## Teardown\n```bat\nstop.bat\n```\n```cmd\nstop.cmd\n```\nCheck: `node status.mjs`\n', /runs only blocks tagged sh or powershell, or with no tag, not bat, cmd/],
+            ['## Teardown\n```sh\nsh stop.sh\n```\nCheck (powershell): `node status.mjs`\n', /no command block has a Check line for the same shell/],
+            ['1. ```sh\n   x\n   ```\n\n## Teardown\n' + body.slice(4), /only Teardown heading is inside the code fence that deploy\.md line 3 opens/],
+            ['# Deploy\n### Teardown\n' + body, /deploy\.md line 2 \("### Teardown"\) is not read as the Teardown heading; write that line as ## Teardown/],
+            ['## Teardown (stop the server)\n' + body, /deploy\.md line 1 \("## Teardown \(stop the server\)"\) is not read/],
+            ['## 4. Tear down\n' + body, /line 1 .* is not read/],
+            ['##Teardown\n' + body, /line 1 .* is not read/],
+            ['Teardown steps\n---\n' + body, /line 1 \("Teardown steps"\) is not read/],
+        ]) {
+            const w = await warningsOf(deployMd);
+            assert.equal(w.length, 1, deployMd);
+            assert.match(w[0], why);
+            assert.match(w[0], /is not run by the engine: .*may stay up/);
+        }
+        for (const none of ['# Deploy\nThe teardown is by hand.\n', '## Deploy\n```\n### Teardown\n```\n', '## Smoke test before Teardown\n']) assert.deepEqual(await warningsOf(none), [], none);
+    });
+
+    test('a deploy.md that could not be read at the start is a result warning once this sprint deploys', async () => {
+        const ctl = createTeardownController({ sprintId: 's1', repoKey: REPO, base: { sha: null, sectionText: null, unread: true }, baseBranch: 'main', exec: fakeExec().exec, resolveTarget: async () => LINUX, records: createInstanceRecords({ dir: tmpDir() }) });
+        await ctl.prepare('d');
+        assert.deepEqual(ctl.warnings(), []);
+        for (const cycle of [1, 2]) assert.equal((await ctl.beforeDeploy({ member: 'd', cycle })).proceed, true);
+        assert.equal(ctl.warnings().length, 1);
+        assert.match(ctl.warnings()[0], /could not be read at origin\/main at sprint start/);
+    });
+
+    test('long output keeps its end, where the error is; a failed check shows its error output', async () => {
+        const long = `Exit code: 1\n${'progress line\n'.repeat(2000)}[stderr]\nEADDRINUSE at the end`;
+        const { exec } = fakeExec({ 'node stop.mjs': { ok: false, output: 'x', exitCode: 1, error: long }, 'node status.mjs': { ok: false, output: 'checking', exitCode: 2, error: 'Exit code: 2\nchecking\n[stderr]\nno such file' } });
+        const r = await runTeardown({ sectionText: '```\nnode stop.mjs\n```\nCheck: `node status.mjs` prints `stopped`\n', member: 'm', target: LINUX, exec });
+        assert.equal(r.status, 'failed');
+        assert.match(r.commands[0].output, /^Exit code: 1\n[^]*\.\.\.\(cut\)\.\.\.[^]*EADDRINUSE at the end$/);
+        assert.ok(r.commands[0].output.length < 650, String(r.commands[0].output.length));
+        assert.match(r.check.output, /no such file/);
     });
 
     test('after a deploy without a report a passed teardown keeps the record and runs again before the next deploy', async () => {
@@ -631,7 +670,7 @@ describe('the instance record and the placements', () => {
         }
         assert.deepEqual(fs.existsSync(dir) ? fs.readdirSync(dir) : [], []);
         assert.equal(calls.length, 0);
-        assert.equal(ctl.warnings().length, 0, 'not runnable is no end-result warning');
+        assert.equal(ctl.warnings().length, 1);
         assert.equal(ctl.events().filter((e) => e.status === 'not-runnable').length, 1, 'reported once');
         assert.ok(logs.some((l) => l.includes(TEARDOWN_NOT_RUNNABLE)));
     });

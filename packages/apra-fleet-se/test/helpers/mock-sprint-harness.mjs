@@ -1696,6 +1696,10 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
                     const base = MOCK_BRANCH_TIPS.get(key) || '0'.repeat(40);
                     return mockCmdResult(0, drift ? `${String(drift).padStart(8, 'd')}${base.slice(8)}` : base, '');
                 }
+                // The Teardown read at sprint start: the base branch has a
+                // commit and, by default, no deploy.md in it.
+                if (/^git rev-parse --verify origin\/\S+\s*$/.test(opts.command)) return mockCmdResult(0, '0'.repeat(40), '');
+                if (/^git ls-tree --name-only \S+ -- deploy\.md\s*$/.test(opts.command)) return mockCmdResult(0, '', '');
                 if (/^git status --porcelain\s*$/.test(opts.command)) {
                     return mockCmdResult(0, '', '');
                 }

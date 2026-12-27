@@ -11,7 +11,8 @@
 // Integration Test filed (named by the role, so it counts even when the
 // snapshot predates it), a rejected newTask waiting to be re-submitted, an operator decision answered on a
 // verify-routed bead (its rework must be plannable), or cycle 1 with a
-// requirements file keeps Plan.
+// requirements file keeps Plan. So does a parent with a deferred child: the
+// classifier keeps it out of verify, and a planner must look at it.
 // =============================================================================
 
 import { discoverScope } from './beads-scope.mjs';
