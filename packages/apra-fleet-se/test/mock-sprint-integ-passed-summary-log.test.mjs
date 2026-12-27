@@ -158,7 +158,7 @@ test('mock sprint: a passed:true integ cycle emits exactly one PASSED summary lo
         check(createInstanceRecords({ dir: recordDir }).list('local', repoKeyOf('https://github.com/mock-org/other-repo.git')).length === 1, 'the other repository\'s record is untouched');
         check(!fs.existsSync(path.join(process.env.APRA_FLEET_DATA_DIR, 'sprint-instances')), 'no record is written to the data dir every test process shares');
         check(/bbb2222 "cycle one work"/.test(finalReviewPrompt || '') && !/aaa1111/.test(finalReviewPrompt || ''), `cycle 1 lists only its own commits: ${finalReviewPrompt}`);
-        check(/integration test: ran/.test(finalReviewPrompt || ''), 'the integration test is in the per-cycle record');
+        check(/integration test: passed/.test(finalReviewPrompt || ''), 'the integration test is in the per-cycle record');
         check(finalReviewPrompt && /Per-cycle record/.test(finalReviewPrompt) && /teardown after integration test on local: passed/.test(finalReviewPrompt),
             `the final review sees the per-cycle record: ${finalReviewPrompt}`);
     });

@@ -175,11 +175,13 @@ export function applyDeployFailureVerdictGate(verdictResult, failure) {
  * requires the teardown after the failed attempt to pass).
  *
  * @param {{ deployedThisCycle: boolean, nothingLeftToDevelop: boolean,
- *   deploySetAside: object|null, teardownRunnable: boolean, stopped: boolean }} opts
+ *   deploySetAside: object|null, teardownRunnable: boolean, stopped: boolean, unreported?: boolean }} opts
+ *   unreported: the deployer gave no report (an outage, a timeout). That is no
+ *   failed deploy; a later cycle tries again, as it does without a Teardown.
  * @returns {boolean}
  */
-export function shouldRetryDeployInCycle({ deployedThisCycle, nothingLeftToDevelop, deploySetAside, teardownRunnable, stopped }) {
-    return !deployedThisCycle && !!nothingLeftToDevelop && !deploySetAside && !!teardownRunnable && !stopped;
+export function shouldRetryDeployInCycle({ deployedThisCycle, nothingLeftToDevelop, deploySetAside, teardownRunnable, stopped, unreported = false }) {
+    return !deployedThisCycle && !unreported && !!nothingLeftToDevelop && !deploySetAside && !!teardownRunnable && !stopped;
 }
 
 /**
@@ -187,7 +189,8 @@ export function shouldRetryDeployInCycle({ deployedThisCycle, nothingLeftToDevel
  * in-cycle retry (shouldRetryDeployInCycle) -- with nothing left to develop
  * (no ready bead before the deploy, and no open bead at goal outside the
  * verify set after it).
- * No later cycle can change that, so the sprint ends now as not passed,
+ * A retry the deployer gave no report for does not count: an outage passes.
+ * Otherwise no later cycle can change that, so the sprint ends now as not passed,
  * naming the deploy failure; the work stays on its branch (nothing is
  * reverted). The caller exits the cycle loop to the finish phases, where
  * the deploy-failure verdict gate forces FAIL. Kept in this one function
@@ -195,8 +198,8 @@ export function shouldRetryDeployInCycle({ deployedThisCycle, nothingLeftToDevel
  *
  * @returns {{ reason: string }|null}
  */
-export function repeatedDeployFailureEnd({ deployRetriedThisCycle, lastDeployFailure, nothingLeftToDevelop, developableOpenIds = [] }) {
-    if (!deployRetriedThisCycle || !lastDeployFailure || !nothingLeftToDevelop) return null;
+export function repeatedDeployFailureEnd({ deployRetriedThisCycle, lastDeployFailure, nothingLeftToDevelop, developableOpenIds = [], unreported = false }) {
+    if (!deployRetriedThisCycle || unreported || !lastDeployFailure || !nothingLeftToDevelop) return null;
     // Open work at goal outside the verify set (a blocked bead, a bug that
     // needs planning) can still move: the existing bounded paths handle it.
     if (Array.isArray(developableOpenIds) && developableOpenIds.length > 0) return null;
@@ -319,5 +322,5 @@ export async function runDeployPhase({
         }
     }
 
-    return { deployedThisCycle };
+    return { deployedThisCycle, unreported: deployOutcome.degraded === true };
 }

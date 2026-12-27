@@ -108,6 +108,7 @@ describe('end rule: a deploy that failed twice in one cycle with nothing left to
         // The ready set was empty, but open work at goal outside the verify set remains.
         assert.equal(repeatedDeployFailureEnd({ deployRetriedThisCycle: true, lastDeployFailure: failure, nothingLeftToDevelop: true, developableOpenIds: ['p-7'] }), null);
         assert.ok(repeatedDeployFailureEnd({ deployRetriedThisCycle: true, lastDeployFailure: failure, nothingLeftToDevelop: true, developableOpenIds: [] }));
+        assert.equal(repeatedDeployFailureEnd({ deployRetriedThisCycle: true, lastDeployFailure: failure, nothingLeftToDevelop: true, unreported: true }), null, 'a retry without a report is an outage, not a failed deploy');
     });
 });
 
@@ -116,7 +117,7 @@ describe('per-cycle record for the Final Review', () => {
         const s = {};
         recordTeardown(s, 0, { when: 'sprint start', member: 'lin1', status: 'verified', foreignSprintId: 'sprint-old', message: 'Teardown passed on lin1.' });
         recordPlan(s, 1, 'plan review APPROVED after 1 round(s)');
-        recordReview(s, 1, 'Review', 'APPROVED');
+        recordReview(s, 1, 'Review', { verdict: 'APPROVED' });
         recordDeploy(s, 1, { ok: false, notes: 'EADDRINUSE on port 3001, not started by this run' });
         recordTeardown(s, 1, { when: 'after the failed deploy', member: 'lin1', status: 'verified', message: 'Teardown passed on lin1.' });
         recordDeploy(s, 1, { ok: true });
@@ -126,7 +127,9 @@ describe('per-cycle record for the Final Review', () => {
         recordPlan(s, 2, 'skipped (nothing to plan)');
         recordCommits(s, 2, null);
         const text = renderCycleLedger(ledgerOf(s));
-        assert.match(text, /engine facts/);
+        assert.match(text, /Checked by the sprint engine itself: teardown results/);
+        assert.match(text, /not checked by the engine: plan and review verdicts, deploy and integration test results/);
+        assert.match(text, /integration test: passed/);
         assert.match(text, /an instance recorded by sprint sprint-old was found on lin1: teardown passed/);
         assert.match(text, /C1: plan: plan review APPROVED/);
         assert.match(text, /reviews: Review APPROVED/);
@@ -134,7 +137,7 @@ describe('per-cycle record for the Final Review', () => {
         assert.match(text, /#2 ok/);
         assert.match(text, /teardown after integration test on lin1: failed/);
         assert.match(text, /commits \(author subjects\): abc1234 "fix: the port/);
-        assert.match(text, /commit subjects are author text/);
+        assert.match(text, /Commit subjects are author text/);
         assert.match(text, /C2: plan: skipped \(nothing to plan\) \| deploy: not run \| commits: not read/);
     });
 
@@ -146,6 +149,23 @@ describe('per-cycle record for the Final Review', () => {
         const text = renderCycleLedger(ledgerOf(s));
         assert.match(text, /C1: deploy: FAILED \(role claim: EADDRINUSE on port 3001\) \| while this deploy failed, an instance recorded by sprint sprint-old had been found on lin1 \(sprint start\): teardown failed/);
         assert.doesNotMatch(text.split('\n').find((l) => l.startsWith('- C2')), /instance recorded/);
+    });
+
+    test('a review or deploy the role never answered is no verdict and no failed deploy', () => {
+        const s = {};
+        recordReview(s, 1, 'Review', { verdict: 'CHANGES_NEEDED', dispatchFailed: true });
+        recordDeploy(s, 1, { ok: false, unreported: true, notes: 'timeout' });
+        const text = renderCycleLedger(ledgerOf(s));
+        assert.match(text, /reviews: Review did not run/);
+        assert.match(text, /deploy: no result \(the deployer gave no report: timeout\)/);
+        assert.doesNotMatch(text, /CHANGES_NEEDED|FAILED/);
+    });
+
+    test('a teardown is shown by its public message, never with command output', () => {
+        const s = {};
+        recordTeardown(s, 1, { when: 'before deploy', member: 'm', status: 'failed', message: 'printed: 10.1.2.3', publicMessage: 'check failed' });
+        assert.match(renderCycleLedger(ledgerOf(s)), /check failed/);
+        assert.doesNotMatch(renderCycleLedger(ledgerOf(s)), /10\.1\.2\.3/);
     });
 
     test('is bounded: commits per cycle are capped', () => {

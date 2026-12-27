@@ -13,7 +13,7 @@ import {
     extractTeardownSection, parseTeardownSection, selectTeardown, teardownShellOf, runTeardown,
     formatTeardownResult, createInstanceRecords, createTeardownController, readBaseDeployMd,
     teardownLooksRunnable, TEARDOWN_NOT_RUNNABLE, parseCheckLine, teardownProblem, stdoutOfText, makeCommandExec,
-    makeDirectExec, limitsFor, repoKeyOf, defaultInstanceRecordDir,
+    makeDirectExec, limitsFor, repoKeyOf, defaultInstanceRecordDir, incompleteCommand,
 } from '../fleet-sprint/teardown.mjs';
 
 const CROSS = [
@@ -168,6 +168,20 @@ describe('adversarial deploy.md inputs: only top-level fences run; anything ambi
         ['a second ## Teardown', doc('```', 'node stop.mjs', '```', OK_CHECK, '## Smoke test', 'x', '## Teardown', '```', 'rm -rf /data', '```'), { problem: /more than one Teardown section: .*deploy\.md line 9/ }],
         ['a second Teardown as a setext heading', doc('```', 'node stop.mjs', '```', OK_CHECK, '', 'Teardown', '--------', '```', 'rm -rf /data', '```'), { problem: /more than one Teardown section/ }],
         ['a ## Teardown inside a code fence is not a heading', ['# Deploy', '```md', '## Teardown', '```', 'rm -rf /data', '```', '```', '## Teardown', '```', 'node stop.mjs', '```', OK_CHECK].join('\n'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['a fence opened on a list item line swallows the heading', ['# Deploy', '1. ```sh', '   npm start', '   ```', '## Teardown', '```sh', 'node stop.mjs', '```', OK_CHECK].join('\n'), { problem: /only Teardown heading is inside the code fence that deploy\.md line 4 opens/ }],
+        ['a byte order mark before the heading', `\uFEFF${['## Teardown', '```', 'node stop.mjs', '```', OK_CHECK].join('\n')}`, { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['--- right under a list item does not end the section', doc('```', 'node stop.mjs', '```', OK_CHECK, '- the server', '---', '```', 'node stop-db.mjs', '```'), { problem: /line 6 of the Teardown section \("---"\) underlines the line above/ }],
+        ['--- right under the second line of a quote', doc('```', 'node stop.mjs', '```', OK_CHECK, '> a note', 'that goes on', '---', '```', 'node stop-db.mjs', '```'), { problem: /line 7 of the Teardown section \("---"\) underlines the line above/ }],
+        ['a command split with a backslash', doc('```sh', 'docker compose down \\', '  api', '```', OK_CHECK), { problem: /line 2 .* is not one complete command: it ends in a backslash/ }],
+        ['a multi-line if', doc('```sh', 'if [ -f pid ]; then', '  kill 1', 'fi', '```', OK_CHECK), { problem: /line 2 .* only part of an if/ }],
+        ['a command commented out with <# #>', doc('```powershell', '<#', 'Remove-Item -Recurse data', '#>', 'node stop.mjs', '```', '```sh', 'node stop.mjs', '```', OK_CHECK), { problem: /line 2 .* block comment/ }],
+        ['two Check lines for one shell', doc('```', 'node stop.mjs', '```', OK_CHECK, 'Check: `node db-status.mjs`'), { problem: /more than one "Check:" line/ }],
+        ['a Check line that says "does not print"', doc('```', 'node stop.mjs', '```', 'Check: `node status.mjs` does not print `running`'), { problem: /Check line .* is not understood/ }],
+        ['a note with code after the Check command', doc('```', 'node stop.mjs', '```', 'Check: `node status.mjs` (see `docs/stop.md`)'), { problem: /Check line .* is not understood/ }],
+        ['a note with code after the expected text', doc('```', 'node stop.mjs', '```', `${OK_CHECK}, see \`docs/stop.md\``), { problem: /Check line .* is not understood/ }],
+        ['a double-backtick Check command', doc('```', 'node stop.mjs', '```', 'Check: ``test -z "`pgrep x`"``'), { problem: /two or more backticks in a row/ }],
+        ['a Check line for an unknown shell', doc('```', 'node stop.mjs', '```', OK_CHECK, 'Check (cmd): `status.bat`'), { problem: /names a shell that is not known/ }],
+        ['another spelling of the sprint id placeholder', doc('```', 'node stop.mjs --id <your-sprint-id>', '```', OK_CHECK), { problem: /the sprint id is written \{\{sprintId\}\}/ }],
         ['a ## Teardown inside a comment is not a heading', ['# Deploy', '<!--', '## Teardown', '```', 'rm -rf /data', '```', '-->', '## Teardown', '```', 'node stop.mjs', '```', OK_CHECK].join('\n'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
     ];
     for (const [name, md, want] of CASES) {
@@ -187,6 +201,52 @@ describe('adversarial deploy.md inputs: only top-level fences run; anything ambi
             }
         });
     }
+});
+
+describe('a line runs only when it is one complete command', () => {
+    const COMPLETE = [
+        ['any', 'node scripts/server.mjs stop'], ['any', 'curl -s -o /dev/null -w %{http_code} http://localhost:3001/health'],
+        ['any', 'docker ps --format {{.Names}}'], ['any', 'docker rm -f app-{{sprintId}}'], ['posix', 'if [ -f pid ]; then kill $(cat pid); fi'],
+        ['posix', 'for f in *.pid; do kill "$(cat "$f")"; done'], ['posix', 'pkill -F app.pid || true'], ['posix', 'kill `cat pid`'],
+        ['posix', "sh -c 'if true; then'"], ['posix', 'node stop.mjs # don\'t wait'], ['posix', 'echo done'], ['posix', 'test -f x && rm x > /dev/null 2>&1'],
+        ['posix', 'while pgrep -F a.pid; do sleep 1; done'], ['posix', 'if a; then b; elif c; then d; else e; fi'],
+        ['powershell', 'Remove-Item C:\\app\\run\\'], ['powershell', "if (Test-Path a.pid) { Stop-Process -Id (Get-Content a.pid) } else { 'none' }"],
+        ['powershell', 'Get-Content a.pid | ForEach-Object { Stop-Process -Id $_ }'], ['powershell', "Write-Output 'it''s down'"],
+        ['powershell', 'try { Stop-Process -Id 1 } catch { }'],
+    ];
+    const INCOMPLETE = [
+        ['any', 'docker compose down \\'], ['posix', 'ps ax |'], ['posix', 'test -f x &&'], ['posix', 'test -f x ||'], ['posix', '| xargs kill'], ['posix', '&& rm x'],
+        ['posix', 'then'], ['posix', 'then kill 1'], ['posix', 'do'], ['posix', 'fi'], ['posix', 'done'], ['posix', 'else'], ['posix', 'stop() {'], ['posix', '}'],
+        ['posix', 'for f in *.pid'], ['posix', 'while true; do'], ['posix', 'case $x in'], ['posix', 'cat <<EOF'], ['posix', "sh -c 'kill 1"], ['posix', 'echo "a'], ['posix', 'kill $('],
+        ['posix', 'kill `cat pid'], ['powershell', 'docker compose down `'], ['any', 'docker compose down `'], ['powershell', 'if ($x)'], ['powershell', 'if ($x) {'], ['powershell', '} else {'],
+        ['powershell', 'else { Stop-Process 1 }'], ['powershell', 'catch { }'], ['powershell', "$x = @'"], ['powershell', "'@"], ['powershell', 'Get-Process a |'], ['powershell', '<# old'],
+        ['powershell', '<# old #> Stop-Process 1'],
+    ];
+    for (const [shell, line] of COMPLETE) test(`complete (${shell}): ${line}`, () => assert.equal(incompleteCommand(line, shell), null));
+    for (const [shell, line] of INCOMPLETE) test(`refused (${shell}): ${line}`, () => assert.equal(typeof incompleteCommand(line, shell), 'string'));
+});
+
+describe('the sprint id in a Teardown', () => {
+    const TEXT = extractTeardownSection('## Teardown\n```\nnode stop.mjs --id {{sprintId}}\n```\nCheck: `node status.mjs --id {{sprintId}}` prints `{{sprintId}} stopped`\n');
+    test('{{sprintId}} is filled in in the commands, the check and its expected text', async () => {
+        const { exec, calls } = fakeExec({ 'node status.mjs': { ok: true, output: 'feat/x-1 stopped', exitCode: 0 } });
+        const r = await runTeardown({ sectionText: TEXT, member: 'm', target: LINUX, sprintId: 'feat/x-1', exec });
+        assert.equal(r.status, 'verified', r.reason);
+        assert.deepEqual(calls.map((c) => c.command), ['node stop.mjs --id feat/x-1', 'node status.mjs --id feat/x-1']);
+    });
+    test('an id that is not one plain word is never put into a command', async () => {
+        for (const sprintId of ['a; rm -rf /', '$(id)', 'a b', '-rf', '../x', '', null, 'a\nb']) {
+            const { exec, calls } = fakeExec();
+            const r = await runTeardown({ sectionText: TEXT, member: 'm', target: LINUX, sprintId, exec });
+            assert.equal(r.status, 'not-runnable', String(sprintId));
+            assert.match(r.reason, /characters that are not safe/);
+            assert.equal(calls.length, 0);
+        }
+    });
+    test('without the placeholder any id is fine', async () => {
+        const r = await runTeardown({ sectionText: '```\nnode stop.mjs\n```\nCheck: `node status.mjs`\n', member: 'm', target: LINUX, sprintId: 'a b', exec: fakeExec().exec });
+        assert.equal(r.status, 'verified');
+    });
 });
 
 describe('block choice follows the member shell, not its OS', () => {
@@ -349,6 +409,14 @@ describe('exec adapters keep the exit code and stdout, and stay inside the time 
         const probe = await exec({ member: 'm', command: 'probe' });
         assert.deepEqual([probe.ok, probe.exitCode, probe.output], [false, 7, '000']);
     });
+    test('direct client: a reply without an exit code ran nothing', async () => {
+        const reply = (text) => makeDirectExec(async () => ({ content: [{ text }] }))({ member: 'm', command: 'x' });
+        const gone = await reply('Member "m" not found.');
+        assert.deepEqual([gone.ok, gone.exitCode, gone.error], [false, null, 'Member "m" not found.']);
+        const old = await reply('Exit code: 0\nstopped');
+        assert.deepEqual([old.ok, old.exitCode, old.output], [true, 0, 'stopped']);
+        assert.equal((await reply('Exit code: 3\nrunning')).exitCode, 3);
+    });
     test('limits never reach past the deadline, the client wait included', () => {
         const now = 1_000_000;
         const l = limitsFor(now + 5_500, now);
@@ -439,7 +507,7 @@ describe('the instance record and the placements', () => {
         await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         const [file] = fs.readdirSync(dir);
         const raw = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
-        assert.deepEqual(Object.keys(raw).sort(), ['baseSha', 'member', 'pid', 'repoKey', 'sprintId', 'writtenAt']);
+        assert.deepEqual(Object.keys(raw).sort(), ['baseSha', 'member', 'pid', 'repoKey', 'run', 'sprintId', 'writtenAt']);
         assert.equal(raw.repoKey, REPO);
         assert.equal(raw.baseSha, BASE);
         const ev = await ctl.afterDeploy({ member: 'd', cycle: 1 });
@@ -468,7 +536,7 @@ describe('the instance record and the placements', () => {
         assert.ok(calls.length > before, 'the teardown ran again before the deploy');
         assert.equal(pre.proceed, false);
         assert.match(pre.reason, /deploy not started/);
-        assert.match(pre.reason, /remove .*\.json/);
+        assert.match(pre.reason, /Stop the instance by hand/);
         assert.equal(ctl.warnings().length, 2);
     });
 
@@ -480,7 +548,7 @@ describe('the instance record and the placements', () => {
         await ctl.afterDeploy({ member: 'd', cycle: 1 });
         const pre = await ctl.beforeDeploy({ member: 'd', cycle: 2 });
         assert.equal(pre.proceed, true);
-        assert.equal(pre.event.status, 'verified');
+        assert.equal(pre.events[0].status, 'verified');
     });
 
     test('a prose Teardown never blocks a deploy, writes no record, runs nothing, and is reported once', async () => {
@@ -572,7 +640,8 @@ describe('the instance record and the placements', () => {
         await ctl.prepare('d');
         const [ev] = await ctl.recoverLeftover({ member: 'd' });
         assert.equal(ev.status, 'failed');
-        assert.equal(ev.message, 'leftover instance from sprint old on member d could not be torn down: base commit not available.');
+        assert.equal(ev.publicMessage, 'leftover instance from sprint old on member d could not be torn down: base commit not available on origin/main.');
+        assert.ok(ev.message.includes(records.path('d', REPO, 'old')), `the warning names the record file: ${ev.message}`);
         assert.ok(calls.every(isGit), `only git reads ran: ${JSON.stringify(calls)}`);
         assert.ok(records.read('d', REPO, 'old'), 'kept');
         const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
@@ -606,7 +675,7 @@ describe('the instance record and the placements', () => {
         await ctl.prepare('d');
         const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         assert.equal(pre.proceed, true);
-        assert.equal(pre.event.status, 'failed', 'the leftover teardown ran and failed: a warning, not a block');
+        assert.equal(pre.events[0].status, 'failed', 'the leftover teardown ran and failed: a warning, not a block');
     });
 
     test('a record of another sprint whose engine still runs is left alone, never overwritten, and never blocks this deploy', async () => {
@@ -631,8 +700,9 @@ describe('the instance record and the placements', () => {
         await ctl.prepare('d');
         const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         assert.equal(pre.proceed, false);
-        assert.equal(pre.event.foreignSprintId, 'other');
-        assert.match(pre.reason, /remove .*\.json/);
+        assert.equal(pre.events[0].foreignSprintId, 'other');
+        assert.match(pre.reason, /remove its instance record/);
+        assert.ok(ctl.warnings()[0].includes(records.path('d', REPO, 'other')), 'the warning names the file');
         assert.equal(records.read('d', REPO, 'other').sprintId, 'other', 'the record of the instance still up is kept');
     });
 
@@ -755,5 +825,140 @@ describe('the instance record and the placements', () => {
         await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         assert.deepEqual(await ctl.atEnd({ members: ['d'], deadline: Date.now() - 1 }), []);
         assert.ok(records.read('d', REPO, 's1'));
+    });
+
+    test('what goes into the pull request, the verdict notes and prompts holds no command output and no local path', async () => {
+        const dir = tmpDir();
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'old', pid: 999999, baseSha: OLD });
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'lost', pid: 999999 });
+        const OUT = 'listening on 10.1.2.3 as /home/someone';
+        const { ctl } = controller({ dir, sprintId: 'mine', answers: { ...DERIVE_OLD, 'node old-status.mjs': { ok: false, output: OUT, exitCode: 1, error: `Exit code 1: ${OUT}` }, 'node scripts/server.mjs status': { ok: true, output: OUT, exitCode: 0 } } });
+        await ctl.prepare('d');
+        const recovered = await ctl.recoverLeftover({ member: 'd' });
+        const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.equal(pre.proceed, false);
+        const all = [pre.reason, ...ctl.publicWarnings(), ...recovered.map((e) => e.publicMessage), ...pre.events.map((e) => e.publicMessage)];
+        for (const t of all) assert.ok(t && !t.includes('10.1.2.3') && !t.includes(dir) && !t.includes('.json'), t);
+        assert.ok(ctl.publicWarnings().some((t) => /Teardown FAILED on d: check 'node .*status\.mjs/.test(t)), JSON.stringify(ctl.publicWarnings()));
+        assert.ok(ctl.warnings().some((t) => t.includes(OUT)), 'the sprint result keeps the output');
+        assert.ok(ctl.warnings().some((t) => t.includes(dir)), 'the sprint result names the record');
+    });
+
+    test('a member without a fitting block: the pull request warning names no record file', async () => {
+        const { ctl, dir } = controller({ sectionText: '\n```sh\nsh stop.sh\n```\nCheck: `sh status.sh`\n', target: WIN_PS });
+        await ctl.prepare('d');
+        assert.ok(ctl.warnings()[0].includes(dir));
+        assert.ok(!ctl.publicWarnings()[0].includes(dir), ctl.publicWarnings()[0]);
+    });
+
+    test('a Teardown fixed on the base branch clears what the broken one of an earlier sprint left, and the deploy goes ahead', async () => {
+        const dir = tmpDir();
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'old', pid: 999999, baseSha: OLD });
+        const { ctl, records, calls } = controller({ dir, sprintId: 'mine', answers: { ...DERIVE_OLD, ...OK, 'node old-status.mjs': { ok: false, output: '', exitCode: 1, error: 'Exit code 1' } } });
+        await ctl.prepare('d');
+        const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.equal(pre.proceed, true, pre.reason);
+        assert.deepEqual(calls.filter((c) => !isGit(c)).map((c) => c.command), ['node old-stop.mjs', 'node old-status.mjs', 'sh scripts/stop.sh', 'node scripts/server.mjs stop', 'node scripts/server.mjs status']);
+        assert.equal(pre.events.length, 1);
+        assert.match(pre.events[0].message, /passed on d with the current Teardown of origin\/main/);
+        assert.equal(records.read('d', REPO, 'old'), null);
+        assert.deepEqual(ctl.warnings(), []);
+    });
+
+    test('a leftover is torn down with the id of the sprint that left it, also by the current Teardown', async () => {
+        const dir = tmpDir();
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'old-1', pid: 999999, baseSha: OLD });
+        const oldMd = '## Teardown\n```powershell\nnode old.mjs\n```\nCheck: `node old.mjs`\n';
+        const { ctl, calls } = controller({
+            dir, sprintId: 'mine', sectionText: '```\nnode stop.mjs {{sprintId}}\n```\nCheck: `node status.mjs {{sprintId}}`\n',
+            answers: { ...DERIVE_OLD, [`git show ${OLD}:deploy.md`]: { ok: true, output: oldMd, exitCode: 0 } },
+        });
+        await ctl.prepare('d');
+        assert.equal((await ctl.recoverLeftover({ member: 'd' }))[0].status, 'verified');
+        assert.deepEqual(calls.filter((c) => !isGit(c)).map((c) => c.command), ['node stop.mjs old-1', 'node status.mjs old-1']);
+    });
+
+    test('every teardown before a deploy is returned, and a failed leftover is not reported any more once it passes', async () => {
+        const dir = tmpDir();
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'one', pid: 999999, baseSha: OLD });
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'two', pid: 999999, baseSha: OLD });
+        let up = true;
+        const { ctl } = controller({ dir, sprintId: 'mine', sectionText: null, answers: { ...DERIVE_OLD, 'node old-status.mjs': () => (up ? { ok: false, output: '', exitCode: 1, error: 'Exit code 1' } : { ok: true, output: '', exitCode: 0 }) } });
+        await ctl.prepare('d');
+        await ctl.recoverLeftover({ member: 'd' });
+        await ctl.recoverLeftover({ member: 'd' });
+        assert.equal(ctl.warnings().length, 2, 'one warning per leftover, however often it failed');
+        up = false;
+        const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.deepEqual(pre.events.map((e) => [e.foreignSprintId, e.status]).sort(), [['one', 'verified'], ['two', 'verified']]);
+        assert.deepEqual(ctl.warnings(), []);
+    });
+
+    test('leftovers nothing can be run for: one warning per member, and they are not read again', async () => {
+        const dir = tmpDir();
+        for (let i = 0; i < 7; i++) writeRawRecord(dir, 'd', REPO, { sprintId: `s-${i}`, pid: 999999, baseSha: OLD });
+        const { ctl, calls } = controller({ dir, sprintId: 'mine', answers: { ...OK, ...DERIVE_OLD, ...NOT_AN_ANCESTOR } });
+        await ctl.prepare('d');
+        await ctl.recoverLeftover({ member: 'd' });
+        assert.equal(ctl.warnings().length, 1);
+        assert.match(ctl.warnings()[0], /^7 instances earlier sprints left on member d .*and 2 more/);
+        const before = calls.length;
+        assert.deepEqual((await ctl.beforeDeploy({ member: 'd', cycle: 1 })).events, []);
+        assert.equal(calls.length, before);
+    });
+
+    test('a stop, or one read without an answer, while the recorded deploy.md is read leaves no lasting warning', async () => {
+        for (const cut of [{ cancelled: true }, {}]) {
+            const dir = tmpDir();
+            writeRawRecord(dir, 'd', REPO, { sprintId: 'old', pid: 999999, baseSha: OLD });
+            let n = 0;
+            const show = `git show ${OLD}:deploy.md`;
+            const { ctl, records } = controller({ dir, sprintId: 'mine', answers: { ...DERIVE_OLD, [show]: () => (++n === 1 ? { ok: false, output: '', exitCode: null, error: 'gone', ...cut } : DERIVE_OLD[show]) } });
+            await ctl.prepare('d');
+            const [ev] = await ctl.recoverLeftover({ member: 'd' });
+            assert.equal(ev.status, cut.cancelled ? 'interrupted' : 'failed');
+            assert.equal(ctl.warnings().length, cut.cancelled ? 0 : 1);
+            assert.ok(records.read('d', REPO, 'old'));
+            assert.equal((await ctl.recoverLeftover({ member: 'd' }))[0].status, 'verified');
+            assert.deepEqual(ctl.warnings(), []);
+        }
+    });
+
+    test('a call that fails (not cancelled) while a stop arrives is no failure either: the end runs the teardown again', async () => {
+        let stopped = false;
+        const exec = async () => { stopped = true; return { ok: false, output: '', exitCode: null, error: 'socket closed' }; };
+        const directExec = async () => ({ ok: true, output: 'stopped', exitCode: 0 });
+        const { ctl } = controller({ exec, directExec, isStopped: () => stopped });
+        await ctl.prepare('d');
+        await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.equal((await ctl.afterDeploy({ member: 'd', cycle: 1 })).status, 'interrupted');
+        assert.equal((await ctl.atEnd({ members: ['d'], deadline: Date.now() + 30_000 }))[0].status, 'verified');
+        assert.deepEqual(ctl.warnings(), []);
+    });
+
+    test('two runs of one sprint id keep their own records: a relaunch neither overwrites nor clears what it did not tear down', async () => {
+        const dir = tmpDir();
+        const first = controller({ dir, answers: OK });
+        await first.ctl.prepare('d');
+        await first.ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        // The first run is gone; its base commit cannot be read any more.
+        const second = controller({ dir, answers: OK });
+        await second.ctl.prepare('d');
+        await second.ctl.recoverLeftover({ member: 'd' });
+        await second.ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.equal(second.records.list('d', REPO).length, 2);
+        assert.equal((await second.ctl.afterDeploy({ member: 'd', cycle: 1 })).status, 'verified');
+        const left = second.records.list('d', REPO);
+        assert.deepEqual(left.map((r) => r.file), [first.ctl.recordPath('d')], 'the kept record is still there');
+    });
+
+    test('a live run with the same sprint id is left alone', async () => {
+        const dir = tmpDir();
+        writeRawRecord(dir, 'd', REPO, { sprintId: 's1', run: 'other', pid: 4242, baseSha: OLD });
+        const { ctl, calls } = controller({ dir, sprintId: 's1', isPidAlive: (p) => p === 4242, answers: { ...DERIVE_OLD, ...OK } });
+        await ctl.prepare('d');
+        assert.deepEqual(await ctl.recoverLeftover({ member: 'd' }), []);
+        assert.equal((await ctl.beforeDeploy({ member: 'd', cycle: 1 })).proceed, true);
+        assert.equal(calls.length, 0);
     });
 });

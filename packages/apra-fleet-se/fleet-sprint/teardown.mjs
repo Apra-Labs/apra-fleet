@@ -15,7 +15,12 @@
 //      title=stop is an sh block); a fence closes only on a bare fence of
 //      the same kind. A fence never closed, or a Check line whose command or
 //      expected text is not in backticks, makes the section not runnable:
-//      nothing the parser does not fully understand is executed.
+//      nothing the parser does not fully understand is executed. The same
+//      holds for a line that is only part of a command (a continuation, an
+//      open quote or block), for a Check line in any other form, and for two
+//      Check lines for the same shell.
+//   3. {{sprintId}} in a command or Check line stands for the sprint's own id
+//      (for an instance an earlier sprint left: that sprint's id).
 // Success = every selected command exits 0, and the check passes: with an
 // expected text, the check ran to an exit code (any) and its stdout contains
 // the text; without one, the check exits 0. Each line of a block is its own
@@ -28,7 +33,9 @@
 // on the deployer's member, in its work folder, with a time limit, and judges
 // the result from the Check line alone. The text never comes from the sprint
 // branch: it is deploy.md at the base commit as read at sprint start, so a
-// doer cannot make the engine run a command outside the permission rules.
+// doer cannot change WHICH command lines the engine runs. The files those
+// lines call (e.g. scripts/server.mjs) do come from the member's checkout,
+// which is the sprint branch: a doer's edit to such a script does run.
 //
 // WHICH SHELL. Chosen by the member's settled SHELL, not its OS: a Windows
 // member whose shell is Git Bash ('gitbash') is POSIX; a Windows member with
@@ -43,7 +50,15 @@
 // froze at start, and a record an earlier sprint left (crash, kill, reboot)
 // is torn down with deploy.md re-read at the record's base commit in the
 // member's clone (content addressed by sha, and only when that commit is on
-// the base branch). Records of another repository are never touched.
+// the base branch). When that old text fails or cannot run on the member, this
+// sprint's own frozen text is tried once, so a Teardown fixed on the base
+// branch also clears what the broken one left. Every run has its own record
+// file, so a relaunch never overwrites what a crashed run left. Records of
+// another repository are never touched.
+//
+// TWO TEXTS PER RESULT. `message` (log, run state, sprint result) may hold
+// command output and local paths; `publicMessage` never does, and is the only
+// one that may reach a prompt, the verdict notes or the pull request.
 //
 // This module holds no command() call of its own: every member command goes
 // through the injected `exec` (see makeCommandExec / makeDirectExec).
@@ -51,12 +66,12 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { ApraFleet, commandFailureOf } from '@apralabs/apra-fleet-client';
 import { getFleetDataDir } from '@apralabs/apra-fleet-client/server-resolution';
 import { redactCommandSecrets } from './vcs-providers/index.mjs';
 import { normalizeRemoteUrl, remoteAddressLine } from './beads-identity.mjs';
-import { isPidAlive as isEnginePidAlive } from './sprint-lock.mjs';
+import { isEngineProcessAlive } from './sprint-lock.mjs';
 
 /** The deploy.md heading this module reads. */
 export const TEARDOWN_HEADING = 'Teardown';
@@ -76,6 +91,17 @@ export const TEARDOWN_COMMAND_IDLE_S = 60;
 
 /** Max characters of one command output kept in logs and the run state. */
 const OUTPUT_MAX = 600;
+
+/** Stands for the sprint's id in a Teardown command or Check line. */
+export const SPRINT_ID_TOKEN = '{{sprintId}}';
+/** Other spellings of that placeholder: run literally they would name no instance, so they are an issue. */
+const SPRINT_ID_MISSPELT = /\{\{\s*sprint[-_ ]?id\s*\}\}|<(?:your[-_])?sprint[-_]?id>/i;
+/** An id that is one plain word in every shell. Ids come from the launch or from a record file anyone can edit. */
+const SPRINT_ID_SAFE = /^[A-Za-z0-9](?!.*\.\.)[A-Za-z0-9._/-]*$/;
+
+/** Most teardown warnings a pull request lists, and the length of each. */
+const PUBLIC_WARNINGS_MAX = 5;
+const PUBLIC_WARNING_CHARS = 300;
 
 const POSIX_TAGS = new Set(['sh', 'bash', 'shell', 'zsh']);
 const POWERSHELL_TAGS = new Set(['powershell', 'pwsh', 'ps1', 'ps']);
@@ -105,9 +131,13 @@ function shellOfTag(tag) {
  *   `-`/`*`/`+` bullet). A Check line that is quoted, indented as code, in a
  *   numbered list or inside a fence makes the section not runnable, and so
  *   does a Check line turned into a setext heading by a `---` under it.
+ *   Its only forms are `cmd` and `cmd` prints `text`.
+ * - Each line of a block must be one complete command (incompleteCommand()).
  * - The section ends at the next level-1 or level-2 heading, ATX (`#`, `##`)
  *   or setext (a text line underlined with `===` or `---`). A second Teardown
- *   heading anywhere in deploy.md makes the section not runnable.
+ *   heading anywhere in deploy.md makes the section not runnable, and so does
+ *   a `---` right under a list item or quote (a rule, not a heading), and a
+ *   deploy.md whose only Teardown heading is inside a code fence.
  * Every such issue names the line; a section with an issue runs nothing.
  */
 
@@ -177,12 +207,13 @@ function isTeardownTitle(text) {
 function classifyLines(lines) {
     const out = [];
     let fence = null;
+    let fenceLine = -1;
     const comment = { open: false, line: -1 };
     for (let i = 0; i < lines.length; i++) {
         const raw = lines[i];
         if (fence) {
             if (closesFence(raw, fence)) fence = null;
-            out.push({ kind: 'fence', raw, commentOpen: false });
+            out.push({ kind: 'fence', raw, commentOpen: false, fenceLine });
             continue;
         }
         const had = comment.open || raw.includes('<!--');
@@ -190,7 +221,7 @@ function classifyLines(lines) {
         const commentOpen = comment.open;
         if (!text.trim()) { out.push({ kind: had && raw.trim() ? 'comment' : 'blank', raw, commentOpen }); continue; }
         const open = fenceOpenOf(text);
-        if (open) { fence = open; out.push({ kind: 'fence', raw, commentOpen }); continue; }
+        if (open) { fence = open; fenceLine = i; out.push({ kind: 'fence', raw, commentOpen, fenceLine }); continue; }
         const atx = text.match(ATX);
         if (atx) { out.push({ kind: 'atx', level: atx[1].length, title: atx[2] || '', raw, commentOpen }); continue; }
         out.push({ kind: 'text', text, raw, commentOpen });
@@ -198,13 +229,20 @@ function classifyLines(lines) {
     return out;
 }
 
-/** The setext level an underline at `i` gives the line above it, or 0. */
+/** A line that starts a list item or a quote. */
+const LIST_OR_QUOTE = /^ {0,3}(?:>|(?:[-*+]|\d{1,9}[.)])[ \t])/;
+
+/**
+ * The setext level an underline at `i` gives the line above it, or 0. Under a
+ * list item or a quote (or its further lines) it is a rule, not a heading.
+ */
 function setextLevelAt(cls, i) {
     if (i < 1 || cls[i].kind !== 'text') return 0;
     const m = cls[i].text.match(UNDERLINE);
     if (!m) return 0;
     const prev = cls[i - 1];
     if (prev.kind !== 'text' || BREAK_LIKE.test(prev.text)) return 0;
+    for (let j = i - 1; j >= 0 && cls[j].kind === 'text'; j--) if (LIST_OR_QUOTE.test(cls[j].text)) return 0;
     return m[1][0] === '=' ? 1 : 2;
 }
 
@@ -221,7 +259,8 @@ function teardownStartAt(cls, i) {
  * up to the next level-1 or level-2 heading, ATX or setext, outside a code
  * fence and HTML comment), or null when the section is absent. A second
  * Teardown heading in deploy.md is appended to the body as a `## Teardown`
- * line, which parseTeardownSection() reports as an issue. A comment left open
+ * line, which parseTeardownSection() reports as an issue; so is the only
+ * Teardown heading when it is inside a code fence. A comment left open
  * on the heading line is carried into the body (`<!--` before its first
  * line), and a setext heading whose text is a Check line stays in the body,
  * where it is an issue too.
@@ -229,11 +268,16 @@ function teardownStartAt(cls, i) {
  * @returns {string|null}
  */
 export function extractTeardownSection(deployMd) {
-    const lines = String(deployMd ?? '').replace(/\r\n?/g, '\n').split('\n');
+    const lines = String(deployMd ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
     const cls = classifyLines(lines);
     let start = -1;
     for (let i = 0; i < cls.length && start < 0; i++) start = teardownStartAt(cls, i);
-    if (start < 0) return null;
+    if (start < 0) {
+        // Never "no Teardown" for a heading someone wrote: a fence opened in a
+        // form this parser does not follow (on a list item line) can swallow it.
+        const hidden = cls.find((c) => c.kind === 'fence' && isTeardownTitle((c.raw.match(/^##[ \t]+(.*)$/) || [])[1]));
+        return hidden ? `## ${TEARDOWN_HEADING} (inside the code fence that deploy.md line ${hidden.fenceLine + 1} opens)` : null;
+    }
     let end = lines.length;
     for (let j = start; j < cls.length; j++) {
         if (cls[j].kind === 'atx' && cls[j].level <= 2) { end = j; break; }
@@ -280,7 +324,10 @@ export function parseTeardownSection(section) {
             if (FENCE_LIKE.test(raw)) { issues.push(`${at(i, raw)} is a fence inside another code fence`); continue; }
             if (checkLike(raw)) { issues.push(`${at(i, raw)} is a Check line inside a code fence`); continue; }
             const line = raw.trim();
-            if (line && !line.startsWith('#')) fence.block.commands.push(line);
+            if (!line || line.startsWith('#')) continue;
+            const why = fence.block.shell === 'other' ? null : incompleteCommand(line, fence.block.shell);
+            if (why) issues.push(`${at(i, raw)} is not one complete command: ${why}; each line runs on its own`);
+            fence.block.commands.push(line);
             continue;
         }
         const had = comment.open || raw.includes('<!--');
@@ -302,7 +349,9 @@ export function parseTeardownSection(section) {
         }
         const atx = text.match(ATX);
         if (atx && atx[1].length <= 2) {
-            issues.push(isTeardownTitle(String(atx[2] || '').replace(/\s*\(a second Teardown heading.*$/, ''))
+            const hidden = String(atx[2] || '').match(/\(inside the code fence that (deploy\.md line \d+) opens\)$/);
+            if (hidden) issues.push(`the only Teardown heading is inside the code fence that ${hidden[1]} opens; write and close that fence at the start of a line`);
+            else issues.push(isTeardownTitle(String(atx[2] || '').replace(/\s*\(a second Teardown heading.*$/, ''))
                 ? `deploy.md has more than one Teardown section: "${clipLine(raw)}"`
                 : `${at(i, raw)} is a heading inside the Teardown section`);
             continue;
@@ -321,33 +370,128 @@ export function parseTeardownSection(section) {
     }
     if (fence) issues.push(`a code fence (${fence.open.marker}${fence.open.tag}) is never closed: it opens on ${at(fence.line, lines[fence.line])}`);
     if (comment.open) issues.push(`an HTML comment opened on ${at(comment.line, lines[comment.line])} is never closed`);
+    for (const [shell, label] of [['any', 'Check:'], ['posix', 'Check (sh):'], ['powershell', 'Check (powershell):']]) {
+        if (checks.filter((c) => c.shell === shell).length > 1) issues.push(`there is more than one "${label}" line; write one, with a command that checks everything the Teardown stops`);
+    }
     return { present: true, blocks, checks, issues };
+}
+
+/**
+ * One command line with its quoted text and escaped characters replaced by
+ * `x` and its trailing comment cut, so that what is left is shell syntax.
+ * `open` says why the line does not end where a command ends, or null.
+ */
+function shellSyntaxOf(line, shell) {
+    const ps = shell === 'powershell';
+    const escape = ps ? '`' : '\\';
+    let quote = null;
+    let ticks = 0;
+    let text = '';
+    for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (quote === "'") {
+            if (c === "'") quote = null; else text += 'x';
+            continue;
+        }
+        if (c === escape) {
+            if (i === line.length - 1) return { text, open: `it ends in ${ps ? 'a backtick' : 'a backslash'}, which continues it on the next line` };
+            text += 'x';
+            i++;
+            continue;
+        }
+        if (!ps && c === '`') ticks++;
+        if (quote) {
+            if (c === quote) quote = null; else text += 'x';
+            continue;
+        }
+        if (c === '"' || c === "'") { quote = c; text += 'x'; continue; }
+        if (c === '#' && line[i - 1] === '<') return { text, open: 'it opens a block comment (<#)' };
+        if (c === '#' && /[\s;]/.test(line[i - 1] || ' ')) break;
+        text += c;
+    }
+    if (quote) return { text, open: `a ${quote} quote is not closed` };
+    if (ticks % 2 === 1) return { text, open: 'a backtick is not closed' };
+    return { text: text.trim(), open: null };
+}
+
+/** Words after which a sh command starts again. */
+const SH_LEAD = new Set(['if', 'elif', 'then', 'else', 'while', 'until', 'do', '!', 'time']);
+const SH_WORDS = new Set(['for', 'select', 'case', 'fi', 'done', 'esac']);
+
+/** Whether the sh block words of a line (if/then/fi, for/do/done, case/esac) all belong together. */
+function shBlocksComplete(text) {
+    const n = {};
+    const count = (w) => n[w] || 0;
+    for (const part of text.split(/[;|&(){}`]+/)) {
+        for (const w of part.trim().split(/\s+/)) {
+            if (SH_LEAD.has(w) || SH_WORDS.has(w)) n[w] = count(w) + 1;
+            if (!SH_LEAD.has(w)) break;
+        }
+    }
+    const loops = count('for') + count('select') + count('while') + count('until');
+    return count('if') === count('fi') && count('then') === count('if') + count('elif') && (count('if') > 0 || count('else') === 0)
+        && loops === count('done') && loops === count('do') && count('case') === count('esac');
+}
+
+/**
+ * Why a line is not one complete command, or null when it is. Every line runs
+ * as its own command, so a piece of a longer one would run without its
+ * arguments or its condition. An untagged block is read by the sh rules.
+ * @param {string} line
+ * @param {string} shell 'posix', 'powershell' or 'any'
+ * @returns {string|null}
+ */
+export function incompleteCommand(line, shell) {
+    if (SPRINT_ID_MISSPELT.test(String(line).split(SPRINT_ID_TOKEN).join(''))) return `the sprint id is written ${SPRINT_ID_TOKEN}`;
+    const { text, open } = shellSyntaxOf(String(line).trim(), shell);
+    if (open) return open;
+    if (/(?:\||&&)$/.test(text)) return 'it ends in an operator that continues it on the next line';
+    if (/^(?:\||&&|;)/.test(text)) return 'it starts with an operator that continues the line before it';
+    let depth = 0;
+    for (const c of text) {
+        if (c === '(' || c === '{') depth++;
+        if ((c === ')' || c === '}') && --depth < 0) break;
+    }
+    if (depth !== 0) return 'its brackets or braces are not closed on the same line';
+    if (shell === 'powershell') {
+        const word = (text.match(/^[A-Za-z]+/) || [''])[0].toLowerCase();
+        if (['else', 'elseif', 'catch', 'finally', 'until'].includes(word)) return `it starts with ${word}, which belongs to the line before it`;
+        if (['if', 'for', 'foreach', 'while', 'switch', 'do', 'try', 'function', 'filter'].includes(word) && !text.includes('{')) return `its ${word} block is not on the same line`;
+        return null;
+    }
+    if (/(?:^|[^<])<<(?!<)/.test(text)) return 'it opens a here-document';
+    return shBlocksComplete(text) ? null : 'it holds only part of an if, a loop or a case';
 }
 
 /**
  * One `Check:` line, or null when the line is no Check line. `Check (sh):` /
  * `Check (powershell):` applies to that shell only; bold or italic markers
- * around the label (`**Check:**`) are allowed. A Check line whose command is
- * not in backticks, or with text after the command but no expected text in
- * backticks, comes back as `{ problem }` and makes the Teardown not runnable.
+ * around the label (`**Check:**`) are allowed. After the label only two forms
+ * are understood: the command in backticks, and that followed by prints and
+ * the expected text in backticks. Any other line (also "does not print")
+ * comes back as `{ problem }` and makes the Teardown not runnable.
  * @param {string} raw
  */
 export function parseCheckLine(raw) {
-    const m = String(raw).match(/^ {0,3}(?:[-*+]\s+)?[*_]*Check(?:\s*\(\s*([A-Za-z0-9_+-]+)\s*\))?[*_]*\s*:[*_]*\s*(.*?)\s*$/i);
+    const m = String(raw).match(/^ {0,3}(?:[-*+]\s+)?[*_]*Check(?:\s*\(([^()]*)\))?[*_]*\s*:[*_]*\s*(.*?)\s*$/i);
     if (!m) return null;
-    const shell = m[1] ? shellOfTag(m[1]) : 'any';
+    const line = `the Check line "${clipLine(raw)}"`;
+    const shell = shellOfTag(m[1]);
+    if (shell === 'other') return { problem: `${line} names a shell that is not known; write Check (sh): or Check (powershell):` };
     const rest = m[2];
-    const spans = [...rest.matchAll(/`([^`]+)`/g)];
     // Prose ("Check: make sure nothing runs") is never run as a command.
-    if (!rest.startsWith('`') || spans.length === 0 || !spans[0][1].trim()) {
-        return { problem: `the Check line "${clipLine(raw)}" has no command in backticks` };
+    if (!/^`+[^`]*[^`\s]/.test(rest)) return { problem: `${line} has no command in backticks` };
+    if (rest.includes('``')) return { problem: `${line} has two or more backticks in a row; put a command that needs backticks in a script` };
+    const form = rest.match(/^`([^`]+)`(?:\s+prints\s+`([^`]*[^`\s][^`]*)`)?\s*[.;]?$/i);
+    if (!form) {
+        return { problem: (rest.match(/`/g) || []).length <= 2
+            ? `${line} has text after the command but no expected text in backticks`
+            : `${line} is not understood: after the command write nothing, or prints and the expected text in backticks` };
     }
-    const command = spans[0][1].trim();
-    const after = rest.slice(spans[0].index + spans[0][0].length).trim();
-    if (spans.length < 2 && after) {
-        return { problem: `the Check line "${clipLine(raw)}" has text after the command but no expected text in backticks` };
-    }
-    return { shell, command, expect: spans.length > 1 ? spans[1][1].trim() || null : null };
+    const command = form[1].trim();
+    const why = incompleteCommand(command, shell);
+    if (why) return { problem: `the command of ${line} is not one complete command: ${why}` };
+    return { shell, command, expect: form[2] ? form[2].trim() : null };
 }
 
 function clipLine(raw) {
@@ -390,10 +534,13 @@ function describeShell(target, kind) {
 /**
  * The commands and check that apply to a member's shell, in document order.
  * @param {ReturnType<typeof parseTeardownSection>} parsed
+ * A Check line for that shell replaces the plain one.
  * @param {'posix'|'powershell'|null} kind
+ * @param {string|null} [sprintId] fills {{sprintId}}; left out, the commands
+ *   are only looked at (launch check) and keep the placeholder
  * @returns {{ runnable: boolean, commands: string[], check: object|null, problem: string|null }}
  */
-export function selectTeardown(parsed, kind) {
+export function selectTeardown(parsed, kind, sprintId = undefined) {
     if (!parsed || !parsed.present) return { runnable: false, commands: [], check: null, problem: 'absent' };
     if (parsed.issues && parsed.issues.length > 0) return { runnable: false, commands: [], check: null, problem: 'malformed', issues: parsed.issues };
     const fits = (s) => s === 'any' || (kind !== null && s === kind);
@@ -405,7 +552,11 @@ export function selectTeardown(parsed, kind) {
     const commands = parsed.blocks.filter((b) => fits(b.shell)).flatMap((b) => b.commands);
     const check = parsed.checks.find((c) => kind !== null && c.shell === kind) || parsed.checks.find((c) => c.shell === 'any') || null;
     if (commands.length === 0 || !check) return { runnable: false, commands: [], check: null, problem: 'no-match' };
-    return { runnable: true, commands, check, problem: null };
+    if (sprintId === undefined) return { runnable: true, commands, check, problem: null };
+    const usesId = [...commands, check.command, check.expect || ''].some((t) => t.includes(SPRINT_ID_TOKEN));
+    if (usesId && !SPRINT_ID_SAFE.test(String(sprintId ?? ''))) return { runnable: false, commands: [], check: null, problem: 'sprint-id' };
+    const fill = (t) => t.split(SPRINT_ID_TOKEN).join(String(sprintId));
+    return { runnable: true, commands: commands.map(fill), check: { ...check, command: fill(check.command), expect: check.expect === null ? null : fill(check.expect) }, problem: null };
 }
 
 /** Whether a Teardown text can run in at least one shell (decides if a record is written). */
@@ -430,6 +581,7 @@ function clip(text) {
  *   sectionText: string|null,
  *   member: string,
  *   target: { os?: string, shell?: string }|null,
+ *   sprintId?: string|null,   // fills {{sprintId}}
  *   exec: (opts: { member: string, command: string, label: string }) => Promise<{ ok: boolean, output?: string, error?: string|null }>,
  *   log?: Function,
  *   deadline?: number,
@@ -438,12 +590,12 @@ function clip(text) {
  *   reason: string|null, commands: Array<{ command: string, ok: boolean, output: string }>,
  *   check: { command: string, expect: string|null, ok: boolean, output: string }|null }>}
  */
-export async function runTeardown({ sectionText, member, target, exec, log = () => {}, deadline = null }) {
+export async function runTeardown({ sectionText, member, target, sprintId = null, exec, log = () => {}, deadline = null }) {
     const kind = teardownShellOf(target);
     const shell = describeShell(target, kind);
     const base = { member, shell, commands: [], check: null };
     const parsed = parseTeardownSection(sectionText);
-    const sel = selectTeardown(parsed, kind);
+    const sel = selectTeardown(parsed, kind, sprintId);
     if (!sel.runnable) {
         if (sel.problem === 'absent') return { ...base, status: 'absent', reason: null };
         return { ...base, status: 'not-runnable', reason: notRunnableReason(sel.problem, member, shell, sel.issues), problem: sel.problem };
@@ -503,6 +655,7 @@ function notRunnableReason(problem, member, shell, issues = []) {
     if (problem === 'prose') return TEARDOWN_NOT_RUNNABLE;
     if (problem === 'malformed') return `teardown is not runnable: ${issues.join('; ')}`;
     if (problem === 'no-shell') return `teardown is not runnable on ${member} (shell unknown): the member's OS and shell could not be resolved`;
+    if (problem === 'sprint-id') return `teardown is not runnable: the sprint id has characters that are not safe in a command, so ${SPRINT_ID_TOKEN} cannot be filled in`;
     return `teardown is not runnable on ${member} (${shell}): no command block and Check line for this shell`;
 }
 
@@ -522,6 +675,16 @@ export function formatTeardownResult(r) {
         : 'check not run';
     return `Teardown FAILED on ${r.member} (${r.shell}): ${r.reason}. Commands: ${ran}; ${check}. ` +
         'The next deploy on this member may meet the old instance.';
+}
+
+/**
+ * The same without any command output or local path: the only form that may
+ * reach a prompt, the verdict notes or a pull request.
+ * @param {Awaited<ReturnType<typeof runTeardown>>} r
+ */
+export function formatTeardownPublic(r) {
+    if (!r || r.status !== 'failed') return formatTeardownResult(r);
+    return `Teardown FAILED on ${r.member}: ${r.publicReason || r.reason}; the instance may still be up (the output is in the sprint log).`;
 }
 
 // -----------------------------------------------------------------------------
@@ -596,10 +759,13 @@ export function makeDirectExec(callTool) {
         // the workflow's command() does: its exitCode -1 is no answer.
         const failure = result ? commandFailureOf(result) : { message: 'no result' };
         if (failure) return { ok: false, output: '', exitCode: null, error: failure.message || text || 'execute_command failed' };
-        const exitCode = sc && typeof sc.exitCode === 'number' ? sc.exitCode : null;
+        const prefix = /^Exit code: (-?\d+)(?:\r?\n|$)/.exec(text);
+        const exitCode = sc && typeof sc.exitCode === 'number' ? sc.exitCode : prefix ? Number(prefix[1]) : null;
+        // A reply without an exit code (e.g. "Member ... not found.") ran nothing.
+        if (exitCode === null) return { ok: false, output: '', exitCode: null, error: text || 'the reply has no exit code' };
         const stdout = sc && typeof sc.stdout === 'string' ? sc.stdout : stdoutOfText(text);
-        if (exitCode !== null && exitCode !== 0) return { ok: false, output: stdout, exitCode, error: `Exit code ${exitCode}: ${text}` };
-        return { ok: true, output: stdout, exitCode: exitCode ?? 0, error: null };
+        if (exitCode !== 0) return { ok: false, output: stdout, exitCode, error: `Exit code ${exitCode}: ${text}` };
+        return { ok: true, output: stdout, exitCode: 0, error: null };
     };
 }
 
@@ -640,7 +806,8 @@ const SHA_RE = /^[0-9a-f]{40}$/i;
 
 /**
  * "An instance may be up" records: one JSON file per member + repository +
- * sprint. A record holds no command text. Never throws: a record that
+ * sprint + run (`run` is a token of one engine run, so a relaunch under the
+ * same sprint id, or a second run of the same branch, has its own file). A record holds no command text. Never throws: a record that
  * cannot be read or does not validate counts as none (and is logged).
  * @param {{ dir?: string, log?: Function }} [opts]
  */
@@ -648,7 +815,7 @@ export function createInstanceRecords({ dir = defaultInstanceRecordDir(), log = 
     const safeOf = (v, n) => String(v).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, n);
     const h = (v, n) => createHash('sha1').update(String(v)).digest('hex').slice(0, n);
     const prefixOf = (member, repoKey) => `${safeOf(member, 40)}-${h(member, 8)}--${h(repoKey, 10)}--`;
-    const fileOf = (member, repoKey, sprintId) => path.join(dir, `${prefixOf(member, repoKey)}${safeOf(sprintId, 60)}-${h(sprintId, 6)}.json`);
+    const fileOf = (member, repoKey, sprintId, run = null) => path.join(dir, `${prefixOf(member, repoKey)}${safeOf(sprintId, 60)}-${h(sprintId, 6)}${run ? `-${safeOf(run, 24)}` : ''}.json`);
     const readFile = (file, member, repoKey) => {
         try {
             if (!fs.existsSync(file)) return null;
@@ -657,7 +824,8 @@ export function createInstanceRecords({ dir = defaultInstanceRecordDir(), log = 
             // Only the fields below are ever read: any other (such as command
             // text someone wrote into the file) is ignored.
             return {
-                member, repoKey, sprintId: raw.sprintId,
+                member, repoKey, sprintId: raw.sprintId, file,
+                run: typeof raw.run === 'string' ? raw.run : null,
                 pid: Number.isInteger(raw.pid) ? raw.pid : null,
                 baseSha: typeof raw.baseSha === 'string' && SHA_RE.test(raw.baseSha) ? raw.baseSha : null,
                 writtenAt: typeof raw.writtenAt === 'string' ? raw.writtenAt : null,
@@ -669,7 +837,8 @@ export function createInstanceRecords({ dir = defaultInstanceRecordDir(), log = 
     };
     return {
         path: fileOf,
-        read(member, repoKey, sprintId) { return readFile(fileOf(member, repoKey, sprintId), member, repoKey); },
+        /** The first record of that sprint, of any run. */
+        read(member, repoKey, sprintId) { return this.list(member, repoKey).find((r) => r.sprintId === sprintId) || null; },
         /** Every record of this member and repository, of any sprint. */
         list(member, repoKey) {
             let names = [];
@@ -679,9 +848,9 @@ export function createInstanceRecords({ dir = defaultInstanceRecordDir(), log = 
                 .map((n) => readFile(path.join(dir, n), member, repoKey)).filter(Boolean);
         },
         write(member, repoKey, rec) {
-            const file = fileOf(member, repoKey, rec.sprintId);
+            const file = fileOf(member, repoKey, rec.sprintId, rec.run);
             const body = {
-                member, repoKey, sprintId: rec.sprintId, pid: rec.pid ?? null, baseSha: rec.baseSha ?? null,
+                member, repoKey, sprintId: rec.sprintId, run: rec.run ?? null, pid: rec.pid ?? null, baseSha: rec.baseSha ?? null,
                 writtenAt: rec.writtenAt ?? new Date().toISOString(),
             };
             try {
@@ -695,8 +864,7 @@ export function createInstanceRecords({ dir = defaultInstanceRecordDir(), log = 
                 return false;
             }
         },
-        clear(member, repoKey, sprintId) {
-            const file = fileOf(member, repoKey, sprintId);
+        clear(file) {
             try { fs.rmSync(file, { force: true }); } catch (err) {
                 log(`[teardown] WARNING: could not remove the instance record ${file}: ${err && err.message ? err.message : err}`);
             }
@@ -722,27 +890,33 @@ export async function readBaseDeployMd({ exec, member, baseBranch, gitRefPath = 
     return readDeployMdAt({ exec, member, sha, gitRefPath });
 }
 
+/** What a failed call says about itself: cut by a stop, or never answered (worth another try). */
+function unanswered(res) {
+    return { cancelled: !!(res && res.cancelled), transient: !(res && typeof res.exitCode === 'number') };
+}
+
 async function readDeployMdAt({ exec, member, sha, gitRefPath = (c) => c }) {
-    const fail = (error) => ({ ok: false, sha, text: null, absent: false, error });
+    const fail = (error, res) => ({ ok: false, sha, text: null, absent: false, error, ...unanswered(res) });
     const ls = await exec({ member, command: `git ls-tree --name-only ${sha} -- deploy.md`, label: 'Teardown: deploy.md at base' });
-    if (!ls || !ls.ok) return fail(`could not list deploy.md at ${sha} (${clip(ls && (ls.error || ls.output))})`);
+    if (!ls || !ls.ok) return fail(`could not list deploy.md at ${sha} (${clip(ls && (ls.error || ls.output))})`, ls);
     if (String(ls.output || '').trim() === '') return { ok: true, sha, text: null, absent: true, error: null };
     const show = await exec({ member, command: gitRefPath(`git show ${sha}:deploy.md`), label: 'Teardown: read deploy.md at base' });
-    if (!show || !show.ok) return fail(`could not read deploy.md at ${sha} (${clip(show && (show.error || show.output))})`);
+    if (!show || !show.ok) return fail(`could not read deploy.md at ${sha} (${clip(show && (show.error || show.output))})`, show);
     return { ok: true, sha, text: String(show.output || ''), absent: false, error: null };
 }
 
 /**
  * deploy.md at a recorded base commit, re-derived in the member's clone:
  * only a 40-hex sha that is an ancestor of origin/<base> (so text pushed to a
- * sprint branch can never be named), read by content address.
+ * sprint branch can never be named), read by content address. A failure says
+ * whether a stop cut it (`cancelled`) or a call got no answer (`transient`).
  */
 export async function readRecordedDeployMd({ exec, member, sha, baseBranch, gitRefPath = (c) => c }) {
-    if (!SHA_RE.test(String(sha || ''))) return { ok: false, text: null, error: 'no base commit in the record' };
+    if (!SHA_RE.test(String(sha || ''))) return { ok: false, text: null, error: 'no base commit in the record', cancelled: false, transient: false };
     const anc = await exec({ member, command: `git merge-base --is-ancestor ${sha} origin/${baseBranch}`, label: 'Teardown: recorded base commit' });
-    if (!anc || !anc.ok) return { ok: false, text: null, error: `${sha} is not on origin/${baseBranch} in this clone` };
+    if (!anc || !anc.ok) return { ok: false, text: null, error: `${sha} is not on origin/${baseBranch} in this clone`, ...unanswered(anc) };
     const read = await readDeployMdAt({ exec, member, sha, gitRefPath });
-    if (!read.ok || read.absent) return { ok: false, text: null, error: read.error || `no deploy.md at ${sha}` };
+    if (!read.ok || read.absent) return { ok: false, text: null, error: read.error || `no deploy.md at ${sha}`, cancelled: !!read.cancelled, transient: !!read.transient };
     return { ok: true, text: read.text, error: null };
 }
 
@@ -765,6 +939,7 @@ export async function readRecordedDeployMd({ exec, member, sha, baseBranch, gitR
  *   publish?: (state: object) => void,    // run-state publisher
  *   isStopped?: () => boolean,
  *   pid?: number,
+ *   run?: string,                         // token of this engine run (own record file)
  *   isPidAlive?: (pid: number) => boolean,
  * }} opts
  */
@@ -772,7 +947,7 @@ export function createTeardownController({
     sprintId, repoKey = null, base, baseBranch = 'main', gitRefPath = (c) => c,
     exec, directExec = null, resolveTarget, records,
     log = () => {}, publish = () => {}, isStopped = () => false,
-    pid = process.pid, isPidAlive = isEnginePidAlive,
+    pid = process.pid, run: runToken = randomBytes(6).toString('hex'), isPidAlive = isEngineProcessAlive,
 }) {
     const sectionText = base && typeof base.sectionText === 'string' ? base.sectionText : null;
     const parsedBase = parseTeardownSection(sectionText);
@@ -790,12 +965,12 @@ export function createTeardownController({
     const attemptedSinceDeploy = new Map();
     /** member -> the promise of a teardown running now. */
     const inFlight = new Map();
-    /** records already reported as "could not be torn down" (reported once). */
-    const reportedForeign = new Set();
+    /** files of leftover records that nothing can tear down this sprint (tried and reported once). */
+    const hopelessRecords = new Set();
+    const ownRecordFile = (member) => (repoKey ? records.path(member, repoKey, sprintId, runToken) : null);
     let primaryRunnable = false;
 
-    function record(event) {
-        events.push(event);
+    function publishNow() {
         try {
             publish({
                 events: events.map((e) => ({ cycle: e.cycle, member: e.member, when: e.when, status: e.status, message: e.message, foreignSprintId: e.foreignSprintId || null })),
@@ -804,11 +979,16 @@ export function createTeardownController({
         } catch { /* the run state is best-effort */ }
     }
 
-    function note(key, message) {
+    function record(event) {
+        events.push(event);
+        publishNow();
+    }
+
+    function note(key, message, publicMessage = message) {
         if (notes.has(key)) return;
-        notes.set(key, message);
+        notes.set(key, { message, publicMessage });
         log(`[teardown] WARNING: ${message}`);
-        try { publish({ events: events.map((e) => ({ cycle: e.cycle, member: e.member, when: e.when, status: e.status, message: e.message, foreignSprintId: e.foreignSprintId || null })), warnings: warnings() }); } catch { /* best-effort */ }
+        publishNow();
     }
 
     async function targetOf(member, deadline = null) {
@@ -833,15 +1013,15 @@ export function createTeardownController({
     async function fitOf(member, deadline = null) {
         const target = await targetOf(member, deadline);
         const kind = teardownShellOf(target);
-        const sel = selectTeardown(parsedBase, kind);
+        const sel = selectTeardown(parsedBase, kind, sprintId);
         return { target, kind, sel, shell: describeShell(target, kind) };
     }
 
     function noteNotRunnableHere(member, fit) {
-        const message = `${notRunnableReason(fit.sel.problem, member, fit.shell, fit.sel.issues)}; the engine does not tear down on ${member}` +
-            (repoKey ? ` and keeps the instance record ${records.path(member, repoKey, sprintId)}` : '') + '.';
-        note(`shell:${member}:${fit.shell}`, message);
-        return message;
+        const publicMessage = `${notRunnableReason(fit.sel.problem, member, fit.shell, fit.sel.issues)}; the engine does not tear down on ${member}.`;
+        const message = repoKey ? `${publicMessage} It keeps the instance record ${ownRecordFile(member)}.` : publicMessage;
+        note(`shell:${member}:${fit.shell}`, message, publicMessage);
+        return { message, publicMessage };
     }
 
     /** The member's shell now fits a block: a warning from a failed earlier lookup no longer holds. */
@@ -856,18 +1036,20 @@ export function createTeardownController({
         return promise;
     }
 
-    async function runOne({ member, text, when, cycle, foreignSprintId = null, deadline = null, target = null }) {
+    /** Runs one Teardown text and returns its event; the caller records it. */
+    async function runOne({ member, text, when, cycle, forSprint = sprintId, foreignSprintId = null, deadline = null, target = null }) {
         // Picked once per run: a run inside the cycle keeps the workflow's
         // command(), which a stop cancels (atEnd then runs it again); only a
         // run that starts after the stop goes through the fleet client.
         const run = (isStopped() && directExec) ? directExec : exec;
         let r;
         try {
-            r = await runTeardown({ sectionText: text, member, target, exec: run, log, deadline });
+            r = await runTeardown({ sectionText: text, member, target, sprintId: forSprint, exec: run, log, deadline });
         } catch (err) {
-            r = { status: 'failed', member, shell: describeShell(target, teardownShellOf(target)), reason: err && err.message ? err.message : String(err), commands: [], check: null, ran: true };
+            r = { status: 'failed', member, shell: describeShell(target, teardownShellOf(target)), reason: err && err.message ? err.message : String(err), publicReason: 'the teardown could not run', commands: [], check: null, ran: true };
         }
-        if (r.cancelled) {
+        // A failure while a stop arrived may only be the stop (a dropped call).
+        if (r.cancelled || (r.status === 'failed' && run === exec && directExec && isStopped())) {
             log(foreignSprintId
                 ? `[teardown] the teardown of the instance sprint ${foreignSprintId} left on ${member} was cut short by the stop; its record is kept for the next sprint.`
                 : `[teardown] the teardown on ${member} was cut short by the stop; it runs again before the end of the sprint is reported.`);
@@ -876,13 +1058,16 @@ export function createTeardownController({
         if (r.status === 'not-runnable' || r.status === 'absent') {
             r = { ...r, status: 'failed', reason: r.reason || 'deploy.md has no Teardown', ran: false };
         }
-        const message = r.ran === false
-            ? `Teardown FAILED on ${member}: ${r.reason}; nothing was stopped, the instance may still be up.`
-            : formatTeardownResult(r);
-        const event = { cycle, member, when, status: r.status, message, result: r, foreignSprintId, ran: r.ran !== false };
+        const none = r.ran === false ? `Teardown FAILED on ${member}: ${r.reason}; nothing was stopped, the instance may still be up.` : null;
+        return {
+            cycle, member, when, status: r.status, message: none || formatTeardownResult(r), publicMessage: none || formatTeardownPublic(r),
+            result: r, foreignSprintId, ran: r.ran !== false,
+        };
+    }
+
+    function settle(event) {
         record(event);
-        if (r.status === 'failed') log(`[teardown] WARNING: ${message}`);
-        else log(`[teardown] ${message}`);
+        log(`[teardown] ${event.status === 'failed' ? 'WARNING: ' : ''}${event.message}`);
         return event;
     }
 
@@ -894,16 +1079,17 @@ export function createTeardownController({
             if (!fit.sel.runnable) {
                 // No block for this member's shell, or the shell is unknown:
                 // nothing runs, the record stays, the result carries the warning.
-                const message = noteNotRunnableHere(member, fit);
-                return { cycle, member, when, status: 'not-runnable', message, result: null, ran: false };
+                const { message, publicMessage } = noteNotRunnableHere(member, fit);
+                return { cycle, member, when, status: 'not-runnable', message, publicMessage, result: null, ran: false };
             }
             clearShellNotes(member);
             const ev = await runOne({ member, text: sectionText, when, cycle, deadline, target: fit.target });
+            if (!ev.interrupted) settle(ev);
             if (ev.status === 'verified' && keepRecord) {
-                log(`[teardown] WARNING: the prompt on ${member} could not be shown to have ended, so it may still start an instance after this teardown; the instance record ${repoKey ? records.path(member, repoKey, sprintId) : '(none)'} is kept for the next sprint.`);
+                log(`[teardown] WARNING: the prompt on ${member} could not be shown to have ended, so it may still start an instance after this teardown; the instance record ${ownRecordFile(member) || '(none)'} is kept for the next sprint.`);
             } else if (ev.status === 'verified') {
                 pending.delete(member);
-                if (repoKey) records.clear(member, repoKey, sprintId);
+                if (repoKey) records.clear(ownRecordFile(member));
             } else if (ev.interrupted) {
                 attemptedSinceDeploy.set(member, false);
             }
@@ -911,49 +1097,79 @@ export function createTeardownController({
         });
     }
 
-    /** A record a gone sprint left: deploy.md re-read at its base commit; nothing else is ever run. */
+    /**
+     * A record a gone sprint left: deploy.md re-read at its base commit. When
+     * that text fails or cannot run here, this sprint's own frozen base text
+     * is tried once (a Teardown fixed since then). When the commit cannot be
+     * re-derived nothing is run. Never anything else.
+     */
     function tearDownForeign({ member, rec, when, cycle }) {
         return track(member, async () => {
             log(`[teardown] an instance recorded by sprint ${rec.sprintId} (base ${rec.baseSha || 'unknown'}) was found on ${member}; tearing it down first.`);
+            const common = { cycle, member, when, foreignSprintId: rec.sprintId, recordFile: rec.file };
             const target = await targetOf(member);
+            const kind = teardownShellOf(target);
             const run = (isStopped() && directExec) ? directExec : exec;
             const derived = await readRecordedDeployMd({ exec: run, member, sha: rec.baseSha, baseBranch, gitRefPath });
+            if (derived.cancelled || (!derived.ok && derived.transient && isStopped())) {
+                log(`[teardown] reading the Teardown of sprint ${rec.sprintId} on ${member} was cut short by the stop; its record is kept for the next sprint.`);
+                return { ...common, status: 'interrupted', message: null, result: null, ran: false, interrupted: true };
+            }
+            const attempt = async (text) => ({ ...(await runOne({ member, text, when, cycle, forSprint: rec.sprintId, foreignSprintId: rec.sprintId, target })), recordFile: rec.file });
+            // An earlier failure of this same record says nothing more.
+            const done = (event) => {
+                for (const e of events) if (e.recordFile === rec.file) e.superseded = true;
+                if (event.status === 'verified') records.clear(rec.file);
+                return settle(event);
+            };
+            const kept = `Its instance record is ${rec.file}`;
+            const oldText = derived.ok ? extractTeardownSection(derived.text) : null;
+            const canRun = (text) => selectTeardown(parseTeardownSection(text), kind, rec.sprintId).runnable;
+            let first = null;
             let problem = null;
-            let section = null;
-            if (!derived.ok) {
-                problem = 'base commit not available';
-            } else {
-                section = extractTeardownSection(derived.text);
-                const sel = selectTeardown(parseTeardownSection(section), teardownShellOf(target));
-                if (!sel.runnable) problem = `its Teardown is not runnable on this member (${describeShell(target, teardownShellOf(target))})`;
+            if (!derived.ok) problem = derived.transient ? 'its deploy.md could not be read' : `base commit not available on origin/${baseBranch}`;
+            else if (kind === null) problem = "the member's OS and shell could not be resolved";
+            else if (!canRun(oldText)) problem = `its Teardown is not runnable on this member (${describeShell(target, kind)})`;
+            else {
+                first = await attempt(oldText);
+                if (first.interrupted) return first;
+                if (first.status === 'verified') return done(first);
             }
-            if (problem) {
-                const message = `leftover instance from sprint ${rec.sprintId} on member ${member} could not be torn down: ${problem}.`;
-                const event = { cycle, member, when, status: 'failed', message, result: null, foreignSprintId: rec.sprintId, ran: false };
-                const key = `${member}\n${rec.sprintId}`;
-                if (!reportedForeign.has(key)) {
-                    reportedForeign.add(key);
-                    record(event);
-                    log(`[teardown] WARNING: ${message} (${derived.error || 'no runnable block'}) Nothing was run; the record ${records.path(member, repoKey, rec.sprintId)} is kept.`);
+            const tryCurrent = derived.ok && sectionText !== null && sectionText !== oldText && canRun(sectionText);
+            if (tryCurrent) {
+                log(`[teardown] ${first ? first.message : `the Teardown sprint ${rec.sprintId} was started with: ${problem}.`} Trying the current Teardown of origin/${baseBranch} for it.`);
+                const second = await attempt(sectionText);
+                if (second.interrupted) return second;
+                if (second.status === 'verified') {
+                    const how = `with the current Teardown of origin/${baseBranch} (the one sprint ${rec.sprintId} was started with ${first ? 'failed' : 'cannot run on this member'})`;
+                    return done({ ...second, message: `Teardown passed on ${member} ${how}.`, publicMessage: `Teardown passed on ${member} ${how}.` });
                 }
-                return event;
+                if (!first) first = second;
+                else first = { ...first, message: `${first.message} The current Teardown failed too: ${second.message}`, publicMessage: `${first.publicMessage} The current Teardown of origin/${baseBranch} failed too.` };
             }
-            const ev = await runOne({ member, text: section, when, cycle, foreignSprintId: rec.sprintId, target });
-            if (ev.status === 'verified') records.clear(member, repoKey, rec.sprintId);
-            return ev;
+            if (first) return done({ ...first, message: `Instance left by sprint ${rec.sprintId}: ${first.message} ${kept}.`, publicMessage: `Instance left by sprint ${rec.sprintId}: ${first.publicMessage}` });
+            const publicMessage = `leftover instance from sprint ${rec.sprintId} on member ${member} could not be torn down: ${problem}.`;
+            const event = {
+                ...common, status: 'failed', message: `${publicMessage} Nothing was run. ${kept}; remove that file once the instance is gone.`, publicMessage,
+                result: null, ran: false, unrunnable: true, problem,
+            };
+            const before = events.find((e) => e.recordFile === rec.file && !e.superseded);
+            if (derived.error) log(`[teardown] ${derived.error}`);
+            if (derived.ok ? kind !== null : !derived.transient) hopelessRecords.add(rec.file);
+            return before && before.message === event.message ? { ...event, repeated: true } : done(event);
         });
     }
 
     /**
      * Records of other sprints for this member and repository whose engine
      * is gone. A record whose engine still runs is left alone: it tears down
-     * its own (a pid reused by another process keeps it until that ends).
+     * its own. A pid now used by another program is no engine.
      */
     function foreignRecords(member) {
         if (!repoKey) return [];
-        // Another sprint's record, or one an earlier run of this same sprint
-        // id left (a relaunch after a crash, when the id is the branch name).
-        const all = records.list(member, repoKey).filter((r) => r.sprintId !== sprintId || (r.pid && r.pid !== pid));
+        // Any record this engine run did not write: another sprint's, or one an
+        // earlier run of this same sprint id left (a relaunch after a crash).
+        const all = records.list(member, repoKey).filter((r) => r.run !== runToken && !hopelessRecords.has(r.file));
         const live = all.filter((r) => r.pid && r.pid !== pid && isPidAlive(r.pid));
         for (const r of live) {
             log(`[teardown] ${member} has an instance record of sprint ${r.sprintId}, whose engine (pid ${r.pid}) is still running; it is left alone.`);
@@ -972,11 +1188,36 @@ export function createTeardownController({
         clearTimeout(timer);
     }
 
+    /** What still needs a human: failed teardowns, members the Teardown cannot run on, leftovers nothing could be run for. */
+    function open() {
+        const failed = events.filter((e) => e.status === 'failed' && !e.superseded);
+        const out = [...notes.values(), ...failed.filter((e) => !e.unrunnable)];
+        // One line per member, however many sprints left such a record.
+        for (const member of new Set(failed.filter((e) => e.unrunnable).map((e) => e.member))) {
+            const left = failed.filter((e) => e.unrunnable && e.member === member);
+            if (left.length === 1) { out.push(left[0]); continue; }
+            const some = left.slice(0, 5);
+            const more = left.length > some.length ? `; and ${left.length - some.length} more` : '';
+            const head = `${left.length} instances earlier sprints left on member ${member} could not be torn down`;
+            out.push({
+                message: `${head}: ${some.map((e) => `sprint ${e.foreignSprintId} (${e.problem}; record ${e.recordFile})`).join('; ')}${more}. Nothing was run. Remove each file once its instance is gone.`,
+                publicMessage: `${head}: ${some.map((e) => `sprint ${e.foreignSprintId} (${e.problem})`).join('; ')}${more}.`,
+            });
+        }
+        return out;
+    }
+
+    // A prose Teardown is reported in the log and the run state only: such a
+    // target ends as it did before.
     function warnings() {
-        // Failed teardowns (including "nothing could be run") and members the
-        // Teardown cannot run on. A prose Teardown is reported in the log and
-        // the run state only: such a target ends as it did before.
-        return [...notes.values(), ...events.filter((e) => e.status === 'failed').map((e) => e.message)];
+        return open().map((w) => w.message);
+    }
+
+    /** The same for a pull request: no command output, no local path, bounded. */
+    function publicWarnings() {
+        const all = open().map((w) => w.publicMessage || w.message);
+        const shown = all.slice(0, PUBLIC_WARNINGS_MAX).map((w) => (w.length > PUBLIC_WARNING_CHARS ? `${w.slice(0, PUBLIC_WARNING_CHARS)}...` : w));
+        return all.length > shown.length ? [...shown, `${all.length - shown.length} more; see the sprint log.`] : shown;
     }
 
     return {
@@ -984,7 +1225,7 @@ export function createTeardownController({
         get baseRunnable() { return primaryRunnable; },
         hasTeardown: sectionText !== null,
         events: () => events.slice(),
-        recordPath: (member) => (repoKey ? records.path(member, repoKey, sprintId) : null),
+        recordPath: ownRecordFile,
 
         /**
          * Sprint start, for the deployer member: settles its shell and decides
@@ -1025,10 +1266,11 @@ export function createTeardownController({
          * and failed blocks this deploy -- only where the engine tears down for
          * this target; nothing ever blocks a target it does not tear down for.
          * Then records this deploy (kept until a teardown passes).
-         * @returns {Promise<{ proceed: boolean, reason: string|null, event: object|null, engineTeardown: boolean }>}
+         * `reason` is safe for prompts and the pull request.
+         * @returns {Promise<{ proceed: boolean, reason: string|null, events: object[], engineTeardown: boolean }>}
          */
         async beforeDeploy({ member, cycle }) {
-            let event = null;
+            const ran = [];
             const fit = looksRunnable ? await fitOf(member) : null;
             const runnableHere = !!(fit && fit.sel.runnable);
             primaryRunnable = runnableHere;
@@ -1038,26 +1280,28 @@ export function createTeardownController({
             if (pending.has(member) && runnableHere) steps.push({ own: true });
             for (const rec of foreignRecords(member)) steps.push({ own: false, rec });
             for (const step of steps) {
-                event = step.own
+                const event = step.own
                     ? await tearDownOwn({ member, when: 'before deploy', cycle })
                     : await tearDownForeign({ member, rec: step.rec, when: 'before deploy', cycle });
+                if (!event.repeated) ran.push(event);
                 if (event.status === 'failed' && event.ran && runnableHere) {
-                    const file = repoKey ? records.path(member, repoKey, step.own ? sprintId : step.rec.sprintId) : null;
+                    const fix = `fix the Teardown on origin/${baseBranch} for the next sprint`;
                     return {
                         proceed: false,
-                        event,
+                        events: ran,
                         engineTeardown: runnableHere,
-                        reason: `deploy not started: the teardown before it failed again on ${member}, so the old instance may still be up -- ${event.message} ` +
-                            `Fix the Teardown or stop the instance${file ? `, then remove ${file}` : ''}.`,
+                        reason: `deploy not started: the teardown before it failed on ${member} -- ${event.publicMessage} ` + (step.own
+                            ? `Stop the instance by hand (the teardown before the next deploy then passes), or ${fix}.`
+                            : `Stop the instance and remove its instance record (the sprint log names the file), or ${fix}.`),
                     };
                 }
             }
             if (looksRunnable) {
                 pending.add(member);
                 attemptedSinceDeploy.set(member, false);
-                if (repoKey) records.write(member, repoKey, { sprintId, pid, baseSha: base.sha || null });
+                if (repoKey) records.write(member, repoKey, { sprintId, run: runToken, pid, baseSha: base.sha || null });
             }
-            return { proceed: true, reason: null, event, engineTeardown: runnableHere };
+            return { proceed: true, reason: null, events: ran, engineTeardown: runnableHere };
         },
 
         /** After deploy (+ integration test) or a failed deploy. */
@@ -1078,7 +1322,7 @@ export function createTeardownController({
                 await waitInFlight(member, deadline);
                 if (!pending.has(member) || attemptedSinceDeploy.get(member) !== false) continue;
                 if (deadline !== null && Date.now() >= deadline) {
-                    const file = repoKey ? records.path(member, repoKey, sprintId) : null;
+                    const file = ownRecordFile(member);
                     log(`[teardown] WARNING: no time left to run the teardown on ${member} at the end of the sprint${file ? `; the instance record ${file} stays for the next sprint` : ''}.`);
                     continue;
                 }
@@ -1092,6 +1336,7 @@ export function createTeardownController({
                 if (ev.interrupted) {
                     // A stop during the stopped end itself: nothing more is started.
                     const failed = { ...ev, status: 'failed', message: `Teardown FAILED on ${member}: the sprint was stopped during the teardown; the instance may still be up.`, interrupted: false };
+                    failed.publicMessage = failed.message;
                     record(failed);
                     out.push(failed);
                     continue;
@@ -1101,7 +1346,9 @@ export function createTeardownController({
             return out;
         },
 
-        /** Warnings for the end result. */
+        /** Warnings for the end result, the log and the run state. */
         warnings,
+        /** Warnings for the pull request. */
+        publicWarnings,
     };
 }

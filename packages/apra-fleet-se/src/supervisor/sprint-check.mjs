@@ -28,7 +28,7 @@ import { getSeCommands } from '../../fleet-sprint/se-os-commands.mjs';
 import { assertPrMemberProviderMatchesRepo, redactUrlUserinfo, VCS_PROVIDER_MISMATCH } from '../../fleet-sprint/vcs-auth.mjs';
 import { fleetMembersUnavailableReason } from './fleet-members.mjs';
 import { createScopeGuard, formatMissingRoots, formatScopeConflict } from './scope-overlap.mjs';
-import { extractTeardownSection, teardownProblem } from '../../fleet-sprint/teardown.mjs';
+import { extractTeardownSection, parseTeardownSection, selectTeardown, teardownProblem, teardownShellOf } from '../../fleet-sprint/teardown.mjs';
 
 /** Total time for all member probes of one launch. */
 export const LAUNCH_CHECK_BUDGET_MS = 8_000;
@@ -166,6 +166,7 @@ function planMembers({ members, roleMap, rows, allowMissingMembers }) {
     return {
         findings, registered, canonical, backlog,
         harvester: canonical(getMemberForRole('harvester')),
+        deployer: canonical(getMemberForRole('deployer')),
         probed: [...known([...mustWork, ...roleOnly.keys()])].filter(has),
         mustWork, beadsMembers,
         identityMembers: known([...valid, backlog]),
@@ -410,6 +411,13 @@ function judgeTeardown(plan, factsOf, base) {
     const problem = teardownProblem(section);
     if (problem) {
         return [finding('warning', 'teardown_not_runnable', `${DEPLOY_FILE} on the base branch '${base}': ${problem}.`)];
+    }
+    // Runnable somewhere, but on the member that deploys?
+    const detail = factsOf(plan.deployer)?.detail?.value;
+    const kind = teardownShellOf(detail);
+    if (kind !== null && !selectTeardown(parseTeardownSection(section), kind).runnable) {
+        const [tag, label] = kind === 'posix' ? ['sh', 'a sh shell'] : ['powershell', 'PowerShell'];
+        return [finding('warning', 'teardown_not_runnable', `${DEPLOY_FILE} on the base branch '${base}' has no Teardown commands and Check line for ${label}, which the deployer '${plan.deployer}' uses, so instances it deploys are not stopped by the sprint. Add a ${tag} block or an untagged one.`, plan.deployer)];
     }
     return [];
 }

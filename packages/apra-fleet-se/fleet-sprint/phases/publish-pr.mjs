@@ -150,8 +150,9 @@ export async function checkTerminalBeadsSync({ gitSync, log, flushBeadsSync }) {
 export async function runPublishPrPhase({
     // Lower-quality banner (lower-quality.mjs), or null when every member was verified.
     lowerQualityBanner = null,
-    // deploy.md Teardown warnings (fleet-sprint/teardown.mjs): one line each
-    // in the PR body, so a left-up instance is seen where the work is judged.
+    // deploy.md Teardown warnings (publicWarnings() of fleet-sprint/teardown.mjs:
+    // short, no command output, no local path): one line each in the PR body,
+    // so a left-up instance is seen where the work is judged.
     teardownWarnings = [],
     // Presentation + command seams.
     phase,

@@ -296,6 +296,8 @@ test('mock sprint: deploy.md Teardown -- teardown right after a failed deploy, a
         assert.ok(run.result.warnings.some((w) => /Teardown FAILED on local/.test(w)), JSON.stringify(run.result.warnings));
         const pr = findPrCreate(run.commandLog);
         assert.ok(pr && /Teardown warning: Teardown FAILED on local/.test(pr), `the PR body names the failed teardown: ${pr}`);
+        assert.match(run.result.teardownWarnings[0], /running pid 4242/, 'the sprint result keeps the check output');
+        assert.ok(!/running pid 4242/.test(pr), `the PR body holds no command output: ${pr}`);
     });
 });
 

@@ -130,6 +130,7 @@ test('(1) whole plan contested in cycle 2 after cycle 1 closed work: Finalizatio
         const integ = filingInteg(async (rc, td, epic) => [
             createdId(await rc(`bd create -t bug "Bug: budget cannot be met" -d "Filed by integration test." -p P1 --parent ${epic.id} --silent`, td)),
         ]);
+        let finalPrompt = '';
         const run = await runDevelopLoopScenario('plrej-whole', {
             members: ['local'],
             goal: 'P1/P2',
@@ -139,7 +140,7 @@ test('(1) whole plan contested in cycle 2 after cycle 1 closed work: Finalizatio
             withRegressionPlaybook: true,
             doerHandler: closingDoer,
             reviewerHandler: approve,
-            finalReviewHandler: rubberStampPass,
+            finalReviewHandler: async ({ opts }) => { finalPrompt = opts.prompt; return rubberStampPass(); },
             regressionHandler: passingRegression,
             integHandler: integ.handler,
             planReviewerHandler: approveFirstThen(async () => report({
@@ -155,6 +156,7 @@ test('(1) whole plan contested in cycle 2 after cycle 1 closed work: Finalizatio
         assert.equal(run.finalBeadsById.get(task).status, 'closed', 'cycle 1 closed its task');
         assert.equal(run.dispatched.filter((d) => d.agent === 'plan-reviewer').length, 4, 'one approved C1 round plus three rejected C2 rounds');
         assertFinalizedWithCarryOver(run, { carriedIds: [bug], finding: FINDING });
+        assert.match(finalPrompt, /C2: plan: plan review rejected every round/, 'the per-cycle record names the rejected plan');
     });
 });
 

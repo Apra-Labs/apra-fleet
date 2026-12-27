@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { acquireSprintLock, sprintLockKey, SprintLockHeldError, readProcessCommandLine } from '../fleet-sprint/sprint-lock.mjs';
+import { acquireSprintLock, sprintLockKey, SprintLockHeldError, readProcessCommandLine, isEngineProcessAlive } from '../fleet-sprint/sprint-lock.mjs';
 
 // apra-fleet-eft.75.2: unit coverage for the machine-local pidfile mutex
 // itself (acquire/release/stale-reclaim/live-refuse), isolated from the
@@ -612,4 +612,13 @@ describe('test sandbox sprint-lock dir', () => {
             fs.rmSync(fakeHome, { recursive: true, force: true });
         }
     });
+});
+
+test('isEngineProcessAlive: a live pid that is another program is no engine; an unreadable one counts as an engine', () => {
+    const cmd = (text) => () => text;
+    assert.equal(isEngineProcessAlive(process.pid, cmd('node /x/fleet-sprint/bin/cli.mjs --branch feat/x')), true);
+    assert.equal(isEngineProcessAlive(process.pid, cmd('apra-fleet workflow fleet-sprint --run-id r')), true);
+    assert.equal(isEngineProcessAlive(process.pid, cmd('notepad.exe')), false);
+    assert.equal(isEngineProcessAlive(process.pid, cmd(null)), true);
+    assert.equal(isEngineProcessAlive(0, cmd('fleet-sprint/bin/cli.mjs')), false);
 });

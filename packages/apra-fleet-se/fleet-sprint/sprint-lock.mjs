@@ -92,7 +92,7 @@ export function sprintLockKey(branch, members) {
  * @param {number} pid
  * @returns {boolean}
  */
-export function isPidAlive(pid) {
+function isPidAlive(pid) {
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
     try {
         process.kill(pid, 0);
@@ -134,6 +134,21 @@ export function readProcessCommandLine(pid) {
 // fleet-sprint`. Deliberately NOT the fleet server, the supervisor
 // (bin/serve.mjs), or any other absolute .../cli.mjs.
 const ENGINE_MARKER_RE = /(?:fleet-sprint|apra-fleet-se)[\\/]+bin[\\/]+cli\.mjs\b|(?:^|[\s"'])(?:\.[\\/]+)?bin[\\/]+cli\.mjs\b|fleet-sprint[\\/]+runner\.js\b|\bworkflow\s+["']?fleet-sprint\b/i;
+/**
+ * Whether `pid` is a running fleet-sprint engine: alive, and not another
+ * program that was given the number of an engine that is gone. A command line
+ * that cannot be read counts as an engine.
+ * @param {number} pid
+ * @param {(pid: number) => string | null} [readCommandLine]
+ * @returns {boolean}
+ */
+export function isEngineProcessAlive(pid, readCommandLine = readProcessCommandLine) {
+    if (!isPidAlive(pid)) return false;
+    const cmd = readCommandLine(pid);
+    if (typeof cmd !== 'string' || cmd.trim() === '') return isPidAlive(pid);
+    return ENGINE_MARKER_RE.test(cmd);
+}
+
 // --branch X, --branch=X, -b X, -bX. Case-sensitive: -B is --base.
 const BRANCH_FLAG_RE = /(?:^|\s)(?:--branch(?:=|\s+)|-b\s*)("[^"]*"|'[^']*'|[^\s"']\S*)/g;
 

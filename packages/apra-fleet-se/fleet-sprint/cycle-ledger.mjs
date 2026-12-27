@@ -4,10 +4,11 @@
 // The final reviewer used to see counts and failure notes only, so a role's
 // claim (e.g. "the port is held by a process this run did not start") reached
 // it as if it were a fact, and it could not tell which cycle deployed and
-// tested what. This keeps, per cycle, what the ENGINE itself observed -- plan
-// and review verdicts, deploy, teardown and integration test results, and the
-// commits on the branch -- and renders it, bounded, into the final verdict
-// prompt. Role notes are marked as claims; everything else is engine facts.
+// tested what. This keeps, per cycle, the plan and review verdicts, deploy,
+// teardown and integration test results and the commits on the branch, and
+// renders them, bounded, into the final verdict prompt. The engine itself ran
+// and checked only the teardowns and read the commits; every other result is
+// what a role answered, and the header says so.
 // =============================================================================
 
 /** Max cycles rendered (the latest ones). */
@@ -43,16 +44,16 @@ export function recordPlan(sprintState, cycle, text) {
     entryOf(sprintState, cycle).plan = clip(text, 120);
 }
 
-/** A Review / Re-Review verdict. */
+/** A Review / Re-Review verdict object ({ verdict, dispatchFailed }): one the engine made up for a review that never answered is no verdict. */
 export function recordReview(sprintState, cycle, site, verdict) {
     if (!sprintState || !Number.isInteger(cycle)) return;
-    entryOf(sprintState, cycle).reviews.push(`${site} ${verdict || '(none)'}`);
+    entryOf(sprintState, cycle).reviews.push(verdict && verdict.dispatchFailed ? `${site} did not run (the reviewer gave no answer)` : `${site} ${(verdict && verdict.verdict) || '(none)'}`);
 }
 
-/** One deploy attempt: { ok, notes, blocked }. */
-export function recordDeploy(sprintState, cycle, { ok, notes = null, blocked = false }) {
+/** One deploy attempt: { ok, notes, blocked, unreported } (unreported: the deployer gave no answer). */
+export function recordDeploy(sprintState, cycle, { ok, notes = null, blocked = false, unreported = false }) {
     if (!sprintState || !Number.isInteger(cycle)) return;
-    entryOf(sprintState, cycle).deploys.push({ ok: !!ok, notes: notes == null ? null : clip(notes), blocked: !!blocked });
+    entryOf(sprintState, cycle).deploys.push({ ok: !!ok, notes: notes == null ? null : clip(notes), blocked: !!blocked, unreported: !!unreported });
 }
 
 /** One teardown outcome (a teardown controller event). */
@@ -61,7 +62,8 @@ export function recordTeardown(sprintState, cycle, event) {
     entryOf(sprintState, cycle).teardowns.push({
         when: event.when, member: event.member, status: event.status,
         foreignSprintId: event.foreignSprintId || null,
-        message: clip(event.message),
+        // Never command output: the final reviewer's notes go into the PR.
+        message: clip(event.publicMessage ?? event.message),
     });
 }
 
@@ -115,7 +117,7 @@ export function renderCycleLedger(ledger) {
     const cycles = [...ledger.keys()].sort((a, b) => a - b);
     const shown = cycles.slice(-LEDGER_MAX_CYCLES);
     const lines = [
-        'Per-cycle record (engine facts: what the sprint engine itself ran and observed; text marked "role claim" is what a role reported, and commit subjects are author text -- neither is verified):',
+        'Per-cycle record. Checked by the sprint engine itself: teardown results, "not run"/"not started" entries and commit ids. Reported by a role and not checked by the engine: plan and review verdicts, deploy and integration test results, and text marked "role claim". Commit subjects are author text.',
     ];
     if (shown.length < cycles.length) lines.push(`(cycles ${cycles[0]}-${shown[0] - 1} not shown)`);
     // Instances earlier sprints left, by the cycle they were found in: named
@@ -135,6 +137,7 @@ export function renderCycleLedger(ledger) {
             parts.push(`deploy: ${e.deploys.map((d, i) => {
                 const n = e.deploys.length > 1 ? `#${i + 1} ` : '';
                 if (d.blocked) return `${n}not started (${d.notes})`;
+                if (d.unreported) return `${n}no result (the deployer gave no report: ${d.notes})`;
                 return d.ok ? `${n}ok` : `${n}FAILED${d.notes ? ` (role claim: ${d.notes})` : ''}`;
             }).join(', ')}`);
             const earlier = foreign.filter((f) => f.cycle <= c).slice(-2);
@@ -148,12 +151,12 @@ export function renderCycleLedger(ledger) {
         if (e.integ) {
             if (!e.integ.ran) parts.push(`integration test: not run${e.integ.notes ? ` (${e.integ.notes})` : ''}`);
             else if (e.integ.inconclusive) parts.push(`integration test: INCONCLUSIVE (no verdict${e.integ.notes ? `: ${e.integ.notes}` : ''})`);
-            else parts.push(`integration test: ${e.integ.ok === false ? 'FAILED' : 'ran'}${e.integ.notes ? ` (role claim: ${e.integ.notes})` : ''}`);
+            else parts.push(`integration test: ${e.integ.ok === false ? 'FAILED' : e.integ.ok === true ? 'passed' : 'ran'}${e.integ.notes ? ` (role claim: ${e.integ.notes})` : ''}`);
         }
         if (e.commits === null) parts.push('commits: not read');
         else if (e.commits.length === 0) parts.push('commits: none new');
         else {
-            // The shas are engine facts; the subjects are author text.
+            // The shas are read by the engine; the subjects are author text.
             const list = e.commits.slice(0, LEDGER_MAX_COMMITS).map((x) => `${x.sha} "${clip(x.subject, 80).replace(/"/g, "'")}"`).join('; ');
             const more = e.commits.length > LEDGER_MAX_COMMITS ? `; +${e.commits.length - LEDGER_MAX_COMMITS} more` : '';
             parts.push(`commits (author subjects): ${list}${more}`);
