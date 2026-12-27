@@ -360,6 +360,23 @@ describe('heartbeat reply handling', () => {
     hb.stop();
   });
 
+  it('hands sprintTexts to onSprintTexts: null when a read reply has none (off), nothing when the body could not be read or the beat failed', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, sprintTexts: { on: true, days: 90 } }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1 }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => { throw new SyntaxError('not json'); } })
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ sprintTexts: { on: true } }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, redirected: true, url: 'https://elsewhere.example.test/x', json: async () => ({ sprintTexts: { on: true } }) });
+    const { deps } = makeFullDeps(fetchMock);
+    const got: unknown[] = [];
+    deps.onSprintTexts = (v) => { got.push(v); };
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 4);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(got).toEqual([{ on: true, days: 90 }, null]);
+    hb.stop();
+  });
+
   it('hands beadsSeq beside changeSeq; a redirected reply hands neither', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ serverTime: 1, changeSeq: 4, beadsSeq: 7 }) })

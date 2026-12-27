@@ -1,0 +1,389 @@
+/**
+ * Sprint texts (src/services/cloud-sprint-texts*.ts): the switch, cleaning,
+ * the prompt files and the log parts, every answer of the cloud, and that the
+ * files written by fleet-sprint's recorder are the files read here. A fake
+ * cloud and bucket on a fake clock, a temporary data folder.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+  createCloudSprintTexts, buildPromptFile, fitPromptFile, cutMiddle, fillPart, parseLocalPrompt, stepAt, textCleaner,
+  type CloudSprintTexts, type CloudSprintTextsDeps,
+} from '../src/services/cloud-sprint-texts.js';
+import { createTextsSwitch, type TextsSwitch } from '../src/services/cloud-texts-switch.js';
+import * as files from '../src/services/sprint-texts-files.js';
+import type { DeviceCredentials } from '../src/services/cloud-device.js';
+// @ts-expect-error -- plain JavaScript module of the fleet-sprint package, without types
+import * as recorderModule from '../packages/apra-fleet-se/src/sprint-texts.mjs';
+import { at, phase, START } from './helpers/sprint-run.js';
+
+type Obj = Record<string, any>;
+const RUN = 'shop-1-abc123';
+const VIEW = `${Date.parse(START)}-0123456789abcdef01234567`;
+const SECRET = 'S3cr3t-Value-Declared-9f2c';
+const creds: DeviceCredentials = { server: 'https://cloud.test', workspaceId: 'ws1', deviceId: 'dev-1', installId: 'i', credential: 'DEVICE-CRED' };
+const { createPromptTextRecorder } = recorderModule as any;
+
+let dir: string;
+let clock: number;
+let timers: { at: number; fn: () => void; id: number }[];
+let nextId: number;
+let logs: string[];
+let calls: { what: string; url: string; body: any; headers: Obj }[];
+let answers: { link: [number, Obj?][]; bucket: number[] };
+let stored: Map<string, Obj>;
+let sw: TextsSwitch;
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+const fakeFetch = (async (input: string | URL, init: RequestInit = {}) => {
+  const url = String(input);
+  if (url.startsWith('https://bucket.test/')) {
+    const key = new URL(url).searchParams.get('k')!;
+    const file = JSON.parse(gunzipSync(Buffer.from(init.body as Uint8Array)).toString());
+    calls.push({ what: 'PUT bucket', url, body: file, headers: (init.headers ?? {}) as Obj });
+    const status = answers.bucket.shift() ?? 200;
+    if (status === 200) stored.set(key, file);
+    return new Response(null, { status });
+  }
+  const body = JSON.parse(String(init.body));
+  calls.push({ what: 'POST link', url, body, headers: (init.headers ?? {}) as Obj });
+  const [status, reply] = answers.link.shift() ?? [200];
+  if (status !== 200) return json(status, reply ?? {});
+  const key = body.piece === 'prompt' ? `p${body.n}` : `log-${body.part}`;
+  return json(200, { url: `https://bucket.test/x?k=${key}&sig=SIG`, headers: { 'Content-Type': 'application/json' }, expiresAt: 1 });
+}) as typeof fetch;
+
+const run = (over: Obj = {}): Obj => ({
+  status: 'running', startedAt: START, updatedAt: at(100), endedAt: null,
+  tree: [{ title: 'Cycle 1', phases: [phase('Initialization', 0, 0), phase('Plan C1 R1', 1, 5), phase('Develop C1 R1', 5, null)] }],
+  ...over,
+});
+
+function make(over: Partial<CloudSprintTextsDeps> = {}): CloudSprintTexts {
+  return createCloudSprintTexts({
+    fetch: fakeFetch, readCredentials: () => creds, log: (m) => logs.push(m),
+    setTimeout: (fn, ms) => { const id = ++nextId; timers.push({ at: clock + ms, fn, id }); return id; },
+    clearTimeout: (h) => { timers = timers.filter((t) => t.id !== h); },
+    switch: sw, secretValues: () => [SECRET, 'DEVICE-CRED'], now: () => clock, random: () => 1, dataDir: dir,
+    memberProvider: () => 'claude', roleText: (_p, role) => `You are the ${role}. ${SECRET}`, instruction: (r) => `Read the task file${r ? ' again' : ''}.`,
+    endRecord: () => null,
+    ...over,
+  });
+}
+async function advance(t: CloudSprintTexts, ms: number): Promise<void> {
+  const end = clock + ms;
+  for (;;) {
+    timers.sort((a, b) => a.at - b.at);
+    if (!timers[0] || timers[0].at > end) break;
+    const x = timers.shift()!;
+    clock = Math.max(clock, x.at);
+    x.fn();
+    await t.idle();
+  }
+  clock = end;
+}
+const recorder = () => createPromptTextRecorder({ dataDir: dir, runId: RUN, now: () => clock });
+const target = (over: Obj = {}) => ({ runId: RUN, viewId: VIEW, projectId: 'proj-shop', generation: 3, rowTaken: true, run: run(), ended: false, ...over });
+const runDir = () => files.sprintTextsPaths(dir).runDir(RUN);
+const links = () => calls.filter((c) => c.what === 'POST link').map((c) => c.body);
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-texts-'));
+  clock = Date.parse(at(30)); timers = []; nextId = 0; logs = []; calls = [];
+  answers = { link: [], bucket: [] };
+  stored = new Map();
+  sw = createTextsSwitch({ log: (m) => logs.push(m), dataDir: dir });
+});
+afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+describe('the local files', () => {
+  it('fleet-sprint and the fleet server use the same names', () => {
+    const r = recorderModule as any;
+    expect(r.SPRINT_TEXTS_SWITCH_FILE).toBe(files.SPRINT_TEXTS_SWITCH_FILE);
+    expect(r.SPRINT_TEXTS_DIR).toBe(files.SPRINT_TEXTS_DIR);
+    expect(r.SPRINT_TEXTS_SEQ_FILE).toBe(files.SPRINT_TEXTS_SEQ_FILE);
+    expect(r.SPRINT_TEXTS_LOG_FILE).toBe(files.SPRINT_TEXTS_LOG_FILE);
+    for (const id of ['a/b', 'x\\y:z', '..', 'shop-1-abc123', 'feat/x y']) expect(r.sprintTextsRunDirName(id)).toBe(files.sprintTextsRunDirName(id));
+  });
+
+  it('without the sync running the server start removes the switch and the texts; with nothing there it creates nothing', () => {
+    files.removeAllSprintTexts(dir);
+    expect(fs.readdirSync(dir)).toEqual([]);
+    sw.learn(true);
+    recorder().sent({ prompt: 'x' });
+    files.removeAllSprintTexts(dir);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+});
+
+describe('the switch', () => {
+  it('heartbeat on writes the switch; missing sprintTexts is off and deletes what waits, keeping the counter', () => {
+    sw.fromHeartbeat({ on: true, days: 90 });
+    expect(JSON.parse(fs.readFileSync(path.join(dir, files.SPRINT_TEXTS_SWITCH_FILE), 'utf-8'))).toEqual({ days: 90 });
+    const r = recorder();
+    const n = r.sent({ prompt: 'x' });
+    r.log('line');
+    sw.fromHeartbeat(null);
+    expect(sw.on()).toBe(false);
+    expect(fs.existsSync(path.join(dir, files.SPRINT_TEXTS_SWITCH_FILE))).toBe(false);
+    expect(fs.readdirSync(runDir())).toEqual(['seq']);
+    clock += 2000;
+    expect(r.sent({ prompt: 'y' })).toBeNull();
+    sw.fromHeartbeat({ on: true });
+    clock += 2000;
+    expect(r.sent({ prompt: 'z' })).toBe(n + 1);
+    expect(logs.filter((l) => l.includes('cloud sprint texts: o'))).toHaveLength(3);
+  });
+
+  it('anything but {on: true} is off', () => {
+    for (const v of [undefined, null, {}, { on: 'true' }, { on: false, days: 90 }, 'on']) {
+      sw.learn(true);
+      sw.fromHeartbeat(v);
+      expect(sw.on()).toBe(false);
+    }
+  });
+});
+
+describe('cleaning', () => {
+  it('a declared secret and token shapes become [removed], line breaks and names stay, also far into a long text', () => {
+    const clean = textCleaner([SECRET]);
+    const long = `${'a'.repeat(30_000)}\n${SECRET}\nghp_${'A'.repeat(36)}\nmail jo@example.com in /home/jo\n`;
+    const out = clean(long);
+    expect(out).not.toContain(SECRET);
+    expect(out).not.toContain('ghp_AAAA');
+    expect(out).toContain('[removed]');
+    expect(out).toContain('jo@example.com in /home/jo');
+    expect(out.split('\n')).toHaveLength(5);
+  });
+
+  it('cuts in the middle and never inside a character', () => {
+    expect(cutMiddle('abcdef', 2)).toEqual({ text: 'abef', cut: { at: 2, left: 2 } });
+    const s = `ab\u{1F600}cd`;
+    const c = cutMiddle(s, 1);
+    expect(c.text + '').not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(c.cut!.left).toBe(s.length - c.text.length);
+  });
+
+  it('a prompt file over its limit loses the middle of its longest text first', () => {
+    const file = buildPromptFile(3, { sent: { kind: 'sent', task: 'T'.repeat(5000), startedAt: at(1) }, reply: { kind: 'reply', state: 'answered', reply: 'R'.repeat(500) } }, { instruction: 'go', role: 'role', provider: null }, (s) => s);
+    const fit = fitPromptFile(file, 3000);
+    expect(Buffer.byteLength(JSON.stringify(fit))).toBeLessThanOrEqual(3000);
+    expect((fit.sent as any).task.cut.left).toBeGreaterThan(0);
+    expect((fit.reply as any).text).toBe('R'.repeat(500));
+  });
+
+  it('an unfinished last line of a prompt file is left out', () => {
+    expect(parseLocalPrompt('{"kind":"sent","n":1}\n{"kind":"reply","st').reply).toBeNull();
+    expect(parseLocalPrompt('{"kind":"sent","n":1}\n{"kind":"reply","state":"answered"}\n').reply).toEqual({ kind: 'reply', state: 'answered' });
+  });
+
+  it('a log line belongs to the step whose time holds it; between two steps the one before; null before the first', () => {
+    const steps = [{ id: 's1', startMs: 10 }, { id: 's2', startMs: 20 }];
+    expect([stepAt(5, steps), stepAt(10, steps), stepAt(15, steps), stepAt(25, steps), stepAt(null, steps)]).toEqual([null, 's1', 's1', 's2', null]);
+  });
+
+  it('a part is full at 5,000 lines or 2,000,000 bytes', () => {
+    const line = { at: null, step: null, text: 'x' };
+    expect(fillPart(Array(5001).fill(line))).toEqual({ take: 5000, full: true });
+    expect(fillPart(Array(10).fill(line))).toEqual({ take: 10, full: false });
+    const big = { at: null, step: null, text: 'y'.repeat(4000) };
+    const r = fillPart(Array(600).fill(big));
+    expect(r.full).toBe(true);
+    expect(r.take).toBeLessThan(600);
+  });
+});
+
+describe('uploads', () => {
+  it('a declared secret planted in a prompt, its reply, the role and a log line never reaches the cloud', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const n = r.sent({ prompt: `Use the key ${SECRET} to deploy.`, member: 'oak', role: 'doer', phase: 'Develop C1 R1', label: 'Streak [shop-a1]', startedAt: clock });
+    r.reply(n, { reply: `Deployed with ${SECRET}.`, usage: { input_tokens: 1, output_tokens: 2 }, cost: 0.25 });
+    r.log(`connecting with ${SECRET} now`, clock);
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    const put = calls.filter((c) => c.what === 'PUT bucket');
+    expect(put.length).toBe(2);
+    const everything = JSON.stringify(calls);
+    expect(everything).not.toContain(SECRET);
+    const prompt = stored.get(`p${n}`)!;
+    expect(prompt).toMatchObject({ schema: 'fleet-sprint-prompt/1', n, state: 'answered', role: 'doer', items: ['shop-a1'], member: 'oak', provider: 'claude', costUsd: 0.25, step: { kind: 'develop', cycle: 1, round: 1 } });
+    expect(prompt.sent.task.text).toBe('Use the key [removed] to deploy.');
+    expect(prompt.reply.text).toBe('Deployed with [removed].');
+    expect(prompt.sent.role.text).toBe('You are the doer. [removed]');
+    expect(prompt.sent.instruction.text).toBe('Read the task file.');
+    expect(stored.get('log-1')!.lines[0]).toMatchObject({ step: 's2', text: 'connecting with [removed] now' });
+    // The ended prompt was taken: its file is gone, the counter stays.
+    expect(fs.existsSync(path.join(runDir(), `${n}.jsonl`))).toBe(false);
+    expect(t.logParts(RUN, run())).toBe(1);
+  });
+
+  it('nothing is asked for before the cloud took the state row', async () => {
+    sw.learn(true);
+    recorder().sent({ prompt: 'x' });
+    const t = make();
+    t.sprint(target({ rowTaken: false }));
+    await advance(t, 60_000);
+    expect(calls).toEqual([]);
+    t.sprint(target());
+    await advance(t, 0);
+    expect(links().map((b) => b.piece)).toEqual(['prompt']);
+  });
+
+  it('a waiting prompt is sent with waiting: true and kept; its reply is sent again, then the file goes', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const n = r.sent({ prompt: 'x', phase: 'Plan C1 R1' });
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    expect(links()).toMatchObject([{ piece: 'prompt', n, waiting: true, generation: 3 }]);
+    expect(stored.get(`p${n}`)!.state).toBe('waiting');
+    await advance(t, 30_000);
+    expect(links()).toHaveLength(1);
+    r.reply(n, { reply: '{"verdict":"APPROVED"}' });
+    await advance(t, 15_000);
+    expect(links().at(-1)).toMatchObject({ piece: 'prompt', n, waiting: false });
+    expect(stored.get(`p${n}`)!.reply.text).toBe('{"verdict":"APPROVED"}');
+    expect(fs.existsSync(path.join(runDir(), `${n}.jsonl`))).toBe(false);
+  });
+
+  it('403 texts_off: the switch goes off and what waits is deleted', async () => {
+    sw.learn(true);
+    recorder().sent({ prompt: 'x' });
+    answers.link.push([403, { error: { code: 'texts_off' } }]);
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    expect(sw.on()).toBe(false);
+    expect(fs.readdirSync(runDir())).toEqual(['seq']);
+    await advance(t, 600_000);
+    expect(links()).toHaveLength(1);
+  });
+
+  it('403 texts_daily_limit: this text is dropped, one log line a day, the next text goes on', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const a = r.sent({ prompt: 'a' }); r.reply(a, { reply: 'A' });
+    const b = r.sent({ prompt: 'b' }); r.reply(b, { reply: 'B' });
+    const c = r.sent({ prompt: 'c' }); r.reply(c, { reply: 'C' });
+    answers.link.push([403, { error: { code: 'texts_daily_limit' } }], [403, { error: { code: 'texts_daily_limit' } }]);
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    expect(stored.has(`p${a}`)).toBe(false);
+    expect(stored.has(`p${b}`)).toBe(false);
+    expect(stored.get(`p${c}`)!.reply.text).toBe('C');
+    expect(logs.filter((l) => l.includes('for today'))).toHaveLength(1);
+    expect(fs.readdirSync(runDir()).filter((f) => f.endsWith('.jsonl'))).toEqual([]);
+  });
+
+  it('403 texts_closed: the sprint\'s texts are deleted and no more links are asked for it', async () => {
+    sw.learn(true);
+    const r = recorder();
+    r.sent({ prompt: 'a' });
+    answers.link.push([403, { error: { code: 'texts_closed' } }]);
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    expect(fs.existsSync(runDir())).toBe(false);
+    r.sent({ prompt: 'b' });
+    t.sprint(target());
+    await advance(t, 600_000);
+    expect(links()).toHaveLength(1);
+  });
+
+  it('5xx and network failures are tried again later, with growing waits; nothing throws', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const n = r.sent({ prompt: 'a' }); r.reply(n, { reply: 'A' });
+    answers.link.push([503], [503], [503]);
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    expect(links()).toHaveLength(1);
+    await advance(t, 4_000);
+    expect(links()).toHaveLength(1);
+    await advance(t, 10 * 60_000);
+    expect(stored.get(`p${n}`)!.reply.text).toBe('A');
+  });
+
+  it('413: cut more and ask again; 400: dropped with one log line', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const a = r.sent({ prompt: 'a' }); r.reply(a, { reply: 'A' });
+    const b = r.sent({ prompt: 'b' }); r.reply(b, { reply: 'B' });
+    answers.link.push([413, { error: { code: 'too_large' } }], [200], [400, { error: { code: 'invalid_request', field: 'n' } }]);
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    expect(links().map((x) => x.n)).toEqual([a, a, b]);
+    expect(stored.has(`p${a}`)).toBe(true);
+    expect(logs.filter((l) => l.includes('field n'))).toHaveLength(1);
+  });
+
+  it('the log: lines after the state the steps came from wait; the open part goes at most every 60 s; once more at the end', async () => {
+    sw.learn(true);
+    const r = recorder();
+    r.log('first', Date.parse(at(2)));
+    r.log('later than the state', Date.parse(at(200)));
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    expect(stored.get('log-1')!.lines.map((l: Obj) => l.text)).toEqual(['first']);
+    r.log('second', Date.parse(at(6)));
+    t.sprint(target({ run: run({ updatedAt: at(300) }) }));
+    await advance(t, 15_000);
+    expect(links().filter((x) => x.piece === 'log')).toHaveLength(1);
+    await advance(t, 60_000);
+    expect(stored.get('log-1')!.lines.map((l: Obj) => [l.text, l.step])).toEqual([['first', 's1'], ['later than the state', 's2'], ['second', 's2']]);
+    t.sprint(target({ ended: true }));
+    await advance(t, 0);
+    await advance(t, 120_000);
+    // Nothing left: the sprint's folder and record are gone.
+    expect(fs.existsSync(runDir())).toBe(false);
+  });
+
+  it('a log of more than 5,000 lines is in closed parts that never change, and a restart keeps the boundaries', async () => {
+    sw.learn(true);
+    const r = recorder();
+    for (let i = 0; i < 5003; i++) r.log(`line ${i}`, Date.parse(at(2)));
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    expect(stored.get('log-1')!.lines).toHaveLength(5000);
+    expect(stored.get('log-2')!.lines).toHaveLength(3);
+    expect(t.logParts(RUN, run())).toBe(2);
+    t.stop();
+    calls = [];
+    const again = make();
+    again.sprint(target());
+    expect(again.logParts(RUN, run())).toBe(2);
+    await advance(again, 0);
+    expect(links().filter((x) => x.piece === 'log').map((x) => x.part)).toEqual([2]);
+  });
+
+  it('a waiting prompt of a sprint that ended gets no reply: sent as no_reply, then deleted', async () => {
+    sw.learn(true);
+    const n = recorder().sent({ prompt: 'x' });
+    const t = make();
+    t.sprint(target({ ended: true }));
+    await advance(t, 0);
+    await advance(t, 120_000);
+    expect(stored.get(`p${n}`)!.state).toBe('no_reply');
+    expect(fs.existsSync(runDir())).toBe(false);
+  });
+
+  it('while the switch is off nothing is asked for and nothing is written', async () => {
+    const t = make();
+    t.sprint(target());
+    expect(t.logParts(RUN, run())).toBe(0);
+    await advance(t, 3_600_000);
+    expect(calls).toEqual([]);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+});

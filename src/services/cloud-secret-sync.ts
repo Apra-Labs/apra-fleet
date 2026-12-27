@@ -89,6 +89,9 @@ import type { CloudOrders } from './cloud-orders.js';
 import { getStrategy } from './strategy.js';
 import { cloudSyncEnded, sameJoin } from './cloud-joined.js';
 import { localSecretValuesForRedaction } from './credential-store.js';
+import { createTextsSwitch, type TextsSwitch } from './cloud-texts-switch.js';
+import { taskInstruction } from '../utils/task-instruction.js';
+import { FLEET_TASK_PROMPT_FILE } from '../os/os-commands.js';
 
 export { readJsonCapped };
 export {
@@ -146,6 +149,8 @@ const fingerprint = (credential: string): string => crypto.createHash('sha256').
 const REQUEST_TIMEOUT_MS = 30 * 1000;
 
 export interface CloudSecretSyncDeps {
+  /** The sprint texts switch (cloud-texts-switch.ts): the heartbeat's `sprintTexts` goes to it. */
+  sprintTexts?: TextsSwitch;
   fetch: typeof fetch;
   openSocket(url: string, headers: Record<string, string>, handlers: SocketHandlers): SocketHandle;
   readCredentials(): DeviceCredentials | null;
@@ -220,6 +225,8 @@ export interface CloudSecretSyncHandle {
    * pingIntervalSec): which channels run, the socket URL and the ping period.
    */
   applyAdvert(reply: { channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown } | null | undefined): void;
+  /** The authenticated heartbeat reply's `sprintTexts`, raw (null: the reply has none, which is off). */
+  sprintTexts?(raw: unknown): void;
 }
 
 /** Starts the sync. Never throws; see the module comment for the contract. */
@@ -809,7 +816,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   signInsNow();
   const firstPull = tracker.start();
   for (const ch of channels) ch.start();
-  return Object.assign(handle, { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, heartbeatAccepted, ...(heartbeatFeed ? { heartbeatFeed } : {}), ...(deps.orders ? { orders: deps.orders } : {}) });
+  return Object.assign(handle, { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, heartbeatAccepted, ...(heartbeatFeed ? { heartbeatFeed } : {}), ...(deps.orders ? { orders: deps.orders } : {}), ...(deps.sprintTexts ? { sprintTexts: (raw: unknown) => deps.sprintTexts!.fromHeartbeat(raw) } : {}) });
 }
 
 export interface MaybeStartDeps {
@@ -943,7 +950,8 @@ const deviceOrders = (log: (msg: string) => void): CloudOrders => lazyOrders(asy
   return createCloudOrders({ fetch: (...a) => globalThis.fetch(...a), readCredentials: readDeviceCredentials, log, runner: createDeviceOrderRunner(log) });
 }, log, fs.existsSync(path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, 'cloud-orders.json')));
 
-export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore({ secretsFile: cloudSecretsPath(), log }), secrets = { complete: false }, orders = deviceOrders(log)): CloudSecretSyncDeps => ({
+export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore({ secretsFile: cloudSecretsPath(), log }), secrets = { complete: false }, orders = deviceOrders(log), textsSwitch: TextsSwitch = createTextsSwitch({ log })): CloudSecretSyncDeps => ({
+  sprintTexts: textsSwitch,
   signIns: createCloudSignIns({ store, join: readDeviceCredentials, log, ...signInTimers }),
   hasLeft: () => cloudSyncEnded(() => false) === 'left',
   onSecretsComplete: (v) => { secrets.complete = v; },
@@ -951,8 +959,32 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
     const [{ beadsMemberRunner, createCloudBeadsSync }, { createCloneUseCheck }] = await Promise.all([import('./cloud-beads-sync.js'), import('./cloud-clone-use.js')]);
     const secretValues = () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction);
     return withSprintViews(async (refreshProjects) => {
-      const [{ createCloudSprintSync }, { readSupervisorLiveness }] = await Promise.all([import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js')]);
+      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts }, { loadCanonicalAgentSet }, { installedAgentRelPath }] = await Promise.all([
+        import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js'), import('./cloud-sprint-texts.js'),
+        import('./agent-provisioner.js'), import('../cli/agent-transform.js'),
+      ]);
+      const texts = createCloudSprintTexts({
+        fetch: (...a) => globalThis.fetch(...a),
+        readCredentials: readDeviceCredentials,
+        log,
+        setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+        clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+        switch: textsSwitch,
+        secretValues,
+        secretsReady: () => secrets.complete,
+        memberProvider: (name) => { const a = getAllAgents().find((x) => x.friendlyName === name); return a ? a.llmProvider ?? 'claude' : null; },
+        // The role as the members of that provider have it installed.
+        roleText: (provider, role) => {
+          if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(role)) return null;
+          const p = (provider ?? 'claude') as Parameters<typeof loadCanonicalAgentSet>[0];
+          const rel = installedAgentRelPath(p, `${role}.md`);
+          return loadCanonicalAgentSet(p).find((f) => f.relPath === rel)?.content ?? null;
+        },
+        instruction: (resumed) => taskInstruction(`${FLEET_TASK_PROMPT_FILE} in the current directory`, resumed),
+        endRecord: (id) => readEndRecord(id),
+      });
       return createCloudSprintSync({
+        texts,
         fetch: (...a) => globalThis.fetch(...a),
         readCredentials: readDeviceCredentials,
         log,

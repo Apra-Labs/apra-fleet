@@ -26,6 +26,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DeviceCredentials } from './cloud-device.js';
+import type { CloudSprintTexts } from './cloud-sprint-texts.js';
 import { repositoryKey } from './cloud-device-upload.js';
 import { FLEET_DIR } from '../paths.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
@@ -164,6 +165,8 @@ export interface CloudSprintSyncDeps {
   cloudRunOf?(sprintId: string): string | null;
   endRecord?(runId: string): Obj | null;
   stateFile?: string;
+  /** The prompts, replies and log of the sprints (cloud-sprint-texts.ts); absent: none is sent. */
+  texts?: CloudSprintTexts;
 }
 
 export interface CloudSprintSync {
@@ -343,6 +346,12 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     if (row) await readReplies(row, l);
     build(id, l, begun);
     await send(c, st, id, l, begun);
+    // After the row: texts are only taken for a sprint whose state row the cloud has.
+    if (deps.texts) {
+      try {
+        deps.texts.sprint({ runId: id, viewId: begun.viewId, projectId: begun.projectId, generation: begun.generation, rowTaken: begun.seq >= 1, run: l.run, ended: begun.final === true || l.ended !== null });
+      } catch { /* the texts never hold up the view */ }
+    }
   }
 
   /** Reads the newest state of one sprint, as rarely as the paces allow. */
@@ -475,12 +484,13 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       const run = withSummary(l.run, l.row, l.ended !== null);
       // Cleaning every text of a large backlog takes a while: only when something it is built from changed.
       const cloudRunId = deps.cloudRunOf?.(id) ?? null;
-      const from = JSON.stringify([cloudRunId, l.readAt, l.ended, l.silent >= SILENT_POLLS, l.replies.size, run.status, run.pause, run.stats, l.row?.name]);
+      const logParts = deps.texts ? deps.texts.logParts(id, l.run) : 0;
+      const from = JSON.stringify([cloudRunId, l.readAt, l.ended, l.silent >= SILENT_POLLS, l.replies.size, run.status, run.pause, run.stats, l.row?.name, logParts]);
       if (l.view && rec.row && from === l.built) return;
       l.built = from;
       l.view = buildSprintView({
         sprintId: id, viewId: rec.viewId, cloudRunId, row: l.row, run, ended: l.ended,
-        unresponsive: l.silent >= SILENT_POLLS, replies: l.replies, clean: cleaner(),
+        unresponsive: l.silent >= SILENT_POLLS, replies: l.replies, clean: cleaner(), logParts,
       });
       if (l.view) rec.row = { ...l.view.row, ...(rec.row?.run ? { run: rec.row.run } : {}) };
     } else if (rec.row && l.ended && !ENDED.has(rec.row.state)) {
@@ -616,7 +626,11 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     if (l.short) { row.reason = null; row.goal = null; if (typeof row.name === 'string') row.name = [...row.name].slice(0, 100).join(''); }
     const seq = rec.seq + 1;
     const r = await cloud(c, 'PUT', `/device/projects/${rec.projectId}/sprints/${rec.viewId}`, { generation: rec.generation, seq, ...row });
-    if (r?.status === 200) { rec.seq = seq; return { kind: 'done' }; }
+    if (r?.status === 200) {
+      rec.seq = seq;
+      if (typeof r.body?.texts === 'boolean') { try { deps.texts?.rowSaid(r.body.texts); } catch { /* the heartbeat tells again */ } }
+      return { kind: 'done' };
+    }
     const err = isObj(r?.body?.error) ? r.body.error : {};
     if (r?.status === 409 && err.code === 'stale_seq') {
       const stored = [err.seq, r.body?.seq].find((v): v is number => Number.isInteger(v));

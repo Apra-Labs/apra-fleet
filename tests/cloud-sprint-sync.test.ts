@@ -78,7 +78,7 @@ const fakeFetch = (async (input: string | URL, init: RequestInit = {}) => {
   const [status, reply] = answers.row.shift() ?? [200];
   if (status !== 200) return json(status, reply ?? {});
   stored.rows.push(body);
-  return json(200, { seq: body.seq, texts: false });
+  return json(200, { seq: body.seq, texts: false, ...(reply ?? {}) });
 }) as typeof fetch;
 
 const make = (over: Partial<CloudSprintSyncDeps> = {}): CloudSprintSync => createCloudSprintSync({
@@ -785,5 +785,38 @@ describe('a sprint that an order of the cloud started', () => {
     sync.projects([SHOP], 1);
     await advance(sync, 0);
     expect(calls.find((c) => c.what === 'PUT row')!.body.cloudRunId).toBe('run-1');
+  });
+});
+
+describe('sprint texts', () => {
+  it('the texts hear of a sprint only after its row, the row answer\'s switch, and their log parts go into the run file', async () => {
+    const heard: Obj[] = [];
+    const said: boolean[] = [];
+    const texts = {
+      sprint: (t: Obj) => heard.push({ rowTaken: t.rowTaken, viewId: t.viewId, projectId: t.projectId, generation: t.generation, ended: t.ended, hasRun: !!t.run }),
+      rowSaid: (on: boolean) => said.push(on),
+      logParts: () => 3,
+      stop: () => {}, idle: async () => {},
+    };
+    runs();
+    answers.row.push([200, { texts: true }]);
+    const sync = make({ texts });
+    sync.projects([SHOP], 1);
+    await advance(sync, 0);
+    expect(cloudCalls()).toEqual(['POST link', 'PUT bucket', 'PUT row']);
+    expect(heard).toEqual([{ rowTaken: true, viewId: expect.stringMatching(/^[0-9]{13}-[0-9a-f]{24}$/), projectId: 'proj-shop', generation: 3, ended: false, hasRun: true }]);
+    expect(said).toEqual([true]);
+    expect(stored.files[0].logParts).toBe(3);
+  });
+
+  it('a texts part that throws never holds up the view', async () => {
+    const texts = { sprint: () => { throw new Error('boom'); }, rowSaid: () => { throw new Error('boom'); }, logParts: () => 0, stop: () => {}, idle: async () => {} };
+    runs();
+    answers.row.push([200, { texts: false }]);
+    const sync = make({ texts });
+    sync.projects([SHOP], 1);
+    await advance(sync, 0);
+    expect(stored.rows).toHaveLength(1);
+    expect('logParts' in stored.files[0]).toBe(false);
   });
 });

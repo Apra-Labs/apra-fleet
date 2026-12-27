@@ -293,13 +293,42 @@ the switch off, is not affected by any failure in the cloud code.
     addresses, home folders, private network addresses and this OS user's name are replaced too. Of a
     text that was cut, the last word is left out, and so is an end that is the beginning of a known
     secret (from 6 characters on).
-  - Never sent: prompts, any other reply or note, commands, logs, error texts, bead descriptions, file
-    contents and work folders (apart from what the final review's own texts quote, above). A streak is shown as given out as a whole, never which bead in it is being
+  - Never sent in the state row or the run details: prompts, any other reply or note, commands, logs,
+    error texts, bead descriptions, file contents and work folders (apart from what the final review's
+    own texts quote, above). Prompts, replies and the log go only as sprint texts, below. A streak is shown as given out as a whole, never which bead in it is being
     worked on.
   - The last state of an ended sprint is kept in `cloud-sprint-views.json` in the data dir until the
     cloud took it, for at most 30 days. It is sent also after a restart of the server and when no
     supervisor runs any more. A sprint and the supervisor never wait for this, and a failure of it
     costs the sprint views only.
+- Sprint texts: the complete prompt of every fleet-sprint dispatch (the task text and, filled in by
+  the server, the text of the role and the sentence the member's agent is started with), its raw reply
+  before it is parsed, and the sprint's own log. Recorded only while all three hold: this computer is
+  joined, `cloud.deviceSync` is on, and the workspace's owner turned sprint texts on in the cloud
+  (`sprintTexts` in the heartbeat answer; missing means off). Otherwise there is no switch file, no
+  recorded text and no upload, and a sprint does no extra work but one cached file check a second.
+  - The server keeps the cloud's word as `cloud-sprint-texts.on` in the data dir. While it exists, a
+    sprint launched by the supervisor appends to `cloud-sprint-texts/<sprint>/`: one file per prompt
+    (`<n>.jsonl`, a line when it is sent and one when it ended, also on a failure, stop or timeout),
+    `log.jsonl` and `seq`, the last number given. Owner-only. A direct command-line launch records
+    nothing.
+  - Each prompt has a number from 1, unique in its sprint; a retry or a schema repair is a new prompt.
+    The numbers are in the run details (`prompts` of an activity row), with `logParts`, the count of
+    log parts.
+  - Before a text leaves, every value this computer knows as a secret (in all the forms a text may
+    quote it) and the usual shapes of keys and tokens become `[removed]`. Texts are recorded before
+    secrets are filled in, so a prompt holds `{{secret.NAME}}`, not the value. This is best effort:
+    a secret that nobody declared can slip through. **Names, e-mail addresses, folder names and the
+    project's source code that prompts and replies quote are sent as they are.**
+  - A prompt is uploaded when it is sent and again when it ended, then its file is deleted. The log
+    goes in numbered parts: a part is closed at 5,000 lines or 2,000,000 bytes and never changes again;
+    the open part is sent at most every 60 seconds and once at the end; at most 100 parts. Upload
+    state is kept in `cloud-sprint-texts.json`.
+  - Failures never touch the sprint: a text that cannot be uploaded is tried again with growing waits
+    and dropped, with one log line, 7 days after the sprint ended. Over the cloud's daily allowance a
+    text is dropped (one log line a day). When the cloud turns texts off, or refuses texts of a sprint,
+    the recorded texts are deleted. When the server starts without cloud device sync, the switch and
+    every recorded text are removed.
 - The cloud's policy applies only in a running HTTP server, and only after its first pull. The
   stdio server and the CLI never contact the cloud for secrets: a local secret resolves there with
   its own local policy, even where the cloud's is stricter, and a cloud-only secret is not found.
