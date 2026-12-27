@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
@@ -824,35 +824,38 @@ describe('the real member runner and secret set', () => {
     expect(() => secretsOf(store, over)).toThrow();
   });
 
-  it('an environment value has the same mark after a restart as long as it is the same; the copy is encrypted', () => {
+  it('an environment value has the same mark as long as it and the key are the same, and the mark does not show it', () => {
     const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd9.json') });
-    const envCopyFile = path.join(tmp, 'env-copy.json');
-    const look = (env: Record<string, string>) => secretsOf(store, { env, envCopyFile }).filter((s) => s.value !== creds.credential);
-    // No secret there: no file.
-    expect(look({ PATH: 'not-a-secret-name' })).toEqual([]);
-    expect(fs.existsSync(envCopyFile)).toBe(false);
-    const a = look({ FORGE_TOKEN: 'forge-token-1', OTHER_API_KEY: 'other-key-22' });
-    expect(look({ FORGE_TOKEN: 'forge-token-1', OTHER_API_KEY: 'other-key-22' })).toEqual(a);
-    const onDisk = fs.readFileSync(envCopyFile, 'utf-8');
-    expect(onDisk).not.toContain('forge-token-1');
-    const b = look({ FORGE_TOKEN: 'forge-token-2', OTHER_API_KEY: 'other-key-22' });
-    expect(b[0].mark).not.toBe(a[0].mark);
-    expect(b[1]).toEqual(a[1]);
-    // The key cannot be read for a moment: no list, and the copies stay.
+    const look = (env: Record<string, string>) => secretsOf(store, { env }).filter((s) => s.value !== creds.credential).map((s) => s.mark);
     const salt = path.join(process.env.APRA_FLEET_DATA_DIR!, 'salt');
+    encryptPassword('makes the key');
     const old = fs.readFileSync(salt);
-    try { fs.writeFileSync(salt, 'partial'); expect(() => look({ FORGE_TOKEN: 'forge-token-2' })).toThrow('key'); } finally { fs.writeFileSync(salt, old); }
-    expect(look({ FORGE_TOKEN: 'forge-token-2', OTHER_API_KEY: 'other-key-22' })).toEqual(b);
-    // Gone from the environment: its copy goes too.
-    look({});
-    expect(fs.readFileSync(envCopyFile, 'utf-8')).toBe('{}');
+    const [a, b] = look({ FORGE_TOKEN: 'forge-token-1', OTHER_API_KEY: 'forge-token-1' });
+    expect(a).toMatch(/^env@FORGE_TOKEN@[0-9a-f]{32}$/);
+    expect(b.split('@')[2]).not.toBe(a.split('@')[2]);
+    expect(look({ FORGE_TOKEN: 'forge-token-1' })).toEqual([a]);
+    expect(look({ FORGE_TOKEN: 'forge-token-2' })).not.toEqual([a]);
+    // Neither the bare hash nor one with the raw key.
+    const text = JSON.stringify(['FORGE_TOKEN', 'forge-token-1']);
+    expect(a).not.toContain(createHmac('sha256', Buffer.from(old.toString().trim(), 'hex')).update(text).digest('hex').slice(0, 32));
+    try {
+      fs.writeFileSync(salt, 'partial');
+      expect(() => look({ FORGE_TOKEN: 'forge-token-1' })).toThrow('key');
+      fs.rmSync(salt);
+      // No key yet: good for this process only, and none is made.
+      expect(look({ FORGE_TOKEN: 'forge-token-1' })).toEqual([expect.stringMatching(/^env@FORGE_TOKEN@[0-9]{13}$/)]);
+      expect(fs.existsSync(salt)).toBe(false);
+      fs.writeFileSync(salt, 'ab'.repeat(32));
+      expect(look({ FORGE_TOKEN: 'forge-token-1' })).not.toEqual([a]);
+    } finally { fs.writeFileSync(salt, old); }
+    expect(look({ FORGE_TOKEN: 'forge-token-1' })).toEqual([a]);
   });
 
   it('every source file that encrypts a value to store it is known: a new one belongs in cloud-texts-secrets.ts too', () => {
     const src = path.resolve(__dirname, '../src');
     const users = (fs.readdirSync(src, { recursive: true }) as string[]).map((f) => f.replaceAll('\\', '/'))
       .filter((f) => f.endsWith('.ts') && f !== 'utils/crypto.ts' && /encryptPassword\(/.test(fs.readFileSync(path.join(src, f), 'utf-8'))).sort();
-    expect(users).toEqual(['cli/auth.ts', 'commands/kb-server.ts', 'services/auth-socket.ts', 'services/cloud-secret-store.ts', 'services/cloud-texts-secrets.ts', 'services/credential-store.ts', 'services/member-fleet-install.ts', 'smoke-test.ts', 'tools/kb-setup.ts', 'tools/provision-auth.ts', 'tools/provision-vcs-auth.ts', 'tools/register-member.ts', 'tools/update-member.ts']);
+    expect(users).toEqual(['cli/auth.ts', 'commands/kb-server.ts', 'services/auth-socket.ts', 'services/cloud-secret-store.ts', 'services/credential-store.ts', 'services/member-fleet-install.ts', 'smoke-test.ts', 'tools/kb-setup.ts', 'tools/provision-auth.ts', 'tools/provision-vcs-auth.ts', 'tools/register-member.ts', 'tools/update-member.ts']);
   });
 
   it('the secret set of sprint texts also has what the member registry holds, and throws when a store cannot be read', () => {

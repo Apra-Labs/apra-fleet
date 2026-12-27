@@ -355,9 +355,9 @@ the switch off, is not affected by any failure in the cloud code.
     memory (a session secret, a live token: with one, each restart during
     a sprint costs this): the texts of the sprints that waited while it was known are then deleted, with a log line
     for each sprint, and a reply that was still to come is not sent. Other sprints keep theirs. When `cloud-sprint-texts.json`, which
-    records this, is missing or cannot be read at the start, all texts that waited are deleted. To know an
-    environment variable again after a restart, its value is kept encrypted in `cloud-sprint-texts.env.json` while
-    sprint texts are on. Texts are recorded before
+    records this, is missing or cannot be read at the start, all texts that waited are deleted. Environment
+    values are never stored: `cloud-sprint-texts.json` holds a keyed one-way fingerprint of each, to tell after a
+    restart whether it is still the same. Texts are recorded before
     secrets are filled in, so a prompt holds `{{secret.NAME}}`, not the value.
   - This is best effort. Sent in clear text, unless it has the shape of a known key or token: a value
     under 8 characters; a stored value of this computer other than a cloud secret that is damaged;

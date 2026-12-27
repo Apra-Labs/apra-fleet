@@ -19,8 +19,6 @@ import path from 'node:path';
 import { FLEET_DIR } from '../paths.js';
 
 export const SPRINT_TEXTS_SWITCH_FILE = 'cloud-sprint-texts.on';
-/** The environment values the texts are cleaned of, encrypted; there only while texts are on. */
-export const SPRINT_TEXTS_ENV_FILE = 'cloud-sprint-texts.env.json';
 export const SPRINT_TEXTS_DIR = 'cloud-sprint-texts';
 export const SPRINT_TEXTS_SEQ_FILE = 'seq';
 export const SPRINT_TEXTS_LOG_FILE = 'log.jsonl';
@@ -48,6 +46,5 @@ export function sprintTextsPaths(dataDir: string = sprintTextsDataDir()) {
 export function removeAllSprintTexts(dataDir?: string): void {
   const p = sprintTextsPaths(dataDir);
   try { if (fs.existsSync(p.switchFile)) fs.rmSync(p.switchFile, { force: true }); } catch { /* tried again at the next start */ }
-  try { fs.rmSync(path.join(path.dirname(p.root), SPRINT_TEXTS_ENV_FILE), { force: true }); } catch { /* tried again at the next start */ }
   try { if (fs.existsSync(p.root)) fs.rmSync(p.root, { recursive: true, force: true }); } catch { /* tried again at the next start */ }
 }

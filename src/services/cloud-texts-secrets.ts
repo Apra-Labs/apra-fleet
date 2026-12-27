@@ -16,15 +16,15 @@
  * given to a tool as plain text; those are found only by their shape.
  *
  * Each value has a mark that says nothing about it: the random number it was
- * encrypted with, an id and version, or the write time of its file. A place
+ * encrypted with, an id and version, the write time of its file, or for an
+ * environment value a keyed one-way fingerprint. A place
  * that is there but cannot be read throws: no text leaves then.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Agent } from '../types.js';
 import { FLEET_DIR } from '../paths.js';
-import { encryptPassword, storedValueReader } from '../utils/crypto.js';
-import { enforceOwnerOnly } from '../utils/file-permissions.js';
+import { fingerprinter, storedValueReader } from '../utils/crypto.js';
 import { HUB_CREDENTIALS_PATH, type DeviceCredentials } from './cloud-joined.js';
 import type { CloudSecretStore } from './cloud-secret-store.js';
 import { localSecretsForRedaction, redactionMark, type RedactionSecret } from './credential-store.js';
@@ -45,8 +45,6 @@ export interface DeviceSecretSources {
   fleetKeyPath?: string;
   envDir?: string;
   hubCredentialsPath?: string;
-  /** Where the environment values are kept encrypted, so that an unchanged one is known again after a restart. None: they are not. */
-  envCopyFile?: string;
 }
 
 const SECRET_ENV_NAME = /TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|_KEY$|_PAT$/i;
@@ -54,34 +52,8 @@ const SECRET_ENV_NAME = /TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|API_?KEY|ACCES
 /** As cloud-text-cleaner.ts: a shorter value is not looked for. */
 const MIN_LENGTH = 8;
 
-/** For a variable without a stored copy: its mark is good for this process only. */
+/** While there is no encryption key yet, a mark of an environment value is good for this process only. */
 const STARTED = Date.now();
-
-/**
- * A mark for each environment value that stays the same as long as the value does, also over a
- * restart: the values are kept encrypted like every stored secret, and the mark is the random
- * number of that encryption. Throws when there are copies and the key cannot be read.
- */
-function envMarks(file: string, values: Map<string, string>): Map<string, string> {
-  let old: Record<string, unknown> = {};
-  try { old = JSON.parse(fs.readFileSync(file, 'utf-8')) ?? {}; } catch { /* none, or damaged: all are new */ }
-  let read: ((enc: string) => string) | null = null;
-  // No key any more: nothing can be read again, so all are new.
-  if (Object.keys(old).length > 0) try { read = storedValueReader(); } catch (err: any) { if (err?.code !== 'ENOENT') throw err; }
-  const copies: Record<string, string> = {};
-  for (const [name, value] of values) {
-    const enc = old[name];
-    let same = false;
-    try { same = typeof enc === 'string' && read !== null && read(enc) === value; } catch { /* damaged */ }
-    copies[name] = same ? enc as string : encryptPassword(value);
-  }
-  const text = JSON.stringify(copies);
-  if (text !== JSON.stringify(old)) {
-    const tmp = `${file}.${process.pid}.tmp`;
-    try { fs.writeFileSync(tmp, text, { mode: 0o600 }); enforceOwnerOnly(tmp); fs.renameSync(tmp, file); } finally { fs.rmSync(tmp, { force: true }); }
-  }
-  return new Map(Object.entries(copies).map(([name, enc]) => [name, redactionMark(enc)]));
-}
 
 /** The text of a file with its write time; null when there is none. Any other failure throws. */
 function fileText(file: string): { text: string; mark: string } | null {
@@ -144,8 +116,8 @@ export function deviceSecrets(s: DeviceSecretSources): RedactionSecret[] {
     // A path to a secret is none, and neither is a short setting: it is not looked for in a text.
     if (value && value.length >= MIN_LENGTH && !elsewhere.has(value) && SECRET_ENV_NAME.test(name) && !(path.isAbsolute(value) && fs.existsSync(value))) env.set(name, value);
   }
-  let marks = new Map<string, string>();
-  if (s.envCopyFile && (env.size > 0 || fs.existsSync(s.envCopyFile))) marks = envMarks(s.envCopyFile, env);
-  for (const [name, value] of env) out.push({ value, mark: marks.get(name) ?? `env@${name}@${STARTED}` });
+  // Kept nowhere, so nothing random goes with them: a keyed fingerprint, the same after a restart.
+  const print = env.size > 0 ? fingerprinter('sprint texts: environment') : null;
+  for (const [name, value] of env) out.push({ value, mark: `env@${name}@${print ? print(name, value) : STARTED}` });
   return out;
 }

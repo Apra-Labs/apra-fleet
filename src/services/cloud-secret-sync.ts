@@ -999,9 +999,9 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
     outbox.turnOutboxOn(log);
     const timers = { setTimeout: (fn: () => void, ms: number) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }, clearTimeout: (h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>) };
     return withOutbox(await withSprintViews(async (refreshProjects) => {
-      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, createRoleTextResolver, memberInstruction }, { loadCanonicalAgentSet, probeRemoteAgentHashes, remoteAgentsDir }, { installedAgentRelPath }, { getOsCommands }, { getAgentOS, getAgentShell }, { SPRINT_TEXTS_ENV_FILE, sprintTextsDataDir }] = await Promise.all([
+      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, createRoleTextResolver, memberInstruction }, { loadCanonicalAgentSet, probeRemoteAgentHashes, remoteAgentsDir }, { installedAgentRelPath }, { getOsCommands }, { getAgentOS, getAgentShell }] = await Promise.all([
         import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js'), import('./cloud-sprint-texts.js'),
-        import('./agent-provisioner.js'), import('../cli/agent-transform.js'), import('../os/index.js'), import('../utils/agent-helpers.js'), import('./sprint-texts-files.js'),
+        import('./agent-provisioner.js'), import('../cli/agent-transform.js'), import('../os/index.js'), import('../utils/agent-helpers.js'),
       ]);
       type Provider = Parameters<typeof loadCanonicalAgentSet>[0];
       const agentById = (id: string) => getAllAgents().find((a) => a.id === id) ?? null;
@@ -1051,7 +1051,7 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
         setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
         clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
         switch: textsSwitch,
-        secretValues: () => deviceSecrets({ store, readCredentials: readDeviceCredentials, envCopyFile: path.join(sprintTextsDataDir(), SPRINT_TEXTS_ENV_FILE) }),
+        secretValues: () => deviceSecrets({ store, readCredentials: readDeviceCredentials }),
         secretsLost: () => store.unreadLost,
         secretsReady: () => secrets.complete,
         memberProvider: (name) => { const a = getAllAgents().find((x) => x.friendlyName === name); return a ? a.llmProvider ?? 'claude' : null; },

@@ -384,8 +384,8 @@ interface TextsRecord {
 
 /**
  * `marks`: of the secrets known at the last look. `runs`: for each folder with texts that wait, of those
- * known since its first text. A mark is a random or running number stored with a secret, never made from
- * its value; GONE stands for a value that is only in memory any more.
+ * known since its first text. A mark is a random or running number stored with a secret or, for an
+ * environment value, a keyed fingerprint; it stays in this file and goes into no upload and no log line; GONE stands for a value that is only in memory any more.
  */
 interface TextsState { version: 1; binding: { deviceId: string; workspaceId: string }; sprints: Record<string, TextsRecord>; marks: string[]; runs: Record<string, string[]> }
 const GONE = 'gone';

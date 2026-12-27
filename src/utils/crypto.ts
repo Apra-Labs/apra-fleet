@@ -106,10 +106,27 @@ export function decryptPassword(ciphertext: string): string {
  */
 export function storedValueReader(): (ciphertext: string) => string {
   const hex = fs.readFileSync(SALT_PATH, 'utf-8').trim();
-  if (!/^[0-9a-f]{64}$/i.test(hex)) throw Object.assign(new Error('the encryption key file cannot be used'), { code: 'key_unreadable' });
+  if (!KEY_RE.test(hex)) throw keyUnusable();
   const key = Buffer.from(hex, 'hex');
   return (ciphertext) => decryptWith(() => key, ciphertext);
 }
+
+/**
+ * A one-way fingerprint of texts, 128 bits, to tell later whether they are the
+ * same: HMAC-SHA256 with a key derived from the encryption key for `label`, so
+ * nobody without that key can try values. Null when there is no key yet; throws
+ * when it cannot be read. For local state only, never for an upload or a log.
+ */
+export function fingerprinter(label: string): ((...texts: string[]) => string) | null {
+  let hex: string;
+  try { hex = fs.readFileSync(SALT_PATH, 'utf-8').trim(); } catch (err: any) { if (err?.code === 'ENOENT') return null; throw err; }
+  if (!KEY_RE.test(hex)) throw keyUnusable();
+  const key = Buffer.from(crypto.hkdfSync('sha256', Buffer.from(hex, 'hex'), '', `apra-fleet fingerprint: ${label}`, 32));
+  return (...texts) => crypto.createHmac('sha256', key).update(JSON.stringify(texts)).digest('hex').slice(0, 32);
+}
+
+const KEY_RE = /^[0-9a-f]{64}$/i;
+const keyUnusable = (): Error => Object.assign(new Error('the encryption key file cannot be used'), { code: 'key_unreadable' });
 
 function decryptWith(keyOf: () => Buffer, ciphertext: string): string {
   const [ivHex, authTagHex, encrypted] = ciphertext.split(':');

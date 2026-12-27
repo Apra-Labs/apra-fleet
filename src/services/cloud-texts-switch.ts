@@ -13,7 +13,7 @@ import path from 'node:path';
 import { logSafe } from './cloud-http.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { ensureOwnerOnlyDir, type OwnerOnlyDeps } from '../utils/owner-only-fs.js';
-import { SPRINT_TEXTS_ENV_FILE, SPRINT_TEXTS_SEQ_FILE, sprintTextsDataDir, sprintTextsPaths } from './sprint-texts-files.js';
+import { SPRINT_TEXTS_SEQ_FILE, sprintTextsDataDir, sprintTextsPaths } from './sprint-texts-files.js';
 
 export const DEFAULT_DAYS = 90;
 /** Recorded texts never stay longer than this after a sprint's last write (its end), uploaded or not. */
@@ -130,8 +130,6 @@ export function createTextsSwitch(deps: TextsSwitchDeps): TextsSwitch {
     tell(false);
     return false;
   };
-  /** The encrypted environment values go with the texts they were kept for. */
-  const dropEnvCopy = (): void => { try { fs.rmSync(path.join(dataDir, SPRINT_TEXTS_ENV_FILE), { force: true }); } catch { /* tried again by the look-over */ } };
   const tell = (v: boolean): void => { for (const fn of listeners) { try { fn(v); } catch { /* a listener never stops the switch */ } } };
   const learn = (want: boolean, d?: unknown): void => {
     if (typeof d === 'number' && Number.isInteger(d) && d > 0 && d <= 3650) days = d;
@@ -167,7 +165,6 @@ export function createTextsSwitch(deps: TextsSwitchDeps): TextsSwitch {
       try { fs.rmSync(p.switchFile, { force: true }); } catch { /* tried again at the next word */ }
       // On every off word: what fleet-sprint wrote in the second before it saw the switch go also goes.
       deleteRecordedTexts(dataDir);
-      dropEnvCopy();
       on = false;
     }
     if (said !== on) {
@@ -178,7 +175,7 @@ export function createTextsSwitch(deps: TextsSwitchDeps): TextsSwitch {
   };
   const housekeep = (): void => {
     try {
-      if (!effective()) { fs.rmSync(p.switchFile, { force: true }); deleteRecordedTexts(dataDir); dropEnvCopy(); }
+      if (!effective()) { fs.rmSync(p.switchFile, { force: true }); deleteRecordedTexts(dataDir); }
       sweepOldTexts(dataDir, now());
     } catch { /* the next look */ }
   };
