@@ -98,6 +98,14 @@ const abort = (s) => finalizeAbort({
 });
 
 describe('no GitHub App on the server, the member has a GitHub credential', () => {
+    test('a credential that waits for its removal does not count', async () => {
+        const s = fakeServer({ credentials: [{ ...PAT, removalPending: { reason: 'withdrawn', since: '2026-01-01T00:00:00.000Z' } }] });
+        const { result } = await publish(s);
+        assert.equal(result.prSkipped?.reason, 'auth-failure', s.text());
+        assert.equal(s.creates, 0);
+        assert.doesNotMatch(s.text(), /going on with the credential recorded/);
+    });
+
     test('Publish PR opens the pull request with that credential, chosen by URL', async () => {
         const s = fakeServer();
         const { result } = await publish(s);
@@ -202,7 +210,7 @@ describe('no GitHub App on the server, the member has a GitHub credential', () =
             assert.equal(result.pushed, true);
             assert.ok(result.prSkipped, s.text());
             assert.match(s.logs.find((l) => l.startsWith('[Publish PR Skipped]')), cause);
-            if (result.prSkipped.reason === 'create-failed') assert.match(result.prSkipped.message, /^PR not opened, or not confirmed/);
+            if (result.prSkipped.reason !== 'auth-failure') assert.match(result.prSkipped.message, /^PR not opened, or not confirmed/);
             assert.deepEqual(closes, []);
             const a = fakeServer(opts);
             const r = await abort(a);
@@ -210,6 +218,7 @@ describe('no GitHub App on the server, the member has a GitHub credential', () =
             assert.equal(r.commitCount, 2);
             assert.equal(r.prUrl, null);
             assert.match(a.text(), cause);
+            if (r.reason !== 'pr-auth-failed') assert.match(a.text(), /was not opened, or not confirmed/);
         });
     }
 

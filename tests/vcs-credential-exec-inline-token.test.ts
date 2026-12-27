@@ -121,6 +121,15 @@ describe('vcs_credential_exec: inline token substitution (apra-fleet-3swo.7.17)'
   // Criteria 2/3/4 -- inline substitution, per shell dialect
   // ---------------------------------------------------------------------
   describe('inline substitution dialect selection', () => {
+    it('a token and a username with dollar signs reach the command unchanged, in all four placeholders', async () => {
+      const member = makeTestAgent({ friendlyName: 'dollar', os: 'linux' });
+      addAgent(member);
+      const [user, token] = ['u$$x$&$', 't$$y$&$'];
+      mockExecCommand.mockImplementation(async (cmd: string) => ({ stdout: cmd.includes('.fleet-git-credential') ? `username=${user}\npassword=${token}\n` : '', stderr: '', code: 0 }));
+      await vcsCredentialExec({ member_id: member.id, command: "a {{vcs_token}} '{{vcs_token_inline}} b' {{vcs_username}} '{{vcs_username_inline}} c' end" });
+      expect(dispatchedCommand()).toBe(`a '${token}' '${token} b' '${user}' '${user} c' end`);
+    });
+
     it('POSIX member: escapes the inline token for a single-quoted interior, introducing no wrapping quotes of its own', async () => {
       const token = "posix'tok";
       const member = makeTestAgent({ friendlyName: 'posix-inline', os: 'linux' });

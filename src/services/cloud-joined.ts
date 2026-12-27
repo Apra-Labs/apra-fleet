@@ -99,7 +99,7 @@ export function readDeviceCredentials(): DeviceCredentials | null {
 function warnUnreadableOnce(): void {
   if (warnedUnreadableCredentials || !deviceHasJoined()) return;
   warnedUnreadableCredentials = true;
-  console.error(`cloud device credentials at ${HUB_CREDENTIALS_PATH} could not be read, so this device is treated as not joined. Run apra-fleet join with a new key.`);
+  console.error(`cloud device credentials at ${HUB_CREDENTIALS_PATH} could not be read. If this does not pass, run apra-fleet join with a new key.`);
 }
 
 /**
@@ -112,4 +112,19 @@ export function cloudDeviceSyncEnabled(
   joined: () => boolean = () => readDeviceCredentials() !== null,
 ): boolean {
   return switchOn() && joined();
+}
+
+/**
+ * True when this device has joined and its credential file is there but cannot
+ * be used, so the sync cannot start although it may apply. A missing file (it
+ * left) and the file of the retired join flow are not that.
+ */
+export function deviceCredentialsUnusable(): boolean {
+  if (!deviceHasJoined()) return false;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8')) as { jwt?: unknown } | null;
+    return typeof parsed?.jwt !== 'string' && readDeviceCredentials() === null;
+  } catch (err: any) {
+    return err?.code !== 'ENOENT';
+  }
 }

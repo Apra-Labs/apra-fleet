@@ -727,6 +727,7 @@ the live pid's command line. Only a real engine counts: the fleet-sprint
 the fleet server, the supervisor, or any other `cli.mjs`). An engine whose
 `--branch`/`-b` matches (case-insensitive, as the lock file is keyed) raises
 `SprintLockHeldError`; any other process, or an engine for another branch,
-means the pid was recycled and the lock is reclaimed with a log line. An
+means the pid was recycled and the lock is reclaimed with a log line. So is a
+lock that names the engine's own pid although this engine does not hold it. An
 unreadable command line, or an engine command line with no `--branch`, fails
 closed and the error names the lock path so the operator can decide.

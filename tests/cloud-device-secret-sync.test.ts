@@ -359,6 +359,22 @@ describe('socket', () => {
     expect(cloud.hits.manifest).toBe(1);
   });
 
+  it('a 401 on the upgrade alone deletes and holds back nothing: the cloud is asked over HTTP, not again and again', async () => {
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    cloud.rejectUpgrade(401);
+    handle = startCloudSecretSync(deps());
+    await until(() => valueOf('DB_PASS') !== undefined);
+    handle.applyAdvert({ wsUrl: cloud.wsUrl });
+    await until(() => logs.some((l) => l.includes('the websocket was refused (401); the cloud is asked over HTTP')));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
+    expect(logs.some((l) => l.includes('credential was refused'))).toBe(false);
+    const { manifest, upgrades } = cloud.hits;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(cloud.hits.manifest - manifest).toBeLessThanOrEqual(3);
+    expect(cloud.hits.upgrades - upgrades).toBeLessThanOrEqual(20);
+  });
+
   it('stop() closes the socket and forgets every value', async () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
     handle = startSync(deps());

@@ -9,7 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FLEET_DIR } from '../paths.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
-import { cloudDeviceSyncEnabled, deviceHasJoined } from './cloud-joined.js';
+import { cloudDeviceSyncEnabled, deviceCredentialsUnusable, deviceHasJoined } from './cloud-joined.js';
+import { cloudDeviceSyncSwitchOn } from './user-config.js';
 import type { CloudSecretEntry, CloudSecretStore } from './cloud-secret-store.js';
 
 export type ManifestPolicy = 'allow' | 'confirm' | 'deny';
@@ -76,13 +77,21 @@ export function activeCloudSecretStore(): CloudSecretStore | null {
 
 export function setActiveCloudSecretStore(store: CloudSecretStore | null): void {
   active = store;
+  // A sync that started after all replaces the block of an earlier try, also once it stops.
+  if (store) blocked = false;
 }
 
 let blocked = false;
 
+/** Whether the sync applies to this device, also when its credential file cannot be read. */
+function cloudSyncApplies(): boolean {
+  return cloudDeviceSyncEnabled() || (cloudDeviceSyncSwitchOn() && deviceCredentialsUnusable());
+}
+
 /**
  * Called when the cloud secret sync could not load or start, so no sync runs. If the sync
- * applies to this device (joined, cloud.deviceSync on), the cloud may hold a
+ * applies to this device (joined, also when its credential file cannot be
+ * read, and cloud.deviceSync on), the cloud may hold a
  * stricter policy, or a detach, for any secret name, and it cannot be read:
  * until the next server start no secret resolves here (fail closed). Two uses
  * of a live secret are the exceptions, and a running sync does not override
@@ -90,7 +99,7 @@ let blocked = false;
  * (provision_kb_auth, provision-auth-kinds.ts). On any other device this does nothing. Returns
  * whether secrets are now blocked.
  */
-export function blockSecretsWithoutCloudStore(enabled: () => boolean = () => cloudDeviceSyncEnabled()): boolean {
+export function blockSecretsWithoutCloudStore(enabled: () => boolean = cloudSyncApplies): boolean {
   // Whether the sync applies is unknown: a joined device is blocked, any other is not.
   try { blocked = enabled(); } catch { blocked = deviceHasJoined(); }
   // A start that threw half way may have left its empty store here.
@@ -162,7 +171,7 @@ export function resetCloudSecretsBlock(): void {
 export function cloudDetachOnLocalDelete(
   name: string,
   deletedLocally: boolean,
-  enabled: () => boolean = () => cloudDeviceSyncEnabled(),
+  enabled: () => boolean = cloudSyncApplies,
 ): boolean {
   const store = activeCloudSecretStore();
   if (store) return store.detachName(name);

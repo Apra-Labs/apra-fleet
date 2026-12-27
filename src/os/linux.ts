@@ -1,10 +1,13 @@
 import { execSync } from 'node:child_process';
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
-import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, GIT_HELPER_UNRESTRICTED, escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_NO_PASSWORD, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, GIT_HELPER_UNRESTRICTED, escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
 import { checkedSignIn, signInValueProblem } from './git-sign-in-value.js';
 import { escapeShellArg, escapeForDoubleQuotes } from '../utils/shell-escape.js';
 import { assertAuthorizedKeyMatch } from './ssh-key-match.js';
+
+/** The SHA-256 of an empty text. */
+const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
 // The two filters below type no backslash: a doubled backslash in a command
 // is halved by some transports before the member shell sees it (a native
@@ -416,7 +419,8 @@ export class LinuxCommands implements OsCommands {
     const file = `"$HOME/${gitCredentialHelperStem(label, memberId)}${this.gitHelperSuffix()}"`;
     return `if [ -e ${file} ]; then ${file} | sed -n 's/^password=//p' | tr -d '\\r\\n' `
       + `| { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null || openssl dgst -sha256 -r 2>/dev/null; } `
-      + `| { read -r _fleet_h _fleet_r; echo "${GIT_HELPER_SHA256}$_fleet_h"; }; else echo ${GIT_HELPER_GONE}; fi`;
+      // Nothing, or the digest of an empty text: the helper gave no password.
+      + `| { read -r _fleet_h _fleet_r; case "$_fleet_h" in ''|${EMPTY_SHA256}) echo '${GIT_HELPER_NO_PASSWORD}' >&2; false;; *) echo "${GIT_HELPER_SHA256}$_fleet_h";; esac; }; else echo ${GIT_HELPER_GONE}; fi`;
   }
 
   gitCredentialHelperCheck(label: string | undefined, memberId: string): string {

@@ -17,6 +17,9 @@ import { acquireSprintLock, sprintLockKey, SprintLockHeldError, readProcessComma
 // identity check; the real reader would report the test runner's command line.
 const engineCmd = (branch) => () => `node fleet-sprint/bin/cli.mjs --branch ${branch}`;
 
+// Another live process for a lock written by hand: one that names this process is stale.
+const LIVE_PID = process.ppid;
+
 function freshLockDir() {
     return fs.mkdtempSync(path.join(os.tmpdir(), 'apra-fleet-sprint-lock-test-'));
 }
@@ -121,6 +124,20 @@ describe('acquireSprintLock', () => {
         lock.release();
     });
 
+    test('a lock left behind that names our own pid is stale: reclaimed, whatever our command line is', () => {
+        const lockDir = freshLockDir();
+        const branch = 'fleet-sprint/own-pid';
+        fs.writeFileSync(path.join(lockDir, `${sprintLockKey(branch, ['local'])}.lock`), String(process.pid));
+        const logs = [];
+        const lock = acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: engineCmd(branch), log: (l) => logs.push(l) });
+        assert.equal(fs.readFileSync(lock.path, 'utf8').trim(), String(process.pid));
+        assert.equal(logs.length, 1);
+        assert.match(logs[0], /reclaiming stale lock .* is this process/);
+        // Now this process does hold it: a second start is refused.
+        assert.throws(() => acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: engineCmd(branch) }), (err) => err instanceof SprintLockHeldError);
+        lock.release();
+    });
+
     test('an unreadable/corrupt pidfile is treated as stale and reclaimed, not a false block', () => {
         const lockDir = freshLockDir();
         fs.mkdirSync(lockDir, { recursive: true });
@@ -170,7 +187,7 @@ describe('acquireSprintLock identity check on a live pid (recycled pid)', () => 
 
     test('a live pid whose command line is unrelated is reclaimed and a log line names the old pid and reason', () => {
         const lockDir = mk();
-        fs.writeFileSync(lockFile(lockDir, 'fleet-sprint/recycled'), String(process.pid));
+        fs.writeFileSync(lockFile(lockDir, 'fleet-sprint/recycled'), String(LIVE_PID));
         const logs = [];
         const lock = acquireSprintLock({
             branch: 'fleet-sprint/recycled', members: ['local'], lockDir,
@@ -179,23 +196,23 @@ describe('acquireSprintLock identity check on a live pid (recycled pid)', () => 
         });
         assert.equal(fs.readFileSync(lock.path, 'utf8').split('\n')[0].trim(), String(process.pid));
         assert.equal(logs.length, 1);
-        assert.ok(logs[0].includes(`pid ${process.pid}`) && /not a fleet-sprint engine/.test(logs[0]), logs[0]);
+        assert.ok(logs[0].includes(`pid ${LIVE_PID}`) && /not a fleet-sprint engine/.test(logs[0]), logs[0]);
         lock.release();
     });
 
     test('a live engine for the same branch is refused with SprintLockHeldError', () => {
         const lockDir = mk();
-        fs.writeFileSync(lockFile(lockDir, 'fleet-sprint/live'), String(process.pid));
+        fs.writeFileSync(lockFile(lockDir, 'fleet-sprint/live'), String(LIVE_PID));
         assert.throws(
             () => acquireSprintLock({ branch: 'fleet-sprint/live', members: ['local'], lockDir,
                 readCommandLine: () => 'node /x/fleet-sprint/bin/cli.mjs --branch fleet-sprint/live --members local' }),
-            (err) => err instanceof SprintLockHeldError && err.existingPid === process.pid,
+            (err) => err instanceof SprintLockHeldError && err.existingPid === LIVE_PID,
         );
     });
 
     test('an engine command line for a DIFFERENT branch is a recycled pid: reclaimed', () => {
         const lockDir = mk();
-        fs.writeFileSync(lockFile(lockDir, 'fleet-sprint/mine'), String(process.pid));
+        fs.writeFileSync(lockFile(lockDir, 'fleet-sprint/mine'), String(LIVE_PID));
         const lock = acquireSprintLock({ branch: 'fleet-sprint/mine', members: ['local'], lockDir,
             readCommandLine: () => 'node /x/fleet-sprint/bin/cli.mjs --branch fleet-sprint/other', log: () => {} });
         lock.release();
@@ -205,7 +222,7 @@ describe('acquireSprintLock identity check on a live pid (recycled pid)', () => 
         test(`an unreadable command line (reader ${label}) fails closed, naming the lock path and that identity could not be verified`, () => {
             const lockDir = mk();
             const lp = lockFile(lockDir, 'fleet-sprint/unreadable');
-            fs.writeFileSync(lp, String(process.pid));
+            fs.writeFileSync(lp, String(LIVE_PID));
             assert.throws(
                 () => acquireSprintLock({ branch: 'fleet-sprint/unreadable', members: ['local'], lockDir, readCommandLine: reader }),
                 (err) => err instanceof SprintLockHeldError && err.message.includes(lp) && /identity could not be verified/.test(err.message),
@@ -220,11 +237,11 @@ describe('acquireSprintLock identity check on a live pid (recycled pid)', () => 
         assert.equal(parseInt(fs.readFileSync(lock.path, 'utf8'), 10), process.pid);
         lock.release();
         const lp = lockFile(lockDir, 'fleet-sprint/legacy');
-        fs.writeFileSync(lp, `${process.pid}\n`);
+        fs.writeFileSync(lp, `${LIVE_PID}\n`);
         assert.throws(
             () => acquireSprintLock({ branch: 'fleet-sprint/legacy', members: ['local'], lockDir,
                 readCommandLine: () => 'node /x/fleet-sprint/bin/cli.mjs --branch fleet-sprint/legacy' }),
-            (err) => err instanceof SprintLockHeldError && err.existingPid === process.pid,
+            (err) => err instanceof SprintLockHeldError && err.existingPid === LIVE_PID,
         );
     });
 });
@@ -238,7 +255,7 @@ describe('acquireSprintLock engine identity: only a real fleet-sprint engine hol
     const attempt = (cmd, branch = BR) => {
         const lockDir = mk();
         const lp = lockFile(lockDir, branch);
-        fs.writeFileSync(lp, String(process.pid));
+        fs.writeFileSync(lp, String(LIVE_PID));
         const logs = [];
         try {
             const lock = acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: () => cmd, log: (l) => logs.push(l) });

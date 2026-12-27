@@ -170,8 +170,8 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
       if ('denied' in entry) return { text: `[FAIL] ${entry.denied} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
       if ('expired' in entry) return `❌ ${entry.expired} Member was NOT updated.`;
       passwordFromCloud ??= entry.meta.cloud;
-      resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
-      resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
+      resolved = resolved.replaceAll(`{{secret.${name}}}`, () => entry.plaintext);
+      resolved = resolved.replaceAll(`{{secure.${name}}}`, () => entry.plaintext); // legacy spelling
     }
     resolvedPassword = resolved;
     if (passwordLegacyNames.length > 0) {
@@ -297,7 +297,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   }
 
   if (existing.agentType === 'remote' && (hostChanged || portChanged || (!!input.username && input.username !== existing.username))) {
-    warnings.push(...await cloudSignInsBeforeMove(existing));
+    warnings.push(...await cloudSignInsBeforeMove(existing, { ...existing, ...updates }));
   }
 
   const updated = updateInRegistry(existing.id, updates);

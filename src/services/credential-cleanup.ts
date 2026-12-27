@@ -1,9 +1,11 @@
-import { getAllAgents } from './registry.js';
+import { getAgent, getAllAgents } from './registry.js';
 import { listVcsCredentials, expireVcsCredential } from './vcs-credential-record.js';
-import { revokeVcsCredential, describeLegacyGlobalKey } from './vcs-credential-revoke.js';
+import { removeCloudSignInFile, revokeVcsCredential, describeLegacyGlobalKey } from './vcs-credential-revoke.js';
+import { asVcsUpkeep } from './vcs-sign-in-guard.js';
 import { logWarn } from '../utils/log-helpers.js';
 import { getStrategy } from './strategy.js';
 import { getOsCommands } from '../os/index.js';
+import type { Agent } from '../types.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 
 // apra-fleet-5co8.5.1: setTimeout's delay is a signed 32-bit int internally;
@@ -16,6 +18,10 @@ import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 // almost immediately, the exact opposite of "warn, never delete" this task
 // was scoped to.
 const MAX_TIMEOUT_MS = 2 ** 31 - 1; // ~24.8 days
+
+/** The next try when a sign-in from a cloud secret could not be removed; it doubles each time, up to the longest. */
+export const CLEANUP_RETRY_MS = 60_000;
+export const CLEANUP_RETRY_MAX_MS = 30 * 60_000;
 
 const cleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -67,7 +73,33 @@ export function scheduleCredentialCleanup(agentId: string, label: string | undef
   const delayMs = Math.max(0, untilExpiry);
 
   const key = cleanupTimerKey(agentId, label);
-  const timer = setTimeout(async () => {
+  let tries = 0;
+  let told = false;
+
+  /**
+   * One try for a sign-in made from a cloud secret, or one that may hold its
+   * value. The record is all that knows of the file, so it goes only when the
+   * file is gone. A provision or a revoke that runs at the same time is waited
+   * for ('busy'), and the record is read again after it. True: nothing is left to do.
+   */
+  const removeCloudSignIn = async (agent: Agent, cloudLabel: string): Promise<boolean | 'busy'> => {
+    const strategy = getStrategy(agent);
+    if (!(await strategy.testConnection()).ok) return false;
+    return asVcsUpkeep(agentId, cloudLabel, async () => {
+      const entry = listVcsCredentials(getAgent(agentId) ?? { ...agent, vcsCredentials: {} }).find(e => e.label === cloudLabel);
+      if (!entry || entry.expiresAt !== expiresAt) return true;
+      const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
+      const exec = async (cmd: string) => (await strategy.execCommand(cmd, 15000)).stdout;
+      const result = await revokeVcsCredential(agent, entry, cmds, exec);
+      const notice = describeLegacyGlobalKey(result);
+      if (notice) logWarn('credential_cleanup', notice, agent);
+      if (!result.success || !await removeCloudSignInFile(agent, { provider: entry.provider, label: cloudLabel, scopeUrl: entry.scopeUrl, memberScoped: true }, cmds, exec)) return false;
+      expireVcsCredential(agentId, cloudLabel, expiresAt);
+      return true;
+    });
+  };
+
+  const cleanUp = async (): Promise<void> => {
     cleanupTimers.delete(key);
     try {
       const agent = getAllAgents().find(a => a.id === agentId);
@@ -87,6 +119,19 @@ export function scheduleCredentialCleanup(agentId: string, label: string | undef
       // process that re-provisioned it scheduled its own timer.
       if (entry.expiresAt !== expiresAt) return;
 
+      const rec = label === undefined ? undefined : agent.vcsCredentials?.[label];
+      if (rec?.cloudSecret || rec?.unsettled) {
+        const done = await removeCloudSignIn(agent, label!).catch(() => false);
+        // A timer that is there already is that of a newer sign-in.
+        if (done === true || cleanupTimers.has(key)) return;
+        if (done === false && !told) {
+          told = true;
+          logWarn('credential_cleanup', `the git sign-in "${label}" has expired, but it could not be removed from the member (it cannot be reached, or another program holds the file); it is tried again until it is gone`, agent);
+        }
+        arm(Math.min(CLEANUP_RETRY_MAX_MS, CLEANUP_RETRY_MS * 2 ** Math.min(tries++, 10)));
+        return;
+      }
+
       const strategy = getStrategy(agent);
       const conn = await strategy.testConnection();
       if (!conn.ok) return;
@@ -102,10 +147,13 @@ export function scheduleCredentialCleanup(agentId: string, label: string | undef
       if (notice) logWarn('credential_cleanup', notice, agent);
       if (result.success) expireVcsCredential(agentId, entry.label, expiresAt);
     } catch { /* silent -- best-effort cleanup */ }
-  }, delayMs);
-
-  if (timer.unref) timer.unref();
-  cleanupTimers.set(key, timer);
+  };
+  const arm = (ms: number): void => {
+    const timer = setTimeout(cleanUp, ms);
+    if (timer.unref) timer.unref();
+    cleanupTimers.set(key, timer);
+  };
+  arm(delayMs);
 }
 
 /**

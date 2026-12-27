@@ -269,8 +269,8 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       if (entry && 'expired' in entry) return toolRefusal(`[FAIL] E-SECRET-EXPIRED: ${entry.expired} Member was NOT registered.`);
       if (entry) {
         passwordFromCloud ??= entry.meta.cloud;
-        resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
-        resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
+        resolved = resolved.replaceAll(`{{secret.${name}}}`, () => entry.plaintext);
+        resolved = resolved.replaceAll(`{{secure.${name}}}`, () => entry.plaintext); // legacy spelling
         continue;
       }
       // Credential not found — auto-create via OOB
@@ -295,8 +295,8 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       if (blocked) return `[FAIL] ${blocked} Member was NOT registered.`;
       const plaintext = decryptPassword(oob.password);
       credentialSet(name, plaintext, persist, 'deny');
-      resolved = resolved.replaceAll(`{{secret.${name}}}`, plaintext);
-      resolved = resolved.replaceAll(`{{secure.${name}}}`, plaintext); // legacy spelling
+      resolved = resolved.replaceAll(`{{secret.${name}}}`, () => plaintext);
+      resolved = resolved.replaceAll(`{{secure.${name}}}`, () => plaintext); // legacy spelling
     }
     resolvedPassword = resolved;
     if (passwordLegacyNames.length > 0) {

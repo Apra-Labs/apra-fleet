@@ -433,10 +433,10 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
   const quote = (v: string): string => (posix ? escapeShellArg(v) : escapePowerShellArg(v));
   const inner = (v: string): string => (posix ? escapeShellArgInner(v) : escapePowerShellArgInner(v));
   const finalCommand = input.command
-    .replaceAll(VCS_TOKEN_PLACEHOLDER, quote(token))
-    .replaceAll(VCS_TOKEN_INLINE_PLACEHOLDER, inner(token))
-    .replaceAll(VCS_USERNAME_PLACEHOLDER, quote(username))
-    .replaceAll(VCS_USERNAME_INLINE_PLACEHOLDER, inner(username));
+    .replaceAll(VCS_TOKEN_PLACEHOLDER, () => quote(token))
+    .replaceAll(VCS_TOKEN_INLINE_PLACEHOLDER, () => inner(token))
+    .replaceAll(VCS_USERNAME_PLACEHOLDER, () => quote(username))
+    .replaceAll(VCS_USERNAME_INLINE_PLACEHOLDER, () => inner(username));
 
   /**
    * Scrub both halves of the credential. The username is only scrubbed when

@@ -2,7 +2,7 @@ import { defaultWindowsPidWrapper } from './windows-wrapper.js';
 export { defaultWindowsPidWrapper as pidWrapWindows };
 ﻿import { execFileSync } from 'node:child_process';
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
-import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, GIT_HELPER_UNRESTRICTED, escapeWindowsArg, sanitizeSessionId, FLEET_TASK_PROMPT_FILE, GIT_LS_REMOTE_OK_MARKER, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_NO_PASSWORD, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, GIT_HELPER_UNRESTRICTED, escapeWindowsArg, sanitizeSessionId, FLEET_TASK_PROMPT_FILE, GIT_LS_REMOTE_OK_MARKER, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
 import { checkedSignIn, signInValueProblem } from './git-sign-in-value.js';
 import { escapeBatchMetachars, escapePowerShellArgInner } from '../utils/shell-escape.js';
@@ -473,7 +473,7 @@ $merged | ConvertTo-Json -Depth 99 | Set-Content -Path $p -NoNewline;
 
   gitCredentialHelperDigest(label: string | undefined, memberId: string): string {
     return `$f = "$env:USERPROFILE\\${gitCredentialHelperStem(label, memberId)}.bat"; if (Test-Path -LiteralPath $f) { `
-      + `$p = [string](& $f | Where-Object { $_ -like 'password=*' } | Select-Object -First 1); if ($p.Length -gt 9) { $p = $p.Substring(9) } else { $p = '' }; `
+      + `$p = [string](& $f | Where-Object { $_ -like 'password=*' } | Select-Object -First 1); if ($p.Length -le 9) { [Console]::Error.WriteLine('${GIT_HELPER_NO_PASSWORD}'); exit 1 }; $p = $p.Substring(9); `
       + `$h = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($p)); `
       + `Write-Output ('${GIT_HELPER_SHA256}' + ([BitConverter]::ToString($h) -replace '-', '').ToLower()) } else { Write-Output '${GIT_HELPER_GONE}' }`;
   }

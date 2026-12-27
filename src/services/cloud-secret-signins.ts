@@ -31,7 +31,7 @@ import type { Agent, CloudSignIn, CloudSignInEnd, UnsettledCloudDeploy, VcsCrede
 import type { CloudSecretStore } from './cloud-secret-store.js';
 import { getOsCommands } from '../os/index.js';
 import { cutLineEnd } from '../os/git-sign-in-value.js';
-import { GIT_HELPER_SHA256, GIT_HELPER_UNRESTRICTED } from '../os/os-commands.js';
+import { GIT_HELPER_NO_PASSWORD, GIT_HELPER_SHA256, GIT_HELPER_UNRESTRICTED } from '../os/os-commands.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { decryptPassword, sha256Hex } from '../utils/crypto.js';
 import { logSafe } from './cloud-http.js';
@@ -104,6 +104,8 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
   const open = new Set<string>();
   const retries = new Map<string, { attempt: number; timer: unknown }>();
   let expiryTimer: unknown = null;
+  /** Why every sign-in is to go, kept until the cloud sends a list again: marking them can fail and is then tried again. */
+  let ending: CloudSignInEnd | null = null;
   const failing = new Set<string>();
   /** Members where a sign-in file could not be restricted: logged once. */
   const unrestricted = new Set<string>();
@@ -116,6 +118,7 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
 
   /** Why a sign-in must go, or null while nothing says so for certain. */
   function endOf(agent: Agent, cs: CloudSignIn): CloudSignInEnd | null {
+    if (ending && !store?.manifestKnown()) return ending;
     const join = deps.join();
     if (join && (join.workspaceId !== cs.workspaceId || join.deviceId !== cs.deviceId)) return 'left';
     if (!store) return null;
@@ -165,6 +168,7 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
 
   /** Marks what must go, notes a changed expiry, and lists the work. */
   function plan(): Job[] {
+    if (store?.manifestKnown()) ending = null;
     for (const { agent, label, rec } of cloudRecords(agents())) {
       const cs = rec.cloudSecret;
       if (cs.removal) continue;
@@ -201,7 +205,7 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
     const strategy = getStrategy(agent);
     const exec = async (cmd: string): Promise<string> => {
       const r = await strategy.execCommand(cmd, COMMAND_TIMEOUT_MS);
-      if (r.code !== 0) throw new Error('the command failed on the member');
+      if (r.code !== 0) throw new Error(r.stderr?.includes(GIT_HELPER_NO_PASSWORD) ? GIT_HELPER_NO_PASSWORD : 'the command failed on the member');
       if (r.stdout.includes(GIT_HELPER_UNRESTRICTED) && !unrestricted.has(agent.id)) {
         unrestricted.add(agent.id);
         deps.log(`cloud secrets: member ${logSafe(agent.friendlyName)}: ${UNRESTRICTED_SIGN_IN_TEXT}`);
@@ -216,7 +220,8 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
     if (rec?.unsettled) {
       const note = rec.unsettled;
       const drop = (): boolean => changeVcsRecord(agent.id, label, (r) => { const { unsettled: _done, ...rest } = r; return rest; });
-      if (await holds(decryptPassword(note.digest))) {
+      // A file that gives no password does not hold the value.
+      if (await holds(decryptPassword(note.digest)).catch((e: Error) => { if (e.message !== GIT_HELPER_NO_PASSWORD) throw e; return false; })) {
         if (!rec.memberScoped) {
           // The recorded sign-in is the shared file of an older release; the member's own file is only the cloud one.
           if (!await removeFile()) return false;
@@ -293,7 +298,9 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
     expiryTimer = null;
     const next = cloudRecords(agents()).filter(({ rec }) => !rec.cloudSecret.removal && rec.cloudSecret.expiresAt !== undefined).map(({ rec }) => rec.cloudSecret.expiresAt!);
     if (stopped || next.length === 0) return;
-    expiryTimer = deps.setTimeout(() => { expiryTimer = null; reconcile(); }, Math.min(MAX_TIMER_MS, Math.max(0, Math.min(...next) - now())));
+    const ms = Math.min(...next) - now();
+    // Past and still not marked: the records could not be written. Not at once again.
+    expiryTimer = deps.setTimeout(() => { expiryTimer = null; reconcile(); }, ms > 0 ? Math.min(MAX_TIMER_MS, ms) : RETRY_FIRST_MS);
   }
 
   /** The work of one member, by the records as they are when it starts. */
@@ -330,8 +337,11 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
   return {
     reconcile,
     endAll(why) {
-      for (const { agent, label, rec } of cloudRecords(agents())) mark(agent.id, label, rec.cloudSecret, why);
-      for (const { agent, label } of notedRecords(agents())) markNote(agent.id, label, why);
+      ending = why;
+      try {
+        for (const { agent, label, rec } of cloudRecords(agents())) mark(agent.id, label, rec.cloudSecret, why);
+        for (const { agent, label } of notedRecords(agents())) markNote(agent.id, label, why);
+      } catch { /* the records could not be written: marked by a later try */ }
       reconcile();
     },
     open: () => open.size > 0 || running.size > 0,

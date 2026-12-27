@@ -500,7 +500,7 @@ export async function runPublishPrPhase({
                     // no pull request (see vcs-providers/index.mjs): nothing
                     // to point at, so report the skip, not a created PR.
                     log(`[Publish PR Skipped] could not confirm a PR for branch '${validated.branch}' -> '${validated.baseBranch}' (branch is pushed): ${prResult.error}`);
-                    prSkipped = { reason: PR_RESPONSE_UNMAPPED, message: 'PR not opened: unexpected PR response' };
+                    prSkipped = { reason: PR_RESPONSE_UNMAPPED, message: 'PR not opened, or not confirmed: unexpected PR response' };
                 } else if (prResult.skipPr) {
                     recordSkip('create-failed');
                     log(`[Publish PR Skipped] could not raise a PR for branch '${validated.branch}' -> '${validated.baseBranch}' (branch is pushed): ${prResult.error}`);

@@ -40,7 +40,7 @@ function coversGithub({ label, scopeUrl }) {
 export function whyNotAppSignIn(originUrl, record) {
     if (!isPlainHttps(originUrl)) return `origin is not a plain https address on ${HOST}`;
     if (!record || !Array.isArray(record.vcsCredentials)) return 'the fleet server did not report its credentials';
-    const github = record.vcsCredentials.filter((c) => c && c.provider === 'github');
+    const github = record.vcsCredentials.filter((c) => c && c.provider === 'github' && !c.removalPending);
     if (github.length === 0) {
         const marks = Array.isArray(record.expiredAppSignIns) ? record.expiredAppSignIns : [];
         return marks.some((m) => m && m.provider === 'github' && m.madeBy === 'github-app' && coversGithub(m))

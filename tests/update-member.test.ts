@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import os from 'node:os';
 import { makeTestAgent, makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from './test-helpers.js';
-import { addAgent, getAllAgents } from '../src/services/registry.js';
+import { addAgent, getAgent, getAllAgents } from '../src/services/registry.js';
+import { decryptPassword } from '../src/utils/crypto.js';
 import { updateMember, updateMemberSchema } from '../src/tools/update-member.js';
 import { credentialSet, credentialDelete } from '../src/services/credential-store.js';
 import { ClaudeProvider } from '../src/providers/claude.js';
@@ -213,6 +214,18 @@ describe('updateMember', () => {
       expect(result).toContain('Member "test-agent" updated.');
     } finally {
       credentialDelete(credName);
+    }
+  });
+
+  it.each(['secret', 'secure'])('a password with dollar signs is stored unchanged ({{%s.NAME}})', async (kind) => {
+    const member = makeTestAgent({ authType: 'password' });
+    addAgent(member);
+    credentialSet('dollar-cred', 'a$$b$&c$`d$1e$');
+    try {
+      await updateMember({ member_id: member.id, password: `{{${kind}.dollar-cred}}` });
+      expect(decryptPassword(getAgent(member.id)!.encryptedPassword!)).toBe('a$$b$&c$`d$1e$');
+    } finally {
+      credentialDelete('dollar-cred');
     }
   });
 

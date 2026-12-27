@@ -768,7 +768,7 @@ export async function finalizeAbort({ error, branch, baseBranch, member, command
             return { prUrl: null, reason: 'pr-auth-failed', pushed: true, commitCount };
         }
         if (prResult.skipPr) {
-            log(`finalizeAbort: [Publish Abort PR] the [ABORTED] PR for branch '${branch}' -> '${baseBranch}' was not opened (branch is pushed): ${prResult.error}`);
+            log(`finalizeAbort: [Publish Abort PR] the [ABORTED] PR for branch '${branch}' -> '${baseBranch}' was not opened, or not confirmed (branch is pushed): ${prResult.error}`);
             return { prUrl: null, reason: 'pr-create-failed', pushed: true, commitCount };
         }
         throw new CommandError(

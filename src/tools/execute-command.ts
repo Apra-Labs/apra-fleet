@@ -182,8 +182,9 @@ async function resolveSecretTokens(
     const escaped = isPosixShell(agentOs, agentShell)
       ? escapeShellArg(cred.plaintext)
       : escapePowerShellArg(cred.plaintext);
-    resolved = resolved.replaceAll(`{{secret.${cred.name}}}`, escaped);
-    resolved = resolved.replaceAll(`{{secure.${cred.name}}}`, escaped); // legacy spelling
+    // A function: in a replacement text, $$, $& and the like in the value would be patterns.
+    resolved = resolved.replaceAll(`{{secret.${cred.name}}}`, () => escaped);
+    resolved = resolved.replaceAll(`{{secure.${cred.name}}}`, () => escaped); // legacy spelling
   }
 
   const legacyWarning = legacyNames.length > 0 ? legacyTokenWarning(legacyNames) : undefined;

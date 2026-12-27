@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { backupAndResetRegistry, restoreRegistry, makeConfigAwareExec } from './test-helpers.js';
 import { registerMember } from '../src/tools/register-member.js';
-import { encryptPassword } from '../src/utils/crypto.js';
+import { decryptPassword, encryptPassword } from '../src/utils/crypto.js';
 import { getAllAgents } from '../src/services/registry.js';
 import { credentialResolve, credentialDelete, credentialSet, findCredentialInTier } from '../src/services/credential-store.js';
 import type { SSHExecResult } from '../src/types.js';
@@ -188,6 +188,18 @@ describe('register_member: named credential auto-create (Test 4)', () => {
     expect(stored.meta.scope).toBe('persistent');
     expect(stored.meta.network_policy).toBe('deny');
     credentialDelete('DefaultTierCred');
+  });
+
+  it.each([['secret', 'stored'], ['secure', 'stored'], ['secret', 'typed'], ['secure', 'typed']])('a password with dollar signs is kept unchanged ({{%s.NAME}}, %s)', async (kind, from) => {
+    const value = 'a$$b$&c$`d$1e$';
+    if (from === 'stored') credentialSet('SessionCred', value, false, 'deny');
+    else mockCollectOobApiKey.mockResolvedValueOnce({ password: encryptPassword(value), persist: false });
+    await registerMember({
+      friendly_name: 'dollar-test', member_type: 'remote', host: '192.168.1.104', username: 'akhil',
+      work_folder: '/home/testuser/git/dollar', auth_type: 'password', password: `{{${kind}.SessionCred}}`,
+    });
+    const added = getAllAgents().find((a) => a.friendlyName === 'dollar-test');
+    expect(decryptPassword(added!.encryptedPassword!)).toBe(value);
   });
 
   it('resolves an existing credential via legacy {{secure.NAME}} spelling and warns', async () => {

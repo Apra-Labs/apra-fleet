@@ -31,6 +31,9 @@
 //     cleanly), or the pidfile is unreadable/corrupt: reclaims the stale
 //     pidfile and proceeds, exactly once per acquire() call, without a
 //     false block.
+//   - if the recorded pid is our OWN and this process does not hold the lock:
+//     a killed engine left it and the OS gave us its number (Windows reuses
+//     pids, a restarted container repeats them). Reclaimed like a dead pid's.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -45,6 +48,9 @@ function defaultLockDir() {
     return process.env.APRA_FLEET_SPRINT_LOCK_DIR
         || path.join(os.tmpdir(), 'apra-fleet-sprint-locks');
 }
+
+/** Lock files this process holds now: only these make a lock with our own pid a live one. */
+const heldHere = new Set();
 
 /**
  * Filename-safe key for a (branch, members) pair -- deterministic
@@ -165,9 +171,10 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
             const fd = fs.openSync(lockPath, 'wx');
             fs.writeSync(fd, String(pid));
             fs.closeSync(fd);
+            heldHere.add(lockPath);
             return {
                 path: lockPath,
-                release: () => { try { fs.unlinkSync(lockPath); } catch { /* already gone -- fine */ } },
+                release: () => { heldHere.delete(lockPath); try { fs.unlinkSync(lockPath); } catch { /* already gone -- fine */ } },
             };
         } catch (err) {
             if (!err || err.code !== 'EEXIST') throw err;
@@ -180,7 +187,9 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
                 // failing and this read -- treat as reclaimable below.
             }
 
-            if (Number.isInteger(existingPid) && isPidAlive(existingPid)) {
+            if (existingPid === pid && !heldHere.has(lockPath)) {
+                log(`[Sprint Lock] reclaiming stale lock ${lockPath}: it names pid ${existingPid}, which is this process, but this process does not hold it (a killed engine had the same pid).`);
+            } else if (Number.isInteger(existingPid) && isPidAlive(existingPid)) {
                 // A live pid is not proof of a live engine: a crashed engine's
                 // pid can be recycled by an unrelated process (common on
                 // Windows). Check identity; refuse when it is the engine for
