@@ -595,6 +595,21 @@ async function mockVcsCredentialExec(toolArgs, executeCommand) {
     );
 }
 
+/**
+ * A callToolFactory (runDevelopLoopScenario option) whose member_detail also
+ * reports an OS and shell, for a scenario that needs the member's shell
+ * settled (deploy.md Teardown runs only for a known shell). Everything else is
+ * defaultMockCallTool's.
+ */
+export function settledShellCallTool({ os: memberOs = 'linux', shell = 'bash' } = {}) {
+    return (executeCommand) => {
+        const base = defaultMockCallTool({ executeCommand });
+        return async (name, toolArgs, opts) => (name === 'member_detail'
+            ? { content: [{ text: JSON.stringify({ vcsProvider: 'github', folder: memberOs === 'windows' ? MOCK_WINDOWS_MEMBER_WORK_FOLDER : MOCK_MEMBER_WORK_FOLDER, os: memberOs, shell }) }] }
+            : base(name, toolArgs, opts));
+    };
+}
+
 export function defaultMockCallTool({ executeCommand } = {}) {
     return async (name, toolArgs) => {
         // apra-fleet-647.1.2.1: provisionVcsAuthForMember now resolves the
@@ -1094,8 +1109,30 @@ export function ensureTestDataDir(env = process.env) {
     return dir;
 }
 
+/**
+ * A fresh, empty instance-record directory (fleet-sprint/teardown.mjs) for
+ * the next mock sprint of this process, set as APRA_FLEET_SPRINT_INSTANCE_DIR.
+ * The data dir is shared by every test process of a run, so the records must
+ * not live there: a record one scenario leaves would be torn down -- or block
+ * a deploy -- in another. Every buildMockFleetApi call makes a new one; a
+ * test that seeds a record reads the returned dir. Removed at exit.
+ */
+const madeInstanceDirs = [];
+export function freshInstanceRecordDir(env = process.env) {
+    const made = mkdtempSync(path.join(os.tmpdir(), 'apra-fleet-mock-instances-'));
+    if (madeInstanceDirs.length === 0) {
+        process.on('exit', () => {
+            for (const d of madeInstanceDirs) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
+        });
+    }
+    madeInstanceDirs.push(made);
+    env.APRA_FLEET_SPRINT_INSTANCE_DIR = made;
+    return made;
+}
+
 export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, options = {}) {
     ensureTestDataDir();
+    freshInstanceRecordDir();
     const {
         planReviewerMode = 'reject-then-approve',
         doerHandler = null,

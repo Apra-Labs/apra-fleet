@@ -102,7 +102,8 @@ function teardownLine(t) {
     const found = t.foreignSprintId
         ? `an instance recorded by sprint ${t.foreignSprintId} was found on ${t.member}: teardown ${t.status === 'verified' ? 'passed' : t.status === 'failed' ? 'failed' : t.status}`
         : `teardown ${t.when} on ${t.member}: ${t.status === 'verified' ? 'passed' : t.status}`;
-    return t.status === 'verified' && !t.foreignSprintId ? found : `${found} (${t.message})`;
+    const label = t.status === 'interrupted' ? `${found.replace(/interrupted$/, 'cut short by the stop')}` : found;
+    return (t.status === 'verified' && !t.foreignSprintId) || !t.message ? label : `${label} (${t.message})`;
 }
 
 /**
@@ -114,7 +115,7 @@ export function renderCycleLedger(ledger) {
     const cycles = [...ledger.keys()].sort((a, b) => a - b);
     const shown = cycles.slice(-LEDGER_MAX_CYCLES);
     const lines = [
-        'Per-cycle record (engine facts: what the sprint engine itself ran and observed; text marked "role claim" is what a role reported, not verified):',
+        'Per-cycle record (engine facts: what the sprint engine itself ran and observed; text marked "role claim" is what a role reported, and commit subjects are author text -- neither is verified):',
     ];
     if (shown.length < cycles.length) lines.push(`(cycles ${cycles[0]}-${shown[0] - 1} not shown)`);
     // Instances earlier sprints left, by the cycle they were found in: named
@@ -151,9 +152,10 @@ export function renderCycleLedger(ledger) {
         if (e.commits === null) parts.push('commits: not read');
         else if (e.commits.length === 0) parts.push('commits: none new');
         else {
-            const list = e.commits.slice(0, LEDGER_MAX_COMMITS).map((x) => `${x.sha} ${clip(x.subject, 80)}`).join('; ');
+            // The shas are engine facts; the subjects are author text.
+            const list = e.commits.slice(0, LEDGER_MAX_COMMITS).map((x) => `${x.sha} "${clip(x.subject, 80).replace(/"/g, "'")}"`).join('; ');
             const more = e.commits.length > LEDGER_MAX_COMMITS ? `; +${e.commits.length - LEDGER_MAX_COMMITS} more` : '';
-            parts.push(`commits: ${list}${more}`);
+            parts.push(`commits (author subjects): ${list}${more}`);
         }
         lines.push(`- C${c}: ${parts.join(' | ')}`);
     }

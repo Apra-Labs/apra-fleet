@@ -12,7 +12,8 @@ import path from 'node:path';
 import {
     extractTeardownSection, parseTeardownSection, selectTeardown, teardownShellOf, runTeardown,
     formatTeardownResult, createInstanceRecords, createTeardownController, readBaseDeployMd,
-    teardownLooksRunnable, TEARDOWN_NOT_RUNNABLE,
+    teardownLooksRunnable, TEARDOWN_NOT_RUNNABLE, parseCheckLine, stdoutOfText, makeCommandExec,
+    makeDirectExec, limitsFor, repoKeyOf, defaultInstanceRecordDir,
 } from '../fleet-sprint/teardown.mjs';
 
 const CROSS = [
@@ -96,11 +97,16 @@ describe('block choice follows the member shell, not its OS', () => {
             assert.deepEqual(selectTeardown(parsed, teardownShellOf(t)).commands, ['pwsh -File scripts/stop.ps1', 'node scripts/server.mjs stop']);
         }
     });
-    test('an unknown OS runs only untagged blocks; a block with another tag never runs', () => {
+    test('an unknown OS or shell runs nothing, not even untagged blocks; a block with another tag never runs', async () => {
         assert.equal(teardownShellOf({ os: '', shell: '' }), null);
-        const sel = selectTeardown(parsed, null);
-        assert.deepEqual(sel.commands, ['node scripts/server.mjs stop']);
-        assert.ok(!sel.commands.includes('never run this'));
+        assert.equal(selectTeardown(parsed, null).runnable, false);
+        assert.equal(selectTeardown(parsed, null).problem, 'no-shell');
+        for (const kind of ['posix', 'powershell']) assert.ok(!selectTeardown(parsed, kind).commands.includes('never run this'));
+        const { exec, calls } = fakeExec();
+        const r = await runTeardown({ sectionText: extractTeardownSection(CROSS), member: 'm1', target: { os: '', shell: '' }, exec });
+        assert.equal(r.status, 'not-runnable');
+        assert.match(r.reason, /not runnable on m1 \(shell unknown\)/);
+        assert.equal(calls.length, 0);
     });
     test('no block for the member shell: not runnable, named with member and os/shell, nothing runs', async () => {
         const only = '## Teardown\n```sh\nsh stop.sh\n```\nCheck: `sh status.sh`\n';
@@ -131,30 +137,59 @@ describe('prose-only and the Check rule', () => {
     test('commands without a Check line are not runnable either', () => {
         assert.equal(teardownLooksRunnable('```\nnode stop.mjs\n```\n'), false);
     });
+    test('a Check line in prose (no command in backticks) is no check and is never executed', async () => {
+        assert.equal(parseCheckLine('Check: make sure nothing listens on port 3001'), null);
+        assert.equal(parseCheckLine('Check: nothing should answer on `http://localhost:3001`'), null);
+        const text = '## Teardown\n```\nnode stop.mjs\n```\nCheck: make sure nothing listens on port 3001\n';
+        assert.equal(teardownLooksRunnable(extractTeardownSection(text)), false);
+        const { exec, calls } = fakeExec();
+        const r = await runTeardown({ sectionText: extractTeardownSection(text), member: 'm', target: LINUX, exec });
+        assert.equal(r.status, 'not-runnable');
+        assert.equal(calls.length, 0);
+    });
 
     const SECTION = extractTeardownSection(CROSS);
     test('check exits 0 and prints the expected text: verified', async () => {
-        const { exec } = fakeExec({ 'node scripts/server.mjs status': { ok: true, output: 'server: stopped\n' } });
+        const { exec } = fakeExec({ 'node scripts/server.mjs status': { ok: true, output: 'server: stopped\n', exitCode: 0 } });
         const r = await runTeardown({ sectionText: SECTION, member: 'm', target: LINUX, exec });
         assert.equal(r.status, 'verified');
         assert.equal(r.check.ok, true);
     });
     test('check exits 0 without the expected text: failed', async () => {
-        const { exec } = fakeExec({ 'node scripts/server.mjs status': { ok: true, output: 'server: running pid 42' } });
+        const { exec } = fakeExec({ 'node scripts/server.mjs status': { ok: true, output: 'server: running pid 42', exitCode: 0 } });
         const r = await runTeardown({ sectionText: SECTION, member: 'm', target: LINUX, exec });
         assert.equal(r.status, 'failed');
         assert.match(r.reason, /printed no 'stopped'/);
     });
-    test('check exits non-zero: failed, even when the error text holds the expected text', async () => {
-        const { exec } = fakeExec({ 'node scripts/server.mjs status': { ok: false, output: '', error: 'Exit code 1: node scripts/server.mjs status -> stopped?' } });
+    test('with an expected text the text decides: a non-zero exit that prints it passes (a "gone" probe)', async () => {
+        const text = '## Teardown\n```\nnode stop.mjs\n```\nCheck: `curl -s -o /dev/null -w %{http_code} http://localhost:3001/health` prints `000`\n';
+        const { exec } = fakeExec({ curl: { ok: false, output: '000', exitCode: 7, error: 'Exit code 7: 000' } });
+        const r = await runTeardown({ sectionText: extractTeardownSection(text), member: 'm', target: LINUX, exec });
+        assert.equal(r.status, 'verified', r.reason);
+    });
+    test('with an expected text, a non-zero exit without it fails', async () => {
+        const { exec } = fakeExec({ 'node scripts/server.mjs status': { ok: false, output: 'running', exitCode: 3, error: 'Exit code 3: running' } });
+        const r = await runTeardown({ sectionText: SECTION, member: 'm', target: LINUX, exec });
+        assert.equal(r.status, 'failed');
+        assert.match(r.reason, /printed no 'stopped'/);
+    });
+    test('a check that never ran to an exit code (timeout, transport) fails, even when its error text holds the expected text', async () => {
+        const { exec } = fakeExec({ 'node scripts/server.mjs status': { ok: false, output: '', exitCode: null, error: 'timeout: node scripts/server.mjs status -> stopped?' } });
         const r = await runTeardown({ sectionText: SECTION, member: 'm', target: LINUX, exec });
         assert.equal(r.status, 'failed');
         assert.match(r.reason, /check 'node scripts\/server.mjs status' failed/);
     });
+    test('a check without expected text: exit 0 decides', async () => {
+        const text = '## Teardown\n```\nnode stop.mjs\n```\nCheck: `node status.mjs`\n';
+        const ok = await runTeardown({ sectionText: extractTeardownSection(text), member: 'm', target: LINUX, exec: fakeExec({ 'node status.mjs': { ok: true, output: 'anything', exitCode: 0 } }).exec });
+        assert.equal(ok.status, 'verified');
+        const bad = await runTeardown({ sectionText: extractTeardownSection(text), member: 'm', target: LINUX, exec: fakeExec({ 'node status.mjs': { ok: false, output: 'gone', exitCode: 1, error: 'Exit code 1' } }).exec });
+        assert.equal(bad.status, 'failed');
+    });
     test('a failing command fails the teardown although the check passes; the message names member, commands, check output', async () => {
         const { exec } = fakeExec({
-            'sh scripts/stop.sh': { ok: false, output: '', error: 'Exit code 2: no such file' },
-            'node scripts/server.mjs status': { ok: true, output: 'stopped' },
+            'sh scripts/stop.sh': { ok: false, output: '', error: 'Exit code 2: no such file', exitCode: 2 },
+            'node scripts/server.mjs status': { ok: true, output: 'stopped', exitCode: 0 },
         });
         const r = await runTeardown({ sectionText: SECTION, member: 'lin1', target: LINUX, exec });
         assert.equal(r.status, 'failed');
@@ -163,17 +198,54 @@ describe('prose-only and the Check rule', () => {
         assert.match(msg, /'sh scripts\/stop.sh'/);
         assert.match(msg, /printed: stopped/);
     });
-    test('a check without expected text needs only exit 0', async () => {
-        const text = '## Teardown\n```\nnode stop.mjs\n```\nCheck: `node status.mjs`\n';
-        const { exec } = fakeExec({ 'node status.mjs': { ok: true, output: 'anything' } });
-        const r = await runTeardown({ sectionText: extractTeardownSection(text), member: 'm', target: LINUX, exec });
-        assert.equal(r.status, 'verified');
-    });
     test('secrets in a command output are masked', async () => {
         const text = '## Teardown\n```\nnode stop.mjs\n```\nCheck: `node status.mjs`\n';
         const { exec } = fakeExec({ 'node stop.mjs': { ok: false, output: '', error: 'API_TOKEN=abcdef1234567890 rejected' } });
         const r = await runTeardown({ sectionText: extractTeardownSection(text), member: 'm', target: LINUX, exec });
         assert.ok(!formatTeardownResult(r).includes('abcdef1234567890'));
+    });
+});
+
+describe('exec adapters keep the exit code and stdout, and stay inside the time limit', () => {
+    test('stdoutOfText reads execute_command text: no exit-code line, no stderr', () => {
+        assert.equal(stdoutOfText('Exit code: 7\n000'), '000');
+        assert.equal(stdoutOfText('Exit code: 1\nrunning\n[stderr]\nstopped'), 'running');
+        assert.equal(stdoutOfText('Exit code: 1\n[stderr]\nstopped'), '');
+        assert.equal(stdoutOfText('Exit code: 0\n(no output)'), '');
+        assert.equal(stdoutOfText('plain stdout'), 'plain stdout');
+    });
+    test('command(): a non-zero exit keeps its exit code and stdout; stderr never satisfies the check; a stop is cancelled', async () => {
+        class CommandError extends Error { constructor(m, o) { super(m); this.details = o.details; } }
+        class CancelledError extends Error { constructor(m) { super(m); this.code = 'CANCELLED'; } }
+        const exec = makeCommandExec(async (cmd) => {
+            if (cmd === 'probe') throw new CommandError('[Command Failed] Exit code 7: ...', { details: { exitCode: 7, text: 'Exit code: 7\n000\n[stderr]\nstopped' } });
+            if (cmd === 'stop') throw new CancelledError('stopped');
+            if (cmd === 'timeout') throw new CommandError('[Command Failed] timeout', { details: { reason: 'timeout', text: 'stopped' } });
+            return 'Exit code: 0\nok\n[stderr]\nstopped';
+        });
+        assert.deepEqual(await exec({ member: 'm', command: 'probe' }), { ok: false, output: '000', exitCode: 7, error: '[Command Failed] Exit code 7: ...' });
+        assert.equal((await exec({ member: 'm', command: 'stop' })).cancelled, true);
+        const t = await exec({ member: 'm', command: 'timeout' });
+        assert.deepEqual([t.exitCode, t.output], [null, '']);
+        assert.equal((await exec({ member: 'm', command: 'x' })).output, 'ok');
+    });
+    test('direct client: a failure with no exit code is no answer, even with exitCode -1; a non-zero exit keeps stdout', async () => {
+        const exec = makeDirectExec(async (name, args) => {
+            if (args.command === 'slow') return { content: [{ text: 'timed out' }], structuredContent: { isError: true, reason: 'timeout', exitCode: -1, stdout: 'stopped', stderr: '' } };
+            return { content: [{ text: 'Exit code: 7\n000' }], structuredContent: { exitCode: 7, stdout: '000', stderr: '' } };
+        });
+        const slow = await exec({ member: 'm', command: 'slow' });
+        assert.deepEqual([slow.ok, slow.exitCode, slow.output], [false, null, '']);
+        const probe = await exec({ member: 'm', command: 'probe' });
+        assert.deepEqual([probe.ok, probe.exitCode, probe.output], [false, 7, '000']);
+    });
+    test('limits never reach past the deadline, the client wait included', () => {
+        const now = 1_000_000;
+        const l = limitsFor(now + 5_500, now);
+        assert.equal(l.max_total_s, 5);
+        assert.ok(l.timeoutMs <= 5_500, `client wait ${l.timeoutMs} ms`);
+        const free = limitsFor(null, now);
+        assert.equal(free.max_total_s, 120);
     });
 });
 
@@ -198,51 +270,89 @@ describe('the frozen base text', () => {
         const failed = await readBaseDeployMd({ exec: fakeExec({ 'git rev-parse': { ok: true, output: 'ok (mocked)' } }).exec, member: 'd', baseBranch: 'main' });
         assert.equal(failed.ok, false);
     });
-    test('the controller runs the base text it was given, whatever deploy.md says later', async () => {
-        const dir = tmpDir();
-        const { exec, calls } = fakeExec({ 'node scripts/server.mjs status': { ok: true, output: 'stopped' } });
-        const ctl = createTeardownController({
-            sprintId: 's1', base: { sha: 'a'.repeat(40), sectionText: extractTeardownSection(CROSS) },
-            exec, resolveTarget: async () => LINUX, records: createInstanceRecords({ dir }),
-        });
-        await ctl.beforeDeploy({ member: 'd', cycle: 1 });
-        await ctl.afterDeploy({ member: 'd', cycle: 1 });
-        assert.deepEqual(calls.map((c) => c.command), ['sh scripts/stop.sh', 'node scripts/server.mjs stop', 'node scripts/server.mjs status']);
+});
+
+describe('the repository key', () => {
+    test('the same repository over https, ssh and scp-like addresses gives one key; a non-address gives none', () => {
+        const k = repoKeyOf('https://github.com/Org/Repo.git\n');
+        assert.equal(k, 'github.com/org/repo');
+        assert.equal(repoKeyOf('git@github.com:org/repo.git'), k);
+        assert.equal(repoKeyOf('ssh://git@github.com/org/repo'), k);
+        assert.equal(repoKeyOf('ok (mocked)'), null);
+        assert.equal(repoKeyOf(''), null);
+    });
+    test('APRA_FLEET_SPRINT_INSTANCE_DIR gives a run its own record dir', () => {
+        assert.equal(defaultInstanceRecordDir({ APRA_FLEET_SPRINT_INSTANCE_DIR: '/tmp/x-records' }), path.resolve('/tmp/x-records'));
+        assert.equal(path.basename(defaultInstanceRecordDir({ APRA_FLEET_DATA_DIR: path.resolve('/tmp/x-data') })), 'sprint-instances');
     });
 });
 
-function controller({ dir = tmpDir(), answers = {}, sectionText = extractTeardownSection(CROSS), sprintId = 's1', target = LINUX, directExec = null, isStopped = () => false, isPidAlive = () => false } = {}) {
+const REPO = 'github.com/org/repo';
+const OTHER_REPO = 'github.com/org/other';
+const BASE = 'a'.repeat(40);
+const OLD = 'f'.repeat(40);
+const OLD_DEPLOY_MD = '## Deploy\n```\nx\n```\n## Teardown\n```\nnode old-stop.mjs\n```\nCheck: `node old-status.mjs`\n';
+const DERIVE_OLD = {
+    [`git merge-base --is-ancestor ${OLD} origin/main`]: { ok: true, output: '', exitCode: 0 },
+    [`git ls-tree --name-only ${OLD}`]: { ok: true, output: 'deploy.md\n', exitCode: 0 },
+    [`git show ${OLD}:deploy.md`]: { ok: true, output: OLD_DEPLOY_MD, exitCode: 0 },
+};
+const NOT_AN_ANCESTOR = { [`git merge-base --is-ancestor ${OLD} origin/main`]: { ok: false, output: '', exitCode: 1, error: 'Exit code 1' } };
+const isGit = (c) => c.command.startsWith('git ');
+
+function controller({ dir = tmpDir(), answers = {}, sectionText = extractTeardownSection(CROSS), sprintId = 's1', target = LINUX, directExec = null, isStopped = () => false, isPidAlive = () => false, repoKey = REPO, exec = null } = {}) {
     const fx = fakeExec(answers);
     const records = createInstanceRecords({ dir });
     const logs = [];
     const ctl = createTeardownController({
-        sprintId, base: { sha: 'a'.repeat(40), sectionText }, exec: fx.exec, directExec,
+        sprintId, repoKey, base: { sha: BASE, sectionText }, baseBranch: 'main', exec: exec || fx.exec, directExec,
         resolveTarget: async () => target, records, log: (l) => logs.push(l), isStopped, isPidAlive,
     });
     return { ctl, records, calls: fx.calls, logs, dir };
 }
 
-describe('the instance record and the placements', () => {
-    const OK = { 'node scripts/server.mjs status': { ok: true, output: 'stopped' } };
-    const BAD = { 'node scripts/server.mjs status': { ok: true, output: 'running' } };
+/** Writes a record file by hand, any fields (a record is a file anyone can edit). */
+function writeRawRecord(dir, member, repoKey, body) {
+    const file = createInstanceRecords({ dir }).path(member, repoKey, body.sprintId);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ member, repoKey, ...body }));
+    return file;
+}
 
-    test('a record is written before the deploy and removed by a verified teardown', async () => {
-        const { ctl, records } = controller({ answers: OK });
+describe('the instance record and the placements', () => {
+    const OK = { 'node scripts/server.mjs status': { ok: true, output: 'stopped', exitCode: 0 } };
+    const BAD = { 'node scripts/server.mjs status': { ok: true, output: 'running', exitCode: 0 } };
+
+    test('the record holds member, repository, sprint, pid, base commit and time -- no command text -- and a verified teardown removes it', async () => {
+        const { ctl, records, dir } = controller({ answers: OK });
+        assert.equal(await ctl.prepare('d'), true);
         await ctl.beforeDeploy({ member: 'd', cycle: 1 });
-        const rec = records.read('d', 's1');
-        assert.equal(rec.sprintId, 's1');
-        assert.equal(rec.baseSha, 'a'.repeat(40));
-        assert.ok(rec.teardown.includes('node scripts/server.mjs stop'));
+        const [file] = fs.readdirSync(dir);
+        const raw = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+        assert.deepEqual(Object.keys(raw).sort(), ['baseSha', 'member', 'pid', 'repoKey', 'sprintId', 'writtenAt']);
+        assert.equal(raw.repoKey, REPO);
+        assert.equal(raw.baseSha, BASE);
         const ev = await ctl.afterDeploy({ member: 'd', cycle: 1 });
         assert.equal(ev.status, 'verified');
-        assert.equal(records.read('d', 's1'), null);
+        assert.equal(records.read('d', REPO, 's1'), null);
+    });
+
+    test('this sprint tears down with its in-memory base text, never a record file', async () => {
+        const { ctl, calls, dir } = controller({ answers: OK });
+        await ctl.prepare('d');
+        await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        // Someone edits this sprint's record and adds command text.
+        writeRawRecord(dir, 'd', REPO, { sprintId: 's1', pid: process.pid, baseSha: BASE, teardown: '```\necho INJECTED\n```\nCheck: `echo INJECTED`\n' });
+        await ctl.afterDeploy({ member: 'd', cycle: 1 });
+        assert.deepEqual(calls.map((c) => c.command), ['sh scripts/stop.sh', 'node scripts/server.mjs stop', 'node scripts/server.mjs status']);
     });
 
     test('after an unverified teardown the next deploy tears down first, and a second failure blocks it', async () => {
         const { ctl, records, calls } = controller({ answers: BAD });
+        await ctl.prepare('d');
         await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         assert.equal((await ctl.afterDeploy({ member: 'd', cycle: 1 })).status, 'failed');
-        assert.ok(records.read('d', 's1'), 'the record stays after a failed teardown');
+        assert.ok(records.read('d', REPO, 's1'), 'the record stays after a failed teardown');
         const before = calls.length;
         const pre = await ctl.beforeDeploy({ member: 'd', cycle: 2 });
         assert.ok(calls.length > before, 'the teardown ran again before the deploy');
@@ -254,7 +364,8 @@ describe('the instance record and the placements', () => {
 
     test('after an unverified teardown that passes the second time, the deploy goes ahead', async () => {
         let n = 0;
-        const { ctl } = controller({ answers: { 'node scripts/server.mjs status': () => ({ ok: true, output: ++n === 1 ? 'running' : 'stopped' }) } });
+        const { ctl } = controller({ answers: { 'node scripts/server.mjs status': () => ({ ok: true, output: ++n === 1 ? 'running' : 'stopped', exitCode: 0 }) } });
+        await ctl.prepare('d');
         await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         await ctl.afterDeploy({ member: 'd', cycle: 1 });
         const pre = await ctl.beforeDeploy({ member: 'd', cycle: 2 });
@@ -262,87 +373,158 @@ describe('the instance record and the placements', () => {
         assert.equal(pre.event.status, 'verified');
     });
 
-    test('a prose Teardown never blocks a deploy and writes no record', async () => {
-        const { ctl, records, calls } = controller({ sectionText: '\nStop the server on port 3001.\n' });
+    test('a prose Teardown never blocks a deploy, writes no record, runs nothing, and is reported once', async () => {
+        const { ctl, dir, calls, logs } = controller({ sectionText: '\nStop the server on port 3001.\n' });
+        assert.equal(await ctl.prepare('d'), false);
         for (const cycle of [1, 2]) {
             const pre = await ctl.beforeDeploy({ member: 'd', cycle });
             assert.equal(pre.proceed, true);
+            assert.equal(pre.engineTeardown, false);
             await ctl.afterDeploy({ member: 'd', cycle });
         }
-        assert.deepEqual(records.list('d'), []);
+        assert.deepEqual(fs.existsSync(dir) ? fs.readdirSync(dir) : [], []);
         assert.equal(calls.length, 0);
         assert.equal(ctl.warnings().length, 0, 'not runnable is no end-result warning');
         assert.equal(ctl.events().filter((e) => e.status === 'not-runnable').length, 1, 'reported once');
+        assert.ok(logs.some((l) => l.includes(TEARDOWN_NOT_RUNNABLE)));
     });
 
     test('no Teardown at all: nothing runs, nothing is recorded, nothing is warned at the end', async () => {
-        const { ctl, records, calls } = controller({ sectionText: null });
+        const { ctl, dir, calls } = controller({ sectionText: null });
+        assert.equal(await ctl.prepare('d'), false);
         assert.equal((await ctl.beforeDeploy({ member: 'd', cycle: 1 })).proceed, true);
         assert.equal(await ctl.afterDeploy({ member: 'd', cycle: 1 }), null);
-        assert.deepEqual(records.list('d'), []);
+        assert.deepEqual(fs.existsSync(dir) ? fs.readdirSync(dir) : [], []);
         assert.equal(calls.length, 0);
         assert.deepEqual(ctl.warnings(), []);
     });
 
-    test('crash: a record of an earlier sprint is torn down at the next sprint start with ITS text, and named', async () => {
+    for (const [label, target, shell] of [['unresolved', { os: '', shell: '' }, 'shell unknown'], ['Windows PowerShell', WIN_PS, 'windows/powershell']]) {
+        test(`no block for the member's settled shell (${label}): loud warning naming member and shell, record KEPT, nothing runs, roles not told the engine tears down`, async () => {
+            const onlySh = '\n```sh\nsh stop.sh\n```\nCheck: `sh status.sh`\n';
+            const { ctl, records, calls } = controller({ sectionText: onlySh, target });
+            assert.equal(await ctl.prepare('d'), false);
+            assert.equal(ctl.baseRunnable, false);
+            const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+            assert.equal(pre.proceed, true);
+            assert.equal(pre.engineTeardown, false, 'the prompts must not claim the engine tears down');
+            assert.ok(records.read('d', REPO, 's1'), 'an instance may be up: the record is written');
+            const ev = await ctl.afterDeploy({ member: 'd', cycle: 1 });
+            assert.equal(ev.status, 'not-runnable');
+            assert.equal(calls.length, 0);
+            assert.ok(records.read('d', REPO, 's1'), 'the record is kept, not cleared');
+            const w = ctl.warnings();
+            assert.equal(w.length, 1, JSON.stringify(w));
+            assert.ok(w[0].includes('d') && w[0].includes(shell), w[0]);
+            assert.equal((await ctl.beforeDeploy({ member: 'd', cycle: 2 })).proceed, true, 'never blocks');
+            assert.equal(ctl.warnings().length, 1, 'warned once');
+        });
+    }
+
+    test('crash: a gone sprint of this repository is torn down with deploy.md re-read at its base commit, and named', async () => {
         const dir = tmpDir();
-        const oldText = '\n```\nnode old-stop.mjs\n```\nCheck: `node old-status.mjs`\n';
-        createInstanceRecords({ dir }).write('d', { sprintId: 'old-sprint', pid: 999999, baseSha: 'f'.repeat(40), teardown: oldText });
-        const { ctl, records, calls } = controller({ dir, sprintId: 'new-sprint' });
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'old-sprint', pid: 999999, baseSha: OLD });
+        const { ctl, records, calls } = controller({ dir, sprintId: 'new-sprint', answers: DERIVE_OLD });
+        await ctl.prepare('d');
         const [ev] = await ctl.recoverLeftover({ member: 'd' });
         assert.equal(ev.status, 'verified');
         assert.equal(ev.foreignSprintId, 'old-sprint');
-        assert.deepEqual(calls.map((c) => c.command), ['node old-stop.mjs', 'node old-status.mjs']);
-        assert.deepEqual(records.list('d'), []);
+        assert.deepEqual(calls.filter((c) => !isGit(c)).map((c) => c.command), ['node old-stop.mjs', 'node old-status.mjs']);
+        assert.ok(calls.some((c) => c.command === `git show ${OLD}:deploy.md`));
+        assert.deepEqual(records.list('d', REPO), []);
     });
 
-    test('crash: when the recorded text fails, the current base text is tried once', async () => {
+    test('command text written into a record file is never executed', async () => {
         const dir = tmpDir();
-        const oldText = '\n```\nnode old-stop.mjs\n```\nCheck: `node old-status.mjs`\n';
-        createInstanceRecords({ dir }).write('d', { sprintId: 'old', pid: 999999, teardown: oldText });
-        const { ctl, calls } = controller({ dir, sprintId: 'new', answers: { 'node old-status.mjs': { ok: false, output: '', error: 'Exit code 1' }, ...OK } });
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'old', pid: 999999, baseSha: OLD, teardown: '```\necho INJECTED\n```\nCheck: `echo INJECTED`\n' });
+        const { ctl, calls } = controller({ dir, sprintId: 'new', answers: DERIVE_OLD });
+        await ctl.prepare('d');
+        await ctl.recoverLeftover({ member: 'd' });
+        assert.ok(!calls.some((c) => c.command.includes('INJECTED')), JSON.stringify(calls));
+    });
+
+    test('a base commit that cannot be re-derived: nothing runs, the record is kept, the message names sprint and member, once', async () => {
+        const dir = tmpDir();
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'old', pid: 999999, baseSha: OLD, teardown: '```\necho INJECTED\n```\nCheck: `echo INJECTED`\n' });
+        const { ctl, calls, records } = controller({ dir, sprintId: 'new', answers: { ...NOT_AN_ANCESTOR, ...OK } });
+        await ctl.prepare('d');
         const [ev] = await ctl.recoverLeftover({ member: 'd' });
-        assert.equal(ev.status, 'verified');
-        assert.ok(calls.some((c) => c.command === 'node scripts/server.mjs stop'));
+        assert.equal(ev.status, 'failed');
+        assert.equal(ev.message, 'leftover instance from sprint old on member d could not be torn down: base commit not available.');
+        assert.ok(calls.every(isGit), `only git reads ran: ${JSON.stringify(calls)}`);
+        assert.ok(records.read('d', REPO, 'old'), 'kept');
+        const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.equal(pre.proceed, true, 'nothing ran, so nothing blocks');
+        assert.equal(ctl.warnings().filter((w) => w.includes('could not be torn down')).length, 1, 'reported once');
+        // A record with no sha at all: the same, with no git read of it.
+        const dir2 = tmpDir();
+        writeRawRecord(dir2, 'd', REPO, { sprintId: 'nosha', pid: 999999 });
+        const c2 = controller({ dir: dir2, sprintId: 'new' });
+        const [ev2] = await c2.ctl.recoverLeftover({ member: 'd' });
+        assert.match(ev2.message, /could not be torn down: base commit not available/);
+        assert.equal(c2.calls.length, 0);
+    });
+
+    test('a record of another repository is never read, torn down or removed, and never blocks', async () => {
+        const dir = tmpDir();
+        const file = writeRawRecord(dir, 'd', OTHER_REPO, { sprintId: 'other-repo-sprint', pid: 999999, baseSha: OLD });
+        const { ctl, calls } = controller({ dir, sprintId: 'mine', answers: { ...DERIVE_OLD, ...BAD } });
+        await ctl.prepare('d');
+        assert.deepEqual(await ctl.recoverLeftover({ member: 'd' }), []);
+        const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.equal(pre.proceed, true);
+        assert.equal(calls.length, 0);
+        assert.ok(fs.existsSync(file));
+    });
+
+    test('a target without a Teardown is never blocked by a record', async () => {
+        const dir = tmpDir();
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'old', pid: 999999, baseSha: OLD });
+        const { ctl } = controller({ dir, sprintId: 'new', sectionText: null, answers: { ...DERIVE_OLD, 'node old-status.mjs': { ok: false, output: '', exitCode: 1, error: 'Exit code 1' } } });
+        await ctl.prepare('d');
+        const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.equal(pre.proceed, true);
+        assert.equal(pre.event.status, 'failed', 'the leftover teardown ran and failed: a warning, not a block');
     });
 
     test('a record of another sprint whose engine still runs is left alone, never overwritten, and never blocks this deploy', async () => {
         const dir = tmpDir();
-        createInstanceRecords({ dir }).write('d', { sprintId: 'other', pid: 4242, teardown: extractTeardownSection(CROSS) });
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'other', pid: 4242, baseSha: OLD });
         const { ctl, calls, logs, records } = controller({ dir, sprintId: 'mine', isPidAlive: (p) => p === 4242, answers: OK });
+        await ctl.prepare('d');
         assert.deepEqual(await ctl.recoverLeftover({ member: 'd' }), []);
         assert.equal(calls.length, 0);
         assert.ok(logs.some((l) => /engine \(pid 4242\) is still running; it is left alone/.test(l)));
         const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         assert.equal(pre.proceed, true);
         assert.equal(calls.length, 0);
-        assert.equal(records.read('d', 'other').pid, 4242, 'the live sprint keeps its own record');
-        assert.equal(records.read('d', 'mine').sprintId, 'mine');
+        assert.equal(records.read('d', REPO, 'other').pid, 4242, 'the live sprint keeps its own record');
+        assert.equal(records.read('d', REPO, 'mine').sprintId, 'mine');
     });
 
-    test('a dead sprint record found before a deploy is torn down first; a failed one blocks the deploy and is kept', async () => {
+    test('a gone sprint record found before a deploy is torn down first; a failed one blocks the deploy and is kept', async () => {
         const dir = tmpDir();
-        createInstanceRecords({ dir }).write('d', { sprintId: 'other', pid: 4242, teardown: extractTeardownSection(CROSS) });
-        const { ctl, records } = controller({ dir, sprintId: 'mine', isPidAlive: () => false, answers: BAD });
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'other', pid: 4242, baseSha: OLD });
+        const { ctl, records } = controller({ dir, sprintId: 'mine', answers: { ...DERIVE_OLD, 'node old-status.mjs': { ok: false, output: '', exitCode: 1, error: 'Exit code 1' } } });
+        await ctl.prepare('d');
         const pre = await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         assert.equal(pre.proceed, false);
         assert.equal(pre.event.foreignSprintId, 'other');
         assert.match(pre.reason, /remove .*\.json/);
-        assert.equal(records.read('d', 'other').sprintId, 'other', 'the record of the instance still up is kept');
+        assert.equal(records.read('d', REPO, 'other').sprintId, 'other', 'the record of the instance still up is kept');
     });
 
     test('sprint end runs only a deploy whose teardown has not run, and uses the direct client after a stop', async () => {
         const direct = [];
-        const directExec = async ({ command }) => { direct.push(command); return { ok: true, output: 'stopped' }; };
+        const directExec = async ({ command }) => { direct.push(command); return { ok: true, output: 'stopped', exitCode: 0 }; };
         let stopped = false;
         const { ctl, calls } = controller({ answers: OK, directExec, isStopped: () => stopped });
-        // Deploy done, teardown already ran: nothing at the end.
+        await ctl.prepare('d');
         await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         await ctl.afterDeploy({ member: 'd', cycle: 1 });
         const before = calls.length;
         assert.deepEqual(await ctl.atEnd({ members: ['d'] }), []);
         assert.equal(calls.length, before);
-        // A stop between deploy and teardown: the end runs it through the direct client.
         await ctl.beforeDeploy({ member: 'd', cycle: 2 });
         stopped = true;
         const out = await ctl.atEnd({ members: ['d', 'other'], deadline: Date.now() + 30_000 });
@@ -350,14 +532,61 @@ describe('the instance record and the placements', () => {
         assert.equal(out[0].status, 'verified');
         assert.equal(calls.length, before, 'command() is not used after a stop');
         assert.ok(direct.includes('node scripts/server.mjs status'));
-        // ... and only once.
         assert.deepEqual(await ctl.atEnd({ members: ['d'] }), []);
+    });
+
+    test('a stop that cuts the teardown after the integration test: the end runs it again, and only a passed re-run is reported', async () => {
+        let stopped = false;
+        const direct = [];
+        const directExec = async ({ command }) => { direct.push(command); return { ok: true, output: 'stopped', exitCode: 0 }; };
+        const exec = async ({ command }) => {
+            if (command === 'node scripts/server.mjs stop') { stopped = true; return { ok: false, output: '', exitCode: null, error: 'cancelled', cancelled: true }; }
+            return { ok: true, output: '', exitCode: 0 };
+        };
+        const { ctl, records } = controller({ exec, directExec, isStopped: () => stopped });
+        await ctl.prepare('d');
+        await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        const ev = await ctl.afterDeploy({ member: 'd', cycle: 1 });
+        assert.equal(ev.status, 'interrupted');
+        assert.ok(records.read('d', REPO, 's1'), 'kept while the instance may be up');
+        const out = await ctl.atEnd({ members: ['d'], deadline: Date.now() + 30_000 });
+        assert.equal(out.length, 1);
+        assert.equal(out[0].status, 'verified');
+        assert.deepEqual(direct, ['sh scripts/stop.sh', 'node scripts/server.mjs stop', 'node scripts/server.mjs status']);
+        assert.deepEqual(ctl.warnings(), [], 'the cut attempt is no failure');
+        assert.equal(records.read('d', REPO, 's1'), null);
+    });
+
+    test('the end waits for a teardown still running, then runs it again if the stop cut it', async () => {
+        let stopped = false;
+        let release;
+        const gate = new Promise((r) => { release = r; });
+        const order = [];
+        const exec = async ({ command }) => {
+            if (command === 'sh scripts/stop.sh') { order.push('in-cycle start'); await gate; order.push('in-cycle cut'); return { ok: false, output: '', exitCode: null, error: 'cancelled', cancelled: true }; }
+            return { ok: true, output: '', exitCode: 0 };
+        };
+        const directExec = async ({ command }) => { order.push(`direct ${command}`); return { ok: true, output: 'stopped', exitCode: 0 }; };
+        const { ctl } = controller({ exec, directExec, isStopped: () => stopped });
+        await ctl.prepare('d');
+        await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        const running = ctl.afterDeploy({ member: 'd', cycle: 1 });
+        await new Promise((r) => setImmediate(r));
+        stopped = true;
+        const end = ctl.atEnd({ members: ['d'], deadline: Date.now() + 30_000 });
+        await new Promise((r) => setTimeout(r, 20));
+        release();
+        await running;
+        const out = await end;
+        assert.equal(out[0].status, 'verified');
+        assert.deepEqual(order.slice(0, 3), ['in-cycle start', 'in-cycle cut', 'direct sh scripts/stop.sh'], JSON.stringify(order));
     });
 
     test('sprint end with no time left keeps the record for the next sprint', async () => {
         const { ctl, records } = controller({ answers: OK });
+        await ctl.prepare('d');
         await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         assert.deepEqual(await ctl.atEnd({ members: ['d'], deadline: Date.now() - 1 }), []);
-        assert.ok(records.read('d', 's1'));
+        assert.ok(records.read('d', REPO, 's1'));
     });
 });

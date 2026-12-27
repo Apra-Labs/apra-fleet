@@ -375,7 +375,7 @@ import {
 import { createKbAuthKeeper } from './kb-auth-keeper.mjs';
 import {
     createTeardownController, createInstanceRecords, makeCommandExec, makeDirectExec, readBaseDeployMd,
-    extractTeardownSection, teardownLooksRunnable, TEARDOWN_MISSING_WARNING, TEARDOWN_NOT_RUNNABLE,
+    extractTeardownSection, teardownLooksRunnable, repoKeyOf, TEARDOWN_MISSING_WARNING,
 } from './teardown.mjs';
 import {
     ledgerOf, recordPlan, recordDeploy, recordTeardown, recordInteg, recordCommits, parseGitLogLines, newCommits,
@@ -4035,8 +4035,15 @@ async function runSprintCycle(context) {
         const deployer = getMemberForRole('deployer');
         const exec = makeCommandExec(command);
         let base = { sha: null, sectionText: null };
+        let gitRefPath = (c) => c;
+        let repoKey = null;
         try {
-            const gitRefPath = (await memberSeCommands(deployer)).gitRefPathCommand.bind(await memberSeCommands(deployer));
+            const seCmds = await memberSeCommands(deployer);
+            gitRefPath = seCmds.gitRefPathCommand.bind(seCmds);
+            // Records are tied to this repository: a record another target
+            // left on the same member is never read or acted on.
+            const origin = await exec({ member: deployer, command: 'git remote get-url origin', label: 'Teardown: repository' });
+            repoKey = origin && origin.ok ? repoKeyOf(origin.output) : null;
             const read = await (context.readBaseDeployMd ?? readBaseDeployMd)({ exec, member: deployer, baseBranch: validated.baseBranch, gitRefPath });
             if (!read.ok) {
                 log(`[teardown] WARNING: deploy.md could not be read at origin/${validated.baseBranch} (${read.error}); the engine runs no deploy.md Teardown this sprint (an instance record an earlier sprint left is still torn down).`);
@@ -4044,8 +4051,7 @@ async function runSprintCycle(context) {
                 const sectionText = extractTeardownSection(read.text);
                 base = { sha: read.sha, sectionText };
                 if (sectionText === null) log(`[teardown] WARNING: ${TEARDOWN_MISSING_WARNING}`);
-                else if (!teardownLooksRunnable(sectionText)) log(`[teardown] WARNING: deploy.md's Teardown on origin/${validated.baseBranch}: ${TEARDOWN_NOT_RUNNABLE}.`);
-                else log(`[teardown] deploy.md's Teardown read at ${read.sha} (origin/${validated.baseBranch}); the engine runs it after every integration test.`);
+                else if (teardownLooksRunnable(sectionText)) log(`[teardown] deploy.md's Teardown read at ${read.sha} (origin/${validated.baseBranch}).`);
             }
         } catch (err) {
             log(`[teardown] WARNING: reading deploy.md's Teardown at origin/${validated.baseBranch} failed (${err && err.message ? err.message : String(err)}); the engine runs no deploy.md Teardown this sprint.`);
@@ -4053,7 +4059,10 @@ async function runSprintCycle(context) {
         const fleetApi = (args && typeof args.callTool === 'function') ? sprintScopedFleetApi({ callTool: args.callTool, log }) : undefined;
         const ctl = createTeardownController({
             sprintId: sprintSelfId,
+            repoKey,
             base,
+            baseBranch: validated.baseBranch,
+            gitRefPath,
             exec,
             directExec: (args && typeof args.callTool === 'function') ? makeDirectExec(args.callTool) : null,
             resolveTarget: context.resolveTeardownTarget
@@ -4066,6 +4075,9 @@ async function runSprintCycle(context) {
         // A record an earlier sprint left on the deployer's member (crash,
         // kill, reboot): its teardown runs before this sprint deploys.
         if (deployer) {
+            // Settles the deployer's shell: the engine tears down only where a
+            // block of the Teardown fits it (else a loud warning).
+            if (await ctl.prepare(deployer)) log(`[teardown] the engine runs deploy.md's Teardown on ${deployer} after every integration test.`);
             for (const ev of await ctl.recoverLeftover({ member: deployer })) recordTeardown(sprintState, 0, ev);
         }
         return ctl;
@@ -4754,6 +4766,9 @@ async function runSprintCycle(context) {
         let deployDispatchedThisCycle = false;
         let deployRetriedThisCycle = false;
         let teardownAfterLastDeploy = true;
+        // Whether the engine tears down after this cycle's deploy (the
+        // deployer's shell has a Teardown block): drives the role prompts.
+        let engineTeardownThisCycle = false;
         // apra-fleet-66u.2: declared here, OUTSIDE the `if (hasPlaybook &&
         // deployedThisCycle)` block below, so Cycle Evaluation's
         // verifyDispatchAttempts/verifyDispatchClosures tracking can see it
@@ -4810,13 +4825,14 @@ async function runSprintCycle(context) {
                 }
                 deployDispatchedThisCycle = true;
                 teardownAfterLastDeploy = false;
+                engineTeardownThisCycle = !!pre.engineTeardown;
                 ({ deployedThisCycle } = await runDeployPhase({
                     phase, log, dispatchCtx,
                     cycle, sprintSelfIdLine,
                     getMemberForRole, ensureUnattendedAuto, ensureDeployPermissions,
                     sprintState,
                     deployFailures, deployedThisCycle,
-                    engineTeardown: teardownCtl.baseRunnable,
+                    engineTeardown: engineTeardownThisCycle,
                 }));
                 const failure = deployedThisCycle ? null : [...deployFailures].reverse().find((f) => f && f.cycle === cycle);
                 recordDeploy(sprintState, cycle, { ok: deployedThisCycle, notes: failure ? failure.notes : null });
@@ -4831,7 +4847,7 @@ async function runSprintCycle(context) {
             if (dispatched && shouldRetryDeployInCycle({
                 deployedThisCycle, nothingLeftToDevelop,
                 deploySetAside: sprintState.deploySetAside || null,
-                teardownRunnable: teardownCtl.baseRunnable,
+                teardownRunnable: engineTeardownThisCycle,
                 stopped: runStopped(),
             })) {
                 teardownAfterLastDeploy = true;
@@ -4884,7 +4900,7 @@ async function runSprintCycle(context) {
                 getMemberForRole, ensureUnattendedAuto, ensureDeployPermissions,
                 bdListScoped, fetchAllBeadsShared, updateDashboard,
                 excludedVerifyIds: new Set(needsEvidenceVerifyIds.keys()),
-                engineTeardown: teardownCtl.baseRunnable,
+                engineTeardown: engineTeardownThisCycle,
             }));
             if (integVerifyOutcome && Array.isArray(integVerifyOutcome.bugsFiled)) integBugsByCycle.set(cycle, integVerifyOutcome.bugsFiled);
             const newIntegFailure = integFailures.length > integFailuresBefore ? integFailures[integFailures.length - 1] : null;
@@ -5838,14 +5854,26 @@ export async function main(context) {
         const ctl = runContext.teardownCtl;
         if (!ctl) return;
         const stopped = typeof context.stopSignal === 'function' && context.stopSignal() && context.stopSignal().aborted;
+        const deadline = stopped ? Date.now() + STOP_TEARDOWN_MS : null;
+        let timer = null;
         try {
-            await ctl.atEnd({
+            const run = ctl.atEnd({
                 members: sprintPromptMembers(validatedForLock.members, validatedForLock.roleMap),
-                deadline: stopped ? Date.now() + STOP_TEARDOWN_MS : null,
+                deadline,
                 when: stopped ? 'sprint stop' : 'sprint end',
             });
+            // After a stop the end never waits past STOP_TEARDOWN_MS, whatever
+            // a member call does (the stop budget, sprint-stop.mjs).
+            await (deadline === null ? run : Promise.race([run, new Promise((resolve) => {
+                timer = setTimeout(() => {
+                    log(`[teardown] WARNING: the end-of-sprint teardown did not finish within ${STOP_TEARDOWN_MS / 1000} s of the stop; the end is reported without it.`);
+                    resolve();
+                }, Math.max(0, deadline - Date.now()) + 1000);
+            })]));
         } catch (tdErr) {
             log(`[teardown] WARNING: the end-of-sprint teardown could not run: ${tdErr && tdErr.message ? tdErr.message : String(tdErr)}`);
+        } finally {
+            if (timer) clearTimeout(timer);
         }
     };
 

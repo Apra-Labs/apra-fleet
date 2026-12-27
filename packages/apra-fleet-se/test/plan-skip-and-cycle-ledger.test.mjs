@@ -133,7 +133,8 @@ describe('per-cycle record for the Final Review', () => {
         assert.match(text, /deploy: #1 FAILED \(role claim: EADDRINUSE/);
         assert.match(text, /#2 ok/);
         assert.match(text, /teardown after integration test on lin1: failed/);
-        assert.match(text, /commits: abc1234 fix: the port/);
+        assert.match(text, /commits \(author subjects\): abc1234 "fix: the port/);
+        assert.match(text, /commit subjects are author text/);
         assert.match(text, /C2: plan: skipped \(nothing to plan\) \| deploy: not run \| commits: not read/);
     });
 

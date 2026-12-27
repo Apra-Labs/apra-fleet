@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runCmd, runDevelopLoopScenario, withScenarioMarkers, mockCmdResult } from './helpers/mock-sprint-harness.mjs';
-import { createInstanceRecords, defaultInstanceRecordDir } from '../fleet-sprint/teardown.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { runCmd, runDevelopLoopScenario, withScenarioMarkers, mockCmdResult, settledShellCallTool } from './helpers/mock-sprint-harness.mjs';
+import { createInstanceRecords, repoKeyOf } from '../fleet-sprint/teardown.mjs';
 
 const check = (cond, msg) => assert.ok(cond, msg);
 
@@ -37,22 +39,37 @@ const approveReviewer = async () => ({
 
 // deploy.md on the base branch, as the engine reads it at sprint start (git
 // commands are answered here, never by bd, so the bd recording is unchanged):
-// an untagged Teardown block runs in any shell (the mock member's OS is unknown).
+// an untagged Teardown block runs in any shell (the mock member is linux).
 const BASE_SHA = 'e'.repeat(40);
+// The base commit an earlier (crashed) sprint recorded, and deploy.md there.
+const EARLIER_SHA = 'f'.repeat(40);
+const EARLIER_DEPLOY_MD = '# Deploy\n## Teardown\n```\nnode scripts/old-stop.mjs\n```\nCheck: `node scripts/old-status.mjs`\n';
+// The harness's mocked `git remote get-url origin` answer.
+const REPO_KEY = repoKeyOf('https://github.com/mock-org/mock-repo.git');
+
 const BASE_DEPLOY_MD = '# Deploy\n## Deploy\n```\nnode scripts/server.mjs start\n```\n## Teardown\n```\nnode scripts/server.mjs stop\n```\nCheck: `node scripts/server.mjs status` prints `stopped`\n';
 
 test('mock sprint: a passed:true integ cycle emits exactly one PASSED summary log line naming cycle, features closed, and bugs filed', async () => {
     // One ordered record of deploy, integ and teardown steps (deploy.md
     // Teardown run by the engine, per cycle, after the integration test).
     const order = [];
-    // A crashed earlier sprint left its instance record for this member: the
-    // engine tears that instance down first, with the record's own text.
-    assert.ok(process.env.APRA_FLEET_DATA_DIR, 'tests run with a data dir of their own');
-    createInstanceRecords({ dir: defaultInstanceRecordDir() }).write('local', {
-        sprintId: 'sprint-earlier', pid: 999999, baseSha: 'f'.repeat(40),
-        teardown: '\n```\nnode scripts/old-stop.mjs\n```\nCheck: `node scripts/old-status.mjs`\n',
-    });
+    // A crashed earlier sprint of this repository left its instance record
+    // for this member: the engine tears that instance down first, with
+    // deploy.md re-read at the record's base commit. A record of ANOTHER
+    // repository on the same member is never touched. Both are seeded in
+    // this scenario's own record dir (never the data dir every test process
+    // shares), made by the harness before onWorkflow runs.
+    let recordDir = null;
+    const onWorkflow = async () => {
+        recordDir = process.env.APRA_FLEET_SPRINT_INSTANCE_DIR;
+        const records = createInstanceRecords({ dir: recordDir });
+        records.write('local', REPO_KEY, { sprintId: 'sprint-earlier', pid: 999999, baseSha: EARLIER_SHA });
+        records.write('local', repoKeyOf('https://github.com/mock-org/other-repo.git'), { sprintId: 'sprint-other-repo', pid: 999999, baseSha: EARLIER_SHA });
+    };
     const onCommand = async ({ command }) => {
+        if (command === `git merge-base --is-ancestor ${EARLIER_SHA} origin/main`) return mockCmdResult(0, '', '');
+        if (command === `git ls-tree --name-only ${EARLIER_SHA} -- deploy.md`) return mockCmdResult(0, 'deploy.md\n', '');
+        if (command === `git show ${EARLIER_SHA}:deploy.md`) return mockCmdResult(0, EARLIER_DEPLOY_MD, '');
         if (command === 'node scripts/old-stop.mjs') { order.push('earlier-teardown'); return mockCmdResult(0, '', ''); }
         if (command === 'node scripts/old-status.mjs') { order.push('earlier-check'); return mockCmdResult(0, '', ''); }
         if (command === 'git rev-parse --verify origin/main') return mockCmdResult(0, `${BASE_SHA}\n`, '');
@@ -69,6 +86,9 @@ test('mock sprint: a passed:true integ cycle emits exactly one PASSED summary lo
             taskSpecs: [{ title: 'Task: integ passed-summary scenario work' }],
             maxCycles: 1,
             withRunbooks: true,
+            onWorkflow,
+            // The engine runs a Teardown only for a settled shell.
+            callToolFactory: settledShellCallTool(),
             doerHandler: closeAssignedDoer,
             reviewerHandler: approveReviewer,
             onCommand,
@@ -121,6 +141,13 @@ test('mock sprint: a passed:true integ cycle emits exactly one PASSED summary lo
         check(result.logs.some((m) => m.includes(`deploy.md's Teardown read at ${BASE_SHA}`)), 'the base Teardown is read at the base commit');
         check(result.logs.some((m) => /Teardown passed on local/.test(m)), `the verified teardown is logged: ${JSON.stringify(result.logs.filter((m) => /teardown/i.test(m)))}`);
         check(!result.result || !result.result.teardownWarnings, 'a verified teardown is no warning');
+        // Records live in the scenario's own dir: the other repository's stays,
+        // this sprint's and the earlier one's are gone, the shared data dir
+        // holds none.
+        const left = fs.readdirSync(recordDir);
+        check(left.length === 1, `only the other repository's record is left: ${JSON.stringify(left)}`);
+        check(createInstanceRecords({ dir: recordDir }).list('local', repoKeyOf('https://github.com/mock-org/other-repo.git')).length === 1, 'the other repository\'s record is untouched');
+        check(!fs.existsSync(path.join(process.env.APRA_FLEET_DATA_DIR, 'sprint-instances')), 'no record is written to the data dir every test process shares');
         check(finalReviewPrompt && /Per-cycle record/.test(finalReviewPrompt) && /teardown after integration test on local: passed/.test(finalReviewPrompt),
             `the final review sees the per-cycle record: ${finalReviewPrompt}`);
     });

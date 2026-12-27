@@ -22,7 +22,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runCmd, runDevelopLoopScenario, withScenarioMarkers, withStagedBodies, mockCmdResult } from './helpers/mock-sprint-harness.mjs';
+import { runCmd, runDevelopLoopScenario, withScenarioMarkers, withStagedBodies, mockCmdResult, settledShellCallTool } from './helpers/mock-sprint-harness.mjs';
 import { TEARDOWN_MISSING_WARNING } from '../fleet-sprint/teardown.mjs';
 
 const DEPLOY_NOTES = 'smoke test could not reach the sandbox instance on port 4100';
@@ -248,6 +248,7 @@ test('mock sprint: deploy.md Teardown -- teardown right after a failed deploy, a
         let deployCalls = 0;
         const run = await runDevelopLoopScenario('deploytdfail', {
             onCommand,
+            callToolFactory: settledShellCallTool(),
             members: ['local'],
             taskSpecs: [{ title: 'Task: work deployed on the second attempt' }],
             maxCycles: 3,
@@ -309,6 +310,7 @@ test('mock sprint: a deploy that fails twice in one cycle with nothing left to d
         let deployCalls = 0;
         const run = await runDevelopLoopScenario('deploytwicefail', {
             onCommand,
+            callToolFactory: settledShellCallTool(),
             members: ['local'],
             taskSpecs: [{ title: 'Task: work that is done but cannot be deployed' }],
             maxCycles: 3,

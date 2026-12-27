@@ -187,15 +187,20 @@ own role definition):
   sprint reports its end (also after a stop). It is never run by an AI role and
   never taken from the sprint branch: the engine reads it from `deploy.md` on
   the base branch when the sprint starts. Write it as:
-  1. one or more fenced code blocks, one command per line. A block tagged
-     `sh` / `bash` runs only on a member whose shell is POSIX (Linux, macOS,
-     and Windows with Git Bash); a block tagged `powershell` / `pwsh` only on
-     a PowerShell member; an untagged block in any shell (for one
+  1. one or more fenced code blocks, one command per line. Each line runs as
+     its own command, so a `cd` or a variable set on one line does not carry
+     over to the next. The block is chosen by the member's shell: a block
+     tagged `sh` / `bash` runs only on a member whose shell is POSIX (Linux,
+     macOS, and Windows with Git Bash); a block tagged `powershell` / `pwsh`
+     only on a PowerShell member; an untagged block in any shell (for one
      cross-platform command such as `node scripts/server.mjs stop`). A member
-     with no matching block runs nothing and the sprint reports it.
+     with no matching block, or whose shell cannot be read, runs nothing: the
+     sprint warns (naming member and shell) and the deploy and test roles keep
+     their own teardown instructions.
   2. a `Check:` line (or `Check (sh):` / `Check (powershell):`) outside the
      blocks: a command in backticks, optionally followed by the text its
-     output must contain, also in backticks.
+     output must contain, also in backticks. A Check line with no command in
+     backticks is prose and is not run.
 
   ````markdown
   ## Teardown
@@ -205,8 +210,12 @@ own role definition):
   Check: `node scripts/server.mjs status` prints `stopped`
   ````
 
-  The teardown passed when every command exited 0 and the check command
-  exited 0 and printed the expected text. A failed teardown is reported
+  The teardown passed when every command exited 0 and the check passed. With
+  an expected text, the text decides: the check passes when its output
+  contains it, whatever its exit code, so a probe that fails once nothing runs
+  is fine (`` Check: `curl -s -o /dev/null -w %{http_code} http://localhost:3001/health` prints `000` ``).
+  Without an expected text, the check passes when it exits 0. A check that
+  times out or cannot run never passes. A failed teardown is reported
   (member, commands, check output) as a sprint warning; the next deploy on that
   member runs the teardown first and is not started if it fails again. When a
   deploy fails with nothing left to develop and the teardown after it passed,
@@ -214,11 +223,18 @@ own role definition):
   deploy fails too, the sprint ends as not passed, naming the deploy failure,
   and the work stays on its branch. Rules:
   stopping nothing must succeed (running it twice, or with nothing up, must
-  exit 0 -- so use a check that exits 0 when everything is gone); stop what the
+  exit 0); stop what the
   deploy started (a pid file or the project's own stop script), never
   "whatever listens on port X", which on a shared machine may be someone
   else's program. A Teardown without commands or without a Check line is not
   run ("teardown is not runnable: write commands and a Check line").
+  Before each deploy the engine notes, in the fleet data directory, that an
+  instance of this repository may be up on that member (member, repository,
+  sprint, base commit; never command text). A note left by a sprint that
+  crashed is acted on by the next sprint of the same repository on that
+  member: it re-reads `deploy.md` at the noted base commit and runs that
+  Teardown; when that commit is not on the base branch it runs nothing and
+  reports the leftover instance.
 - A sandbox / isolated test-deploy mode (optional) -- if `deploy.md` distinguishes
   one from its production deploy, sprint-dispatched deploys (always for
   integration/regression testing) use it and leave the instance running for the

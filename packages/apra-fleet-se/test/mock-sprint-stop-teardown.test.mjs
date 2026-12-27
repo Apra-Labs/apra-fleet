@@ -41,6 +41,7 @@ test('mock sprint: a stop after the deploy tears down through the direct client,
                     events.push(`direct: ${cmd}`);
                     return mockCmdResult(0, /status/.test(cmd) ? 'stopped\n' : '', '');
                 }
+                if (name === 'member_detail') return { content: [{ text: JSON.stringify({ vcsProvider: 'github', folder: '/mock-member/work', os: 'linux', shell: 'bash' }) }] };
                 return base(name, toolArgs);
             };
             let threw = null;
