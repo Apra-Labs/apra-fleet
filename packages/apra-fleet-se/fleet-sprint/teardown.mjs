@@ -728,6 +728,9 @@ export function makeCommandExec(command) {
         try {
             const out = await command(cmd, { member_name: member, label, ...limitsFor(deadline) });
             const text = typeof out === 'string' ? out : (out && typeof out.output === 'string' ? out.output : '');
+            // A server without a structured exit code: command() hands back the raw text.
+            const code = Number((/^Exit code: (-?\d+)(?:\r?\n|$)/.exec(text) || [])[1] || 0);
+            if (code !== 0) return { ok: false, output: stdoutOfText(text), exitCode: code, error: `Exit code ${code}: ${text}` };
             return { ok: true, output: stdoutOfText(text), exitCode: 0, error: null };
         } catch (err) {
             const message = err && err.message ? err.message : String(err);

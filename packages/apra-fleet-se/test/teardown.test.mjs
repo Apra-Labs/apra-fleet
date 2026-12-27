@@ -391,8 +391,11 @@ describe('exec adapters keep the exit code and stdout, and stay inside the time 
             if (cmd === 'probe') throw new CommandError('[Command Failed] Exit code 7: ...', { details: { exitCode: 7, text: 'Exit code: 7\n000\n[stderr]\nstopped' } });
             if (cmd === 'stop') throw new CancelledError('stopped');
             if (cmd === 'timeout') throw new CommandError('[Command Failed] timeout', { details: { reason: 'timeout', text: 'stopped' } });
+            if (cmd === 'old server') return 'Exit code: 3\nrunning';
             return 'Exit code: 0\nok\n[stderr]\nstopped';
         });
+        const old = await exec({ member: 'm', command: 'old server' });
+        assert.deepEqual([old.ok, old.exitCode, old.output], [false, 3, 'running'], 'a non-zero exit in the text only is a failure');
         assert.deepEqual(await exec({ member: 'm', command: 'probe' }), { ok: false, output: '000', exitCode: 7, error: '[Command Failed] Exit code 7: ...' });
         assert.equal((await exec({ member: 'm', command: 'stop' })).cancelled, true);
         const t = await exec({ member: 'm', command: 'timeout' });

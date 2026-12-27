@@ -4283,7 +4283,7 @@ async function runSprintCycle(context) {
         }
         pendingRejectedNewTasks = planOutcome.pendingRejectedNewTasks;
         const { planCapDeferredIds, lastVerdict, planningRounds } = planOutcome;
-        if (!planSkip.skip) recordPlan(sprintState, cycle, `plan review ${lastVerdict && lastVerdict.dispatchFailed ? 'gave no verdict (the reviewer did not answer)' : lastVerdict && lastVerdict.verdict ? lastVerdict.verdict : '(none)'} after ${planningRounds} round(s)`);
+        if (!planSkip.skip) recordPlan(sprintState, cycle, `plan review ${lastVerdict && lastVerdict.verdict ? lastVerdict.verdict : '(none)'} after ${planningRounds} round(s)`);
         // Beads the planner just created (rework tasks especially) join the
         // lineage of the operator decisions they fall under, so their doer and
         // reviewer dispatches carry the binding answer (decision-binding.mjs).
