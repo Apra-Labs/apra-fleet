@@ -203,12 +203,28 @@ own role definition):
      blocks: a command in backticks, optionally followed by the text its
      output must contain, also in backticks (`**Check:**` in bold is fine).
 
-  Anything the engine does not fully understand makes the Teardown not
-  runnable, and then nothing in it runs: a code fence that is never closed, a
-  Check line whose command is not in backticks, or an expected text written
-  without backticks. A fence's language is the first word of its info string
-  (`` ```sh title=stop `` is an `sh` block). The section ends at the next
-  level-1 or level-2 heading.
+  The engine reads this section more strictly than a Markdown viewer, so a
+  line runs only when every reader sees it as a command:
+  1. Only a code fence that starts at the very start of a line (no indent) at
+     the section's top level runs. A fence that is indented (spaces or a
+     tab), quoted (`> `), in a list item, inside an HTML block, or inside
+     another fence makes the Teardown not runnable.
+  2. HTML comments (`<!-- ... -->`) are removed first: a block you commented
+     out never runs. A comment that is never closed makes the Teardown not
+     runnable.
+  3. A `Check:` line counts only at the start of a line (a `-` bullet is
+     fine). A Check line that is quoted, indented as code, in a numbered list
+     or inside a fence makes the Teardown not runnable.
+  4. The section ends at the next level-1 or level-2 heading, written with
+     `#`/`##` or as a text line underlined with `===` or `---`. A second
+     Teardown heading in `deploy.md` makes the Teardown not runnable.
+  5. A fence that is never closed, a Check line whose command is not in
+     backticks, or an expected text written without backticks also makes it
+     not runnable. A fence's language is the first word of its info string
+     (`` ```sh title=stop `` is an `sh` block).
+
+  When the Teardown is not runnable nothing in it runs, and the warning names
+  the line (counted from the line after the Teardown heading).
 
   ````markdown
   ## Teardown

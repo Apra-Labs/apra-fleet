@@ -88,9 +88,43 @@ function shellOfTag(tag) {
     return 'other';
 }
 
-/** An opening code fence: its marker and the first word of its info string. */
-function fenceOpenOf(line) {
-    const m = String(line).match(/^\s*(`{3,}|~{3,})(.*)$/);
+/*
+ * The Markdown rule of the Teardown section. It is stricter than CommonMark
+ * on purpose: the engine runs these commands outside any AI permission rule,
+ * so a line runs only when every Markdown reader sees it as a command.
+ *
+ * - Only a fence at the very start of a line (no indent) at the section's top
+ *   level opens a runnable block. A fence-like line that is indented (spaces
+ *   or a tab), quoted (`> `), in a list item (`- `, `1. `), inside an HTML
+ *   block or comment, or inside another fence makes the section not runnable.
+ * - HTML comments (`<!-- ... -->`) are removed before anything else; a
+ *   comment that is never closed makes the section not runnable.
+ * - A Check line is read only at the top level (0-3 spaces, an optional
+ *   `-`/`*`/`+` bullet). A Check line that is quoted, indented as code, in a
+ *   numbered list, in an HTML block or inside a fence makes the section not
+ *   runnable.
+ * - The section ends at the next level-1 or level-2 heading, ATX (`#`, `##`)
+ *   or setext (a text line underlined with `===` or `---`). A second Teardown
+ *   heading anywhere in deploy.md makes the section not runnable.
+ * Every such issue names the line; a section with an issue runs nothing.
+ */
+
+/** A line that starts a fence once its indent, quote markers and list markers are removed. */
+const FENCE_LIKE = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t>]+)*(`{3,}|~{3,})/;
+/** Indent, quote markers and list markers in front of a line's content. */
+const BLOCK_PREFIX = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t>]+)*/;
+/** An HTML block start other than a comment (the comment is removed first). */
+const HTML_START = /^ {0,3}<[A-Za-z/?!]/;
+/** An ATX heading: level and text. */
+const ATX = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+/** A setext underline (also a thematic break when no text line is above it). */
+const UNDERLINE = /^ {0,3}(=+|-+)[ \t]*$/;
+/** A thematic break or underline-like line: never the text of a setext heading. */
+const BREAK_LIKE = /^ {0,3}([-*_=])(?:[ \t]*\1){2,}[ \t]*$/;
+
+/** A fence open with 0-3 spaces of indent (CommonMark), or none when maxIndent is 0: its marker and info string's first word. */
+function fenceOpenOf(line, maxIndent = 3) {
+    const m = String(line).match(maxIndent === 0 ? /^(`{3,}|~{3,})(.*)$/ : /^ {0,3}(`{3,}|~{3,})(.*)$/);
     if (!m) return null;
     const info = m[2].trim();
     // CommonMark: a backtick fence's info string has no backtick.
@@ -98,50 +132,123 @@ function fenceOpenOf(line) {
     return { marker: m[1], tag: info.split(/\s+/)[0] || '' };
 }
 
-/** Whether `line` closes the fence `open`: the same character, at least as long, nothing else. */
+/** Whether `line` closes the fence `open`: 0-3 spaces, the same character, at least as long, nothing else. */
 function closesFence(line, open) {
-    const m = String(line).match(/^\s*(`{3,}|~{3,})\s*$/);
+    const m = String(line).match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
     return !!m && m[1][0] === open.marker[0] && m[1].length >= open.marker.length;
 }
 
 /**
- * The body of deploy.md's Teardown section (text after the `## Teardown`
- * line up to the next level-1 or level-2 heading outside a code fence), or
- * null when the section is absent.
+ * Removes HTML comments from one line outside a fence. `state.open` carries
+ * a comment across lines; `state.line` is the index it opened on.
+ */
+function stripComments(line, state, index) {
+    let out = '';
+    let rest = String(line);
+    while (rest.length > 0) {
+        if (state.open) {
+            const j = rest.indexOf('-->');
+            if (j < 0) return out;
+            rest = rest.slice(j + 3);
+            state.open = false;
+        } else {
+            const i = rest.indexOf('<!--');
+            if (i < 0) return out + rest;
+            out += rest.slice(0, i);
+            rest = rest.slice(i + 4);
+            state.open = true;
+            state.line = index;
+        }
+    }
+    return out;
+}
+
+function isTeardownTitle(text) {
+    return String(text || '').trim().toLowerCase() === TEARDOWN_HEADING.toLowerCase();
+}
+
+/**
+ * Classifies deploy.md lines for finding headings: each line is
+ * 'blank', 'fence' (an open, body or close line), 'comment' (all comment),
+ * 'atx' (with level and text) or 'text'.
+ */
+function classifyLines(lines) {
+    const out = [];
+    let fence = null;
+    const comment = { open: false, line: -1 };
+    for (let i = 0; i < lines.length; i++) {
+        const raw = lines[i];
+        if (fence) {
+            if (closesFence(raw, fence)) fence = null;
+            out.push({ kind: 'fence', raw });
+            continue;
+        }
+        const had = comment.open || raw.includes('<!--');
+        const text = stripComments(raw, comment, i);
+        if (!text.trim()) { out.push({ kind: had && raw.trim() ? 'comment' : 'blank', raw }); continue; }
+        const open = fenceOpenOf(text);
+        if (open) { fence = open; out.push({ kind: 'fence', raw }); continue; }
+        const atx = text.match(ATX);
+        if (atx) { out.push({ kind: 'atx', level: atx[1].length, title: atx[2] || '', raw }); continue; }
+        out.push({ kind: 'text', text, raw });
+    }
+    return out;
+}
+
+/** The setext level an underline at `i` gives the line above it, or 0. */
+function setextLevelAt(cls, i) {
+    if (i < 1 || cls[i].kind !== 'text') return 0;
+    const m = cls[i].text.match(UNDERLINE);
+    if (!m) return 0;
+    const prev = cls[i - 1];
+    if (prev.kind !== 'text' || BREAK_LIKE.test(prev.text)) return 0;
+    return m[1][0] === '=' ? 1 : 2;
+}
+
+/** Where a Teardown heading is at `i`: the first line after it, or -1. */
+function teardownStartAt(cls, i) {
+    const c = cls[i];
+    if (c.kind === 'atx' && c.level === 2 && isTeardownTitle(c.title)) return i + 1;
+    if (setextLevelAt(cls, i) === 2 && isTeardownTitle(cls[i - 1].text) && (i < 2 || cls[i - 2].kind !== 'text')) return i + 1;
+    return -1;
+}
+
+/**
+ * The body of deploy.md's Teardown section (text after the Teardown heading
+ * up to the next level-1 or level-2 heading, ATX or setext, outside a code
+ * fence and HTML comment), or null when the section is absent. A second
+ * Teardown heading in deploy.md is appended to the body as a `## Teardown`
+ * line, which parseTeardownSection() reports as an issue.
  * @param {string} deployMd
  * @returns {string|null}
  */
 export function extractTeardownSection(deployMd) {
     const lines = String(deployMd ?? '').replace(/\r\n?/g, '\n').split('\n');
+    const cls = classifyLines(lines);
     let start = -1;
-    let fence = null;
-    for (let i = 0; i < lines.length; i++) {
-        if (fence) { if (closesFence(lines[i], fence)) fence = null; continue; }
-        const open = fenceOpenOf(lines[i]);
-        if (open) { fence = open; continue; }
-        if (/^##\s+Teardown\s*$/i.test(lines[i])) { start = i + 1; break; }
-    }
+    for (let i = 0; i < cls.length && start < 0; i++) start = teardownStartAt(cls, i);
     if (start < 0) return null;
-    const out = [];
-    fence = null;
-    for (let i = start; i < lines.length; i++) {
-        if (fence) {
-            if (closesFence(lines[i], fence)) fence = null;
-        } else {
-            const open = fenceOpenOf(lines[i]);
-            if (open) fence = open;
-            else if (/^#{1,2}\s/.test(lines[i])) break;
-        }
-        out.push(lines[i]);
+    let end = lines.length;
+    for (let j = start; j < cls.length; j++) {
+        if (cls[j].kind === 'atx' && cls[j].level <= 2) { end = j; break; }
+        if (setextLevelAt(cls, j) > 0) { end = j - 1; break; }
+    }
+    const out = lines.slice(start, Math.max(start, end));
+    for (let k = end; k < cls.length; k++) {
+        if (teardownStartAt(cls, k) >= 0) { out.push(`## ${TEARDOWN_HEADING} (a second Teardown heading, deploy.md line ${k + 1})`); break; }
     }
     return out.join('\n');
 }
 
+/** A line that reads as a Check line once its indent, quote and list markers are removed. */
+function checkLike(text) {
+    return parseCheckLine(String(text).replace(BLOCK_PREFIX, '')) !== null;
+}
+
 /**
- * Parses a Teardown section body. Anything the parser does not fully
- * understand -- a fence that is never closed, a Check line whose command or
- * expected text is not in backticks -- is an issue, and a section with an
- * issue is not runnable: nothing in it is executed.
+ * Parses a Teardown section body under the rule above. Anything the parser
+ * does not fully understand is an issue naming the line, and a section with
+ * an issue is not runnable: nothing in it is executed.
  * @param {string|null} section extractTeardownSection()'s result
  * @returns {{ present: boolean, blocks: Array<{ shell: string, tag: string, commands: string[] }>,
  *   checks: Array<{ shell: string, command: string, expect: string|null }>, issues: string[] }}
@@ -151,21 +258,53 @@ export function parseTeardownSection(section) {
     const blocks = [];
     const checks = [];
     const issues = [];
+    const at = (i, raw) => `line ${i + 1} of the Teardown section ("${clipLine(raw)}")`;
+    const lines = String(section).replace(/\r\n?/g, '\n').split('\n');
     let fence = null;
-    for (const raw of String(section).split('\n')) {
+    let html = false;
+    const comment = { open: false, line: -1 };
+    for (let i = 0; i < lines.length; i++) {
+        const raw = lines[i];
         if (fence) {
             if (closesFence(raw, fence.open)) { blocks.push(fence.block); fence = null; continue; }
+            if (FENCE_LIKE.test(raw)) { issues.push(`${at(i, raw)} is a fence inside another code fence`); continue; }
+            if (checkLike(raw)) { issues.push(`${at(i, raw)} is a Check line inside a code fence`); continue; }
             const line = raw.trim();
             if (line && !line.startsWith('#')) fence.block.commands.push(line);
             continue;
         }
-        const open = fenceOpenOf(raw);
-        if (open) { fence = { open, block: { shell: shellOfTag(open.tag), tag: open.tag, commands: [] } }; continue; }
-        const check = parseCheckLine(raw);
+        const had = comment.open || raw.includes('<!--');
+        const text = stripComments(raw, comment, i);
+        if (!text.trim()) { if (!had) html = false; continue; }
+        if (had && (FENCE_LIKE.test(text) || checkLike(text))) {
+            issues.push(`${at(i, raw)} puts a code fence or Check line on a line with an HTML comment`);
+            continue;
+        }
+        if (HTML_START.test(text)) html = true;
+        if (html) {
+            if (FENCE_LIKE.test(text) || checkLike(text)) issues.push(`${at(i, raw)} is a code fence or Check line inside an HTML block`);
+            continue;
+        }
+        const atx = text.match(ATX);
+        if (atx && atx[1].length <= 2) {
+            issues.push(isTeardownTitle(String(atx[2] || '').replace(/\s*\(a second Teardown heading.*$/, ''))
+                ? `deploy.md has more than one Teardown section: "${clipLine(raw)}"`
+                : `${at(i, raw)} is a heading inside the Teardown section`);
+            continue;
+        }
+        const open = fenceOpenOf(text, 0);
+        if (open) { fence = { open, line: i, block: { shell: shellOfTag(open.tag), tag: open.tag, commands: [] } }; continue; }
+        if (FENCE_LIKE.test(text)) {
+            issues.push(`${at(i, raw)} is a code fence that is indented, quoted or in a list; only a fence at the start of a line runs`);
+            continue;
+        }
+        const check = parseCheckLine(text);
         if (check && check.problem) issues.push(check.problem);
         else if (check) checks.push(check);
+        else if (checkLike(text)) issues.push(`${at(i, raw)} is a Check line that is quoted, indented as code or in a numbered list; write it at the start of a line`);
     }
-    if (fence) issues.push(`a code fence (${fence.open.marker}${fence.open.tag}) is never closed`);
+    if (fence) issues.push(`a code fence (${fence.open.marker}${fence.open.tag}) is never closed: it opens on ${at(fence.line, lines[fence.line])}`);
+    if (comment.open) issues.push(`an HTML comment opened on ${at(comment.line, lines[comment.line])} is never closed`);
     return { present: true, blocks, checks, issues };
 }
 
@@ -178,7 +317,7 @@ export function parseTeardownSection(section) {
  * @param {string} raw
  */
 export function parseCheckLine(raw) {
-    const m = String(raw).match(/^\s*(?:[-*+]\s+)?[*_]*Check(?:\s*\(\s*([A-Za-z0-9_+-]+)\s*\))?[*_]*\s*:[*_]*\s*(.*?)\s*$/i);
+    const m = String(raw).match(/^ {0,3}(?:[-*+]\s+)?[*_]*Check(?:\s*\(\s*([A-Za-z0-9_+-]+)\s*\))?[*_]*\s*:[*_]*\s*(.*?)\s*$/i);
     if (!m) return null;
     const shell = m[1] ? shellOfTag(m[1]) : 'any';
     const rest = m[2];

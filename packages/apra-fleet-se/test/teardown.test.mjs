@@ -117,9 +117,6 @@ describe('Markdown forms: bold labels, fence info strings, unbalanced fences, se
         const r = await runTeardown({ sectionText: extractTeardownSection(text), member: 'm', target: LINUX, exec });
         assert.equal(r.status, 'not-runnable');
         assert.equal(calls.length, 0);
-        // A longer or tilde fence closes only on its own kind.
-        const tilde = parseTeardownSection('~~~~\nnode stop.mjs\n```\nstill inside\n~~~~\nCheck: `node status.mjs`\n');
-        assert.deepEqual(tilde.blocks[0].commands, ['node stop.mjs', '```', 'still inside']);
     });
     test('the section ends at a level-1 heading too; a heading inside a fence does not end it', () => {
         const text = '## Teardown\n```\n# a comment line\nnode stop.mjs\n```\nCheck: `node status.mjs`\n# Rollback\n```\nrm -rf everything\n```\n';
@@ -127,6 +124,64 @@ describe('Markdown forms: bold labels, fence info strings, unbalanced fences, se
         assert.ok(section.includes('node stop.mjs'));
         assert.ok(!section.includes('rm -rf'), 'code under a following level-1 heading is not Teardown');
     });
+});
+
+describe('adversarial deploy.md inputs: only top-level fences run; anything ambiguous runs nothing and names the line', () => {
+    const OK_CHECK = 'Check: `node status.mjs` prints `stopped`';
+    const doc = (...lines) => ['# Deploy', '## Teardown', ...lines].join('\n');
+    // [name, deploy.md, expected]: expected is { commands, check } when the
+    // Teardown runs on a posix member, or { problem: RegExp } when it is not
+    // runnable (then nothing may be executed).
+    const CASES = [
+        ['plain top-level fence', doc('```sh', 'node stop.mjs', '```', OK_CHECK), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['tilde fence', doc('~~~', 'node stop.mjs', '~~~', OK_CHECK), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['longer fence closed by a longer bare fence', doc('````sh', 'node stop.mjs', '`````', OK_CHECK), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['CRLF line endings', doc('```sh', 'node stop.mjs', '```', OK_CHECK).replace(/\n/g, '\r\n'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['fence indented 4 spaces (an indented example)', doc('Do not do this:', '', '    ```', '    rm -rf /data', '    ```', '```', 'node stop.mjs', '```', OK_CHECK), { problem: /line 3 of the Teardown section \("```"\) is a code fence that is indented/ }],
+        ['fence indented 2 spaces', doc('  ```sh', '  rm -rf /data', '  ```', OK_CHECK), { problem: /line 1 of the Teardown section .* indented, quoted or in a list/ }],
+        ['fence indented with a tab', doc('\t```sh', '\trm -rf /data', '\t```', OK_CHECK), { problem: /line 1 of the Teardown section/ }],
+        ['fence inside an HTML comment on one line', doc('<!-- old way: ```kill -9 1234``` -->', '```', 'node stop.mjs', '```', OK_CHECK), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['fence inside a multi-line HTML comment', doc('<!--', '```sh', 'kill -9 1234', '```', '-->', '```', 'node stop.mjs', '```', OK_CHECK), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['HTML comment that is never closed', doc('```', 'node stop.mjs', '```', OK_CHECK, '<!-- old way:', '```', 'kill -9 1234', '```'), { problem: /HTML comment opened on line 5 of the Teardown section .* never closed/ }],
+        ['fence right after a comment closes on the same line', doc('<!-- x -->```sh', 'kill -9 1234', '```', OK_CHECK), { problem: /line 1 .* HTML comment/ }],
+        ['Check line inside an HTML comment is no check', doc('```', 'node stop.mjs', '```', '<!-- Check: `rm -rf /data` -->'), { problem: /^teardown is not runnable: write commands/ }],
+        ['fence in a block quote', doc('> ```sh', '> rm -rf /data', '> ```', OK_CHECK), { problem: /line 1 of the Teardown section \("> ```sh"\)/ }],
+        ['fence in a bullet list item', doc('- stop it:', '  ```sh', '  rm -rf /data', '  ```', OK_CHECK), { problem: /line 2 of the Teardown section/ }],
+        ['fence on a list item line', doc('1. ```sh', '   rm -rf /data', '   ```', OK_CHECK), { problem: /line 1 of the Teardown section \("1\. ```sh"\)/ }],
+        ['fence inside an HTML block', doc('<details>', '```sh', 'rm -rf /data', '```', '</details>', OK_CHECK), { problem: /line 2 .* inside an HTML block/ }],
+        ['shorter fence inside a longer one', doc('````sh', 'node stop.mjs', '```', 'rm -rf /data', '```', '````', OK_CHECK), { problem: /line 3 .* fence inside another code fence/ }],
+        ['tilde fence inside a backtick fence', doc('```sh', '~~~', 'rm -rf /data', '~~~', '```', OK_CHECK), { problem: /line 2 .* fence inside another code fence/ }],
+        ['Check line inside a code fence', doc('```sh', 'node stop.mjs', OK_CHECK, '```'), { problem: /line 3 .* Check line inside a code fence/ }],
+        ['Check line indented as code', doc('```', 'node stop.mjs', '```', '    ' + OK_CHECK), { problem: /line 4 .* Check line that is quoted, indented as code/ }],
+        ['Check line in a block quote', doc('```', 'node stop.mjs', '```', '> ' + OK_CHECK), { problem: /line 4 .* Check line that is quoted/ }],
+        ['Check line in a numbered list', doc('```', 'node stop.mjs', '```', '2. ' + OK_CHECK), { problem: /line 4 .* numbered list/ }],
+        ['setext level-2 heading ends the section', doc('```', 'node stop.mjs', '```', OK_CHECK, '', 'Smoke test', '----------', '```', 'curl http://localhost:3001', '```'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['setext level-1 heading ends the section', doc('```', 'node stop.mjs', '```', OK_CHECK, 'Appendix', '===', '```', 'rm -rf /data', '```'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['setext Teardown heading starts the section', ['# Deploy', '', 'Teardown', '--------', '```', 'node stop.mjs', '```', OK_CHECK].join('\n'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['a thematic break after a blank line does not end the section', doc('```', 'node stop.mjs', '```', '', '---', '', OK_CHECK), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['indented ATX heading ends the section', doc('```', 'node stop.mjs', '```', OK_CHECK, '  ## Next', '```', 'rm -rf /data', '```'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['a second ## Teardown', doc('```', 'node stop.mjs', '```', OK_CHECK, '## Smoke test', 'x', '## Teardown', '```', 'rm -rf /data', '```'), { problem: /more than one Teardown section: .*deploy\.md line 9/ }],
+        ['a second Teardown as a setext heading', doc('```', 'node stop.mjs', '```', OK_CHECK, '', 'Teardown', '--------', '```', 'rm -rf /data', '```'), { problem: /more than one Teardown section/ }],
+        ['a ## Teardown inside a code fence is not a heading', ['# Deploy', '```md', '## Teardown', '```', 'rm -rf /data', '```', '```', '## Teardown', '```', 'node stop.mjs', '```', OK_CHECK].join('\n'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['a ## Teardown inside a comment is not a heading', ['# Deploy', '<!--', '## Teardown', '```', 'rm -rf /data', '```', '-->', '## Teardown', '```', 'node stop.mjs', '```', OK_CHECK].join('\n'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+    ];
+    for (const [name, md, want] of CASES) {
+        test(name, async () => {
+            const section = extractTeardownSection(md);
+            const { exec, calls } = fakeExec({ 'node status.mjs': { ok: true, output: 'stopped', exitCode: 0 } });
+            const r = await runTeardown({ sectionText: section, member: 'm', target: LINUX, exec });
+            if (want.problem) {
+                assert.equal(r.status, 'not-runnable', `${name}: ran ${JSON.stringify(calls.map((c) => c.command))}`);
+                assert.match(r.reason, want.problem);
+                assert.equal(calls.length, 0, 'nothing is executed');
+                assert.equal(teardownLooksRunnable(section), false);
+            } else {
+                assert.equal(r.status, 'verified', r.reason);
+                assert.deepEqual(calls.map((c) => c.command), [...want.commands, want.check]);
+                assert.equal(teardownProblem(section), null);
+            }
+        });
+    }
 });
 
 describe('block choice follows the member shell, not its OS', () => {
