@@ -393,9 +393,10 @@
  *   'preflight_auth_expired' | 'preflight_auth_missing' | 'secret_refused' (a
  *   {{secret.NAME}} was refused and nothing ran; see `code`). A secret refusal is also an
  *   MCP error result (result.isError) whose text starts with "[FAIL] <code>: ".
- * @property {'E-SECRET-NOT-FOUND' | 'E-SECRET-EXPIRED' | 'E-SECRET-MEMBER-NOT-ALLOWED' | 'E-SECRET-POLICY-DENY' | 'E-SECRET-RAW-HANDLE' | 'E-LIVE-SECRET'} [code] -
+ * @property {'E-SECRET-NOT-FOUND' | 'E-SECRET-EXPIRED' | 'E-SECRET-MEMBER-NOT-ALLOWED' | 'E-SECRET-UNAVAILABLE' | 'E-SECRET-POLICY-DENY' | 'E-SECRET-RAW-HANDLE' | 'E-LIVE-SECRET'} [code] -
  *   Present with reason 'secret_refused': the secret is missing, expired (persistent or
- *   session), not shared with this member, its deny policy met a network tool, a raw
+ *   session), not shared with this member, a cloud secret that cannot be used now (the message says
+ *   what fixes it), its deny policy met a network tool, a raw
  *   sec:// handle was passed, or a live secret's helper failed.
  * @property {'secret_delivery_unavailable'} [storedEnvNotDelivered] - Present when the
  *   command ran WITHOUT the member's stored credential env vars because no
@@ -644,9 +645,11 @@
  * @property {string} [repo_remote_url] - Origin URL of the git repo in `folder`, when known
  * @property {string} [vcsProvider] - VCS provider configured for this member
  * @property {Array<{label: string, provider: string, scopeUrl: string|null, expiresAt: string|null,
- *   memberScoped: boolean}>} [vcsCredentials] - Every VCS credential label the member holds (never
+ *   memberScoped: boolean, cloudSecret?: string, removalPending?: {reason: string, since: string}}>} [vcsCredentials] - Every VCS credential label the member holds (never
  *   the token). memberScoped: the helper is the member's own per-member file
  *   (`.fleet-git-credential-<label>.<member id>` in the member home), not the shared legacy one.
+ *   cloudSecret: the name of the cloud secret it was made from. removalPending: it is no longer used
+ *   and its file is still to be removed from the member.
  * @property {Array<{provider: "github", label: string, scopeUrl: string, expiredAt: string,
  *   madeBy: "github-app"}>} [expiredAppSignIns] - GitHub App sign-ins the server removed when they
  *   expired. NOT credentials: nothing is left on the member. A new sign-in for the same provider and
@@ -901,6 +904,8 @@
  *   code. Branch on this, never on the text. "credential_missing": non_interactive was set and
  *   the secret field is absent (message names it; nothing was prompted). "scope_url_invalid":
  *   scope_url is not a plain scheme://host[:port][/path] URL; nothing was deployed.
+ *   "credential_assembly_failed": a required field is absent, or the token cannot be written on
+ *   the member (a line break or control character in it; message names the field and the secret).
  *   "app_not_configured": github-app mode was asked for but this server has no GitHub App;
  *   nothing on the member was touched.
  * @property {string} provider - The VCS provider requested.
@@ -921,6 +926,8 @@
  *   key is dropped, never passed through). Providers additionally mask the token value here to
  *   its first four characters plus asterisks, so this never carries the plaintext token.
  * @property {string|null} expiryWarning - Near-expiry warning text when one applies, else null.
+ * @property {string|null} fileWarning - Set when the sign-in file was written on the member but
+ *   could not be restricted to its user (other accounts there may read the token), else null.
  * @property {LegacyGlobalHelperOutcome|null} legacyGlobalHelper - Upgrade migration of a legacy
  *   helper this label held (an older release registered it in the per-OS-user global git
  *   config), or null when there was none. See LegacyGlobalHelperOutcome.
@@ -2240,7 +2247,8 @@ export class ApraFleet {
      * locally once its cloud copy was read back and matched. The secrets the
      * cloud gives this device follow the local ones, with scope 'cloud'. When a
      * local secret has the same name, both entries carry wins: 'cloud' | 'local';
-     * unavailable (a text) says why a secret cannot be used now.
+     * unavailable (a text) says why a secret cannot be used now, and
+     * temporary: true marks a cloud secret that is kept in memory only.
      */
     async credentialStoreList() {
         return this.mcpClient.callTool('credential_store_list', {});

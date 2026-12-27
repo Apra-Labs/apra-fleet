@@ -159,7 +159,7 @@ async function resolveSecretTokens(
     if (!entry) {
       return { code: 'E-SECRET-NOT-FOUND', error: `Credential "${name}" not found. Run credential_store_set first.` };
     }
-    if ('denied' in entry) return { code: 'E-SECRET-MEMBER-NOT-ALLOWED', error: entry.denied };
+    if ('denied' in entry) return { code: 'unavailable' in entry && entry.unavailable ? 'E-SECRET-UNAVAILABLE' : 'E-SECRET-MEMBER-NOT-ALLOWED', error: entry.denied };
     if ('expired' in entry) return { code: 'E-SECRET-EXPIRED', error: entry.expired };
     if ('failed' in entry) return { code: 'E-LIVE-SECRET', error: entry.failed };
     credentials.push({
@@ -210,6 +210,7 @@ export type SecretRefusalCode =
   | 'E-SECRET-NOT-FOUND'
   | 'E-SECRET-EXPIRED'
   | 'E-SECRET-MEMBER-NOT-ALLOWED'
+  | 'E-SECRET-UNAVAILABLE'
   | 'E-SECRET-POLICY-DENY'
   | 'E-SECRET-RAW-HANDLE'
   | 'E-LIVE-SECRET';

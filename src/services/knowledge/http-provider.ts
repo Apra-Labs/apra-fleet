@@ -657,7 +657,7 @@ export class HttpKbProvider implements MemoryProvider {
       throw unreadable();
     }
     if (found.status === 'missing') {
-      throw new KbHttpAuthError(name, 'missing', `the KB server token comes from fleet secret "${name}", which does not exist.`);
+      throw new KbHttpAuthError(name, 'missing', `the KB server token comes from fleet secret "${name}", which ${found.why ? `cannot be read now. ${found.why}` : 'does not exist.'}`);
     }
     // Policy before expiry: a refused caller learns of the refusal, not the expiry.
     assertKbSecretPolicy(name, found.meta);

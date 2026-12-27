@@ -2,8 +2,8 @@
  * What credential-store.ts needs of the cloud device sync, without loading
  * any cloud module: the slot the running sync puts its secret store in, the
  * block that replaces it when the sync could not start, the manifest policy
- * reading, and the list of detached secrets. Keep cloud imports out of this
- * file (types only).
+ * reading, the list of detached secrets, and the notes of what was made from a
+ * cloud secret. Keep cloud imports out of this file (types only).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,6 +25,13 @@ export interface DetachRecord {
   id?: string;
   name: string;
   at: number;
+}
+
+export const CLOUD_SECRETS_FILE = 'cloud-secrets.json';
+
+/** The stored cloud secrets (cloud-secret-file.ts), in the folder of credentials.json. */
+export function cloudSecretsPath(): string {
+  return path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, CLOUD_SECRETS_FILE);
 }
 
 export const CLOUD_DETACHED_FILE = 'cloud-detached-secrets.json';
@@ -91,9 +98,51 @@ export function blockSecretsWithoutCloudStore(enabled: () => boolean = () => clo
   return blocked;
 }
 
-/** True while secrets are refused because the cloud secret store could not start. */
+/**
+ * Why every secret is refused now, or null: the cloud secret store could not
+ * start, or its file is damaged and the cloud has not sent its list yet. In
+ * both cases a stricter cloud rule for any name cannot be ruled out.
+ */
+export function cloudSecretsBlockedWhy(): 'not-started' | 'damaged' | null {
+  if (active) return active.rulesUnknown() ? 'damaged' : null;
+  return blocked ? 'not-started' : null;
+}
+
+/** True while every secret is refused (cloudSecretsBlockedWhy). */
 export function cloudSecretsBlocked(): boolean {
-  return blocked && active === null;
+  return cloudSecretsBlockedWhy() !== null;
+}
+
+let signInsChanged: (() => void) | null = null;
+
+/** Set by the running sync: looks at the git sign-ins made from cloud secrets again. */
+export function setCloudSignInsListener(fn: (() => void) | null): void {
+  signInsChanged = fn;
+}
+
+/** A git sign-in was made from a cloud secret (provision_vcs_auth). Never throws. */
+/** True while cloud secrets are in use on this computer. */
+export function cloudSecretsInUse(): boolean {
+  return activeCloudSecretStore() !== null;
+}
+
+export function cloudSignInsChanged(): void {
+  try { signInsChanged?.(); } catch { /* looked at again after the next pull */ }
+}
+
+/**
+ * A secret was copied to a place where a new value does not reach it (the SSH
+ * password of a member, an AI sign-in, a KB token, the GitHub App key), so that
+ * the log can name that place when the cloud secret changes. `cloud`: the
+ * secret it came from, absent for a local one. Does nothing without a running
+ * sync. Never throws.
+ */
+export function noteCloudSecretCopy(
+  cloud: { id: string; name: string; valueVersion: number } | undefined,
+  use: Parameters<CloudSecretStore['noteCopy']>[2],
+  memberId?: string,
+): void {
+  try { active?.noteCopy(cloud, cloud?.name ?? '', use, memberId); } catch { /* only a log line depends on it */ }
 }
 
 /** Test helper: lifts the block. */

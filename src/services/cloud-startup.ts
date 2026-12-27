@@ -11,10 +11,16 @@
  * When the secret sync applies to this device but does not start, secrets are
  * refused rather than resolved without the cloud's policies.
  *
+ * When the use of cloud secrets has ended here (the computer left the
+ * workspace, or cloud.deviceSync is off) and something of them is left, that
+ * is removed (cloud-secret-signins.ts); without leftovers nothing is loaded.
+ *
  * This module imports no cloud module at load time on purpose.
  */
-import { deviceUsesCloud } from './cloud-joined.js';
-import { blockSecretsWithoutCloudStore } from './cloud-secret-gate.js';
+import fs from 'node:fs';
+import { cloudSyncEnded, deviceUsesCloud } from './cloud-joined.js';
+import { blockSecretsWithoutCloudStore, cloudSecretsPath } from './cloud-secret-gate.js';
+import { anyCloudSignIn } from './vcs-credential-record.js';
 
 export interface CloudServicesHandle {
   stop(): void;
@@ -23,6 +29,8 @@ export interface CloudServicesHandle {
 export interface CloudStartupDeps {
   importDevice: () => Promise<Pick<typeof import('./cloud-device.js'), 'startDeviceHeartbeat' | 'realHeartbeatDeps'>>;
   importSync: () => Promise<Pick<typeof import('./cloud-secret-sync.js'), 'startCloudSecretSyncIfEnabled'>>;
+  /** Default: the real one. */
+  importSignIns?: () => Promise<Pick<typeof import('./cloud-secret-signins.js'), 'endCloudSecrets'>>;
   /** True when the device uses the cloud, so a failure is worth a log line. */
   usesCloud: () => boolean;
 }
@@ -30,6 +38,7 @@ export interface CloudStartupDeps {
 export const realCloudStartupDeps: CloudStartupDeps = {
   importDevice: () => import('./cloud-device.js'),
   importSync: () => import('./cloud-secret-sync.js'),
+  importSignIns: () => import('./cloud-secret-signins.js'),
   usesCloud: deviceUsesCloud,
 };
 
@@ -44,7 +53,7 @@ export async function startCloudServices(
 ): Promise<CloudServicesHandle> {
   let heartbeatFailure: string | null = null;
   let syncFailure: string | null = null;
-  let heartbeat: { stop(): void } | null = null;
+  let heartbeat: { stop(): void; accepted?(credential: string): void } | null = null;
   let sync: ReturnType<typeof import('./cloud-secret-sync.js').startCloudSecretSyncIfEnabled> = null;
 
   // Cloud device sync of workspace secrets: only on a joined device with
@@ -55,6 +64,18 @@ export async function startCloudServices(
     sync = startCloudSecretSyncIfEnabled(log);
   } catch (err) {
     syncFailure = `secret sync (${reason(err)})`;
+  }
+
+  // The use of cloud secrets has ended for certain and something of them is left.
+  let leftovers: { stop(): void } | null = null;
+  try {
+    const ended = sync || syncFailure ? null : cloudSyncEnded();
+    if (ended && deps.importSignIns && (fs.existsSync(cloudSecretsPath()) || anyCloudSignIn())) {
+      const { endCloudSecrets } = await deps.importSignIns();
+      leftovers = endCloudSecrets(ended, log);
+    }
+  } catch (err) {
+    log(`cloud secrets: what is left of them could not be removed (${reason(err)}); it is tried again when the server starts`);
   }
 
   // Fail closed: where the sync applies but did not start, the cloud's secret
@@ -69,7 +90,11 @@ export async function startCloudServices(
   // nowhere when the sync is off or failed to load.
   try {
     const { startDeviceHeartbeat, realHeartbeatDeps } = await deps.importDevice();
-    heartbeat = startDeviceHeartbeat(realHeartbeatDeps(log, sync?.heartbeatFeed, sync?.applyAdvert, ...(sync?.orders ? [sync.orders] : [])));
+    const beatDeps = realHeartbeatDeps(log, sync?.heartbeatFeed, sync?.applyAdvert, ...(sync?.orders ? [sync.orders] : []));
+    // Each tells the other when the cloud accepts the credential.
+    if (sync) beatDeps.onAccepted = sync.heartbeatAccepted;
+    heartbeat = startDeviceHeartbeat(beatDeps, sync !== null);
+    if (sync) sync.onAccepted = (credential) => heartbeat?.accepted?.(credential);
   } catch (err) {
     heartbeatFailure = `heartbeat (${reason(err)})`;
   }
@@ -85,6 +110,7 @@ export async function startCloudServices(
     stop() {
       try { heartbeat?.stop(); } catch { /* already stopped */ }
       try { sync?.stop(); } catch { /* already stopped */ }
+      try { leftovers?.stop(); } catch { /* already stopped */ }
     },
   };
 }

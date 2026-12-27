@@ -88,7 +88,7 @@ The rules are the same for a remote and a local member, and for live and static 
 - **`allowedMembers`** names the members that may use the secret, by friendly name.
   - `execute_command`: another member is refused, before a live secret's helper runs.
   - The KB: on every KB call, in the fleet server that makes it. That is the orchestrator's for a local member and the member's own for a remote member, whose own store and registered name then apply. A member that server cannot name is refused. A session with no member identity, such as the operator's own, has no member to check.
-- **`deny`** stops the value leaving.
+- **`deny`** stops the value leaving. It covers commands, the KB and e-mail, not the sign-ins that a person sets up by naming the secret (`provision_vcs_auth`, `provision_llm_auth`, `setup_git_app`, a member's SSH password); cloud secrets behave the same.
   - `execute_command`: the word check in [Network policy](#network-policy), before a live secret's helper runs.
   - The KB: every KB call is refused, for every caller, because every KB call sends the token over the network. Nothing is sent. `kb_setup` refuses a `deny` secret, so a config cannot be set up that fails on every call.
 
@@ -303,10 +303,39 @@ the switch off, is not affected by any failure in the cloud code.
 - The cloud's policy applies only in a running HTTP server, and only after its first pull. The
   stdio server and the CLI never contact the cloud for secrets: a local secret resolves there with
   its own local policy, even where the cloud's is stricter, and a cloud-only secret is not found.
-  The HTTP server does the same from its start until the first pull has been applied, however long
-  the cloud is unreachable.
-- Values are held in the server's memory only: never written to disk or logged. After a restart
-  they are fetched again at the first pull.
+  After a restart the HTTP server uses the stored cloud secrets and their policies from the start;
+  only a computer that has never had a list from its workspace resolves local secrets until the
+  first pull.
+- **Stored on the computer.** The cloud secrets of this computer, with their policy, member scope and
+  expiry, are kept in `cloud-secrets.json` next to `credentials.json`: readable by this user only, the
+  values encrypted with the same key. So they can be used after a restart and without a connection,
+  until they expire. A secret that was given to this computer as **temporary** is kept in memory only:
+  after a restart without a connection it cannot be used until the cloud is reached. Changing it from
+  stored to temporary in the cloud deletes the stored value at the next pull; changing it back stores
+  it. Neither ends the use that runs. The file is not made to be copied: on another computer, or
+  after a join to another workspace, it is not used and is deleted.
+- **Without a connection** the last known rules stay in force: policy, members, expiry (an expired
+  secret is refused at once) and what was deleted here. What was withdrawn in the cloud meanwhile
+  is learned at the next contact.
+- **If the file cannot be stored** (the disk is full, or the folder takes no file permissions), the list
+  is kept in it without the values: names, policy, members and expiry. After a restart without a
+  connection the local secrets work within these limits, and a cloud secret says that its value
+  could not be stored. Storing is tried again after a minute, then at growing intervals.
+- **If the file is damaged**, no secret is used after a start, local ones included, until the cloud has
+  sent its list again: the rules it held are unknown. The refusal, `credential_store_list` and the fleet
+  log say so. Turning `cloud.deviceSync` off ends this too, but it also removes the git sign-ins made from cloud
+  secrets from the members.
+- **When the cloud refuses this computer** (its own 401, for example after the computer was revoked),
+  the cloud secrets are held back at once and the cloud is asked again after 5 minutes. If it refuses
+  again, they are deleted and the git sign-ins made from them are removed. When a heartbeat is accepted
+  again after that, the secrets are pulled again without a restart (while the pulls are still refused, at
+  intervals that grow to 30 minutes); removed git sign-ins stay removed until `provision_vcs_auth` sets
+  them up again. A computer that was revoked or deleted must join again. Any other failure (403, 429, 5xx, the page of a proxy, no connection) deletes nothing.
+  The heartbeat that keeps this computer online in the cloud goes on trying as well, at intervals that grow to
+  30 minutes, and at once when the cloud accepts the computer again.
+- **Leaving the workspace, or `cloud.deviceSync` off** (after the restart it needs), deletes the file and removes
+  the git sign-ins made from cloud secrets. Off means that `config.json` can be read and does not turn it on: a
+  missing or damaged `config.json` stops the sync, but deletes nothing.
 - A name in both places resolves to the newer one (the cloud's last update against the time the
   local value was set). A newer cloud value never loosens a limit: its network policy is the
   stricter of the local secret's and the cloud's (deny over confirm over allow) and its allowed
@@ -319,12 +348,31 @@ the switch off, is not affected by any failure in the cloud code.
   through members may be used by those members only (none when the list is empty, and none when the
   cloud sends no scope). A dashboard edit takes effect at the next pull, without a restart.
 - Output redaction covers cloud values the same as local ones.
-- Cloud values are used by `execute_command` (plain and long-running) and the KB provider. Tools
-  that may keep a value in a file (member registration, VCS and LLM provisioning, email) refuse a
-  cloud secret, as they refuse a live secret. To use such a value with them, store it as a session
-  secret under another name (`persist: false`: never uploaded, gone after a server restart), or
-  turn `cloud.deviceSync` off, restart the server, and set it again as a local secret.
-- Only static cloud secrets are resolved on the device; pooled and live cloud secrets are not.
+- Cloud secrets work in every field listed under [Supported Fields](#supported-fields), in the KB
+  provider and in `send_email`, like local ones. `credential_store_update` refuses them: change them in
+  the cloud console.
+- **Git sign-ins** made with `provision_vcs_auth` from a cloud secret follow it. The secret must be the
+  whole value of the field. A new value is written on the member again. When the secret is withdrawn,
+  deleted, expired or no longer shared with that member, the sign-in is no longer used from that
+  moment, and its file on the member is removed. A member that cannot be reached is tried again until
+  it worked, also after a restart; the fleet log and `member_detail` (`removalPending`) name it. A
+  removal that has begun is finished even if the secret comes back: provision the member again then.
+  A new value counts as written only once the member confirmed it. One that cannot be written (a line
+  break in it, or on a Windows member a character that is no plain ASCII) is not sent: the old sign-in stays, the log names
+  the secret, and the next version is tried.
+  `remove_member` removes these sign-ins too, on a local member as well, and names those it could not
+  remove. When `update_member` points a member at another host, port or user, they are taken off the old one
+  first and must be provisioned again; the answer names those that could not be removed there. Only sign-ins made from that cloud secret are touched, never one made by hand, from a local
+  secret or by the GitHub App. The `gh` command line is not logged in with a cloud secret, whatever `gh_login`
+  says: that login is shared by the whole user account and could not be taken back for one member.
+- **Other copies** made from a cloud secret (the SSH password of a member, a provisioned AI key or KB
+  token, a GitHub App key) are not changed or removed with it. The fleet log names each one once
+  when its secret gets a new value or is withdrawn. This is the exception to
+  "in memory only": as with a local secret stored without `--persist`, the copy that `register_member`,
+  `update_member`, `provision_llm_auth` or `setup_git_app` makes of a temporary secret is on a disk: a password encrypted in the registry, the AI key or KB token on the member, the GitHub App
+  key as a file in the data folder.
+- Only static cloud secrets are resolved on the device; pooled and live cloud secrets are listed, and
+  using one says that it is not usable on this computer yet.
 - Removal: a secret deleted or detached in the cloud stops resolving here. Deleting a cloud secret's
   name on the device (`credential_store_delete`, `apra-fleet secret --delete`) detaches it from this
   device only; the cloud copy stays. Deleting a local secret also detaches a cloud secret of the
@@ -406,8 +454,8 @@ cloud, which refuses the write and stores nothing.
   workspace stops it resolving here until it is set again locally.
 - `credential_store_list` shows the cloud secrets of this device after the local ones, with `scope: "cloud"`,
   their policy, members and expiry, never the value. When a local secret has the same name, both have `wins`
-  (`cloud` or `local`): the one a placeholder uses. `unavailable` says why a secret cannot be used now.
-  Tools that may keep a value in a file refuse cloud secrets (see above).
+  (`cloud` or `local`): the one a placeholder uses. `temporary: true` marks one that is kept in memory only.
+  `unavailable` says why a secret cannot be used now.
 - What was uploaded (ids, names and policies, never a value) is kept in `cloud-upload-state.json`
   next to `credentials.json`, so an interrupted upload resumes without a second copy. If that file
   exists but cannot be read, no cloud secret resolves and nothing is uploaded until it reads again.

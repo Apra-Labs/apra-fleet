@@ -36,7 +36,7 @@
  * Pure: no I/O, no throwing. ASCII only.
  */
 import type { Agent, VcsCredentialRecord } from '../types.js';
-import { listVcsCredentials, type VcsCredentialEntry } from './vcs-credential-record.js';
+import { cloudSignInEndText, listVcsCredentials, usableVcsCredentials, type VcsCredentialEntry } from './vcs-credential-record.js';
 import { detectVcsProviderFromRemoteUrl } from '../utils/vcs-provider-detect.js';
 import { isSafeGitCredentialScope } from '../os/os-commands.js';
 
@@ -295,7 +295,7 @@ export function provisionFixFor(memberName: string, provider: VcsProviderName, u
  */
 export function resolveVcsCredential(agent: Agent, rawUrl: string): VcsCredentialResolution {
   const url = parseCredentialUrl(rawUrl);
-  const entries = listVcsCredentials(agent);
+  const entries = usableVcsCredentials(agent);
   if (!url) {
     return {
       ok: false, reason: 'url_invalid', url: null, provider: null, considered: [], fix: null,
@@ -311,6 +311,17 @@ export function resolveVcsCredential(agent: Agent, rawUrl: string): VcsCredentia
   }
   const allLabeled = entries.filter(e => e.label !== undefined && e.scopeUrl !== undefined);
   const labeled = allLabeled.filter(e => e.provider === provider);
+  if (labeled.length === 0) {
+    // The only sign-in is one that waits for its removal: say so, and never read its file.
+    const ending = listVcsCredentials(agent).find(e => e.provider === provider && e.cloudSecret?.removal);
+    if (ending) {
+      const fix = provisionFixFor(agent.friendlyName, provider, url);
+      return {
+        ok: false, reason: 'no_matching_credential', url: url.display, provider, considered: [], fix,
+        message: `the ${provider} sign-in of member '${agent.friendlyName}' (label '${ending.label}') is no longer used: ${cloudSignInEndText(ending.cloudSecret!.removal!.why)}. Fix: ${fix}`,
+      };
+    }
+  }
   if (allLabeled.length === 0 && (agent.vcsProvider === undefined || agent.vcsProvider === provider)) {
     // Back-compat: no recorded labelled credential at all (a member
     // registered before labels, or one whose helper was deployed out of

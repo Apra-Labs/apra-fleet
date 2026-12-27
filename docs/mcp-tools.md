@@ -420,7 +420,7 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 - Relay members: the server waits for the relayed result with a total deadline. Without `max_total_s` that deadline is `timeout_s`, so the call fails with reason `timeout` after `timeout_s` in total even while output flows; the command keeps running on the member until it exits or goes silent for `timeout_s`. With `max_total_s` the member kills the command at `max_total_s`, the server waits 15s longer for that result, and either way the call fails with reason `max_total_time`.
 - When `max_total_s` is absent the client library derives its transport wait from `timeout_s` plus a margin, so a command that legitimately runs past `timeout_s` can hit a client-side timeout while the server keeps running it. Pass `max_total_s` (the client prefers it) for such commands.
 
-**Secret refusals:** when a `{{secret.NAME}}` cannot be used, nothing runs and the result is an MCP error (`isError: true`). Its text starts with `[FAIL] <code>: ` and `structuredContent` is `{ isError: true, reason: "secret_refused", code, exitCode: -1, stdout: "", stderr: <message> }`. Codes: `E-SECRET-NOT-FOUND` (no such secret), `E-SECRET-EXPIRED` (persistent or session secret expired), `E-SECRET-MEMBER-NOT-ALLOWED` (not shared with this member), `E-SECRET-POLICY-DENY` (a `deny` secret with a network tool in `command` or `restart_command`), `E-SECRET-RAW-HANDLE` (a raw `sec://` handle was passed) and `E-LIVE-SECRET` (a live secret's helper failed). `register_member` refuses an expired or not-shared secret in its `password` field the same way.
+**Secret refusals:** when a `{{secret.NAME}}` cannot be used, nothing runs and the result is an MCP error (`isError: true`). Its text starts with `[FAIL] <code>: ` and `structuredContent` is `{ isError: true, reason: "secret_refused", code, exitCode: -1, stdout: "", stderr: <message> }`. Codes: `E-SECRET-NOT-FOUND` (no such secret), `E-SECRET-EXPIRED` (persistent or session secret expired), `E-SECRET-MEMBER-NOT-ALLOWED` (not shared with this member), `E-SECRET-UNAVAILABLE` (cloud secrets only: it cannot be used now, and the message says what fixes it), `E-SECRET-POLICY-DENY` (a `deny` secret with a network tool in `command` or `restart_command`), `E-SECRET-RAW-HANDLE` (a raw `sec://` handle was passed) and `E-LIVE-SECRET` (a live secret's helper failed). `register_member` refuses an expired or not-shared secret in its `password` field the same way.
 
 **`long_running` launch:** the call returns `Task launched: task_id=...` only after the task wrapper has started on the member (its `task.pid` exists, or its `status.json` already reports a finished task). A launch that exits nonzero, fails `Win32_Process.Create`, or whose wrapper does not start within the launch's bounded wait returns `Failed to launch task on ...` with `structuredContent.isError: true` and `reason: "launch_failed"` (credential values redacted), never a `task_id`. `monitor_task` on a task id whose directory or wrapper never appeared reports `status: "launch_failed"` with a `reason`; when the task state cannot be read it reports `status: "unknown"` with a `reason`.
 
@@ -544,6 +544,18 @@ field named in `structuredContent.message`. With no terminal available, the
 fallback text tells the operator to store the value as a named secret
 (`apra-fleet secret --set NAME`) and pass `{{secret.NAME}}`.
 
+**Values that are refused:** line breaks at the end of a token are cut off. A token with
+any other line break or control character is refused before anything is sent (reason
+`credential_assembly_failed`; the message names the field and the secret, never the
+value). For a Windows member, whose sign-in file is a batch file, so is one with a
+character that is no plain ASCII, or with more than about 8000 characters.
+
+**Cloud secrets:** `{{secret.NAME}}` may name a secret of the cloud workspace; it must then be
+the whole value of the field. The sign-in follows the secret: renewed with a new value, removed
+when the secret is withdrawn, expired or no longer shared with the member (see
+[Cloud secrets on a joined device](secret-variables.md#cloud-secrets-on-a-joined-device)). `gh` is
+never logged in with it, also not with `gh_login: true`.
+
 **GitHub `gh` CLI login (`gh_login`):** the git credential helper is per member
 and per label, but the `gh` CLI keeps ONE login per OS user. Logging gh in
 replaces the token every other process of that user runs gh with -- the
@@ -570,6 +582,10 @@ each get their own credential. The result names the credential used
 `credentialExpiresAt`); no covering credential is refused with reason
 `no_matching_credential` and the provision_vcs_auth call that fixes it.
 `label` and `url` are mutually exclusive.
+
+**File permissions:** the sign-in file is restricted to the member's user. Where that is not possible
+(a home folder without file permissions), it is written all the same: the text has a `[WARN]` line and
+`structuredContent.fileWarning` the same text.
 
 **Global git config:** the helper is not registered in the global git config;
 fleet dispatches get it through `GIT_CONFIG_PARAMETERS`. When a label's helper
@@ -806,6 +822,7 @@ Assembles a multi-section report covering:
 - **Token Usage:** Accumulated lifetime token totals.
 - **Code intelligence** (`codeIntel`): `{ provider, available, cause?, remedy? }` for local members. `available: false` names the cause and remedy, e.g. `npx` or `node` not found on the apra-fleet service PATH (reinstall the service so it records node/npx, or add them to the PATH) or provider `none`. `null` for remote members, whose code tools run on their own host. Compact format adds a `codeIntel=` line (plus cause and fix lines when unavailable).
 - **Registry facts** (`"json"` format): the member's recorded VCS provider (`vcsProvider`), repo origin URL (`repo_remote_url`), and git access level (`gitAccess`, from `register_member`/`update_member`'s `git_access`). `member_detail` is the only MCP surface exposing these, and fleet-sprint -- which keeps no registry of its own -- reads them from here to scope credentials and to warn before a push its credential level cannot carry (e.g. a `.github/workflows/**` change on a level without GitHub's `workflows` permission).
+- **Git sign-ins from cloud secrets** (`"json"` format, on an entry of `vcsCredentials`): `cloudSecret` is the name of the cloud secret it was made from; `removalPending` (`{ reason, since }`) means that it is no longer used and its file is still to be removed from the member. Both absent on every other sign-in.
 - **Expired App sign-ins** (`"json"` format, `expiredAppSignIns`): `{ provider, label, scopeUrl, expiredAt, madeBy }` for each GitHub App sign-in the server removed because it expired; `[]` when none. Not a credential. A new sign-in for the same provider and scope or label, or `revoke_vcs_auth` for the provider, removes the entry. fleet-sprint renews such a sign-in when a fetch is refused before its own sync steps run.
 - **Model tiers** (`"json"` format, `modelTiers`): the member's `model_tiers` as declared -- the tiers it serves -- or `null` (every tier).
 - **Permission config paths** (`"json"` format, `permissionConfigPaths`): the file(s) the member's LLM provider composes with `compose_permissions` (work-folder-relative, or home-anchored `~/...`), straight from the provider adapter -- e.g. `.claude/settings.local.json` for Claude, `.codex/config.toml` for Codex; `[]` when the provider cannot name them yet. Reported even for an offline member. fleet-sprint's member preflight probes these before any dispatch and re-composes a config lost to a re-clone or `git clean -xdf`.

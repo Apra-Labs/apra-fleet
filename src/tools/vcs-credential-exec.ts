@@ -5,7 +5,7 @@ import { getAgentOS, getAgentShell, isPosixShell } from '../utils/agent-helpers.
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { escapeShellArg, escapePowerShellArg, escapeShellArgInner, escapePowerShellArgInner } from '../utils/shell-escape.js';
 import { logLine } from '../utils/log-helpers.js';
-import { listVcsCredentials } from '../services/vcs-credential-record.js';
+import { cloudSignInEndText, listVcsCredentials } from '../services/vcs-credential-record.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import type { Agent } from '../types.js';
 import { redactSecret, TOKEN_REDACTION } from '../utils/redact-secret.js';
@@ -315,6 +315,12 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
       : null;
   } else if (label !== undefined) {
     const rec = listVcsCredentials(agent).find(e => e.label === label);
+    if (rec?.cloudSecret?.removal) {
+      return execResult(
+        `[FAIL] The credential "${label}" of "${agent.friendlyName}" is no longer used: ${cloudSignInEndText(rec.cloudSecret.removal.why)}. Provision it again with provision_vcs_auth.`,
+        { ...base, reason: 'no_matching_credential', credentialLabel: label, credentialProvider: rec.provider },
+      );
+    }
     if (rec) {
       described = { label, scopeUrl: rec.scopeUrl ?? null, provider: rec.provider, memberScoped: rec.memberScoped === true, expiresAt: rec.expiresAt ?? null };
     }

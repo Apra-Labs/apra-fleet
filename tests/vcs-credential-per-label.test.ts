@@ -36,7 +36,7 @@ function execCmds(): string[] {
 
 /** A command that removes the per-member helper of `label` (POSIX member: rm -f of its file). */
 function revokesLabel(cmd: string, label: string): boolean {
-  return cmd.includes('rm -f') && cmd.includes(`.fleet-git-credential-${label}.`);
+  return cmd.startsWith('rm -f') && cmd.includes(`.fleet-git-credential-${label}.`);
 }
 
 async function provisionAz(memberId: string, label: string, opts: { scope?: string; pat?: string } = {}) {

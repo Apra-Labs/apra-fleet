@@ -4,7 +4,7 @@
  * upgrade path (helper username = email rewritten on re-provision).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { makeTestAgent, backupAndResetRegistry, restoreRegistry } from './test-helpers.js';
+import { makeTestAgent, backupAndResetRegistry, restoreRegistry, tokenInSignInWrite } from './test-helpers.js';
 import { addAgent } from '../src/services/registry.js';
 import { provisionVcsAuth } from '../src/tools/provision-vcs-auth.js';
 import { bitbucketProvider, BITBUCKET_TOKEN_USERNAME, parseBitbucketRemote } from '../src/services/vcs/bitbucket.js';
@@ -53,7 +53,7 @@ function issued(): string[] {
 }
 
 function helperWrites(): string[] {
-  return issued().filter((c) => c.includes('.fleet-git-credential') && c.includes('password='));
+  return issued().filter((c) => c.includes('.fleet-git-credential') && tokenInSignInWrite(c) !== undefined);
 }
 
 /** The username= value a helper-write command bakes in. */

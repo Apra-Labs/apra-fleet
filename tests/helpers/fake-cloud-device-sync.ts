@@ -28,6 +28,8 @@ export interface FakeSecret {
   deviceLinked?: unknown;
   /** This device's member ids the secret reaches. */
   members?: unknown;
+  /** Sent with the entry when set: a temporary secret. */
+  transient?: unknown;
   /** The owner turned device updates off for it. */
   devicesMayUpdate?: boolean;
 }
@@ -124,9 +126,9 @@ export interface FakeMember { id: string; friendlyName: string; deviceId: string
 
 function manifestOf(secrets: Map<string, FakeSecret>, hidden: (id: string) => boolean = () => false, legacy = false) {
   const entries = [...secrets.values()].filter((x) => !hidden(x.id))
-    .map(({ id, name, kind, valueVersion, expiresAt, updatedAt, networkPolicy, deviceLinked, members }) => (legacy
+    .map(({ id, name, kind, valueVersion, expiresAt, updatedAt, networkPolicy, deviceLinked, members, transient }) => (legacy
       ? { id, name, kind, valueVersion, expiresAt, updatedAt }
-      : { id, name, kind, networkPolicy: networkPolicy ?? 'confirm', deviceLinked: deviceLinked ?? true, members: members ?? [], valueVersion, expiresAt, updatedAt }))
+      : { id, name, kind, networkPolicy: networkPolicy ?? 'confirm', deviceLinked: deviceLinked ?? true, members: members ?? [], valueVersion, expiresAt, updatedAt, ...(transient !== undefined ? { transient } : {}) }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
   const manifestVersion = crypto.createHash('sha256').update(JSON.stringify(entries)).digest('hex').slice(0, 32);
   return { manifestVersion, secrets: entries };
@@ -168,7 +170,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
       res.end(JSON.stringify(healthWsUrl ? { status: 'ok', wsUrl: healthWsUrl } : { status: 'ok' }));
       return;
     }
-    if (!authed) { res.writeHead(401).end(); return; }
+    if (!authed) { json(res, 401, { error: { code: 'revoked', message: 'refused' } }); return; }
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/bootstrap`) {
       hits.bootstrap++;
       const f = faults.findIndex((x) => x.route === 'bootstrap');

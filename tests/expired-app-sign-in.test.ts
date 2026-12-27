@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
-import { makeTestAgent, backupAndResetRegistry, restoreRegistry, FLEET_DIR } from './test-helpers.js';
+import { makeTestAgent, backupAndResetRegistry, restoreRegistry, tokenInSignInWrite, FLEET_DIR } from './test-helpers.js';
 import { waitUntil } from './helpers/wait-until.js';
 import { addAgent, findAgentByName, getAgent, updateAgent } from '../src/services/registry.js';
 import { provisionVcsAuth } from '../src/tools/provision-vcs-auth.js';
@@ -39,8 +39,8 @@ vi.mock('../src/services/strategy.js', () => ({
     testConnection: async () => ({ ok: true, latencyMs: 1 }),
     execCommand: async (cmd: string) => {
       const file = `.fleet-git-credential-github.${agent.id}`;
-      const password = /password=([^"\\]+)/.exec(cmd);
-      if (password && cmd.includes(file)) { files.set(agent.id, password[1]); written.add(agent.id); }
+      const token = tokenInSignInWrite(cmd);
+      if (token && cmd.includes(file)) { files.set(agent.id, token); written.add(agent.id); }
       else if (cmd.includes('rm -f') && cmd.includes(file)) files.delete(agent.id);
       return { stdout: '', stderr: '', code: 0 };
     },

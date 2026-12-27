@@ -16,6 +16,7 @@ import { cancelCredentialCleanup } from '../services/credential-cleanup.js';
 import { listVcsCredentials } from '../services/vcs-credential-record.js';
 import { authorizedKeysOwner, memberSharingHostUser } from '../services/member-host-user.js';
 import { revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
+import { takeAwayCloudSignIns } from '../services/vcs-cloud-sign-in-removal.js';
 import { getStallDetector } from '../services/stall/index.js';
 import { removeAgyProject } from '../services/agy-project.js';
 import type { Agent } from '../types.js';
@@ -61,7 +62,6 @@ function memberSharingAuthorizedKey(agent: Agent): Agent | undefined {
     return theirs.host === mine.host && theirs.user === mine.user;
   });
 }
-
 
 export async function removeMember(input: RemoveMemberInput): Promise<string> {
   const agentOrError = resolveMember(input.member_id, input.member_name);
@@ -148,6 +148,8 @@ export async function removeMember(input: RemoveMemberInput): Promise<string> {
       }
     }
   }
+
+  const cloudLeft = await takeAwayCloudSignIns(agent, reachable);
 
   // Best-effort: clear auth credentials from the member, and finally the
   // fleet's own SSH key. Skip for local members -- their credentials belong to
@@ -280,6 +282,10 @@ export async function removeMember(input: RemoveMemberInput): Promise<string> {
     } catch {
       warnings.push('Could not connect to member — auth credentials may still be present');
     }
+  }
+
+  if (cloudLeft.length > 0) {
+    warnings.push(`Git sign-ins made from cloud secrets are still on the member, and nothing removes them later: ${cloudLeft.join(', ')}. Delete these files in the home folder of the member's user by hand, or replace the tokens.`);
   }
 
   strategy.close();

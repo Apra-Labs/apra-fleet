@@ -187,11 +187,13 @@ describe('classifyPrResponseBody is not exponential on hostile bodies', () => {
     });
 });
 
-test('a secret of the cloud is no remedy: it cannot be provisioned to a member', async () => {
+test('a secret counts as a remedy when it is the one of its name that is used, local or cloud, and usable', async () => {
     const said = async (list) => (await raise('bitbucket', () => respond(401, '{}'), list)).res.error;
     const none = await said([]);
     assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'persistent' }]), none);
-    assert.equal(await said([{ name: 'bitbucket_api_token', scope: 'cloud' }]), none);
+    assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'cloud' }]), none);
+    assert.equal(await said([{ name: 'bitbucket_api_token', scope: 'cloud', unavailable: 'not fetched' }]), none);
+    assert.equal(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'cloud' }, { name: 'bitbucket_api_token', scope: 'cloud', wins: 'cloud', unavailable: 'x' }]), none);
     assert.equal(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'cloud' }]), none);
     assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'local' }]), none);
 });

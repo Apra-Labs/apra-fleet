@@ -18,10 +18,42 @@ export interface VcsCredentialRecord {
   /** Names of the credential-store secrets the token came from ({{secret.NAME}}
    *  in token/api_token/pat). Names only, never a value. Absent when the token
    *  was literal or collected out of band, and on entries from older releases.
-   *  The cloud device upload keeps these secrets local: re-provisioning
-   *  cannot read a cloud secret. */
+   *  Local secrets only (a cloud secret: cloudSecret); the cloud device
+   *  upload keeps them local. */
   secretNames?: string[];
+  /** Set when the token came from a cloud secret (cloud device sync): the
+   *  sign-in is renewed and removed with it (cloud-secret-signins.ts). */
+  cloudSecret?: CloudSignIn;
+  /** A deploy from a cloud secret over this sign-in began and its end is not
+   *  known: the file may hold the cloud value. Settled by the digest. */
+  unsettled?: UnsettledCloudDeploy;
 }
+
+export interface UnsettledCloudDeploy {
+  provider: 'github' | 'bitbucket' | 'azure-devops';
+  scopeUrl: string;
+  cloudSecret: CloudSignIn;
+  /** SHA-256 of the value, encrypted. */
+  digest: string;
+  since: string;
+}
+
+/** The cloud secret a git sign-in was made from. Names, ids and times only, never a value. */
+export interface CloudSignIn {
+  id: string;
+  name: string;
+  /** The version of the value on the member. */
+  valueVersion: number;
+  /** The join it belongs to. */
+  workspaceId: string;
+  deviceId: string;
+  /** Epoch ms: when the secret expires. */
+  expiresAt?: number;
+  /** The file on the member must go: it is no longer used, and removing it is tried until it worked. */
+  removal?: { why: CloudSignInEnd; since: string };
+}
+
+export type CloudSignInEnd = 'withdrawn' | 'detached' | 'not-for-member' | 'expired' | 'refused' | 'left' | 'off' | 'incomplete';
 
 /**
  * What is left on a member of a sign-in the fleet's GitHub App made, after the

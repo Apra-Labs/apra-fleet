@@ -59,8 +59,8 @@
  *    its value before using it.
  *  - Members and repositories upload but are never deleted locally.
  *  - A secret that backs, or once backed, a git credential never uploads
- *    and is never deleted (gitCredentialSecretNames): provision_vcs_auth and
- *    setup_git_app refuse a cloud secret, and GitHub App keys stay on the
+ *    and is never deleted (gitCredentialSecretNames): a sign-in made
+ *    from it has no link to a cloud copy, and GitHub App keys stay on the
  *    device. So does any secret whose value holds a PEM private key
  *    (holdsPrivateKey; its name is then recorded in that set).
  *  - Session secrets, live secrets and secrets a live secret uses never

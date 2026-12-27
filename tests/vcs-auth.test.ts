@@ -229,7 +229,7 @@ describe('Multi-label credential isolation', () => {
       { email: 'dev@test.com', api_token: 'tok', workspace: 'ws' },
     );
 
-    expect(execCalls[0]).toContain('.fleet-git-credential.test-id" &&');
+    expect(execCalls[0]).toContain('.fleet-git-credential.test-id"; ');
     expect(execCalls[0]).not.toContain('.fleet-git-credential-');
   });
 
@@ -317,13 +317,13 @@ describe('Azure DevOps provider', () => {
     const script = execCalls.find((c) => c.includes('.fleet-git-credential-'));
     expect(script, 'expected a credential-helper write command').toBeDefined();
     // Two rendering styles exist: the value inline (`echo username=pat` /
-    // `echo "username=pat"`), or a printf template whose `username=%s` slot
+    // `echo "username=pat"`), or a printf template whose `username=%b` slot
     // is filled by a positional argument that follows the host's. Either
     // way the field must carry `pat`; an EMPTY field would show up as
     // `username=` followed directly by a terminator (line end, quote,
     // escaped newline) or as an empty positional argument right after the
     // host argument in the printf form.
-    if (/username=%s/.test(script!)) {
+    if (/username=%b/.test(script!)) {
       expect(script!).toMatch(/dev\.azure\.com'? +'?pat'?(\s|$)/);
       expect(script!).not.toMatch(/dev\.azure\.com'? +(?:''|"")(\s|$)/);
     } else {

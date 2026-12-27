@@ -224,6 +224,7 @@ export function createWsChannel(deps: WsChannelDeps): ChangeChannel {
         // gateway that accepts and then closes at once still backs off.
         openedAt = now();
         failingLogged = false;
+        gate.accepted?.(c.credential);
         if (!connectedLogged) deps.log('cloud secret sync connected');
         connectedLogged = true;
         stopPing();

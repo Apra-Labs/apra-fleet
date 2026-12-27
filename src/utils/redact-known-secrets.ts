@@ -19,6 +19,7 @@ import {
   escapeDoubleQuoted,
   escapeForDoubleQuotes,
   escapePowerShellArgInner,
+  escapePrintfBArgInner,
   escapeShellArgInner,
   escapeWindowsArg,
 } from './shell-escape.js';
@@ -38,7 +39,9 @@ function forms(secret: string, usernames: string[]): string[] {
   add(encodeURIComponent(secret));
   // POSIX single quotes (escapeShellArg: httpGetStatusWithBearer, git-bash helper).
   add(escapeShellArgInner(secret));
-  // POSIX double quotes (linux/macos gitCredentialHelperWrite, ghAuthLogin).
+  // The same twice: a line of the helper script (linux/macos gitCredentialHelperWrite).
+  add(escapeShellArgInner(escapeShellArgInner(secret)));
+  // POSIX double quotes (ghAuthLogin).
   add(escapeDoubleQuoted(secret));
   add(escapeForDoubleQuotes(secret, false));
   // PowerShell single quotes (windows httpGetStatusWithBearer) and double quotes.
@@ -48,7 +51,7 @@ function forms(secret: string, usernames: string[]): string[] {
   // PowerShell / POSIX single-quoted carriers.
   add(escapeBatchMetachars(secret));
   add(escapePowerShellArgInner(escapeBatchMetachars(secret)));
-  add(escapeShellArgInner(escapeBatchMetachars(secret)));
+  add(escapePrintfBArgInner(escapeBatchMetachars(secret)));
   // cmd.exe double quotes (windows ghAuthLogin) inside PowerShell single quotes.
   add(escapeWindowsArg(secret));
   add(escapePowerShellArgInner(escapeWindowsArg(secret)));

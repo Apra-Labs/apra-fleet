@@ -84,11 +84,70 @@ describe('startDeviceHeartbeat', () => {
     hb.stop();
   });
 
+  describe('with the cloud device sync on', () => {
+    const refusal = { ok: false, status: 401 };
+    const good = { ok: true, status: 200 };
+    const beats = (f: ReturnType<typeof vi.fn>, t0: number, at: number[]) => { f.mockImplementation(async () => { at.push((Date.now() - t0) / 60_000); return refusal; }); };
+
+    it.each([401, 403])('one refusal (%i): tried again at the next beat, and then as before', async (status) => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(new Response('{"error":{"code":"forbidden"}}', { status })).mockResolvedValue(good);
+      const { deps, log } = makeDeps(fetchMock);
+      const hb = startDeviceHeartbeat(deps, true);
+      await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 3);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls[0][0]).toMatch(/refused.*tried again at growing intervals/);
+      hb.stop();
+    });
+
+    it('refused for good: slower and slower up to half an hour, one log line; nothing after a leave', async () => {
+      const fetchMock = vi.fn();
+      const at: number[] = [];
+      beats(fetchMock, Date.now(), at);
+      let creds: DeviceCredentials | null = CREDS;
+      const { deps, log } = makeDeps(fetchMock, () => creds);
+      const hb = startDeviceHeartbeat(deps, true);
+      await vi.advanceTimersByTimeAsync(120 * 60_000);
+      expect(at).toEqual([0, 2, 6, 14, 30, 60, 90, 120]);
+      expect(log).toHaveBeenCalledTimes(1);
+      creds = null;
+      await vi.advanceTimersByTimeAsync(120 * 60_000);
+      expect(at).toHaveLength(8);
+      hb.stop();
+    });
+
+    it('the cloud accepts the credential elsewhere: a beat at once; for another credential, or while all is well, none', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(refusal);
+      const { deps, log } = makeDeps(fetchMock);
+      const hb = startDeviceHeartbeat(deps, true);
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+      hb.accepted('another');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+      // Still refused here: no new line, and as slow as before.
+      hb.accepted('cred-1');
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+      expect(log).toHaveBeenCalledTimes(1);
+      fetchMock.mockResolvedValue(good);
+      hb.accepted('cred-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(7);
+      hb.accepted('cred-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(7);
+      hb.stop();
+    });
+  });
+
   it('stops on 401 and logs it once', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401 });
     const { deps, log } = makeDeps(fetchMock);
     const hb = startDeviceHeartbeat(deps);
     await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 5);
+    hb.accepted('cred-1');
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledTimes(1);
     expect(log.mock.calls[0][0]).toMatch(/stopped.*refused \(401\)/);

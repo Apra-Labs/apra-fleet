@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { BoundSecretError, credentialResolve, credentialUpdate, isLiveSecret, type CredentialUpdatePatch } from '../services/credential-store.js';
+import { BoundSecretError, cloudSecretList, credentialResolve, credentialUpdate, isLiveSecret, type CredentialUpdatePatch } from '../services/credential-store.js';
 import { networkPolicySchema, toolRefusal } from './credential-store-set.js';
 import { logLine } from '../utils/log-helpers.js';
 
@@ -19,6 +19,11 @@ export async function credentialStoreUpdate(input: CredentialStoreUpdateInput): 
 
   if (isLiveSecret(input.name)) {
     return toolRefusal(`[FAIL] '${input.name}' is a live secret and cannot be updated through this tool. Use the CLI: apra-fleet secret --update ${input.name}.`);
+  }
+
+  // A cloud secret that counts here, or would as soon as its value arrives.
+  if (cloudSecretList().some((c) => c.meta.name === input.name && (c.wins !== 'local' || c.newer))) {
+    return toolRefusal(`[FAIL] '${input.name}' is a secret of the cloud workspace and cannot be changed on this computer. Change its members, expiry or network policy in the cloud console. To stop using it here, delete it with credential_store_delete: that detaches it from this computer only.`);
   }
 
   const existing = credentialResolve(input.name);

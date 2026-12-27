@@ -262,6 +262,22 @@ export function getLiveSecretRefreshConfig(): { refreshFraction: number; refresh
   };
 }
 
+/**
+ * True only when config.json certainly does not turn cloud.deviceSync on: it
+ * reads, and the switch is absent or false. A missing, damaged or unreadable
+ * file, or another value, says nothing (false): secrets are deleted on a true.
+ * Reads the file.
+ */
+export function cloudDeviceSyncTurnedOff(): boolean {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(FLEET_DIR, 'config.json'), 'utf-8')) as { cloud?: { deviceSync?: unknown } } | null;
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return false;
+    if (cfg.cloud === undefined) return true;
+    if (!cfg.cloud || typeof cfg.cloud !== 'object' || Array.isArray(cfg.cloud)) return false;
+    return cfg.cloud.deviceSync === undefined || cfg.cloud.deviceSync === false;
+  } catch { return false; }
+}
+
 /** True only when config.json sets cloud.deviceSync to true. */
 export function cloudDeviceSyncSwitchOn(): boolean {
   return loadUserConfig().cloud?.deviceSync === true;

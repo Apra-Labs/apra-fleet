@@ -8,6 +8,7 @@ import { logLine } from '../utils/log-helpers.js';
 import { cancelCredentialCleanup } from '../services/credential-cleanup.js';
 import { listVcsCredentials, forgetVcsCredential, forgetExpiredAppSignIns, type VcsCredentialEntry } from '../services/vcs-credential-record.js';
 import { revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
+import { asPersonsVcsChange } from '../services/vcs-sign-in-guard.js';
 import type { Agent } from '../types.js';
 
 
@@ -69,13 +70,17 @@ export async function revokeVcsAuth(input: RevokeVcsAuthInput): Promise<string> 
   for (const target of targets) {
     let result;
     try {
-      result = await revokeVcsCredential(agent, target, cmds, exec);
+      result = await asPersonsVcsChange(agent.id, target.label, async () => {
+        const r = await revokeVcsCredential(agent, target, cmds, exec);
+        // Within the guard: no new value is written between the removal and this.
+        if (r.success && recorded.some(e => e.label === target.label)) forgetVcsCredential(agent.id, target.label);
+        return r;
+      });
     } catch (err: any) {
       return `[FAIL] Failed to revoke ${input.provider} credentials${target.label ? ` (label ${target.label})` : ''} on "${agent.friendlyName}": ${err.message}`;
     }
     if (!result.success) return `[FAIL] ${result.message}`;
     cancelCredentialCleanup(agent.id, target.label);
-    if (recorded.some(e => e.label === target.label)) forgetVcsCredential(agent.id, target.label);
     const left = result.legacyLeftForSharer
       ? `; the shared legacy helper file and global git config key were left in place because member "${result.legacyLeftForSharer.friendlyName}" runs as the same user on the same host`
       : '';

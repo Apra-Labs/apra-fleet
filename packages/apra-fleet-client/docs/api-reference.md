@@ -457,7 +457,7 @@ A live secret is registered from the CLI only (`apra-fleet secret --live`).
 mint is a failed call whose text carries `E-LIVE-SECRET`, the name and the reason.
 Every `{{secret.NAME}}` refusal is an MCP error (`isError`) with `structuredContent.reason`
 `secret_refused` and a stable `code` (`E-SECRET-NOT-FOUND`, `E-SECRET-EXPIRED`,
-`E-SECRET-MEMBER-NOT-ALLOWED`, `E-SECRET-POLICY-DENY`, `E-SECRET-RAW-HANDLE`, `E-LIVE-SECRET`);
+`E-SECRET-MEMBER-NOT-ALLOWED`, `E-SECRET-UNAVAILABLE`, `E-SECRET-POLICY-DENY`, `E-SECRET-RAW-HANDLE`, `E-LIVE-SECRET`);
 `commandFailureOf()` returns it as `{ reason, message, code }` and `FleetWorkflow.command()`
 throws a `CommandError` whose `details` carry both.
 Other `{{secret.NAME}}` fields refuse a live secret. `credentialStoreSet`,
@@ -1139,7 +1139,9 @@ defaults, re-setting and `network_policy`, see
 [Storing and re-setting a secret](../../../docs/secret-variables.md#storing-and-re-setting-a-secret).
 `credentialStoreList()` takes no arguments and returns names and metadata
 only, never values (a JSON array of `{ name, scope, ... }` entries; extract
-it with `parseToolJson()`). `credentialStoreDelete({ name })` removes one.
+it with `parseToolJson()`). A secret of the cloud workspace has `scope: "cloud"`,
+with `temporary: true` when it is kept in memory only; `unavailable` (a text)
+says why an entry cannot be used now. `credentialStoreDelete({ name })` removes one.
 `credentialStoreUpdate({ name, members?, ttl_seconds?, network_policy? })`
 changes metadata without re-entering the secret.
 
