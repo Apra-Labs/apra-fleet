@@ -19,8 +19,8 @@
 //      holds for a line that is only part of a command (a continuation, an
 //      open quote or block), for a Check line in any other form, and for two
 //      Check lines for the same shell.
-//   3. {{sprintId}} in a command or Check line stands for the sprint's own id
-//      (for an instance an earlier sprint left: that sprint's id).
+// The lines run exactly as they stand in deploy.md, which must also work by
+// hand without a sprint: nothing is filled in, no value of the sprint is given.
 // Success = every selected command exits 0, and the check passes: with an
 // expected text, the check ran to an exit code (any) and its stdout contains
 // the text; without one, the check exits 0. Each line of a block is its own
@@ -91,13 +91,6 @@ export const TEARDOWN_COMMAND_IDLE_S = 60;
 
 /** Max characters of one command output kept in logs and the run state. */
 const OUTPUT_MAX = 600;
-
-/** Stands for the sprint's id in a Teardown command or Check line. */
-export const SPRINT_ID_TOKEN = '{{sprintId}}';
-/** Other spellings of that placeholder: run literally they would name no instance, so they are an issue. */
-const SPRINT_ID_MISSPELT = /\{\{\s*sprint[-_ ]?id\s*\}\}|<(?:your[-_])?sprint[-_]?id>/i;
-/** An id that is one plain word in every shell. Ids come from the launch or from a record file anyone can edit. */
-const SPRINT_ID_SAFE = /^[A-Za-z0-9](?!.*\.\.)[A-Za-z0-9._/-]*$/;
 
 /** Most teardown warnings a pull request lists, and the length of each. */
 const PUBLIC_WARNINGS_MAX = 5;
@@ -501,7 +494,6 @@ function shBlocksComplete(text) {
  * @returns {string|null}
  */
 export function incompleteCommand(line, shell) {
-    if (SPRINT_ID_MISSPELT.test(String(line).split(SPRINT_ID_TOKEN).join(''))) return `the sprint id is written ${SPRINT_ID_TOKEN}`;
     const { text, open } = shellSyntaxOf(String(line).trim(), shell);
     if (open) return open;
     if (/(?:\||&&)$/.test(text)) return 'it ends in an operator that continues it on the next line';
@@ -601,11 +593,9 @@ function describeShell(target, kind) {
  * @param {ReturnType<typeof parseTeardownSection>} parsed
  * A Check line for that shell replaces the plain one.
  * @param {'posix'|'powershell'|null} kind
- * @param {string|null} [sprintId] fills {{sprintId}}; left out, the commands
- *   are only looked at (launch check) and keep the placeholder
  * @returns {{ runnable: boolean, commands: string[], check: object|null, problem: string|null }}
  */
-export function selectTeardown(parsed, kind, sprintId = undefined) {
+export function selectTeardown(parsed, kind) {
     if (!parsed || !parsed.present) return { runnable: false, commands: [], check: null, problem: 'absent' };
     if (parsed.issues && parsed.issues.length > 0) return { runnable: false, commands: [], check: null, problem: 'malformed', issues: parsed.issues };
     const fits = (s) => s === 'any' || (kind !== null && s === kind);
@@ -617,11 +607,7 @@ export function selectTeardown(parsed, kind, sprintId = undefined) {
     const commands = parsed.blocks.filter((b) => fits(b.shell)).flatMap((b) => b.commands);
     const check = parsed.checks.find((c) => kind !== null && c.shell === kind) || parsed.checks.find((c) => c.shell === 'any') || null;
     if (commands.length === 0 || !check) return { runnable: false, commands: [], check: null, problem: 'no-match' };
-    if (sprintId === undefined) return { runnable: true, commands, check, problem: null };
-    const usesId = [...commands, check.command, check.expect || ''].some((t) => t.includes(SPRINT_ID_TOKEN));
-    if (usesId && !SPRINT_ID_SAFE.test(String(sprintId ?? ''))) return { runnable: false, commands: [], check: null, problem: 'sprint-id' };
-    const fill = (t) => t.split(SPRINT_ID_TOKEN).join(String(sprintId));
-    return { runnable: true, commands: commands.map(fill), check: { ...check, command: fill(check.command), expect: check.expect === null ? null : fill(check.expect) }, problem: null };
+    return { runnable: true, commands, check, problem: null };
 }
 
 /** Whether a Teardown text can run in at least one shell (decides if a record is written). */
@@ -658,7 +644,6 @@ function clipOutput(text) {
  *   sectionText: string|null,
  *   member: string,
  *   target: { os?: string, shell?: string }|null,
- *   sprintId?: string|null,   // fills {{sprintId}}
  *   exec: (opts: { member: string, command: string, label: string }) => Promise<{ ok: boolean, output?: string, error?: string|null }>,
  *   log?: Function,
  *   deadline?: number,
@@ -667,12 +652,12 @@ function clipOutput(text) {
  *   reason: string|null, commands: Array<{ command: string, ok: boolean, output: string }>,
  *   check: { command: string, expect: string|null, ok: boolean, output: string }|null }>}
  */
-export async function runTeardown({ sectionText, member, target, sprintId = null, exec, log = () => {}, deadline = null }) {
+export async function runTeardown({ sectionText, member, target, exec, log = () => {}, deadline = null }) {
     const kind = teardownShellOf(target);
     const shell = describeShell(target, kind);
     const base = { member, shell, commands: [], check: null };
     const parsed = parseTeardownSection(sectionText);
-    const sel = selectTeardown(parsed, kind, sprintId);
+    const sel = selectTeardown(parsed, kind);
     if (!sel.runnable) {
         if (sel.problem === 'absent') return { ...base, status: 'absent', reason: null };
         return { ...base, status: 'not-runnable', reason: notRunnableReason(sel.problem, member, shell, sel.issues), problem: sel.problem };
@@ -732,7 +717,6 @@ function notRunnableReason(problem, member, shell, issues = []) {
     if (problem === 'prose') return TEARDOWN_NOT_RUNNABLE;
     if (problem === 'malformed') return `teardown is not runnable: ${issues.join('; ')}`;
     if (problem === 'no-shell') return `teardown is not runnable on ${member} (shell unknown): the member's OS and shell could not be resolved`;
-    if (problem === 'sprint-id') return `teardown is not runnable: the sprint id has characters that are not safe in a command, so ${SPRINT_ID_TOKEN} cannot be filled in`;
     return `teardown is not runnable on ${member} (${shell}): no command block and Check line for this shell`;
 }
 
@@ -1097,7 +1081,7 @@ export function createTeardownController({
     async function fitOf(member, deadline = null) {
         const target = await targetOf(member, deadline);
         const kind = teardownShellOf(target);
-        const sel = selectTeardown(parsedBase, kind, sprintId);
+        const sel = selectTeardown(parsedBase, kind);
         return { target, kind, sel, shell: describeShell(target, kind) };
     }
 
@@ -1126,14 +1110,14 @@ export function createTeardownController({
     }
 
     /** Runs one Teardown text and returns its event; the caller records it. */
-    async function runOne({ member, text, when, cycle, forSprint = sprintId, foreignSprintId = null, deadline = null, target = null }) {
+    async function runOne({ member, text, when, cycle, foreignSprintId = null, deadline = null, target = null }) {
         // Picked once per run: a run inside the cycle keeps the workflow's
         // command(), which a stop cancels (atEnd then runs it again); only a
         // run that starts after the stop goes through the fleet client.
         const run = (isStopped() && directExec) ? directExec : exec;
         let r;
         try {
-            r = await runTeardown({ sectionText: text, member, target, sprintId: forSprint, exec: run, log, deadline });
+            r = await runTeardown({ sectionText: text, member, target, exec: run, log, deadline });
         } catch (err) {
             r = { status: 'failed', member, shell: describeShell(target, teardownShellOf(target)), reason: err && err.message ? err.message : String(err), publicReason: 'the teardown could not run', commands: [], check: null, ran: true };
         }
@@ -1209,7 +1193,7 @@ export function createTeardownController({
                 log(`[teardown] reading the Teardown of sprint ${rec.sprintId} on ${member} was cut short by the stop; its record is kept for the next sprint.`);
                 return { ...common, status: 'interrupted', message: null, result: null, ran: false, interrupted: true };
             }
-            const attempt = async (text) => ({ ...(await runOne({ member, text, when, cycle, forSprint: rec.sprintId, foreignSprintId: rec.sprintId, target })), recordFile: rec.file });
+            const attempt = async (text) => ({ ...(await runOne({ member, text, when, cycle, foreignSprintId: rec.sprintId, target })), recordFile: rec.file });
             // An earlier failure of this same record says nothing more.
             const done = (event) => {
                 for (const e of events) if (e.recordFile === rec.file) e.superseded = true;
@@ -1218,7 +1202,7 @@ export function createTeardownController({
             };
             const kept = `Its instance record is ${rec.file}`;
             const oldText = derived.ok ? extractTeardownSection(derived.text) : null;
-            const canRun = (text) => selectTeardown(parseTeardownSection(text), kind, rec.sprintId).runnable;
+            const canRun = (text) => selectTeardown(parseTeardownSection(text), kind).runnable;
             let first = null;
             let problem = null;
             if (!derived.ok) problem = derived.transient ? 'its deploy.md could not be read' : `base commit not available on origin/${baseBranch}`;
@@ -1235,7 +1219,7 @@ export function createTeardownController({
                 const second = await attempt(sectionText);
                 if (second.interrupted) return second;
                 if (second.status === 'verified') {
-                    const oldCheck = selectTeardown(parseTeardownSection(oldText), kind, rec.sprintId).check;
+                    const oldCheck = selectTeardown(parseTeardownSection(oldText), kind).check;
                     const howToCheck = oldCheck ? 'with ' + quoted(clip(oldCheck.command)) : `as deploy.md at commit ${rec.baseSha} describes`;
                     const doubt = `the instance sprint ${rec.sprintId} left on ${member} may still be running: its own Teardown ${first ? 'failed' : 'cannot run there'}, and only the current Teardown of origin/${baseBranch} passed, which may stop something else. ` +
                         `Check it on ${member} ${howToCheck}, and stop it by hand if it is up.`;

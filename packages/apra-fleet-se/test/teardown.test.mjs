@@ -184,7 +184,6 @@ describe('adversarial deploy.md inputs: only top-level fences run; anything ambi
         ['a note with code after the expected text', doc('```', 'node stop.mjs', '```', `${OK_CHECK}, see \`docs/stop.md\``), { problem: /Check line .* is not understood/ }],
         ['a double-backtick Check command', doc('```', 'node stop.mjs', '```', 'Check: ``test -z "`pgrep x`"``'), { problem: /two or more backticks in a row/ }],
         ['a Check line for an unknown shell', doc('```', 'node stop.mjs', '```', OK_CHECK, 'Check (cmd): `status.bat`'), { problem: /names a shell that is not known/ }],
-        ['another spelling of the sprint id placeholder', doc('```', 'node stop.mjs --id <your-sprint-id>', '```', OK_CHECK), { problem: /the sprint id is written \{\{sprintId\}\}/ }],
         ['a ## Teardown inside a comment is not a heading', ['# Deploy', '<!--', '## Teardown', '```', 'rm -rf /data', '```', '-->', '## Teardown', '```', 'node stop.mjs', '```', OK_CHECK].join('\n'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
         // Text of another section never runs.
         ['a comment marker in inline code, and an arrow in a later section', doc('Notes use `<!--` markers.', '```', 'node stop.mjs', '```', OK_CHECK, '', '## Deploy', 'build --> ship', '```', 'npm run deploy', '```'), { problem: /line 1 of the Teardown section .* HTML comment marker in inline code/ }],
@@ -224,7 +223,7 @@ describe('adversarial deploy.md inputs: only top-level fences run; anything ambi
 describe('a line runs only when it is one complete command', () => {
     const COMPLETE = [
         ['any', 'node scripts/server.mjs stop'], ['any', 'curl -s -o /dev/null -w %{http_code} http://localhost:3001/health'],
-        ['any', 'docker ps --format {{.Names}}'], ['any', 'docker rm -f app-{{sprintId}}'], ['posix', 'if [ -f pid ]; then kill $(cat pid); fi'],
+        ['any', 'docker ps --format {{.Names}}'], ['posix', 'if [ -f pid ]; then kill $(cat pid); fi'],
         ['posix', 'for f in *.pid; do kill "$(cat "$f")"; done'], ['posix', 'pkill -F app.pid || true'], ['posix', 'kill `cat pid`'],
         ['posix', "sh -c 'if true; then'"], ['posix', 'node stop.mjs # don\'t wait'], ['posix', 'echo done'], ['posix', 'test -f x && rm x > /dev/null 2>&1'],
         ['posix', 'while pgrep -F a.pid; do sleep 1; done'], ['posix', 'if a; then b; elif c; then d; else e; fi'],
@@ -244,27 +243,13 @@ describe('a line runs only when it is one complete command', () => {
     for (const [shell, line] of INCOMPLETE) test(`refused (${shell}): ${line}`, () => assert.equal(typeof incompleteCommand(line, shell), 'string'));
 });
 
-describe('the sprint id in a Teardown', () => {
-    const TEXT = extractTeardownSection('## Teardown\n```\nnode stop.mjs --id {{sprintId}}\n```\nCheck: `node status.mjs --id {{sprintId}}` prints `{{sprintId}} stopped`\n');
-    test('{{sprintId}} is filled in in the commands, the check and its expected text', async () => {
-        const { exec, calls } = fakeExec({ 'node status.mjs': { ok: true, output: 'feat/x-1 stopped', exitCode: 0 } });
-        const r = await runTeardown({ sectionText: TEXT, member: 'm', target: LINUX, sprintId: 'feat/x-1', exec });
-        assert.equal(r.status, 'verified', r.reason);
-        assert.deepEqual(calls.map((c) => c.command), ['node stop.mjs --id feat/x-1', 'node status.mjs --id feat/x-1']);
-    });
-    test('an id that is not one plain word is never put into a command', async () => {
-        for (const sprintId of ['a; rm -rf /', '$(id)', 'a b', '-rf', '../x', '', null, 'a\nb']) {
-            const { exec, calls } = fakeExec();
-            const r = await runTeardown({ sectionText: TEXT, member: 'm', target: LINUX, sprintId, exec });
-            assert.equal(r.status, 'not-runnable', String(sprintId));
-            assert.match(r.reason, /characters that are not safe/);
-            assert.equal(calls.length, 0);
-        }
-    });
-    test('without the placeholder any id is fine', async () => {
-        const r = await runTeardown({ sectionText: '```\nnode stop.mjs\n```\nCheck: `node status.mjs`\n', member: 'm', target: LINUX, sprintId: 'a b', exec: fakeExec().exec });
-        assert.equal(r.status, 'verified');
-    });
+test('the commands, the check and its expected text are used exactly as they stand in deploy.md', async () => {
+    const line = 'node stop.mjs --id {{sprintId}} --a "{{x}}" --b {{ sprint_id }}';
+    const { exec, calls } = fakeExec({ 'node status.mjs': { ok: true, output: '{{sprintId}} stopped', exitCode: 0 } });
+    const sectionText = extractTeardownSection('## Teardown\n```\n' + line + '\n```\nCheck: `node status.mjs {{sprintId}}` prints `{{sprintId}} stopped`\n');
+    const r = await runTeardown({ sectionText, member: 'm', target: LINUX, exec });
+    assert.equal(r.status, 'verified', r.reason);
+    assert.deepEqual(calls.map((c) => c.command), [line, 'node status.mjs {{sprintId}}']);
 });
 
 describe('block choice follows the member shell, not its OS', () => {
@@ -1030,17 +1015,17 @@ describe('the instance record and the placements', () => {
         assert.equal(calls.length, before);
     });
 
-    test('a leftover is torn down with the id of the sprint that left it, also by the current Teardown', async () => {
+    test('a leftover whose own Teardown cannot run there is torn down by the current one, as it stands', async () => {
         const dir = tmpDir();
         writeRawRecord(dir, 'd', REPO, { sprintId: 'old-1', pid: 999999, baseSha: OLD });
         const oldMd = '## Teardown\n```powershell\nnode old.mjs\n```\nCheck: `node old.mjs`\n';
         const { ctl, calls } = controller({
-            dir, sprintId: 'mine', sectionText: '```\nnode stop.mjs {{sprintId}}\n```\nCheck: `node status.mjs {{sprintId}}`\n',
+            dir, sprintId: 'mine', sectionText: '```\nnode stop.mjs\n```\nCheck: `node status.mjs`\n',
             answers: { ...DERIVE_OLD, [`git show ${OLD}:deploy.md`]: { ok: true, output: oldMd, exitCode: 0 } },
         });
         await ctl.prepare('d');
         assert.equal((await ctl.recoverLeftover({ member: 'd' }))[0].status, 'verified');
-        assert.deepEqual(calls.filter((c) => !isGit(c)).map((c) => c.command), ['node stop.mjs old-1', 'node status.mjs old-1']);
+        assert.deepEqual(calls.filter((c) => !isGit(c)).map((c) => c.command), ['node stop.mjs', 'node status.mjs']);
         assert.equal(ctl.warnings().length, 1);
         assert.match(ctl.warnings()[0], new RegExp(`its own Teardown cannot run there.*as deploy\\.md at commit ${OLD} describes`));
     });

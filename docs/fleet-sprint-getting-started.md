@@ -210,13 +210,10 @@ own role definition):
      `Check (sh):` or `Check (powershell):` line replaces the plain one on that
      shell.
 
-  If the instance is named after the sprint, write `{{sprintId}}` where its id
-  goes, in a command or the Check line
-  (`node scripts/server.mjs stop --name {{sprintId}}`): the engine fills in the
-  same `sprintId` it gave the deployer and the test runner. An id with other
-  characters than letters, digits, `.`, `_`, `-` and `/` is refused and nothing
-  runs. Without it the
-  Teardown must find the instance on its own.
+  The commands run exactly as they stand. `deploy.md`, its Teardown included,
+  must also work when you run it by hand without a sprint, so its commands find
+  what they stop by themselves: by a fixed name or port of the project's own, or
+  a file the deploy wrote.
 
   The engine reads this section more strictly than a Markdown viewer, so a
   line runs only when every reader sees it as a command:
