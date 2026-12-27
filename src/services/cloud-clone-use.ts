@@ -148,7 +148,7 @@ async function locks(deps: CloneUseDeps, names: string[], reused: (file: string,
       const pid = entryPid ?? Number(fs.readFileSync(file, 'utf8').trim());
       if (Number.isInteger(pid) && pid > 0) {
         // A live sprint that the supervisor lists needs no look at its process.
-        if (deps.isPidAlive(pid) && (listed.includes(pid) || !await isReused(file, written, pid))) { seen.live.push(pid); seen.named ||= named; }
+        if (deps.isPidAlive(pid) && (listed.includes(pid) || !await isReused(file, written, pid))) { if (!seen.live.includes(pid)) seen.live.push(pid); seen.named ||= named; }
       } else if (deps.now() - written < LEFT_BEHIND_MS) seen.unknown = true;
     } catch (err: any) {
       failed(err);

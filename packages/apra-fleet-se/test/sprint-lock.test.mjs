@@ -219,7 +219,7 @@ describe('acquireSprintLock', () => {
         const branch = 'fleet-sprint/retry';
         const acquire = () => acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: engineCmd(branch), log: () => {} });
         const writeFileSync = fs.writeFileSync;
-        const failures = ['ENOENT', 'EINVAL', 'EPERM'];
+        const failures = ['ENOENT', 'EINVAL', 'EPERM', 'EBUSY'];
         t.mock.method(fs, 'writeFileSync', (...args) => {
             const code = failures.shift();
             if (code) throw Object.assign(new Error(code), { code });
@@ -245,6 +245,22 @@ describe('acquireSprintLock', () => {
         t.mock.method(fs, 'unlinkSync', (p) => { removed.push(p); return unlinkSync(p); });
         lock.release();
         assert.deepEqual(removed, [path.join(lockDir, `${sprintLockKey('fleet-sprint/order', ['local'])}.lock`), lock.path]);
+    });
+
+    test('release leaves the lock of a later holder alone', () => {
+        const lockDir = freshLockDir();
+        const acquire = () => acquireSprintLock({ branch: 'fleet-sprint/later', members: ['local'], lockDir });
+        const oldLock = path.join(lockDir, `${sprintLockKey('fleet-sprint/later', ['local'])}.lock`);
+        const first = acquire();
+        first.release();
+        const second = acquire();
+        first.release();
+        assert.ok(fs.existsSync(second.path) && fs.existsSync(oldLock));
+
+        // An older engine replaced the shared pidfile.
+        fs.writeFileSync(oldLock, String(LIVE_PID));
+        second.release();
+        assert.equal(fs.readFileSync(oldLock, 'utf8'), String(LIVE_PID));
     });
 
     test('a stale shared pidfile that cannot be removed: refused, no entry is left', (t) => {
@@ -432,6 +448,13 @@ describe('acquireSprintLock identity check on a live pid (recycled pid)', () => 
                 () => acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: () => null }),
                 (err) => err.message.includes(`remove ${entry} and ${oldLock} and relaunch`),
             );
+        });
+
+        test('a launcher that releases its entry while its command line is read: not refused', () => {
+            for (const cmd of [null, 'node fleet-sprint/bin/cli.mjs', `node fleet-sprint/bin/cli.mjs --branch ${branch}`]) {
+                const { lockDir, entry } = setup();
+                acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: () => { fs.unlinkSync(entry); return cmd; } }).release();
+            }
         });
 
         test('a launcher that exits while its command line is read: not refused', (t) => {

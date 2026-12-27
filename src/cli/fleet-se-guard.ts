@@ -264,21 +264,24 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
 
   const lockDir = probes.lockDir();
   const locks = listSprintLocks(lockDir, probes.readDir, (err, dir) => {
-    // An engine that ends removes its empty directory: listing it meanwhile can
-    // fail like this, and must not hide the other sprints.
-    if (dir !== lockDir && ['EPERM', 'EBUSY', 'EINVAL'].includes((err as NodeJS.ErrnoException)?.code ?? '')) return;
-    if (!isEnoent(err)) throw err;
+    // One directory that cannot be listed (an engine that ends removes its own)
+    // must not hide the other sprints.
+    if (isEnoent(err)) return;
+    if (dir === lockDir) throw err;
+    warnings.push(`could not list the sprint lock directory ${dir}: ${(err as Error).message}`);
   });
+  const probed = new Set<number>();
   for (const { lockFile: file, pid: entryPid } of locks) {
     let pid: number;
     try { pid = entryPid ?? parseInt(probes.readFile(file).trim(), 10); } catch (err) { if (isEnoent(err)) continue; throw err; }
     if (!Number.isInteger(pid) || pid <= 0 || pid === probes.selfPid() || !probes.isPidAlive(pid)) continue;
-    const known = sprints.get(pid);
-    if (known) {
+    if (probed.has(pid)) {
       // Its other lock file: a stale lock is only gone when both are deleted.
-      known.lockFile += ` and ${file}`;
+      const known = sprints.get(pid);
+      if (known) known.lockFile += ` and ${file}`;
       continue;
     }
+    probed.add(pid);
     const lockFile = file;
     const cmd = probes.commandLine(pid);
     if (cmd === null) {

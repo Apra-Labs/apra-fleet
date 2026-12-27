@@ -1182,6 +1182,19 @@ describe('whether a sprint uses a clone', () => {
     acquireSprintLock({ branch: 'feat/x', members: ['backlog'], pid: 4242, lockDir: u.lockDir });
     expect(await u.check(agent)).toBe('in-use');
     expect(u.state.probes).toBe(1);
+
+    const reused = sprints();
+    acquireSprintLock({ branch: 'feat/x', members: ['backlog'], pid: 4242, lockDir: reused.lockDir });
+    reused.state.commandLine = 'C:/Windows/notepad.exe';
+    expect(await reused.check(agent)).toBe('free');
+    expect(reused.state.probes).toBe(1);
+  });
+
+  it('a lock directory that is gone when it is listed: free', async () => {
+    const u = sprints();
+    fs.mkdirSync(u.lockDir, { recursive: true });
+    fs.symlinkSync(path.join(u.lockDir, 'gone'), path.join(u.lockDir, 'b__backlog.lock.d'), 'junction');
+    expect(await u.check(agent)).toBe('free');
   });
 
   it('a lock directory that cannot be listed: unknown', async () => {

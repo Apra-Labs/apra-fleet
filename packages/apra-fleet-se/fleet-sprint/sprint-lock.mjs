@@ -229,6 +229,11 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
         }
         if (!isPidAlive(existingPid)) return;
 
+        const refuse = (message) => {
+            if (!fs.existsSync(lockPath)) return; // its owner released it meanwhile
+            throw new SprintLockHeldError(message, { branch, members, existingPid });
+        };
+
         // A live pid is not proof of a live engine: a crashed engine's
         // pid can be recycled by an unrelated process (common on
         // Windows). Check identity; refuse when it is the engine for
@@ -237,30 +242,27 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
         try { cmd = readCommandLine(existingPid); } catch { cmd = null; }
         if (typeof cmd !== 'string' || cmd.trim() === '') {
             if (!isPidAlive(existingPid)) return; // it exited meanwhile
-            throw new SprintLockHeldError(
+            return refuse(
                 `[Sprint Lock] ${sprint} lock ${lockPath} ` +
                 `names live pid ${existingPid}, but its identity could not be verified (command line unreadable). ` +
                 `Refusing to reclaim it -- if pid ${existingPid} is not a fleet-sprint engine, remove ${filesOf(existingPid)} and relaunch.`,
-                { branch, members, existingPid },
             );
         }
         const identity = classifyEngineCommandLine(cmd, branch);
         if (identity === 'unknown-branch') {
-            throw new SprintLockHeldError(
+            return refuse(
                 `[Sprint Lock] ${sprint} lock ${lockPath} ` +
                 `names live pid ${existingPid}, a fleet-sprint engine whose identity could not be verified (its ` +
                 `command line names no --branch). Refusing to reclaim it -- if pid ${existingPid} is not this ` +
                 `sprint's engine, remove ${filesOf(existingPid)} and relaunch.`,
-                { branch, members, existingPid },
             );
         }
         if (identity === 'same-branch') {
-            throw new SprintLockHeldError(
+            return refuse(
                 `[Sprint Lock] ${sprint} is already ` +
                 `running or starting under pid ${existingPid}. Refusing to start a second concurrent engine against the ` +
                 `same sprint -- wait for it to finish, or stop it first. If no sprint is running (two launches at the ` +
                 `same instant refuse each other), launch again.`,
-                { branch, members, existingPid },
             );
         }
         log(`[Sprint Lock] reclaiming stale lock ${lockPath}: pid ${existingPid} is alive but is not a fleet-sprint engine for branch "${branch}" (recycled pid).`);
@@ -299,7 +301,10 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
     let hasOldLock = false;
     const release = () => {
         // First, while our entry still keeps other launchers away from it.
-        if (hasOldLock) { hasOldLock = false; remove(oldLockPath); }
+        if (hasOldLock) {
+            hasOldLock = false;
+            if (readOldLock() === pid) remove(oldLockPath);
+        }
         heldHere.delete(entryPath);
         remove(entryPath);
         try { fs.rmdirSync(entryDir); } catch { /* another launcher's entry is in it, or it is gone -- fine */ }

@@ -90,16 +90,29 @@ describe('detectRunningFleetSe', () => {
     expect(commandLine).toHaveBeenCalledTimes(1);
   });
 
-  it('a lock directory that is being removed does not hide the other sprints', async () => {
+  it('reads the command line of a reused pid once for its two lock files', async () => {
+    const commandLine = vi.fn(() => 'notepad.exe');
+    const r = await detectRunningFleetSe({
+      ...fakeProbes({ locks: { 'a.lock': '111' }, alive: [111] }),
+      readDir: (dir) => (dir === LOCK_DIR ? ['a.lock', 'a.lock.d'] : ['1-111']),
+      commandLine,
+    });
+    expect(r.sprints).toEqual([]);
+    expect(commandLine).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['EPERM', 'EBUSY', 'EINVAL', 'EACCES', 'ENOTDIR'])('a lock directory that cannot be listed (%s) does not hide the other sprints', async (code) => {
     const failing = (failed: string) => detectRunningFleetSe({
       ...fakeProbes({ locks: { 'b.lock': '222' }, alive: [222] }),
       readDir: (dir) => {
-        if (dir === failed) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+        if (dir === failed) throw Object.assign(new Error(code), { code });
         return ['a.lock.d', 'b.lock'];
       },
     });
-    expect((await failing(path.join(LOCK_DIR, 'a.lock.d'))).sprints).toEqual([{ pid: 222, lockFile: path.join(LOCK_DIR, 'b.lock') }]);
-    await expect(failing(LOCK_DIR)).rejects.toThrow('EPERM');
+    const r = await failing(path.join(LOCK_DIR, 'a.lock.d'));
+    expect(r.sprints).toEqual([{ pid: 222, lockFile: path.join(LOCK_DIR, 'b.lock') }]);
+    expect(r.warnings).toEqual([expect.stringContaining('a.lock.d')]);
+    await expect(failing(LOCK_DIR)).rejects.toThrow(code);
   });
 
   it('a stale lock whose pid was reused by an unrelated process is not a running sprint', async () => {
