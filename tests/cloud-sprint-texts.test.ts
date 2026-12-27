@@ -17,6 +17,9 @@ import {
 import { createTextsSwitch, HOUSEKEEP_MS, type TextsSwitch } from '../src/services/cloud-texts-switch.js';
 import * as files from '../src/services/sprint-texts-files.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
+import { getProvider } from '../src/providers/index.js';
+import { LinuxCommands } from '../src/os/linux.js';
+import { WindowsCommands } from '../src/os/windows.js';
 // @ts-expect-error -- plain JavaScript module of the fleet-sprint package, without types
 import * as recorderModule from '../packages/apra-fleet-se/src/sprint-texts.mjs';
 import { at, phase, START } from './helpers/sprint-run.js';
@@ -26,6 +29,8 @@ const RUN = 'shop-1-abc123';
 const VIEW = `${Date.parse(START)}-0123456789abcdef01234567`;
 const SECRET = 'S3cr3t-Value-Declared-9f2c';
 const creds: DeviceCredentials = { server: 'https://cloud.test', workspaceId: 'ws1', deviceId: 'dev-1', installId: 'i', credential: 'DEVICE-CRED' };
+/** Secrets as the sender gets them; the mark is the value's place in the test. */
+const known = (...values: string[]) => values.map((value) => ({ value, mark: `m:${value.length}:${value.slice(-4)}` }));
 const { createPromptTextRecorder } = recorderModule as any;
 
 let dir: string;
@@ -68,7 +73,7 @@ function make(over: Partial<CloudSprintTextsDeps> = {}): CloudSprintTexts {
     fetch: fakeFetch, readCredentials: () => creds, log: (m) => logs.push(m),
     setTimeout: (fn, ms) => { const id = ++nextId; timers.push({ at: clock + ms, fn, id }); return id; },
     clearTimeout: (h) => { timers = timers.filter((t) => t.id !== h); },
-    switch: sw, secretValues: () => [SECRET, 'DEVICE-CRED'], now: () => clock, random: () => 1, dataDir: dir,
+    switch: sw, secretValues: () => known(SECRET, 'DEVICE-CRED'), now: () => clock, random: () => 1, dataDir: dir,
     memberProvider: () => 'claude', roleText: (_m, _p, role) => `You are the ${role}. ${SECRET}`, instruction: (r) => `Read the task file${r ? ' again' : ''}.`,
     endRecord: () => null,
     ...over,
@@ -728,5 +733,280 @@ describe('round 3: local texts never outlive their limit, residue after off, own
     expect(line.text.endsWith(' [removed] end')).toBe(true);
     expect(line.cut.at).toBe(2000);
     expect(line.cut.left).toBe(msg.length - SECRET.length + '[removed]'.length - 4000);
+  });
+});
+
+describe('secrets that could be missed', () => {
+  const sentAll = () => JSON.stringify([...stored.values()]);
+  const record = (reply: string) => { const r = recorder(); const n = r.sent({ prompt: 'p' }); r.reply(n, { reply }); return n; };
+
+  it('a secret inside a JSON reply: with line breaks, tabs, quotes and other letters, also quoted twice', () => {
+    for (const secret of ['first-line-1a\nsecond-line-2b\n\tthird', 'pa"ss$wo\\rd-77', 'gehe\u00edm-wort-\u{1F600}9']) {
+      const clean = textCleaner([secret]);
+      const inner = JSON.stringify({ key: secret, n: 1 });
+      const ascii = inner.replace(/[^\x00-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+      expect(clean(inner)).toBe('{"key":"[removed]","n":1}');
+      expect(clean(JSON.stringify({ key: secret.replace(/\n/g, '\r\n') }))).toBe('{"key":"[removed]"}');
+      expect(clean(ascii)).toBe('{"key":"[removed]","n":1}');
+      expect(clean(JSON.stringify({ out: inner }))).toBe('{"out":"{\\"key\\":\\"[removed]\\",\\"n\\":1}"}');
+    }
+  });
+
+  it('while the secrets can not be read nothing is asked for or sent; it goes on once they can', async () => {
+    sw.learn(true);
+    const n = record(`x ${SECRET}`);
+    recorder().log(`log ${SECRET}`, Date.parse(at(2)));
+    let broken = true;
+    const t = make({ secretValues: () => { if (broken) throw new SyntaxError('Unexpected token S3cr3t'); return known(SECRET); } });
+    t.sprint(target());
+    await advance(t, 60_000);
+    expect(calls).toEqual([]);
+    expect(t.logParts(RUN, run())).toBe(0);
+    expect(logs.some((l) => l.includes('the secrets of this computer can not be read'))).toBe(true);
+    expect(logs.join()).not.toContain('S3cr3t');
+    broken = false;
+    await advance(t, 10 * 60_000);
+    expect(stored.get(`p${n}`)!.reply.text).toBe('x [removed]');
+  });
+
+  it('a secret replaced or deleted before the upload is still removed; so is one that was there only for a moment', async () => {
+    sw.learn(true);
+    let now_ = known(SECRET);
+    const t = make({ secretValues: () => now_ });
+    const n = record(`old ${SECRET} short short-lived-value-1`);
+    t.mark(RUN);
+    now_ = [...known(SECRET, 'short-lived-value-1')];
+    t.secretsChanged();
+    now_ = known('the-new-value-22');
+    t.sprint(target());
+    await advance(t, 0);
+    expect(stored.get(`p${n}`)!.reply.text).toBe('old [removed] short [removed]');
+  });
+
+  it('earlier values are forgotten once no text waits', async () => {
+    sw.learn(true);
+    let now_ = known('ordinary-word');
+    const t = make({ secretValues: () => now_ });
+    now_ = known(SECRET);
+    t.secretsChanged();
+    const n = record('an ordinary-word here');
+    t.sprint(target());
+    await advance(t, 0);
+    expect(stored.get(`p${n}`)!.reply.text).toBe('an ordinary-word here');
+  });
+
+  it('a secret stored while a pass runs is removed from the next text of that pass', async () => {
+    sw.learn(true);
+    record('first');
+    const n = record('has late-value-333');
+    let now_ = known(SECRET);
+    const t = make({ secretValues: () => now_, fetch: (async (u: any, i: any) => { now_ = known(SECRET, 'late-value-333'); return fakeFetch(u, i); }) as typeof fetch });
+    t.sprint(target());
+    await advance(t, 0);
+    expect(stored.get(`p${n}`)!.reply.text).toBe('has [removed]');
+  });
+
+  it.each([['gone', () => known('other-value-1')], ['new at the same time', () => known('other-value-1', 'another-value-2')]])('after a restart with a secret %s: the texts that wait are deleted, not sent; new ones go', async (_n, after) => {
+    sw.learn(true);
+    record(`x ${SECRET}`);
+    recorder().log(`log ${SECRET}`, Date.parse(at(2)));
+    const t = make({ secretValues: () => known(SECRET, 'other-value-1') });
+    t.stop();
+    const state = fs.readFileSync(path.join(dir, 'cloud-sprint-texts.json'), 'utf-8');
+    expect(state).not.toContain(SECRET);
+    let ready = false;
+    const t2 = make({ secretValues: after, secretsReady: () => ready });
+    t2.sprint(target());
+    await advance(t2, 30_000);
+    expect(calls).toEqual([]);
+    ready = true;
+    await advance(t2, 60_000);
+    expect(sentAll()).not.toContain(SECRET);
+    expect(calls).toEqual([]);
+    expect(logs.filter((l) => l.includes('are deleted'))).toHaveLength(1);
+    const n = record('later');
+    await advance(t2, 60_000);
+    expect(stored.get(`p${n}`)!.reply.text).toBe('later');
+  });
+
+  it('after a restart with the same secrets what waits is sent', async () => {
+    sw.learn(true);
+    const n = record(`x ${SECRET}`);
+    make({ secretValues: () => known(SECRET) }).stop();
+    const t = make({ secretValues: () => known('one-more-value', SECRET) });
+    t.sprint(target());
+    await advance(t, 0);
+    expect(stored.get(`p${n}`)!.reply.text).toBe('x [removed]');
+  });
+});
+
+describe('the end of a sprint', () => {
+  it('texts_off as a late answer to an earlier join deletes nothing of this one', async () => {
+    sw.learn(true);
+    const r = recorder();
+    r.reply(r.sent({ prompt: 'p' }), { reply: 'x' });
+    let now_ = creds;
+    answers.link.push([403, { error: { code: 'texts_off' } }]);
+    const t = make({ readCredentials: () => now_, fetch: (async (u: any, i: any) => { now_ = { ...creds, workspaceId: 'ws2', credential: 'other' }; return fakeFetch(u, i); }) as typeof fetch });
+    t.sprint(target());
+    await advance(t, 0);
+    expect(calls).toHaveLength(1);
+    expect(sw.on()).toBe(true);
+  });
+
+  const texts = (k: string) => (stored.get(k)?.lines ?? []).map((l: Obj) => l.text);
+  const stateNow = () => JSON.parse(fs.readFileSync(path.join(dir, 'cloud-sprint-texts.json'), 'utf-8'));
+
+  it('log lines after the first final upload still go; much later ones never begin part 1 anew', async () => {
+    sw.learn(true);
+    const r = recorder();
+    r.log('one', Date.parse(at(2)));
+    const t = make();
+    t.sprint(target({ ended: true }));
+    await advance(t, 0);
+    expect(texts('log-1')).toEqual(['one']);
+    r.log('last words', Date.parse(at(40)));
+    await advance(t, 5 * 60_000);
+    expect(texts('log-1')).toEqual(['one', 'last words']);
+    expect(fs.existsSync(runDir())).toBe(false);
+    clock += 2000;
+    r.log('far too late', Date.parse(at(90)));
+    t.sprint(target({ ended: true }));
+    await advance(t, 5 * 60_000);
+    expect(texts('log-1')).toEqual(['one', 'last words']);
+    expect(fs.existsSync(runDir())).toBe(false);
+    expect(timers).toEqual([]);
+  });
+
+  it('a sprint that ends while texts are off is not waited for when they come back', async () => {
+    sw.learn(true);
+    recorder().log('one', Date.parse(at(2)));
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    sw.learn(false);
+    t.sprint(target({ ended: true }));
+    expect(stateNow().sprints[RUN].endedAt).toBe(clock);
+    sw.learn(true);
+    await advance(t, 3 * 60_000);
+    expect(stateNow().sprints[RUN].shut).toBe(true);
+    expect(timers).toEqual([]);
+  });
+
+  it('a record without any news of its sprint keeps no loop going, and goes after 30 days', async () => {
+    sw.learn(true);
+    recorder().log('one', Date.parse(at(2)));
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    t.stop();
+    timers = [];
+    const t2 = make();
+    await advance(t2, 60_000);
+    expect(timers).toEqual([]);
+    clock += 31 * 24 * 60 * 60_000;
+    const t3 = make();
+    await advance(t3, 0);
+    expect(stateNow().sprints).toEqual({});
+  });
+});
+
+describe('the log during an upload and at its limit', () => {
+  it('a part closed by the views during an upload is sent once under its own number, and the next lines under the next', async () => {
+    sw.learn(true);
+    const r = recorder();
+    for (let i = 0; i < 5001; i++) r.log(`line ${i}`, Date.parse(at(2)));
+    let t!: CloudSprintTexts;
+    let once = true;
+    t = make({
+      fetch: (async (u: any, i: any) => {
+        // While part 1 is on its way the log grows and the views ask for the parts.
+        if (once && String(u).startsWith('https://bucket.test/')) { once = false; for (let k = 5001; k < 10_002; k++) r.log(`line ${k}`, Date.parse(at(2))); t.logParts(RUN, run()); }
+        return fakeFetch(u, i);
+      }) as typeof fetch,
+    });
+    t.sprint(target());
+    await advance(t, 0);
+    expect(links().map((b) => b.part)).toEqual([1, 2, 3]);
+    expect([1, 2, 3].map((p) => [stored.get(`log-${p}`)!.lines.length, stored.get(`log-${p}`)!.lines[0].text])).toEqual([[5000, 'line 0'], [5000, 'line 5000'], [2, 'line 10000']]);
+  });
+
+  it('the open part closed during its own upload: the new open part still goes, also with as many lines', async () => {
+    sw.learn(true);
+    const r = recorder();
+    r.log('line 0', Date.parse(at(2)));
+    let t!: CloudSprintTexts;
+    let once = true;
+    t = make({
+      fetch: (async (u: any, i: any) => {
+        if (once && String(u).startsWith('https://bucket.test/')) { once = false; for (let k = 1; k <= 5000; k++) r.log(`line ${k}`, Date.parse(at(2))); t.logParts(RUN, run()); }
+        return fakeFetch(u, i);
+      }) as typeof fetch,
+    });
+    t.sprint(target({ ended: true }));
+    await advance(t, 5 * 60_000);
+    expect(stored.get('log-1')!.lines).toHaveLength(5000);
+    expect(stored.get('log-2')!.lines.map((l: Obj) => l.text)).toEqual(['line 5000']);
+  });
+
+  it('413 for a prompt that was already cut to the limit: cut still counts from the whole text', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const n = r.sent({ prompt: 'q '.repeat(5_500_000) });
+    r.reply(n, { reply: 'ok' });
+    answers.link.push([413, { error: { code: 'too_large' } }]);
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    const task = stored.get(`p${n}`)!.sent.task;
+    expect(task.text.length).toBeLessThan(5_000_000);
+    expect(task.text.length + task.cut.left).toBe(11_000_000);
+  });
+
+  it('after 100 parts new lines are counted, not kept', async () => {
+    sw.learn(true);
+    const r = recorder();
+    r.log('one', Date.parse(at(2)));
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    t.stop();
+    const f = path.join(dir, 'cloud-sprint-texts.json');
+    const st = JSON.parse(fs.readFileSync(f, 'utf-8'));
+    st.sprints[RUN].closedParts = 100;
+    fs.writeFileSync(f, JSON.stringify(st));
+    const t2 = make();
+    for (let i = 0; i < 500; i++) r.log(`more ${i}`, Date.parse(at(2)));
+    expect(t2.logParts(RUN, run())).toBe(100);
+    expect(t2.logStats(RUN).held).toBe(0);
+  });
+
+  it('413 for a prompt under the limit: the second upload is half as large, and cut counts all that is missing', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const n = r.sent({ prompt: 'q'.repeat(100_000) });
+    r.reply(n, { reply: 'ok' });
+    answers.link.push([413, { error: { code: 'too_large' } }]);
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    const file = stored.get(`p${n}`)!;
+    expect(JSON.stringify(file).length).toBeLessThan(55_000);
+    expect(file.sent.task.text.length + file.sent.task.cut.left).toBe(100_000);
+  });
+});
+
+describe('the sentence a member is started with', () => {
+  const all = ['claude', 'agy', 'opencode', 'codex', 'copilot'];
+  it.each(all)('%s: what is told is what the command holds, on every OS; else null', (name) => {
+    const provider = getProvider(name as any);
+    for (const resuming of [false, true]) {
+      for (const agentName of [undefined, 'doer']) {
+        const said = memberInstruction(resuming, name, agentName ?? null);
+        if (said === null) { expect(['claude', 'codex', 'copilot']).not.toContain(name); continue; }
+        const opts = { folder: '/w', promptFile: '.fleet-task.md', sessionId: 'a0b1c2d3-0000-4000-8000-000000000000', resuming, agentName };
+        for (const os_ of [new LinuxCommands(), new WindowsCommands()]) expect(os_.buildAgentPromptCommand(provider, opts)).toContain(`"${said}"`);
+      }
+    }
   });
 });

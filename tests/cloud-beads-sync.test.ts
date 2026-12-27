@@ -25,9 +25,10 @@ import {
 import { BEADS_COMMANDS, beadsMemberRunner, createCloudBeadsSync, readBeadsState, writeBeadsState, type CloudBeadsSync } from '../src/services/cloud-beads-sync.js';
 import { removeSpillFiles } from '../src/services/spill-files.js';
 import { createHeartbeatChannel, type ChangeChannel } from '../src/services/cloud-change-channel.js';
-import { beadsSecretValues, startCloudSecretSync } from '../src/services/cloud-secret-sync.js';
+import { beadsSecretValues, startCloudSecretSync, textsSecretValues } from '../src/services/cloud-secret-sync.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
-import { credentialDelete, credentialSet, localSecretValuesForRedaction } from '../src/services/credential-store.js';
+import { credentialDelete, credentialSet, localSecretsForRedaction, localSecretValuesForRedaction, setSecretStoredListener } from '../src/services/credential-store.js';
+import { encryptPassword } from '../src/utils/crypto.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
 import { createCloneUseCheck, readCommandLine, LEFT_BEHIND_MS, RESERVATION_ALONE_MS, type CloneUseDeps } from '../src/services/cloud-clone-use.js';
 import type { SupervisorLiveness } from '../src/cli/supervisor-liveness.js';
@@ -772,6 +773,34 @@ describe('the real member runner and secret set', () => {
     expect(vals).toContain(creds.credential);
     expect(vals).toContain('local-value-1234');
     expect(beadsSecretValues(store, () => creds, () => { throw new Error('locked'); })).toEqual([creds.credential]);
+  });
+
+  it('the secret set of sprint texts also has what the member registry holds, and throws when a store cannot be read', () => {
+    const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd5.json') });
+    const agent = { encryptedPassword: encryptPassword('ssh-password-1'), encryptedEnvVars: { SOME_KEY: encryptPassword('provider-key-2') }, encryptedMemberMcpSecret: encryptPassword('access-secret-3') };
+    const got = textsSecretValues(store, () => creds, () => [{ value: 'local-value-1234', mark: 'a' }], () => [agent]);
+    expect(got.map((s) => s.value)).toEqual(['local-value-1234', 'ssh-password-1', 'access-secret-3', 'provider-key-2', creds.credential]);
+    expect(new Set(got.map((s) => s.mark)).size).toBe(5);
+    expect(() => textsSecretValues(store, () => creds, () => { throw new Error('locked'); }, () => [])).toThrow('locked');
+    expect(() => textsSecretValues(store, () => creds, () => [], () => { throw new Error('registry'); })).toThrow('registry');
+  });
+
+  it('a stored secret is told at once, and its mark changes with its value and names no part of it', () => {
+    const seen: string[][] = [];
+    setSecretStoredListener(() => { seen.push(localSecretsForRedaction().map((s) => s.value)); });
+    try {
+      credentialSet('TEXTS_SHORT', 'short-lived-value-1', false, 'allow');
+      const a = localSecretsForRedaction().find((s) => s.value === 'short-lived-value-1')!;
+      credentialSet('TEXTS_SHORT', 'short-lived-value-1', true, 'allow');
+      const b = localSecretsForRedaction().find((s) => s.value === 'short-lived-value-1')!;
+      expect(seen).toEqual([expect.arrayContaining(['short-lived-value-1']), expect.arrayContaining(['short-lived-value-1'])]);
+      expect(a.mark).toMatch(/^[0-9a-f]{32}$/);
+      expect(b.mark).not.toBe(a.mark);
+      expect(localSecretsForRedaction().find((s) => s.value === 'short-lived-value-1')!.mark).toBe(b.mark);
+    } finally {
+      setSecretStoredListener(null);
+      credentialDelete('TEXTS_SHORT');
+    }
   });
 });
 

@@ -512,6 +512,11 @@ export function sessionSetBlockedByExpiredPersistent(name: string, persist: bool
     `or delete it first (credential_store_delete or apra-fleet secret --delete ${name}) and then set it again.`;
 }
 
+let secretStoredListener: (() => void) | null = null;
+/** Called after each value stored by this process, so a secret that is soon deleted again is still known to the redaction. */
+export function setSecretStoredListener(fn: (() => void) | null): void { secretStoredListener = fn; }
+const tellStored = (): void => { try { secretStoredListener?.(); } catch { /* never fails the store */ } };
+
 function writeCredential(
   name: string,
   plaintext: string,
@@ -532,6 +537,7 @@ function writeCredential(
     });
     // Persistent supersedes session
     sessionStore.delete(name);
+    tellStored();
     return { name, scope: 'persistent', network_policy, created_at, allowedMembers, expiresAt, ...(migratedFrom ? { migratedFrom } : {}) };
   }
 
@@ -551,6 +557,7 @@ function writeCredential(
     allowedMembers,
     expiresAt,
   });
+  tellStored();
   return { name, scope: 'session', network_policy, created_at, allowedMembers, expiresAt };
 }
 
@@ -929,8 +936,21 @@ export function readBoundSecret(name: string): BoundSecretRead {
  * skipped.
  */
 export function localSecretValuesForRedaction(): string[] {
-  const out: string[] = [];
-  const take = (enc: string, decrypt: (e: string) => string) => { try { out.push(decrypt(enc)); } catch { /* unreadable: skipped */ } };
+  return localSecretsForRedaction().map((s) => s.value);
+}
+
+/** A secret value to look for in a text, and a mark that names this value without saying anything about it. */
+export interface RedactionSecret { value: string; mark: string }
+
+/** The mark of an encrypted value: a hash of its ciphertext, which has a random part. */
+export function redactionMark(encrypted: string): string {
+  return crypto.createHash('sha256').update(encrypted).digest('hex').slice(0, 32);
+}
+
+/** localSecretValuesForRedaction with a mark for each value. Throws when credentials.json cannot be read. */
+export function localSecretsForRedaction(): RedactionSecret[] {
+  const out: RedactionSecret[] = [];
+  const take = (enc: string, decrypt: (e: string) => string) => { try { out.push({ value: decrypt(enc), mark: redactionMark(enc) }); } catch { /* unreadable: skipped */ } };
   for (const entry of sessionStore.values()) take(entry.encryptedValue, sessionDecrypt);
   for (const rec of Object.values(loadCredentialFile().credentials)) if (!isLiveRecord(rec)) take(rec.encryptedValue, decryptPassword);
   return out;

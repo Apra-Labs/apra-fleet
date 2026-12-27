@@ -200,6 +200,8 @@ export class CloudSecretStore {
   private listedIds = new Set<string>();
   /** Called when something other than a pull changed the secrets (a detach here). */
   onLocalChange: (() => void) | null = null;
+  /** Called after a fetched value was taken, before a later pull can replace it. */
+  onValue: (() => void) | null = null;
 
   constructor(opts: CloudSecretStoreOptions = {}) {
     this.secretsFile = opts.secretsFile;
@@ -656,6 +658,7 @@ export class CloudSecretStore {
     delete h.enc;
     delete h.unreadAt;
     this.markDirty();
+    try { this.onValue?.(); } catch { /* never fails the pull */ }
   }
 
   dropValue(id: string): void {
@@ -744,6 +747,20 @@ export class CloudSecretStore {
   heldValues(): string[] {
     const out: string[] = [...this.expiredValues];
     for (const h of this.byId.values()) { const v = this.valueOf(h); if (v !== undefined) out.push(v); }
+    return out;
+  }
+
+  /**
+   * heldValues with a mark for each value (its secret and version). Throws when
+   * a stored value cannot be decrypted now: a caller that must not miss one waits.
+   */
+  heldSecrets(): { value: string; mark: string }[] {
+    const out = [...this.expiredValues].map((value) => ({ value, mark: '' }));
+    for (const h of this.byId.values()) {
+      const value = this.valueOf(h);
+      if (value !== undefined) out.push({ value, mark: `${h.entry.id}@${h.valueVersion ?? ''}` });
+      else if (h.enc !== undefined) throw Object.assign(new Error('a stored cloud secret cannot be decrypted'), { code: 'secret_unreadable' });
+    }
     return out;
   }
 

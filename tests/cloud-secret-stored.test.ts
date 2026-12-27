@@ -359,11 +359,17 @@ describe('stored on the computer', () => {
     fs.writeFileSync(file, onDisk().replace(c.content.entries[0].enc!, '00:00:00'));
     online = offline;
     await start();
+    // The value is not known, so a sprint text could not be cleaned of it.
+    expect(() => store.heldSecrets()).toThrow('cannot be decrypted');
     expect(credentialResolve(NAME)).toMatchObject({ plaintext: 'older-local', meta: { network_policy: 'deny', allowedMembers: [] } });
     expect(lookupServerSecret(NAME)).toMatchObject({ value: 'older-local', meta: { network_policy: 'deny', allowedMembers: [] } });
     online = null;
+    const told: string[] = [];
+    store.onValue = () => { told.push(...store.heldSecrets().map((s) => s.value)); };
     await handle!.pull();
     expect(valueOf()).toBe(`v1-${MARK}`);
+    expect(told).toEqual([`v1-${MARK}`]);
+    expect(store.heldSecrets()).toEqual([{ value: `v1-${MARK}`, mark: 's1@1' }]);
   });
 
   it('two of one name are refused, also from the file; the KB does not get the local one of that name', async () => {

@@ -83,13 +83,15 @@ import { PING_INTERVAL_MS, createChangeTracker, readChangeSeq, resolvePingInterv
 import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate, type HintListener } from './cloud-change-channel.js';
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
 import { loadUserConfig } from './user-config.js';
-import { getAllAgents } from './registry.js';
+import { getAllAgents, peekAgents } from './registry.js';
+import { decryptPassword } from '../utils/crypto.js';
+import type { Agent } from '../types.js';
 import type { CloudBeadsSync } from './cloud-beads-sync.js';
 import type { CloudSprintSync } from './cloud-sprint-sync.js';
 import type { CloudOrders } from './cloud-orders.js';
 import { getStrategy } from './strategy.js';
 import { cloudSyncEnded, sameJoin } from './cloud-joined.js';
-import { localSecretValuesForRedaction } from './credential-store.js';
+import { localSecretsForRedaction, localSecretValuesForRedaction, redactionMark, setSecretStoredListener, type RedactionSecret } from './credential-store.js';
 import { createTextsSwitch, type TextsSwitch } from './cloud-texts-switch.js';
 
 export { readJsonCapped };
@@ -364,6 +366,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     setComplete(false);
     deps.log(`cloud secret sync stopped: the device credential was refused again (${status}); the cloud secrets on this computer are deleted and the git sign-ins made from them are removed. They come back when the cloud accepts this computer again; if it was revoked or deleted, join again with a new key (apra-fleet join)`);
     try { deps.signIns?.endAll('refused'); } catch { /* the records are looked at again at the next start */ }
+    // Nothing more is recorded; the word of an accepted heartbeat turns it on again.
+    try { deps.sprintTexts?.learn(false); } catch { /* the next word */ }
     for (const ch of channels) ch.refresh?.();
   }
 
@@ -970,6 +974,24 @@ export function beadsSecretValues(store: CloudSecretStore, readCreds: () => Devi
   return [...values, ...store.heldValues(), ...(device ? [device] : [])];
 }
 
+/**
+ * What a sprint text is stripped of: as beadsSecretValues, plus what the member
+ * registry holds (SSH passwords, stored provider keys, member access secrets).
+ * Unlike there, a store that cannot be read throws: no text leaves then.
+ */
+export function textsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => RedactionSecret[], agents: () => Pick<Agent, 'encryptedPassword' | 'encryptedEnvVars' | 'encryptedMemberMcpSecret'>[]): RedactionSecret[] {
+  const out = [...local(), ...store.heldSecrets()];
+  for (const a of agents()) {
+    for (const enc of [a.encryptedPassword, a.encryptedMemberMcpSecret, ...Object.values(a.encryptedEnvVars ?? {})]) {
+      if (!enc) continue;
+      try { out.push({ value: decryptPassword(enc), mark: redactionMark(enc) }); } catch { /* unreadable, so nobody here can use it */ }
+    }
+  }
+  const device = readCreds()?.credential;
+  if (device) out.push({ value: device, mark: redactionMark(device) });
+  return out;
+}
+
 /** The sprint orders of this device. Loaded at once only when it took one before. */
 const deviceOrders = (log: (msg: string) => void): CloudOrders => lazyOrders(async () => {
   const [{ createCloudOrders }, { createDeviceOrderRunner }] = await Promise.all([import('./cloud-orders.js'), import('./cloud-order-device.js')]);
@@ -1042,7 +1064,7 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
         setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
         clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
         switch: textsSwitch,
-        secretValues,
+        secretValues: () => textsSecretValues(store, readDeviceCredentials, localSecretsForRedaction, peekAgents),
         secretsReady: () => secrets.complete,
         memberProvider: (name) => { const a = getAllAgents().find((x) => x.friendlyName === name); return a ? a.llmProvider ?? 'claude' : null; },
         roleText,
@@ -1050,6 +1072,9 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
         endRecord: (id) => readEndRecord(id),
         refreshProjects,
       });
+      // A value that is soon replaced or deleted again is seen while it is there.
+      setSecretStoredListener(() => texts.secretsChanged());
+      store.onValue = () => texts.secretsChanged();
       return createCloudSprintSync({
         texts,
         fetch: (...a) => globalThis.fetch(...a),

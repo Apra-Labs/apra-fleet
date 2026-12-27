@@ -339,10 +339,18 @@ the switch off, is not affected by any failure in the cloud code.
   - Each prompt has a number from 1, unique in its sprint; a retry or a schema repair is a new prompt.
     The numbers are in the run details (`prompts` of an activity row), with `logParts`, the count of
     log parts.
-  - Before a text leaves, every value this computer knows as a secret (in all the forms a text may
-    quote it) and the usual shapes of keys and tokens become `[removed]`. Texts are recorded before
-    secrets are filled in, so a prompt holds `{{secret.NAME}}`, not the value. This is best effort:
-    a secret that nobody declared can slip through. **Names, e-mail addresses, folder names and the
+  - Before a text leaves, the secret values of 8 characters or more that this computer knows (in the
+    forms a text may quote them, also inside JSON) and the usual shapes of keys and tokens become
+    `[removed]`. Known are: the static secrets stored here and those of the cloud, SSH passwords and
+    provider keys kept for members, and this computer's cloud credential. When they cannot be read,
+    no text is sent until they can. A value that is replaced or deleted is still looked for while
+    recorded texts wait. After a server restart it no longer can be, nor can a value that was only in
+    memory: the texts that waited are then deleted, with one log line. Texts are recorded before
+    secrets are filled in, so a prompt holds `{{secret.NAME}}`, not the value.
+  - This is best effort. Sent in clear text, unless it has the shape of a known key or token: a value
+    under 8 characters, a token of a live secret, a value of this computer that cannot be decrypted,
+    one that another process stored and removed again within seconds, and any secret that nobody
+    declared. **Names, e-mail addresses, folder names and the
     project's source code that prompts and replies quote are sent as they are.**
   - The text of the role is the one the member has installed: the server compares the hash of the
     member's role file with its own (one look per member and version an hour, local members in this
@@ -353,15 +361,16 @@ the switch off, is not affected by any failure in the cloud code.
     project, that sprint's recorded texts are deleted at once.
   - A prompt is uploaded when it is sent and again when it ended, then its file is deleted. The log
     goes in numbered parts: a part is closed at 5,000 lines or 2,000,000 bytes and never changes again;
-    the open part is sent at most every 60 seconds and once at the end; at most 100 parts. Upload
+    the open part is sent at most every 60 seconds and at the end; at most 100 parts. Lines written
+    within a minute after the end still go. Upload
     state is kept in `cloud-sprint-texts.json`.
   - Failures never touch the sprint: a text that cannot be uploaded is tried again with growing waits
     and dropped, with one log line, 7 days after the sprint ended. Over the cloud's daily allowance a
     text is dropped (one log line a day). When the cloud turns texts off, or refuses texts of a sprint,
     the recorded texts are deleted (on every off word, and again before texts turn back on, so what a
     sprint wrote in the second before it saw the switch go is never sent), and so they are when this
-    computer leaves the workspace or is
-    joined to another one (the switch file names the device and workspace it is for). When the server
+    computer leaves the workspace, its
+    credential is refused for good, or it is joined to another one (the switch file names the device and workspace it is for). When the server
     starts without cloud device sync, the switch and every recorded text are removed. Recorded files
     never stay longer than 7 days after a sprint's last write, uploaded or not: they are looked over
     when the server starts and every 10 minutes, also while no sprint is shown in the cloud. Only the

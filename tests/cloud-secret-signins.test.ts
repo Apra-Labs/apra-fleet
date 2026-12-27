@@ -977,9 +977,12 @@ describe('with the running sync and a local fake cloud', () => {
     refuse = revoked;
     await pull();
     expect(fileOf()).toBeDefined();
+    // A passing refusal deletes no recorded sprint text; a lasting one ends the recording.
+    expect(textsSwitch.on()).toBe(true);
     clock += CONFIRM_REFUSAL_MS;
     await pull();
     expect(fileOf()).toBeUndefined();
+    expect(textsSwitch.on()).toBe(false);
   });
 
   it('joined to another workspace: removed before the new one has answered', async () => {

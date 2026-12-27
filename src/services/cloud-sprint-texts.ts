@@ -16,7 +16,10 @@
  *    they go on after the final row, for at most 7 days after the end.
  *  - Every text is cleaned before it leaves: every known secret value (all
  *    its forms) and the usual token shapes become `[removed]`. Names, e-mail
- *    addresses and folders stay, as the contract says.
+ *    addresses and folders stay, as the contract says. When the secrets cannot
+ *    be read, nothing is sent. A value that is replaced or deleted is still
+ *    looked for while texts wait; after a restart it can not be, so then the
+ *    texts that wait are deleted (their marks in the state file tell).
  *  - Its own single-flight loop and backoff: a slow upload never holds up a
  *    state row, and nothing here ever slows or stops a sprint. Every failure
  *    is contained: one log line, tried again later, or the text is dropped.
@@ -30,8 +33,8 @@ import { logSafe, readJsonCapped } from './cloud-http.js';
 import { iso, parsePhaseTitle, prepareClean, replaceSecrets, stepTimes, streakIds } from './cloud-sprint-view.js';
 import { redactTokenShapes } from '../utils/redact-known-secrets.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
-import { SPRINT_TEXTS_LOG_FILE, sprintTextsDataDir, sprintTextsPaths } from './sprint-texts-files.js';
-import type { TextsSwitch } from './cloud-texts-switch.js';
+import { SPRINT_TEXTS_LOG_FILE, SPRINT_TEXTS_SEQ_FILE, sprintTextsDataDir, sprintTextsPaths } from './sprint-texts-files.js';
+import { deleteRecordedTexts, type TextsSwitch } from './cloud-texts-switch.js';
 import { taskInstruction } from '../utils/task-instruction.js';
 import { FLEET_TASK_PROMPT_FILE } from '../os/os-commands.js';
 import { getProvider } from '../providers/index.js';
@@ -58,6 +61,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const AFTER_END_MS = 7 * DAY_MS;
 /** A prompt still waiting this long after the end of its sprint gets no reply any more. */
 const END_GRACE_MS = 60 * 1000;
+/** Without any news for so long after its start, a sprint counts as ended. */
+const NEVER_ENDED_MS = 30 * DAY_MS;
+/** The secrets are looked at at least this often while a sprint runs. */
+const SAMPLE_MS = 10 * 1000;
 const RETRY_MIN_MS = 5 * 1000;
 const RETRY_MAX_MS = 5 * 60 * 1000;
 const CLOUD_TIMEOUT_MS = 30 * 1000;
@@ -77,7 +84,6 @@ const count = (v: unknown): number | null => (typeof v === 'number' && Number.is
 
 export type Clean = (s: string) => string;
 
-/** Every known secret value, exactly (all its forms), and the usual token shapes become [removed]. Line breaks stay. */
 /**
  * The sentence the member's LLM CLI is started with, as its provider builds it,
  * without the log tag in front. null where it can not be told exactly: agy names
@@ -162,8 +168,17 @@ export function createRoleTextResolver(deps: RoleTextDeps): (member: string | nu
   };
 }
 
+/** Every known secret value, in all its forms, and the usual token shapes become [removed]. Line breaks stay. */
 export function textCleaner(secretValues: readonly string[]): Clean {
-  const forms = prepareClean(secretValues, null).secrets;
+  const all = new Set(prepareClean(secretValues, null).secrets);
+  // A raw reply is often JSON: each form also as a JSON string holds it, and as one inside another does.
+  for (const f of [...all]) {
+    const once = JSON.stringify(f).slice(1, -1);
+    all.add(once);
+    all.add(once.replace(/[^\x00-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
+    all.add(JSON.stringify(once).slice(1, -1));
+  }
+  const forms = [...all].sort((a, b) => b.length - a.length);
   return (s) => redactTokenShapes(replaceSecrets(s, forms, REMOVED, FLAT_SEARCH_MAX), REMOVED);
 }
 
@@ -343,16 +358,18 @@ interface TextsRecord {
   shut?: true;
 }
 
-interface TextsState { version: 1; binding: { deviceId: string; workspaceId: string }; sprints: Record<string, TextsRecord> }
+/** `marks`: of every secret value known while texts wait (no value, no hash of one). */
+interface TextsState { version: 1; binding: { deviceId: string; workspaceId: string }; sprints: Record<string, TextsRecord>; marks: string[] }
 
 const VIEW_ID_RE = /^[0-9]{13}-[0-9a-f]{24}$/;
 const PROJECT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 export function readTextsState(file: string, c: DeviceCredentials): TextsState {
-  const out: TextsState = { version: 1, binding: { deviceId: c.deviceId, workspaceId: c.workspaceId }, sprints: {} };
+  const out: TextsState = { version: 1, binding: { deviceId: c.deviceId, workspaceId: c.workspaceId }, sprints: {}, marks: [] };
   let raw: unknown;
   try { raw = JSON.parse(fs.readFileSync(file, 'utf-8')); } catch { return out; }
   if (!isObj(raw) || !isObj(raw.binding) || raw.binding.deviceId !== c.deviceId || raw.binding.workspaceId !== c.workspaceId || !isObj(raw.sprints)) return out;
+  if (Array.isArray(raw.marks)) out.marks = raw.marks.filter((m): m is string => typeof m === 'string');
   for (const [id, r] of Object.entries(raw.sprints)) {
     if (!isObj(r) || typeof r.viewId !== 'string' || !VIEW_ID_RE.test(r.viewId) || typeof r.projectId !== 'string' || !PROJECT_ID_RE.test(r.projectId) || !Number.isInteger(r.generation)) continue;
     const int = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : 0);
@@ -379,7 +396,8 @@ export interface CloudSprintTextsDeps {
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(h: unknown): void;
   switch: TextsSwitch;
-  secretValues(): string[];
+  /** Every secret value known now, with its mark. Throws when they can not be read: nothing is sent then. */
+  secretValues(): { value: string; mark: string }[];
   secretsReady?(): boolean;
   /** The provider of a member, by its name; null when unknown. */
   memberProvider?(member: string): string | null;
@@ -421,6 +439,8 @@ export interface CloudSprintTexts {
   mark(runId: string): string;
   /** Log lines of a sprint held in memory (the open part only) and log lines cleaned so far; for tests and diagnostics. */
   logStats(runId: string): { held: number; cleaned: number };
+  /** A secret was stored on this computer or came from the cloud. */
+  secretsChanged(): void;
   /** The newest generation of each project (an ended sprint gets no other news). */
   generations(list: { projectId: string; generation: number }[]): void;
   stop(): void;
@@ -494,7 +514,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     if (!state) return;
     const text = JSON.stringify(state);
     if (text === stored) return;
-    if (Object.keys(state.sprints).length === 0 && !fs.existsSync(stateFile)) { stored = text; return; }
+    if (Object.keys(state.sprints).length === 0 && state.marks.length === 0 && !fs.existsSync(stateFile)) { stored = text; return; }
     try {
       fs.mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 });
       const tmp = `${stateFile}.${process.pid}.tmp`;
@@ -505,8 +525,63 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       once('state', `cloud sprint texts: the state could not be stored (${logSafe(err?.code ?? 'error')}); after a restart the log may be sent again from its start`);
     }
   }
+  /** Every secret value known since the texts that wait were recorded. In memory only. */
+  const kept = new Set<string>();
+  const keptMarks = new Set<string>();
+  /** The marks of the last server process were compared with the secrets of this one. */
+  let marksChecked = false;
+  let sampledAt = -Infinity;
+
+  function textsWait(): boolean {
+    let runs: string[] = [];
+    try { runs = fs.readdirSync(paths.root); } catch { return false; }
+    return runs.some((r) => { try { return fs.readdirSync(path.join(paths.root, r)).some((f) => f !== SPRINT_TEXTS_SEQ_FILE); } catch { return false; } });
+  }
+
+  /** What was read of the local files is forgotten: they are deleted. */
+  function forgetLive(): void {
+    for (const l of live.values()) {
+      resetLog(l.log);
+      l.log.sentLines = 0;
+      l.log.sentAt = 0;
+      l.log.sentFinal = false;
+      l.sentPrompts.clear();
+    }
+    roleOfPrompt.clear();
+  }
+
+  /** Takes up the secrets known now, beside the earlier ones while texts wait. Throws when they can not be read. */
+  function sample(): void {
+    if (!state) { const c = deps.readCredentials(); if (!c) return; loadState(c); }
+    const st = state!;
+    let known: { value: string; mark: string }[];
+    try { known = deps.secretValues(); } catch (err: any) {
+      const code = /^[A-Za-z_]{1,40}$/.test(String(err?.code)) ? ` (${err.code})` : '';
+      throw Object.assign(new Error('the secrets of this computer can not be read'), { code: `the secrets of this computer can not be read${code}` });
+    }
+    sampledAt = now();
+    const wait = textsWait();
+    if (marksChecked && !wait) { kept.clear(); keptMarks.clear(); }
+    for (const s of known) { kept.add(s.value); if (s.mark) keptMarks.add(s.mark); }
+    if (!marksChecked && (!deps.secretsReady || deps.secretsReady())) {
+      marksChecked = true;
+      if (wait && st.marks.some((m) => !keptMarks.has(m))) {
+        deps.log('cloud sprint texts: a secret was replaced or removed, or its value was only in memory, before the server started again; the texts recorded until now could show it and are deleted');
+        deleteRecordedTexts(dataDir);
+        forgetLive();
+      }
+    }
+    const marks = [...new Set([...(marksChecked ? [] : st.marks), ...keptMarks])].sort();
+    if (JSON.stringify(marks) !== JSON.stringify(st.marks)) { st.marks = marks; save(); }
+  }
+  /** As sample(), where the texts can wait: the next pass tries again. */
+  function trySample(minMs = 0): void {
+    try { if (!stopped && deps.switch.on() && now() - sampledAt >= minMs) sample(); } catch { /* nothing is sent until they can be read */ }
+  }
+
   function cleaner(): Clean {
-    const values = deps.secretValues();
+    sample();
+    const values = [...kept].sort();
     const key = JSON.stringify(values);
     if (!cleanCache || cleanCache.key !== key) cleanCache = { key, fn: textCleaner(values), gen: (cleanCache?.gen ?? 0) + 1 };
     return cleanCache.fn;
@@ -644,7 +719,9 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   }
 
   /** Closes the parts that are full; the open part is from openStart to `limit`. Each line is cleaned once per cleaning and step list. */
-  function splitLog(id: string, rec: TextsRecord, l: Live, clean: Clean): { lines: LogLine[]; limit: number } {
+  function splitLog(id: string, rec: TextsRecord, l: Live): LogLine[] {
+    // Here, so that the kept lines are always marked with the cleaning that made them.
+    const clean = cleaner();
     const log = l.log;
     const reset = readLog(id, log, rec);
     if (reset || rec.openStart > log.count) {
@@ -660,6 +737,8 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       resetLog(log);
       readLog(id, log, rec);
     }
+    // After the last part no line is kept or sent any more.
+    if (rec.closedParts >= MAX_LOG_PARTS) { log.entries = []; log.base = log.count; log.open = []; log.openKey = ''; return log.open; }
     const { steps, limitMs } = stepsOf(id, l);
     const lineKey = `${cleanCache?.gen ?? 0}|${steps.length}`;
     const item = (i: number): LogItem => log.entries[i - log.base];
@@ -695,7 +774,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       log.open = open;
       log.openKey = key;
     }
-    return { lines: log.open, limit };
+    return log.open;
   }
 
   function partsOf(rec: TextsRecord, openLines: number): number {
@@ -795,11 +874,11 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
 
   /** One sprint's prompts and log. 'stop': nothing more this pass for it. */
   async function sendSprint(c: DeviceCredentials, st: TextsState, id: string, rec: TextsRecord, l: Live): Promise<Outcome> {
-    const clean = cleaner();
     const over = rec.endedAt !== null;
 
-    // Closed parts of the log first: they never change.
-    const { lines: open } = splitLog(id, rec, l, clean);
+    // Closed parts of the log first: they never change. The views may close the open part during an
+    // upload, so the log is split again until none is left. The secrets are looked at for every text.
+    let open = splitLog(id, rec, l);
     while (rec.pending.length) {
       const p = rec.pending[0];
       const { steps } = stepsOf(id, l);
@@ -808,24 +887,29 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         once(`${rec.viewId}:partgone:${p.part}`, `cloud sprint texts: log part ${p.part} of sprint view ${rec.viewId} can no longer be read; it is dropped`);
         rec.pending.shift();
         save();
+        if (!rec.pending.length) open = splitLog(id, rec, l);
         continue;
       }
+      const clean = cleaner();
       const part = { schema: LOG_SCHEMA, part: p.part, lines: entries.map((e) => logLine(e, steps, clean)) };
       const packed = packText(part);
       const a = packed.raw > MAX_LOG_PART_BYTES ? { kind: 'too_large' as const } : await upload(c, rec, `log part ${p.part}`, { piece: 'log', part: p.part }, packed);
       if (a.kind === 'too_large') { once(`${rec.viewId}:part:${p.part}`, `cloud sprint texts: log part ${p.part} of sprint view ${rec.viewId} is too large; it is dropped`); }
       else if (a.kind !== 'done' && a.kind !== 'drop') return a;
-      rec.pending.shift();
-      save();
+      if (rec.pending[0] === p) { rec.pending.shift(); save(); }
+      if (!rec.pending.length) open = splitLog(id, rec, l);
     }
     // The open part: at most every 60 s on new lines, and once at the end.
     if (open.length > 0 && rec.closedParts < MAX_LOG_PARTS) {
       const due = over ? !l.log.sentFinal || open.length !== l.log.sentLines : open.length !== l.log.sentLines && now() - l.log.sentAt >= LOG_MIN_MS;
       if (due) {
         const n = rec.closedParts + 1;
+        const start = rec.openStart;
         const packed = packText({ schema: LOG_SCHEMA, part: n, lines: open });
         const a = packed.raw > MAX_LOG_PART_BYTES ? { kind: 'too_large' as const } : await upload(c, rec, `log part ${n}`, { piece: 'log', part: n }, packed);
         if (a.kind === 'done' || a.kind === 'drop' || a.kind === 'too_large') {
+          // Closed meanwhile: it goes once more, whole, as a closed part.
+          if (rec.closedParts !== n - 1 || rec.openStart !== start) return { kind: 'done' };
           l.log.sentLines = open.length;
           l.log.sentAt = now();
           if (over) l.log.sentFinal = true;
@@ -856,12 +940,15 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       try { local = parseLocalPrompt(fs.readFileSync(file, 'utf-8')); } catch { continue; }
       if (!local.sent) continue;
       done++;
-      const built = buildPromptFile(n, { sent: local.sent, reply: local.reply }, await promptExtras(id, n, local.sent), clean, settled);
+      const extras = await promptExtras(id, n, local.sent);
+      const built = buildPromptFile(n, { sent: local.sent, reply: local.reply }, extras, cleaner(), settled);
       const waiting = built.state === 'waiting';
       let max = MAX_PROMPT_BYTES;
       let a: Outcome = { kind: 'too_large' };
-      for (let i = 0; i < 2 && a.kind === 'too_large'; i++, max = Math.floor(max / 2)) {
-        const packed = packText(fitPromptFile(built, max));
+      for (let i = 0; i < 2 && a.kind === 'too_large'; i++) {
+        // From the whole text each time, so `cut` counts all that is missing; the second time half of what was refused.
+        const packed = packText(fitPromptFile(structuredClone(built), max));
+        max = Math.floor(Math.min(max, packed.raw) / 2);
         a = packed.raw > MAX_PROMPT_BYTES ? { kind: 'too_large' } : await upload(c, rec, `prompt ${n}`, { piece: 'prompt', n, waiting }, packed);
       }
       if (a.kind === 'too_large') {
@@ -879,9 +966,11 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     return { kind: 'done' };
   }
 
-  /** True when nothing of the sprint is left to send. */
+  /** True when nothing of the sprint is left to send, and its process had time for its last lines. */
   function finished(id: string, rec: TextsRecord, l: Live): boolean {
-    if (rec.endedAt === null || rec.pending.length || !l.log.sentFinal) return false;
+    if (rec.endedAt === null || !l.log.sentFinal || now() - rec.endedAt < END_GRACE_MS || now() - l.log.sentAt < END_GRACE_MS) return false;
+    const open = splitLog(id, rec, l);
+    if (rec.pending.length || open.length !== l.log.sentLines) return false;
     try { return !fs.readdirSync(runDir(id)).some((f) => /^[0-9]+\.jsonl$/.test(f)); } catch { return true; }
   }
 
@@ -890,11 +979,16 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     if (!c || !deps.switch.on()) return;
     // Before the secrets check: an ended sprint's texts in the state keep the loop going.
     const st = loadState(c);
+    trySample();
     if (deps.secretsReady && !deps.secretsReady()) return;
     for (const [id, rec] of Object.entries(st.sprints)) {
       if (stopped || !deps.switch.on()) return;
       const l = liveOf(id);
-      if (rec.shut) { try { fs.rmSync(runDir(id), { recursive: true, force: true }); } catch { /* later */ } if (rec.endedAt !== null && now() - rec.endedAt > AFTER_END_MS) { delete st.sprints[id]; save(); } continue; }
+      if (rec.shut) { try { fs.rmSync(runDir(id), { recursive: true, force: true }); } catch { /* later */ } }
+      // The end of a sprint may never be heard of (its view is gone): then its start decides.
+      if (rec.shut && rec.endedAt !== null && now() - rec.endedAt > AFTER_END_MS) { delete st.sprints[id]; save(); continue; }
+      if (rec.endedAt === null && !l.rowTaken && now() - Number(rec.viewId.slice(0, 13)) > NEVER_ENDED_MS) { dropSprint(st, id); continue; }
+      if (rec.shut) continue;
       if (rec.endedAt !== null && now() - rec.endedAt > AFTER_END_MS) {
         once(`${rec.viewId}:old`, `cloud sprint texts: the texts of sprint view ${rec.viewId} that were not sent within 7 days of its end are dropped`);
         dropSprint(st, id);
@@ -916,7 +1010,8 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         once(`texts:${id}`, `cloud sprint texts: texts of sprint ${logSafe(id)} could not be sent (${logSafe(err?.code ?? err?.name ?? 'error')}); tried again later`);
         a = { kind: 'retry' };
       }
-      if (a.kind === 'off') { deps.switch.learn(false); return; }
+      // The late answer to an earlier join says nothing about this one.
+      if (a.kind === 'off') { if (deps.readCredentials()?.credential === c.credential) deps.switch.learn(false); return; }
       if (a.kind === 'shut') { dropSprint(st, id, true); continue; }
       if (a.kind === 'wait') { l.retryAt = now() + POLL_MS; continue; }
       if (a.kind === 'stale') {
@@ -937,7 +1032,10 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       l.attempt = 0;
       l.retryAt = 0;
       if (rec.staleGen !== undefined) { delete rec.staleGen; delete rec.staleLists; save(); }
-      if (finished(id, rec, l)) dropSprint(st, id);
+      // The record stays: a line written later must not begin the sprint's log anew in the cloud.
+      let over = false;
+      try { over = finished(id, rec, l); } catch { /* the next pass */ }
+      if (over) dropSprint(st, id, true);
     }
     // Folders of sprints never shown in the cloud are swept by the switch's own look-over (cloud-texts-switch.ts).
   }
@@ -945,7 +1043,8 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   function wanted(): boolean {
     if (stopped || !deps.switch.on()) return false;
     if (!state) { const c = deps.readCredentials(); if (!c) return false; loadState(c); }
-    return Object.keys(state!.sprints).length > 0;
+    // One that is shut or not heard of since the start waits for the views, not for this loop.
+    return Object.entries(state!.sprints).some(([id, r]) => !r.shut && (r.endedAt !== null || live.get(id)?.rowTaken === true));
   }
 
   let timerAt = 0;
@@ -978,8 +1077,14 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   const api: CloudSprintTexts = {
     sprint(t) {
       try {
-        if (stopped || !deps.switch.on()) return;
+        if (stopped) return;
         const c = deps.readCredentials();
+        if (!deps.switch.on()) {
+          // Only the end is noted, so that a later on finds nothing to wait for.
+          const known = t.ended && c ? loadState(c).sprints[t.runId] : undefined;
+          if (known && known.viewId === t.viewId && known.endedAt === null) { known.endedAt = now(); save(); }
+          return;
+        }
         if (!c || !VIEW_ID_RE.test(t.viewId) || !PROJECT_ID_RE.test(t.projectId)) return;
         const st = loadState(c);
         let rec = st.sprints[t.runId];
@@ -991,6 +1096,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         if (rec.viewId !== t.viewId) return;
         rec.generation = t.generation;
         if (t.ended && rec.endedAt === null) rec.endedAt = now();
+        if (rec.shut) { fs.rmSync(runDir(t.runId), { recursive: true, force: true }); save(); return; }
         const l = liveOf(t.runId);
         if (t.run) l.run = t.run;
         if (t.rowTaken) l.rowTaken = true;
@@ -1009,8 +1115,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         if (!rec || rec.shut) return 0;
         const l = liveOf(runId);
         if (run) l.run = run;
-        const { lines } = splitLog(runId, rec, l, cleaner());
-        return partsOf(rec, lines.length);
+        return partsOf(rec, splitLog(runId, rec, l).length);
       } catch {
         return 0;
       }
@@ -1018,6 +1123,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     logStats(runId) { return { held: live.get(runId)?.log.entries.length ?? 0, cleaned: cleanedLines }; },
     mark(runId) {
       if (!deps.switch.on()) return '';
+      trySample(SAMPLE_MS);
       const dir = runDir(runId);
       let seq = '';
       let log = 0;
@@ -1025,6 +1131,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       try { log = fs.statSync(path.join(dir, SPRINT_TEXTS_LOG_FILE)).size; } catch { /* none yet */ }
       return seq || log ? `${seq}|${log}` : '';
     },
+    secretsChanged() { trySample(); },
     generations(list) {
       try {
         if (!state) { const c = deps.readCredentials(); if (!c) return; loadState(c); }
@@ -1064,17 +1171,10 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   };
   // Texts that wait from before a restart are sent without waiting for news of their sprint.
   deps.switch.subscribe((on) => {
-    if (on) { schedule(0); return; }
+    if (on) { trySample(); schedule(0); return; }
     // Off deletes the local files: what was read of them is forgotten, so a later on starts from the new files.
-    for (const l of live.values()) {
-      resetLog(l.log);
-      l.log.sentLines = 0;
-      l.log.sentAt = 0;
-      l.log.sentFinal = false;
-      l.sentPrompts.clear();
-    }
-    roleOfPrompt.clear();
+    forgetLive();
   });
-  if (deps.switch.on()) schedule(0);
+  if (deps.switch.on()) { trySample(); schedule(0); }
   return api;
 }
