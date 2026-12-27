@@ -70,26 +70,26 @@ describe('snapshot builder', () => {
     expect(parseExport(`${issue('foo-a1')}\n{"id": "broken`).ok).toBe(false);
   });
 
-  it('keeps one project, reduces edges out of it to ids and type, sorts by id', () => {
+  it('keeps one project, reduces edges out of it to ids and type, sorts by id', async () => {
     const rows = parseExport([
       issue('foo-b2', { dependencies: [{ issue_id: 'foo-b2', depends_on_id: 'bar-z9', type: 'blocks', created_by: 'x', metadata: '{}' }, { issue_id: 'foo-b2', depends_on_id: 'foo-a1', type: 'parent-child', created_by: 'x' }] }),
       issue('foo-a1'),
       issue('bar-z9'),
     ].join('\n'));
     if (!rows.ok) throw new Error('parse');
-    const b = projectBacklog(rows.rows, 'foo', [], []);
+    const b = await projectBacklog(rows.rows, 'foo', [], []);
     expect(b.issues.map((i) => i.id)).toEqual(['foo-a1', 'foo-b2']);
     expect((b.issues[1].dependencies as unknown[])[0]).toEqual({ issue_id: 'foo-b2', depends_on_id: 'bar-z9', type: 'blocks' });
     expect((b.issues[1].dependencies as Record<string, unknown>[])[1].created_by).toBe('x');
     expect(prefixesFound(rows.rows)).toEqual([{ prefix: 'foo', count: 2 }, { prefix: 'bar', count: 1 }]);
   });
 
-  it('never carries a secret: known secret values and token shapes are replaced', () => {
+  it('never carries a secret: known secret values and token shapes are replaced', async () => {
     const planted = 'planted-secret-value-123456';
     const token = `ghp_${'a'.repeat(36)}`;
     const rows = parseExport(issue('foo-a1', { description: `use ${planted} and ${token}`, comments: [{ text: `key -----BEGIN PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY----- end` }] }));
     if (!rows.ok) throw new Error('parse');
-    const b = projectBacklog(rows.rows, 'foo', [], [planted, 'short']);
+    const b = await projectBacklog(rows.rows, 'foo', [], [planted, 'short']);
     const text = JSON.stringify(b.issues);
     expect(text).not.toContain(planted);
     expect(text).not.toContain(token);
@@ -755,13 +755,13 @@ describe('the real member runner and secret set', () => {
     expect(seen).toContain('bd export');
   });
 
-  it('the values of real session and persistent secrets are both replaced in the snapshot', () => {
+  it('the values of real session and persistent secrets are both replaced in the snapshot', async () => {
     credentialSet('BEADS_SESSION', 'fake-session-value-123', false, 'allow');
     credentialSet('BEADS_PERSISTENT', 'fake-persistent-value-456', true, 'allow');
     try {
       const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd4.json') });
       const values = beadsSecretValues(store, () => null, localSecretValuesForRedaction);
-      const b = projectBacklog([{ id: 'foo-a1', description: 'x fake-session-value-123 y fake-persistent-value-456' }], 'foo', [], values);
+      const b = await projectBacklog([{ id: 'foo-a1', description: 'x fake-session-value-123 y fake-persistent-value-456' }], 'foo', [], values);
       expect(b.issues[0].description).toBe(`x ${SNAPSHOT_REDACTION} y ${SNAPSHOT_REDACTION}`);
     } finally {
       credentialDelete('BEADS_SESSION');

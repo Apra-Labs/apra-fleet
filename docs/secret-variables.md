@@ -205,7 +205,8 @@ the switch off, is not affected by any failure in the cloud code.
   server asks which projects this device supervises (by cloud project id), runs `bd export` in the
   work folder of the local member linked to that project's supervisor member (through the member's
   own shell, after `bd dolt pull`), keeps only the project's prefix, replaces known secret values
-  and token shapes with `[redacted]` on a best-effort basis, and uploads the gzipped snapshot
+  (also member passwords, provider keys and environment values; one that is an ordinary word of 8 letters or more, such as
+  a database password `postgres`, hides that word everywhere) and token shapes with `[redacted]` on a best-effort basis, and uploads the gzipped snapshot
   through a short-lived upload link. Secrets do not belong in beads: the replacement can miss one
   (for example a value the server cannot read, a value under 8 characters, or one stored or
   changed around the time of the export), and what it misses is uploaded in clear text. It uploads only when the content changed AND at least `cloud.beadsMinUploadIntervalSec` seconds
