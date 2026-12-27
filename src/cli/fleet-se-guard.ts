@@ -218,10 +218,15 @@ function loggedSupervisorPort(probes: FleetSeProbes): number | null {
   return Number.isInteger(port) && port > 0 && port < 65536 ? port : null;
 }
 
-/** The pid in the name of a `<key>.lock.d/<start-time>-<pid>` entry of sprint-lock.mjs, or null. */
+/** The pid in the name of a `<key>.lock.d/<start-time>-<pid>` entry, or null. A copy of ENTRY_NAME_RE in sprint-lock.mjs. */
 export function sprintLockEntryPid(name: string): number | null {
   const m = /^\d+-(\d+)$/.exec(name);
   return m ? Number(m[1]) : null;
+}
+
+/** "lock file <path>", or "lock files <path> and <path>" for an engine that has two. */
+export function lockFilesText(lockFile: string): string {
+  return `lock file${lockFile.includes(' and ') ? 's' : ''} ${lockFile}`;
 }
 
 export interface SprintLockFile {
@@ -363,7 +368,7 @@ export function fleetSeRefusalText(found: RunningFleetSe, opts: {
   if (sup) running.push(`  - fleet-sprint supervisor: pid ${sup.pid}, ${base}`);
   for (const s of found.sprints) {
     const what = s.sprintId ? `sprint ${s.sprintId}` : s.unverified ? 'possible fleet-sprint run' : 'fleet-sprint run';
-    running.push(`  - ${what}: pid ${s.pid}${s.lockFile ? ` (lock file ${s.lockFile})` : ''}`);
+    running.push(`  - ${what}: pid ${s.pid}${s.lockFile ? ` (${lockFilesText(s.lockFile)})` : ''}`);
     if (s.unverified && s.unattributed && !s.sprintId) {
       running.push(`      pid ${s.pid} is a fleet-sprint run whose command line names no install path, so it cannot`);
       running.push('      be ruled out as a sprint of this install. Stop it, or, if it belongs to another install,');
@@ -371,7 +376,7 @@ export function fleetSeRefusalText(found: RunningFleetSe, opts: {
     } else if (s.unverified && !s.sprintId) {
       running.push(`      pid ${s.pid} is alive but its command line could not be read, so it cannot be ruled out`);
       running.push('      as a sprint. Stop that process, or, if it is not a fleet-sprint (a stale lock whose pid');
-      running.push(`      was reused), delete the lock file ${s.lockFile ?? '(none recorded)'} and re-run.`);
+      running.push(`      was reused), delete the ${lockFilesText(s.lockFile ?? '(none recorded)')} and re-run.`);
     }
   }
   const steps: string[] = [];

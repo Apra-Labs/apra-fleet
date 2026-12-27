@@ -38,6 +38,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BD_VERSION_MISMATCH_CODE, beadsMismatchFix } from '../cli/beads-install.js';
+import { lockFilesText } from '../cli/fleet-se-guard.js';
 import { BEADS_VERSION } from '../cli/beads-pin.js';
 import { checkPinnedVersion, parseVersionLine } from '../cli/version-pin.js';
 import type { Agent, FleetMcpStatus, LlmProvider, SSHExecResult } from '../types.js';
@@ -1426,9 +1427,9 @@ async function replaceFullInstall(
           const pid = /pid=(\d+)/.exec(l)?.[1] ?? '?';
           const lock = / lock=(.+)$/.exec(l)?.[1];
           if (/ unattributed( |$)/.test(l)) {
-            return `pid ${pid} is a fleet-sprint run whose command line names no path under the member's install, so it cannot be ruled out as a sprint of that install; stop it, or, if it is not a fleet-sprint (a stale lock whose pid was reused), delete the lock file ${lock ?? 'named by fleet-se-check'} on the member, then run replace-full again`;
+            return `pid ${pid} is a fleet-sprint run whose command line names no path under the member's install, so it cannot be ruled out as a sprint of that install; stop it, or, if it is not a fleet-sprint (a stale lock whose pid was reused), delete the ${lockFilesText(lock ?? 'named by fleet-se-check')} on the member, then run replace-full again`;
           }
-          return `pid ${pid}'s command line could not be read; if it is not a fleet-sprint (a stale lock whose pid was reused), delete the lock file ${lock ?? 'named by fleet-se-check'} on the member, then run replace-full again`;
+          return `pid ${pid}'s command line could not be read; if it is not a fleet-sprint (a stale lock whose pid was reused), delete the ${lockFilesText(lock ?? 'named by fleet-se-check')} on the member, then run replace-full again`;
         });
         return failedAt(step.name, `fleet-sprint work is running on the member (${found.join('; ')})${stale.length > 0 ? `. ${stale.join('. ')}` : ''}`);
       }

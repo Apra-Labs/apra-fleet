@@ -87,6 +87,7 @@ describe('detectRunningFleetSe', () => {
       commandLine,
     });
     expect(r.sprints).toEqual([{ pid: 111, lockFile: `${path.join(LOCK_DIR, 'a.lock')} and ${path.join(entries, '1-111')}`, unverified: true }]);
+    expect(fleetSeRefusalText(r, { platform: 'linux', rerunLines: [], ignoreLines: [] })).toContain(`delete the lock files ${path.join(LOCK_DIR, 'a.lock')} and ${path.join(entries, '1-111')} and re-run`);
     expect(commandLine).toHaveBeenCalledTimes(1);
   });
 

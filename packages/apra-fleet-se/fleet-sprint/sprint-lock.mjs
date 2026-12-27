@@ -164,6 +164,9 @@ export function classifyEngineCommandLine(cmd, branch) {
     return branchLockForm(named) === branchLockForm(branch) ? 'same-branch' : 'other-branch';
 }
 
+// Copied in sprintLockEntryPid() in src/cli/fleet-se-guard.ts, which this
+// package cannot share. tests/cloud-beads-sync.test.ts ("the readers understand
+// what the engine writes") compares the two.
 const ENTRY_NAME_RE = /^\d+-(\d+)$/;
 
 function pause(ms) {
@@ -299,7 +302,11 @@ export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(),
     const entryPath = createEntry(entryDir, pid);
     heldHere.add(entryPath);
     let hasOldLock = false;
+    let released = false;
     const release = () => {
+        // A second call must not delete the entry of a later lock with the same name.
+        if (released) return;
+        released = true;
         // First, while our entry still keeps other launchers away from it.
         if (hasOldLock) {
             hasOldLock = false;

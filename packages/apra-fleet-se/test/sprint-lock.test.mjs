@@ -237,6 +237,15 @@ describe('acquireSprintLock', () => {
         lock.release();
     });
 
+    test('a file in the lock directory that is no entry is ignored', () => {
+        const lockDir = freshLockDir();
+        const stray = path.join(lockDir, `${sprintLockKey('fleet-sprint/stray', ['local'])}.lock.d`, '.DS_Store');
+        fs.mkdirSync(path.dirname(stray));
+        fs.writeFileSync(stray, '');
+        acquireSprintLock({ branch: 'fleet-sprint/stray', members: ['local'], lockDir }).release();
+        assert.deepEqual(fs.readdirSync(path.dirname(stray)), ['.DS_Store']);
+    });
+
     test('release removes the shared pidfile before its own entry', (t) => {
         const lockDir = freshLockDir();
         const lock = acquireSprintLock({ branch: 'fleet-sprint/order', members: ['local'], lockDir });
@@ -247,8 +256,9 @@ describe('acquireSprintLock', () => {
         assert.deepEqual(removed, [path.join(lockDir, `${sprintLockKey('fleet-sprint/order', ['local'])}.lock`), lock.path]);
     });
 
-    test('release leaves the lock of a later holder alone', () => {
+    test('release leaves the lock of a later holder alone', (t) => {
         const lockDir = freshLockDir();
+        t.mock.method(Date, 'now', () => 1000); // both entries get the same name
         const acquire = () => acquireSprintLock({ branch: 'fleet-sprint/later', members: ['local'], lockDir });
         const oldLock = path.join(lockDir, `${sprintLockKey('fleet-sprint/later', ['local'])}.lock`);
         const first = acquire();
