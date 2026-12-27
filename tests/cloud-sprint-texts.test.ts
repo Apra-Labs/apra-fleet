@@ -175,6 +175,31 @@ describe('the switch', () => {
     expect(fs.readdirSync(runDir())).toEqual(['seq']);
   });
 
+  it('a rejoin while the server runs: the switch file goes at the next look, not only the texts', () => {
+    let join: { deviceId: string; workspaceId: string } | null = { deviceId: 'dev-1', workspaceId: 'ws1' };
+    const heard: boolean[] = [];
+    const s = createTextsSwitch({ log: () => {}, dataDir: dir, now: () => clock, binding: () => join, setInterval: () => 0, clearInterval: () => {} });
+    s.subscribe((v) => heard.push(v));
+    s.learn(true);
+    recorder().sent({ prompt: 'old workspace' });
+    const file = path.join(dir, files.SPRINT_TEXTS_SWITCH_FILE);
+    // Credentials that cannot be read for a moment are no other join.
+    join = null;
+    s.housekeep();
+    expect(fs.existsSync(file)).toBe(true);
+    join = { deviceId: 'dev-9', workspaceId: 'ws2' };
+    s.housekeep();
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.readdirSync(runDir())).toEqual(['seq']);
+    expect(heard).toEqual([true, false]);
+    s.learn(true);
+    expect(s.on()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(file, 'utf-8')).workspaceId).toBe('ws2');
+    // Also without the look-over: whoever asks first.
+    join = { deviceId: 'dev-3', workspaceId: 'ws3' };
+    expect([s.on(), fs.existsSync(file)]).toEqual([false, false]);
+  });
+
   it('listeners hear each turn', () => {
     const heard: boolean[] = [];
     sw.subscribe((v) => heard.push(v));
@@ -201,6 +226,35 @@ describe('cleaning', () => {
     expect(out).toContain('[removed]');
     expect(out).toContain('jo@example.com in /home/jo');
     expect(out.split('\n')).toHaveLength(5);
+  });
+
+  it('a value is found however the text writes it', () => {
+    const V = `p<a>&'s"s\\w/0rd+%41`;
+    const PEM = '-----BEGIN KEY-----\nabcdefgh12345678\nijklmnop87654321\n-----END KEY-----';
+    const clean = textCleaner([V, PEM]);
+    const j = (s: string) => JSON.stringify(s);
+    const html = (s: string) => j(s).replace(/[<>&']/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`);
+    const uni = (s: string) => [...s].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0').toUpperCase()}`).join('');
+    const ent = (s: string) => s.replace(/[<>&'"]/g, (c) => `&#${c.charCodeAt(0)};`);
+    const pct = (s: string) => [...s].map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`).join('');
+    const wrap = (s: string) => s.replace(/(.{20})/g, '$1\n    ');
+    const b64 = (s: string) => Buffer.from(s).toString('base64');
+    const forms: [string, string][] = [
+      ['plain', V], ['JSON', j(V)], ['JSON with <>& escaped', html(V)], ['the same as JSON in JSON', html(j(html(V)))], ['four deep', j(j(j(j(V))))],
+      ['all \\u', uni(V)], ['\\x', [...V].map((c) => `\\x${c.charCodeAt(0).toString(16)}`).join('')], ['\\u{}', [...V].map((c) => `\\u{${c.charCodeAt(0).toString(16)}}`).join('')],
+      ['entities', ent(V)], ['entities in JSON', j(ent(V))], ['percent', pct(V)], ['percent twice in JSON', j(encodeURIComponent(pct(V)))], ['JSON in a URL', encodeURIComponent(j(V))],
+      ['base64', b64(V)], ['base64 inside more', b64(`user:${V}!`)], ['base64 of 16-bit text', Buffer.from(`x${V}`, 'utf16le').toString('base64')], ['base64 with line breaks', wrap(b64(`some words ${V}`))],
+      ['hex', Buffer.from(V).toString('hex')],
+      ['key', PEM], ['key with CRLF', PEM.replaceAll('\n', '\r\n')], ['key in JSON', j(PEM)], ['key indented', PEM.replaceAll('\n', '\n      ')], ['key continued with a backslash', PEM.replaceAll('\n', '\\\n')],
+    ];
+    for (const [name, form] of forms) {
+      const out = clean(`before ${form} after`);
+      expect([name, out.startsWith('before '), out.endsWith(' after'), out.includes('[removed]')]).toEqual([name, true, true, true]);
+      // Nothing of the form is left but quotes and, in base64, what belongs to its neighbours.
+      expect([name, out.replace(/[\\"]/g, '').length < 'before [removed] after'.length + 22]).toEqual([name, true]);
+    }
+    const other = `C:\\new\\table "a\\u003cb" 100%25 &lt;p&gt; ${b64('nothing to hide here')}\nline`;
+    expect(clean(other)).toBe(other);
   });
 
   it('the instruction is the one the provider starts its CLI with, or null where it can not be told', () => {
@@ -575,7 +629,48 @@ describe('the role text a member really used', () => {
   });
 });
 
+describe('a cloud secret that went before it could be read', () => {
+  it('deletes the texts that wait at once, sends none of them, and new ones go again', async () => {
+    sw.learn(true);
+    const r = recorder();
+    const n = r.sent({ prompt: 'old text', member: 'm', role: 'doer', label: 'l', phase: 'p' });
+    let lost = 0;
+    let unreadable = true;
+    const t = make({ secretsLost: () => lost, secretValues: () => { if (unreadable) throw Object.assign(new Error('x'), { code: 'secret_unreadable' }); return known(SECRET); } });
+    t.sprint(target());
+    await advance(t, 0);
+    expect(calls).toEqual([]);
+    lost = 1;
+    t.secretsChanged();
+    expect(fs.readdirSync(runDir())).toEqual(['seq']);
+    unreadable = false;
+    r.reply(n, { reply: 'late' });
+    r.log('new line', clock);
+    t.sprint(target());
+    await advance(t, 10 * 60_000);
+    expect(links().map((b) => b.piece)).toEqual(['log']);
+    expect(logs.join()).toContain('before it could be read');
+  });
+});
+
 describe('409 stale_generation', () => {
+  it('a generation that changed during the refused upload is tried at once', async () => {
+    sw.learn(true);
+    recorder().sent({ prompt: 'x' });
+    let t!: CloudSprintTexts;
+    let first = true;
+    const asked: number[] = [];
+    t = make({ refreshProjects: () => { asked.push(clock); }, fetch: (async (u: any, i: any) => {
+      if (first && !String(u).includes('bucket')) { first = false; t.sprint(target({ generation: 4 })); return new Response(JSON.stringify({ error: { code: 'stale_generation' } }), { status: 409 }); }
+      return fakeFetch(u, i);
+    }) as typeof fetch });
+    t.sprint(target());
+    await advance(t, 1000);
+    expect(first).toBe(false);
+    expect(asked).toEqual([]);
+    expect(links()[0].generation).toBe(4);
+  });
+
   it('the project list is read again and the text sent with its generation', async () => {
     sw.learn(true);
     const r = recorder();
@@ -1129,9 +1224,22 @@ describe('the end of a sprint', () => {
     const t2 = make();
     await advance(t2, 60_000);
     expect(loops()).toEqual([]);
+    t2.stop();
+    timers = [];
+    const file = path.join(runDir(), 'log.jsonl');
+    fs.utimesSync(file, clock / 1000, clock / 1000);
     clock += 31 * 24 * 60 * 60_000;
+    // Still written to: a sprint that runs so long keeps its texts over a restart.
+    fs.utimesSync(file, clock / 1000 - 60, clock / 1000 - 60);
     const t3 = make();
     await advance(t3, 0);
+    expect(Object.keys(stateNow().sprints)).toEqual([RUN]);
+    expect(fs.existsSync(file)).toBe(true);
+    t3.stop();
+    timers = [];
+    fs.utimesSync(file, clock / 1000 - 31 * 24 * 60 * 60, clock / 1000 - 31 * 24 * 60 * 60);
+    const t4 = make();
+    await advance(t4, 0);
     expect(stateNow().sprints).toEqual({});
   });
 });

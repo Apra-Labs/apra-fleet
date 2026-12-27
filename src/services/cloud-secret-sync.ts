@@ -83,15 +83,14 @@ import { PING_INTERVAL_MS, createChangeTracker, readChangeSeq, resolvePingInterv
 import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate, type HintListener } from './cloud-change-channel.js';
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
 import { loadUserConfig } from './user-config.js';
-import { getAllAgents, peekAgents } from './registry.js';
-import { storedValueReader } from '../utils/crypto.js';
-import type { Agent } from '../types.js';
+import { getAllAgents } from './registry.js';
+import { setSecretStoredListener } from '../utils/secret-stored.js';
 import type { CloudBeadsSync } from './cloud-beads-sync.js';
 import type { CloudSprintSync } from './cloud-sprint-sync.js';
 import type { CloudOrders } from './cloud-orders.js';
 import { getStrategy } from './strategy.js';
-import { HUB_CREDENTIALS_PATH, cloudSyncEnded, sameJoin } from './cloud-joined.js';
-import { localSecretsForRedaction, localSecretValuesForRedaction, redactionMark, setSecretStoredListener, type RedactionSecret } from './credential-store.js';
+import { cloudSyncEnded, sameJoin } from './cloud-joined.js';
+import { localSecretValuesForRedaction } from './credential-store.js';
 import { createTextsSwitch, type TextsSwitch } from './cloud-texts-switch.js';
 
 export { readJsonCapped };
@@ -974,27 +973,6 @@ export function beadsSecretValues(store: CloudSecretStore, readCreds: () => Devi
   return [...values, ...store.heldValues(), ...(device ? [device] : [])];
 }
 
-/**
- * What a sprint text is stripped of: as beadsSecretValues, plus what the member
- * registry holds (SSH passwords, stored provider keys, member access secrets).
- * Unlike there, a store or key that cannot be read throws: no text leaves then.
- * `deviceMark` names the stored credential without saying anything about it.
- */
-export function textsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => RedactionSecret[], agents: () => Pick<Agent, 'encryptedPassword' | 'encryptedEnvVars' | 'encryptedMemberMcpSecret'>[], deviceMark: () => string): RedactionSecret[] {
-  const out = [...local(), ...store.heldSecrets()];
-  let read: ((enc: string) => string) | null = null;
-  for (const a of agents()) {
-    for (const enc of [a.encryptedPassword, a.encryptedMemberMcpSecret, ...Object.values(a.encryptedEnvVars ?? {})]) {
-      if (!enc) continue;
-      read ??= storedValueReader();
-      try { out.push({ value: read(enc), mark: redactionMark(enc) }); } catch { /* damaged, so nobody here can use it */ }
-    }
-  }
-  const device = readCreds()?.credential;
-  if (device) out.push({ value: device, mark: deviceMark() });
-  return out;
-}
-
 /** The sprint orders of this device. Loaded at once only when it took one before. */
 const deviceOrders = (log: (msg: string) => void): CloudOrders => lazyOrders(async () => {
   const [{ createCloudOrders }, { createDeviceOrderRunner }] = await Promise.all([import('./cloud-orders.js'), import('./cloud-order-device.js')]);
@@ -1015,9 +993,9 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
     outbox.turnOutboxOn(log);
     const timers = { setTimeout: (fn: () => void, ms: number) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }, clearTimeout: (h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>) };
     return withOutbox(await withSprintViews(async (refreshProjects) => {
-      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, createRoleTextResolver, memberInstruction }, { loadCanonicalAgentSet, probeRemoteAgentHashes, remoteAgentsDir }, { installedAgentRelPath }, { getOsCommands }, { getAgentOS, getAgentShell }] = await Promise.all([
+      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, createRoleTextResolver, memberInstruction }, { loadCanonicalAgentSet, probeRemoteAgentHashes, remoteAgentsDir }, { installedAgentRelPath }, { getOsCommands }, { getAgentOS, getAgentShell }, { deviceSecrets }] = await Promise.all([
         import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js'), import('./cloud-sprint-texts.js'),
-        import('./agent-provisioner.js'), import('../cli/agent-transform.js'), import('../os/index.js'), import('../utils/agent-helpers.js'),
+        import('./agent-provisioner.js'), import('../cli/agent-transform.js'), import('../os/index.js'), import('../utils/agent-helpers.js'), import('./cloud-texts-secrets.js'),
       ]);
       type Provider = Parameters<typeof loadCanonicalAgentSet>[0];
       const agentById = (id: string) => getAllAgents().find((a) => a.id === id) ?? null;
@@ -1067,7 +1045,8 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
         setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
         clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
         switch: textsSwitch,
-        secretValues: () => textsSecretValues(store, readDeviceCredentials, localSecretsForRedaction, peekAgents, () => `device@${fs.statSync(HUB_CREDENTIALS_PATH).mtimeMs}`),
+        secretValues: () => deviceSecrets({ store, readCredentials: readDeviceCredentials }),
+        secretsLost: () => store.unreadLost,
         secretsReady: () => secrets.complete,
         memberProvider: (name) => { const a = getAllAgents().find((x) => x.friendlyName === name); return a ? a.llmProvider ?? 'claude' : null; },
         roleText,

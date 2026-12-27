@@ -324,9 +324,10 @@ the switch off, is not affected by any failure in the cloud code.
     cloud took it, for at most 30 days. It is sent also after a restart of the server and when no
     supervisor runs any more. A sprint and the supervisor never wait for this, and a failure of it
     costs the sprint views only.
-- Sprint texts: the complete prompt of every fleet-sprint dispatch (the task text and, filled in by
+- Sprint texts: the complete prompt of every fleet-sprint dispatch (of a text over 10 MB the beginning and the end; the task text and, filled in by
   the server, the text of the role and the sentence the member's agent is started with), its raw reply
-  before it is parsed, and the sprint's own log. Recorded only while all three hold: this computer is
+  before it is parsed, and the sprint's own log (of a line over 4,000
+  characters the beginning and the end). Recorded only while all three hold: this computer is
   joined, `cloud.deviceSync` is on, and the workspace's owner turned sprint texts on in the cloud
   (`sprintTexts` in the heartbeat answer; missing means off). Otherwise there is no switch file, no
   recorded text and no upload, and a sprint does no extra work but one cached file check a second.
@@ -339,10 +340,14 @@ the switch off, is not affected by any failure in the cloud code.
   - Each prompt has a number from 1, unique in its sprint; a retry or a schema repair is a new prompt.
     The numbers are in the run details (`prompts` of an activity row), with `logParts`, the count of
     log parts.
-  - Before a text leaves, the secret values of 8 characters or more that this computer knows (in the
-    forms a text may quote them, also inside JSON up to three strings deep) and the usual shapes of keys and tokens become
-    `[removed]`. Known are: the static secrets stored here and those of the cloud, SSH passwords and
-    provider keys kept for members, and this computer's cloud credential. When they, or the key
+  - Before a text leaves, the secret values of 8 characters or more that this computer knows and the usual shapes of keys and tokens become
+    `[removed]`. A value is found as it is and in any mix of backslash escapes (as in JSON, five deep),
+    percent escapes and HTML entities (three deep each, at most six in all), broken over lines, quoted for a shell, and in base64 or hex.
+    Known are: the secrets stored here, those of the cloud and the tokens of live secrets; SSH passwords,
+    provider keys and access secrets kept for members; this computer's cloud credential, its own access
+    secret, signing key and encryption key; the KB tokens kept in the data dir; the SSH keys and the GitHub App key in the
+    data dir; and the server's environment variables with the name of a secret (`*TOKEN*`, `*API_KEY*`, `*SECRET*`,
+    `*PASSWORD*` and the like). When they, or the key
     they are encrypted with, cannot be read, no text is sent until they can. A value that is replaced or deleted is still looked for while
     recorded texts wait. After a server restart it no longer can be, nor can a value that was only in
     memory: the texts of the sprints that waited while it was known are then deleted, with a log line
@@ -350,9 +355,13 @@ the switch off, is not affected by any failure in the cloud code.
     records this, is missing or cannot be read at the start, all texts that waited are deleted. Texts are recorded before
     secrets are filled in, so a prompt holds `{{secret.NAME}}`, not the value.
   - This is best effort. Sent in clear text, unless it has the shape of a known key or token: a value
-    under 8 characters, a token of a live secret, a value of this computer that cannot be decrypted,
-    one that another process stored and removed again within seconds, and any secret that nobody
-    declared. **Names, e-mail addresses, folder names and the
+    under 8 characters; a stored value of this computer other than a cloud secret that is damaged;
+    one that another process stored and removed again within a minute; a value in another form (encrypted,
+    compressed, reversed, octal escapes, cut in pieces, or with one line break inside a text over 2,000,000 characters);
+    and any secret this server does not keep: the sign-ins
+    of provider command lines and of git on this computer or a member, tokens given to a tool as plain
+    text, a KB token file outside the data dir, the gateway's own secrets, and what nobody declared.
+    When a cloud secret goes before this computer could decrypt it, the texts that wait are deleted. **Names, e-mail addresses, folder names and the
     project's source code that prompts and replies quote are sent as they are.**
   - The text of the role is the one the member has installed: the server compares the hash of the
     member's role file with its own (one look per member and version an hour, local members in this

@@ -195,7 +195,15 @@ export class CloudSecretStore {
   private suspended: Suspension | null = null;
   /** Memory only, and only to redact: a value that expired here can still work at its service. */
   private readonly expiredValues = new Map<string, string>();
+  /** How many values were dropped here before this process could read them: nobody can look for them in a text. */
+  unreadLost = 0;
   private copies: CopyNote[] = [];
+  /** Counts a value that goes unread, and tells it at once, so no text that could show it waits any longer. */
+  private lose(n: number): void {
+    if (n === 0) return;
+    this.unreadLost += n;
+    try { this.onValue?.(); } catch { /* never fails the store */ }
+  }
   /** Ids the last manifest listed, also those of entries that were not understood. */
   private listedIds = new Set<string>();
   /** Called when something other than a pull changed the secrets (a detach here). */
@@ -627,7 +635,10 @@ export class CloudSecretStore {
       }
       next.set(e.id, held);
     }
+    // An unread value that is not the current one any more is gone for good.
+    const unread = [...this.byId].filter(([id, prev]) => prev.enc !== undefined && next.get(id)?.enc === undefined && this.valueOf(prev) === undefined).length;
     this.byId = next;
+    this.lose(unread);
     this.listedIds = new Set([...listedIds, ...next.keys()]);
     this.hasManifest = true;
     this.damaged = false;
@@ -653,6 +664,7 @@ export class CloudSecretStore {
   setValue(id: string, valueVersion: number, value: string): void {
     const h = this.byId.get(id);
     if (!h || this.isDetached(id)) return;
+    if (h.enc !== undefined && this.valueOf(h) === undefined) this.unreadLost++;
     h.value = value;
     h.valueVersion = valueVersion;
     delete h.enc;
@@ -664,8 +676,10 @@ export class CloudSecretStore {
   dropValue(id: string): void {
     const h = this.byId.get(id);
     if (!h || (h.value === undefined && h.enc === undefined)) return;
+    const unread = this.valueOf(h) === undefined;
     delete h.value; delete h.valueVersion; delete h.enc; delete h.unreadAt;
     this.markDirty();
+    if (unread) this.lose(1);
   }
 
   /**
@@ -733,6 +747,7 @@ export class CloudSecretStore {
 
   /** Deletes every secret, from memory and from the file. */
   wipe(): void {
+    const unread = [...this.byId.values()].filter((h) => h.enc !== undefined && this.valueOf(h) === undefined).length;
     this.byId.clear();
     this.listedIds.clear();
     this.copies = [];
@@ -741,6 +756,7 @@ export class CloudSecretStore {
     this.hasManifest = false;
     this.markDirty();
     this.flush();
+    this.lose(unread);
   }
 
   /** Every value held in memory, for redacting text that leaves the device (the cloud beads snapshot). Never logged. */

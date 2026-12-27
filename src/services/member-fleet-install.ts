@@ -52,8 +52,8 @@ import { serverVersion } from '../version.js';
 import { BUILTIN_DEFAULT_PORT, validPort } from '../paths.js';
 import { FULL_INSTALL_RUNNING_CODE, FORCE_STOP_FULL_INSTALL_FLAG } from '../cli/install-guard.js';
 import { parseVersion, isNewer } from './update-check.js';
-import { recordFleetMcpStatus, updateAgent } from './registry.js';
-import { encryptPassword } from '../utils/crypto.js';
+import { getAgent, recordFleetMcpStatus, updateAgent } from './registry.js';
+import { decryptPassword, encryptPassword } from '../utils/crypto.js';
 import { ensureRemoteMemberAccessSecret, type StageSecretFileFn } from './member-access-secret.js';
 import { removeMemberSecretFile, writeMemberSecretFile } from './member-secret-env.js';
 import { probeMemberClaudeConfigDir, claudeLocalScopeConfigFile } from '../providers/claude.js';
@@ -2125,8 +2125,15 @@ export function defaultMemberFleetMcpDeps(): MemberFleetMcpDeps {
       return m.writeMemberMcpEntry(agent);
     },
     stageSecretFile: (agent: Agent, content: string) => writeMemberSecretFile(agent, content, 'member-access'),
-    recordMemberSecret: (memberId: string, secret: string) => { updateAgent(memberId, { encryptedMemberMcpSecret: encryptPassword(secret) }); },
+    recordMemberSecret: recordMemberAccessSecret,
   };
+}
+
+/** Stores a member's access secret; the same one again changes nothing (exported for tests). */
+export function recordMemberAccessSecret(memberId: string, secret: string): void {
+  const stored = getAgent(memberId)?.encryptedMemberMcpSecret;
+  try { if (stored && decryptPassword(stored) === secret) return; } catch { /* unreadable: stored anew */ }
+  updateAgent(memberId, { encryptedMemberMcpSecret: encryptPassword(secret) });
 }
 
 const MEMBER_CALL_TIMEOUT_MS = 60_000;

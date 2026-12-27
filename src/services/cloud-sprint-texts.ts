@@ -31,7 +31,8 @@ import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import type { DeviceCredentials } from './cloud-device.js';
 import { logSafe, readJsonCapped } from './cloud-http.js';
-import { iso, lineEndVariants, parsePhaseTitle, prepareClean, replaceSecrets, stepTimes, streakIds } from './cloud-sprint-view.js';
+import { secretCleaner } from './cloud-text-cleaner.js';
+import { iso, parsePhaseTitle, stepTimes, streakIds } from './cloud-sprint-view.js';
 import { redactTokenShapes } from '../utils/redact-known-secrets.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { SPRINT_TEXTS_LOG_FILE, SPRINT_TEXTS_SEQ_FILE, sprintTextsDataDir, sprintTextsPaths } from './sprint-texts-files.js';
@@ -171,36 +172,15 @@ export function createRoleTextResolver(deps: RoleTextDeps): (member: string | nu
   };
 }
 
-/**
- * A value as JSON text holds it, up to three strings deep: other letters as they
- * are or as \u with small or capital digits, a slash with or without a backslash.
- */
-function jsonForms(value: string): Set<string> {
-  const quote = (s: string) => JSON.stringify(s).slice(1, -1);
-  const escape = (s: string, up: boolean) => s.replace(/[^\x00-\x7f]/g, (c) => { const h = c.charCodeAt(0).toString(16).padStart(4, '0'); return `\\u${up ? h.toUpperCase() : h}`; });
-  const all = new Set<string>();
-  let level = new Set([value]);
-  for (let depth = 0; depth < 3; depth++) {
-    const next = new Set<string>();
-    for (const s of level) for (const q of [quote(s), quote(s).split('/').join('\\/')]) for (const e of [q, escape(q, false), escape(q, true)]) { next.add(e); all.add(e); }
-    level = next;
-  }
-  return all;
+/** When a file in the folder was last written; 0 when there is none. */
+function lastWrite(dir: string): number {
+  try { return Math.max(0, ...fs.readdirSync(dir).map((f) => fs.statSync(path.join(dir, f)).mtimeMs)); } catch { return 0; }
 }
 
-/** Every known secret value, in all its forms, and the usual token shapes become [removed]. Line breaks stay. */
+/** Every known secret value, however the text writes it, and the usual token shapes become [removed]. Line breaks stay. */
 export function textCleaner(secretValues: readonly string[]): Clean {
-  const all = new Set(prepareClean(secretValues, null).secrets);
-  // A raw reply is often JSON: each form also as a JSON string holds it, and as one inside another does.
-  for (const f of [...all]) {
-    const once = JSON.stringify(f).slice(1, -1);
-    all.add(once);
-    all.add(once.replace(/[^\x00-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
-    all.add(JSON.stringify(once).slice(1, -1));
-  }
-  for (const v of secretValues) for (const f of lineEndVariants(v)) for (const e of jsonForms(f)) all.add(e);
-  const forms = [...all].sort((a, b) => b.length - a.length);
-  return (s) => redactTokenShapes(replaceSecrets(s, forms, REMOVED, FLAT_SEARCH_MAX), REMOVED);
+  const clean = secretCleaner(secretValues, REMOVED);
+  return (s) => redactTokenShapes(clean(s), REMOVED);
 }
 
 export interface Text { text: string; cut?: { at: number; left: number } }
@@ -429,6 +409,8 @@ export interface CloudSprintTextsDeps {
   /** Every secret value known now, with its mark. Throws when they can not be read: nothing is sent then. */
   secretValues(): { value: string; mark: string }[];
   secretsReady?(): boolean;
+  /** How many stored values went before anybody could read them: texts that wait then could show one. */
+  secretsLost?(): number;
   /** The provider of a member, by its name; null when unknown. */
   memberProvider?(member: string): string | null;
   /** The text of a role as that provider's members have it; null when unknown. */
@@ -477,7 +459,7 @@ export interface CloudSprintTexts {
   idle(): Promise<void>;
 }
 
-type Outcome = { kind: 'done' } | { kind: 'retry'; afterMs?: number } | { kind: 'drop' } | { kind: 'too_large' } | { kind: 'shut' } | { kind: 'off' } | { kind: 'wait' } | { kind: 'stale' };
+type Outcome = { kind: 'done' } | { kind: 'retry'; afterMs?: number } | { kind: 'drop' } | { kind: 'too_large' } | { kind: 'shut' } | { kind: 'off' } | { kind: 'wait' } | { kind: 'stale'; generation: number };
 
 /** A line of the open part: kept raw (for a new cleaning) and as cleaned once. */
 interface LogItem extends LogEntry { byteStart: number; byteEnd: number; line?: LogLine; lineKey?: string }
@@ -565,6 +547,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   const marksHere = new Set<string>();
   let sampledAt = -Infinity;
   let lookTimer: unknown = null;
+  let lostSeen = 0;
 
   function waitingRuns(): Set<string> {
     let runs: string[] = [];
@@ -585,18 +568,24 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     if (!dirs) roleOfPrompt.clear();
   }
 
+  /** Deletes the texts of a folder. False: some could not be deleted. */
+  function dropTexts(d: string): boolean {
+    let all = true;
+    for (const f of fs.readdirSync(path.join(paths.root, d))) if (f !== SPRINT_TEXTS_SEQ_FILE) { try { fs.rmSync(path.join(paths.root, d, f), { force: true }); } catch { all = false; } }
+    if (!all) return false;
+    runValues.delete(d);
+    forgetLive(new Set([d]));
+    return true;
+  }
+
   /** Deletes the texts that wait from before the start when a secret of then is not known any more. */
   function checkOld(): void {
     const lost = [...unchecked].filter(([, old]) => old?.some((m) => !marksHere.has(m))).map(([d]) => d);
     for (const d of [...unchecked.keys()]) if (!lost.includes(d)) unchecked.delete(d);
     for (const d of lost) {
-      let all = true;
-      for (const f of fs.readdirSync(path.join(paths.root, d))) if (f !== SPRINT_TEXTS_SEQ_FILE) { try { fs.rmSync(path.join(paths.root, d, f), { force: true }); } catch { all = false; } }
       // What could not be deleted is not sent (cleaner) and tried again at the next look.
-      if (!all) continue;
+      if (!dropTexts(d)) continue;
       unchecked.delete(d);
-      runValues.delete(d);
-      forgetLive(new Set([d]));
       deps.log(`cloud sprint texts: before the server started a secret was replaced or removed, or its value was only in memory, or the record of the known secrets is gone; the texts of sprint ${logSafe(d)} recorded until now could show it and are deleted`);
     }
     if (unchecked.size === 0) marksHere.clear();
@@ -606,6 +595,17 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   function sample(): void {
     if (!state) { const c = deps.readCredentials(); if (!c) return; loadState(c); }
     const st = state!;
+    const waiting = waitingRuns();
+    const lost = deps.secretsLost?.() ?? 0;
+    if (lost !== lostSeen) {
+      if (waiting.size) deps.log('cloud sprint texts: a cloud secret was replaced or removed before it could be read; the texts recorded until now could show it and are deleted');
+      for (const d of [...waiting]) {
+        if (!dropTexts(d)) throw Object.assign(new Error('texts can not be deleted'), { code: 'not_deleted' });
+        waiting.delete(d);
+        unchecked.delete(d);
+      }
+      lostSeen = lost;
+    }
     const now_ = new Map<string, string[]>();
     try {
       for (const s of deps.secretValues()) now_.set(s.value, [...(now_.get(s.value) ?? []), ...(s.mark ? [s.mark] : [])]);
@@ -614,7 +614,6 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       throw Object.assign(new Error('the secrets of this computer can not be read'), { code: `the secrets of this computer can not be read${code}` });
     }
     sampledAt = now();
-    const waiting = waitingRuns();
     for (const d of [...runValues.keys()]) if (!waiting.has(d)) runValues.delete(d);
     for (const d of waiting) {
       // A folder that is new may hold what was removed since the last look.
@@ -886,8 +885,9 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   async function upload(c: DeviceCredentials, rec: TextsRecord, what: string, fields: Obj, packed: PackedText): Promise<Outcome> {
     // The link of a slower upload is answered 412, an expired one 403: one more link, then a later pass.
     for (let i = 0; i < 2; i++) {
+      const generation = rec.generation;
       const r = await cloud(c, `/device/projects/${rec.projectId}/sprints/${rec.viewId}/upload-link`, {
-        generation: rec.generation, ...fields, contentHash: packed.contentHash, checksumSha256: packed.checksumSha256, bytes: packed.gz.length,
+        generation, ...fields, contentHash: packed.contentHash, checksumSha256: packed.checksumSha256, bytes: packed.gz.length,
       });
       if (!r || r.status >= 500) return { kind: 'retry' };
       if (r.status === 200 && r.body) {
@@ -912,7 +912,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         return { kind: 'shut' };
       }
       if (r.status === 409 && code === 'no_sprint') return { kind: 'wait' };
-      if (r.status === 409 && code === 'stale_generation') return { kind: 'stale' };
+      if (r.status === 409 && code === 'stale_generation') return { kind: 'stale', generation };
       if (r.status === 413) return { kind: 'too_large' };
       if (r.status === 400) {
         once(`${rec.viewId}:400:${what}:${String(err.field ?? '')}`, `cloud sprint texts: ${what} of sprint view ${rec.viewId} was refused (${logSafe(code)}${typeof err.field === 'string' ? `, field ${logSafe(err.field)}` : ''}); it is dropped`);
@@ -1058,9 +1058,9 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       if (stopped || !deps.switch.on()) return;
       const l = liveOf(id);
       if (rec.shut) { try { fs.rmSync(runDir(id), { recursive: true, force: true }); } catch { /* later */ } }
-      // The end of a sprint may never be heard of (its view is gone): then its start decides.
+      // The end of a sprint may never be heard of (its view is gone): then its start or, when later, its last text decides.
       if (rec.shut && rec.endedAt !== null && now() - rec.endedAt > AFTER_END_MS) { delete st.sprints[id]; save(); continue; }
-      if (rec.endedAt === null && !l.rowTaken && now() - Number(rec.viewId.slice(0, 13)) > NEVER_ENDED_MS) { dropSprint(st, id); continue; }
+      if (rec.endedAt === null && !l.rowTaken && now() - Math.max(Number(rec.viewId.slice(0, 13)), lastWrite(runDir(id))) > NEVER_ENDED_MS) { dropSprint(st, id); continue; }
       if (rec.shut) continue;
       if (rec.endedAt !== null && now() - rec.endedAt > AFTER_END_MS) {
         once(`${rec.viewId}:old`, `cloud sprint texts: the texts of sprint view ${rec.viewId} that were not sent within 7 days of its end are dropped`);
@@ -1088,6 +1088,8 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       if (a.kind === 'shut') { dropSprint(st, id, true); continue; }
       if (a.kind === 'wait') { l.retryAt = now() + POLL_MS; continue; }
       if (a.kind === 'stale') {
+        // Changed during the upload: the new one was not refused.
+        if (rec.generation !== a.generation) { schedule(0); continue; }
         // The contract: read device/beads again and send with its generation.
         rec.staleGen = rec.generation;
         rec.staleLists = 0;

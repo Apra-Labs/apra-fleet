@@ -25,9 +25,11 @@ import {
 import { BEADS_COMMANDS, beadsMemberRunner, createCloudBeadsSync, readBeadsState, writeBeadsState, type CloudBeadsSync } from '../src/services/cloud-beads-sync.js';
 import { removeSpillFiles } from '../src/services/spill-files.js';
 import { createHeartbeatChannel, type ChangeChannel } from '../src/services/cloud-change-channel.js';
-import { beadsSecretValues, startCloudSecretSync, textsSecretValues } from '../src/services/cloud-secret-sync.js';
+import { beadsSecretValues, startCloudSecretSync } from '../src/services/cloud-secret-sync.js';
+import { setSecretStoredListener } from '../src/utils/secret-stored.js';
+import { deviceSecrets, type DeviceSecretSources } from '../src/services/cloud-texts-secrets.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
-import { credentialDelete, credentialSet, localSecretsForRedaction, localSecretValuesForRedaction, setSecretStoredListener } from '../src/services/credential-store.js';
+import { credentialDelete, credentialSet, localSecretsForRedaction, localSecretValuesForRedaction } from '../src/services/credential-store.js';
 import { encryptPassword } from '../src/utils/crypto.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
 import { createCloneUseCheck, readCommandLine, LEFT_BEHIND_MS, RESERVATION_ALONE_MS, type CloneUseDeps } from '../src/services/cloud-clone-use.js';
@@ -775,22 +777,65 @@ describe('the real member runner and secret set', () => {
     expect(beadsSecretValues(store, () => creds, () => { throw new Error('locked'); })).toEqual([creds.credential]);
   });
 
+  /** The list with only what a test names; files are looked for in an empty folder. */
+  const secretsOf = (store: CloudSecretStore, over: Partial<DeviceSecretSources> = {}) => {
+    const dataDir = path.join(tmp, 'secret-files');
+    const hub = path.join(tmp, 'hub.json');
+    fs.writeFileSync(hub, '{}');
+    return deviceSecrets({ store, readCredentials: () => creds, local: () => [], live: () => [], agents: () => [], env: {}, dataDir, fleetKeyPath: path.join(dataDir, 'fleet.key'), hubCredentialsPath: hub, ...over });
+  };
+
+  it('the secret set of sprint texts has every place this install keeps one, each with its own mark', () => {
+    const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd8.json') });
+    const dataDir = path.join(tmp, 'all-files');
+    const put = (f: string, v: string) => { fs.mkdirSync(path.dirname(path.join(dataDir, f)), { recursive: true }); fs.writeFileSync(path.join(dataDir, f), v); };
+    put('member-access.key', 'access-key-of-install\n');
+    put('fleet.key', 'signing-key-of-install');
+    put('salt', 'encryption-key-of-install');
+    put('github-app.pem', 'app-key-of-install\n');
+    put('keys/m1_rsa', 'ssh-key-of-member\n');
+    put('keys/m1_rsa.pub', 'public-half-of-it');
+    put('knowledge/config.json', JSON.stringify({ token_encrypted: encryptPassword('kb-client-token') }));
+    put('knowledge/kb-server.token', encryptPassword('kb-server-token'));
+    const env = { SOME_API_KEY: 'env-api-key-1', PATH: 'not-a-secret-name', KEY_FILE_TOKEN: path.join(dataDir, 'salt') };
+    const over = { dataDir, fleetKeyPath: path.join(dataDir, 'fleet.key'), env, live: () => [{ value: 'live-token-1', mark: 'live@x@1' }] };
+    const got = secretsOf(store, over);
+    expect(got.map((s) => s.value).sort()).toEqual(['access-key-of-install', 'signing-key-of-install', 'encryption-key-of-install', 'app-key-of-install', 'ssh-key-of-member', 'kb-client-token', 'kb-server-token', 'env-api-key-1', 'live-token-1', creds.credential].sort());
+    expect(new Set(got.map((s) => s.mark)).size).toBe(got.length);
+    for (const g of got) for (const o of got) expect(g.mark).not.toContain(o.value);
+    // There but unreadable is not the same as missing.
+    fs.rmSync(path.join(dataDir, 'member-access.key'));
+    expect(secretsOf(store, over)).toHaveLength(got.length - 1);
+    fs.mkdirSync(path.join(dataDir, 'member-access.key'));
+    expect(() => secretsOf(store, over)).toThrow();
+    fs.rmdirSync(path.join(dataDir, 'member-access.key'));
+    put('knowledge/config.json', '{');
+    expect(() => secretsOf(store, over)).toThrow();
+  });
+
+  it('every source file that encrypts a value to store it is known: a new one belongs in cloud-texts-secrets.ts too', () => {
+    const src = path.resolve(__dirname, '../src');
+    const users = (fs.readdirSync(src, { recursive: true }) as string[]).map((f) => f.replaceAll('\\', '/'))
+      .filter((f) => f.endsWith('.ts') && f !== 'utils/crypto.ts' && /encryptPassword\(/.test(fs.readFileSync(path.join(src, f), 'utf-8'))).sort();
+    expect(users).toEqual(['cli/auth.ts', 'commands/kb-server.ts', 'services/auth-socket.ts', 'services/cloud-secret-store.ts', 'services/credential-store.ts', 'services/member-fleet-install.ts', 'smoke-test.ts', 'tools/kb-setup.ts', 'tools/provision-auth.ts', 'tools/provision-vcs-auth.ts', 'tools/register-member.ts', 'tools/update-member.ts']);
+  });
+
   it('the secret set of sprint texts also has what the member registry holds, and throws when a store cannot be read', () => {
     const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd5.json') });
     const agent = { encryptedPassword: encryptPassword('ssh-password-1'), encryptedEnvVars: { SOME_KEY: encryptPassword('provider-key-2') }, encryptedMemberMcpSecret: encryptPassword('access-secret-3') };
-    const got = textsSecretValues(store, () => creds, () => [{ value: 'local-value-1234', mark: 'a' }], () => [agent], () => 'device@1');
-    expect(got.at(-1)).toEqual({ value: creds.credential, mark: 'device@1' });
+    const got = secretsOf(store, { local: () => [{ value: 'local-value-1234', mark: 'a' }], agents: () => [agent] });
+    expect(got.at(-1)).toEqual({ value: creds.credential, mark: expect.stringMatching(/^device@\d/) });
     expect(got.map((s) => s.value)).toEqual(['local-value-1234', 'ssh-password-1', 'access-secret-3', 'provider-key-2', creds.credential]);
     expect(new Set(got.map((s) => s.mark)).size).toBe(5);
-    expect(() => textsSecretValues(store, () => creds, () => { throw new Error('locked'); }, () => [], () => 'd')).toThrow('locked');
-    expect(() => textsSecretValues(store, () => creds, () => [], () => { throw new Error('registry'); }, () => 'd')).toThrow('registry');
+    expect(() => secretsOf(store, { local: () => { throw new Error('locked'); } })).toThrow('locked');
+    expect(() => secretsOf(store, { agents: () => { throw new Error('registry'); } })).toThrow('registry');
   });
 
   it.each([['stored secrets', () => credentialSet('TEXTS_KEY', 'local-value-1234', true, 'allow'), []], ['the member registry', () => {}, [1]]] as const)('the encryption key cannot be read (%s): sprint texts get no list, at once; a snapshot goes on as before', (_n, prepare, agents) => {
     prepare();
     const list = agents.map(() => ({ encryptedPassword: encryptPassword('ssh-password-1') }));
     const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd6.json') });
-    const get = () => textsSecretValues(store, () => creds, localSecretsForRedaction, () => list, () => 'd');
+    const get = () => secretsOf(store, { local: localSecretsForRedaction, agents: () => list });
     const salt = path.join(process.env.APRA_FLEET_DATA_DIR!, 'salt');
     const old = fs.readFileSync(salt);
     try {
@@ -815,7 +860,7 @@ describe('the real member runner and secret set', () => {
   it('one damaged record is skipped, the others are still in the list', () => {
     const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd7.json') });
     const list = [{ encryptedPassword: '00:00:00' }, { encryptedPassword: encryptPassword('ssh-password-1') }];
-    expect(textsSecretValues(store, () => creds, () => [], () => list, () => 'd').map((s) => s.value)).toEqual(['ssh-password-1', creds.credential]);
+    expect(secretsOf(store, { agents: () => list }).map((s) => s.value)).toEqual(['ssh-password-1', creds.credential]);
   });
 
   it('a stored secret is told at once, and its mark changes with its value and names no part of it', () => {

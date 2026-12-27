@@ -120,7 +120,15 @@ export function createTextsSwitch(deps: TextsSwitchDeps): TextsSwitch {
   const effective = (): boolean => {
     if (!on) return false;
     const b = binding();
-    return !b || !boundTo || (b.deviceId === boundTo.deviceId && b.workspaceId === boundTo.workspaceId);
+    if (!b || !boundTo || (b.deviceId === boundTo.deviceId && b.workspaceId === boundTo.workspaceId)) return true;
+    // Joined to another workspace meanwhile: fleet-sprint looks only at the file, so the file goes at once.
+    on = false;
+    said = false;
+    try { fs.rmSync(p.switchFile, { force: true }); } catch { /* tried again by the look-over */ }
+    deleteRecordedTexts(dataDir);
+    deps.log('cloud sprint texts: off; this computer joined another workspace, which has not said yet whether it keeps texts');
+    tell(false);
+    return false;
   };
   const tell = (v: boolean): void => { for (const fn of listeners) { try { fn(v); } catch { /* a listener never stops the switch */ } } };
   const learn = (want: boolean, d?: unknown): void => {
@@ -167,7 +175,7 @@ export function createTextsSwitch(deps: TextsSwitchDeps): TextsSwitch {
   };
   const housekeep = (): void => {
     try {
-      if (!effective()) deleteRecordedTexts(dataDir);
+      if (!effective()) { fs.rmSync(p.switchFile, { force: true }); deleteRecordedTexts(dataDir); }
       sweepOldTexts(dataDir, now());
     } catch { /* the next look */ }
   };

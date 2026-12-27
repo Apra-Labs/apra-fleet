@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { storedValueReader, encryptPassword, decryptPassword } from '../utils/crypto.js';
+import { secretStored } from '../utils/secret-stored.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { FLEET_DIR } from '../paths.js';
 import { findExecutableOnPath } from '../utils/find-on-path.js';
@@ -512,11 +513,6 @@ export function sessionSetBlockedByExpiredPersistent(name: string, persist: bool
     `or delete it first (credential_store_delete or apra-fleet secret --delete ${name}) and then set it again.`;
 }
 
-let secretStoredListener: (() => void) | null = null;
-/** Called after each value stored by this process, so a secret that is soon deleted again is still known to the redaction. */
-export function setSecretStoredListener(fn: (() => void) | null): void { secretStoredListener = fn; }
-const tellStored = (): void => { try { secretStoredListener?.(); } catch { /* never fails the store */ } };
-
 function writeCredential(
   name: string,
   plaintext: string,
@@ -537,7 +533,7 @@ function writeCredential(
     });
     // Persistent supersedes session
     sessionStore.delete(name);
-    tellStored();
+    secretStored();
     return { name, scope: 'persistent', network_policy, created_at, allowedMembers, expiresAt, ...(migratedFrom ? { migratedFrom } : {}) };
   }
 
@@ -557,7 +553,7 @@ function writeCredential(
     allowedMembers,
     expiresAt,
   });
-  tellStored();
+  secretStored();
   return { name, scope: 'session', network_policy, created_at, allowedMembers, expiresAt };
 }
 

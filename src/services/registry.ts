@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import type { Agent, FleetMcpStatus, FleetRegistry } from '../types.js';
 import { encryptPassword } from '../utils/crypto.js';
+import { secretStored } from '../utils/secret-stored.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { FLEET_DIR } from '../paths.js';
 import { assignIcon } from './icons.js';
@@ -116,14 +117,19 @@ export function addAgent(agent: Agent): void {
   const registry = loadRegistry();
   registry.agents.push(agent);
   saveRegistry(registry);
+  secretStored();
 }
+
+const SECRET_FIELDS = ['encryptedPassword', 'encryptedEnvVars', 'encryptedMemberMcpSecret'] as const;
 
 export function updateAgent(id: string, updates: Partial<Agent>): Agent | undefined {
   const registry = loadRegistry();
   const idx = registry.agents.findIndex(a => a.id === id);
   if (idx === -1) return undefined;
-  registry.agents[idx] = { ...registry.agents[idx], ...updates };
+  const before = registry.agents[idx];
+  registry.agents[idx] = { ...before, ...updates };
   saveRegistry(registry);
+  if (SECRET_FIELDS.some((k) => JSON.stringify(before[k]) !== JSON.stringify(registry.agents[idx][k]))) secretStored();
   return registry.agents[idx];
 }
 
