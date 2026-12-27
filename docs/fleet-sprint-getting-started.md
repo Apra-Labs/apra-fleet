@@ -196,11 +196,19 @@ own role definition):
      cross-platform command such as `node scripts/server.mjs stop`). A member
      with no matching block, or whose shell cannot be read, runs nothing: the
      sprint warns (naming member and shell) and the deploy and test roles keep
-     their own teardown instructions.
+     their own teardown instructions. Each command (and the check) has a
+     time limit of 120 s in all and 60 s without output; after a stop the
+     whole teardown gets 30 s.
   2. a `Check:` line (or `Check (sh):` / `Check (powershell):`) outside the
      blocks: a command in backticks, optionally followed by the text its
-     output must contain, also in backticks. A Check line with no command in
-     backticks is prose and is not run.
+     output must contain, also in backticks (`**Check:**` in bold is fine).
+
+  Anything the engine does not fully understand makes the Teardown not
+  runnable, and then nothing in it runs: a code fence that is never closed, a
+  Check line whose command is not in backticks, or an expected text written
+  without backticks. A fence's language is the first word of its info string
+  (`` ```sh title=stop `` is an `sh` block). The section ends at the next
+  level-1 or level-2 heading.
 
   ````markdown
   ## Teardown
@@ -234,7 +242,9 @@ own role definition):
   crashed is acted on by the next sprint of the same repository on that
   member: it re-reads `deploy.md` at the noted base commit and runs that
   Teardown; when that commit is not on the base branch it runs nothing and
-  reports the leftover instance.
+  reports the leftover instance. If that teardown runs and fails, deploys of
+  this repository on that member are not started until it passes or you stop
+  the instance and remove the note (the warning names its file).
 - A sandbox / isolated test-deploy mode (optional) -- if `deploy.md` distinguishes
   one from its production deploy, sprint-dispatched deploys (always for
   integration/regression testing) use it and leave the instance running for the

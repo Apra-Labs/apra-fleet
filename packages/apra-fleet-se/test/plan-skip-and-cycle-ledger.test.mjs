@@ -173,3 +173,24 @@ describe('per-cycle record for the Final Review', () => {
         assert.ok(withLedger.includes('- C1: deploy: ok'));
     });
 });
+
+test('final review: a cycle whose deploy retry also failed counts as one failed cycle, two attempts', () => {
+    const text = buildFinalVerdictPrompt({
+        targetIssues: ['x-1'], branch: 'b', baseBranch: 'main', mergeBaseSha: 'a'.repeat(40), goal: 'P1', cyclesRun: 1, closedCount: 1, openAtGoalCount: 0,
+        deployFailures: [{ cycle: 1, notes: 'first' }, { cycle: 1, notes: 'retry' }], integFailures: [],
+    });
+    assert.match(text, /Deploy phase FAILED in 1 cycle\(s\) \(2 attempt\(s\)\)/);
+});
+
+test('per-cycle record: a skipped or inconclusive integration test and a deploy that was not dispatched are named, not shown as "not run"/FAILED', () => {
+    const state = {};
+    recordDeploy(state, 1, { ok: false, blocked: true, notes: 'set aside for the run: permissions' });
+    recordInteg(state, 1, { ran: false, notes: 'skipped: no successful deploy this cycle' });
+    recordDeploy(state, 2, { ok: true });
+    recordInteg(state, 2, { ran: true, ok: false, inconclusive: true, notes: 'runner dispatch failed' });
+    const text = renderCycleLedger(ledgerOf(state));
+    assert.match(text, /C1: .*deploy: not started \(set aside for the run: permissions\)/);
+    assert.match(text, /C1: .*integration test: not run \(skipped: no successful deploy this cycle\)/);
+    assert.match(text, /C2: .*integration test: INCONCLUSIVE \(no verdict: runner dispatch failed\)/);
+    assert.doesNotMatch(text, /C2: .*FAILED/);
+});

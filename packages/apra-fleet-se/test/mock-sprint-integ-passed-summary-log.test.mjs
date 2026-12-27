@@ -66,7 +66,14 @@ test('mock sprint: a passed:true integ cycle emits exactly one PASSED summary lo
         records.write('local', REPO_KEY, { sprintId: 'sprint-earlier', pid: 999999, baseSha: EARLIER_SHA });
         records.write('local', repoKeyOf('https://github.com/mock-org/other-repo.git'), { sprintId: 'sprint-other-repo', pid: 999999, baseSha: EARLIER_SHA });
     };
+    // The branch already carries a commit from an earlier (relaunched) run:
+    // it is not cycle 1's work. Cycle 1 adds one.
+    let gitLogs = 0;
     const onCommand = async ({ command }) => {
+        if (command.startsWith('git log --format=%h%x09%s')) {
+            gitLogs++;
+            return mockCmdResult(0, gitLogs === 1 ? 'aaa1111\told work of an earlier run\n' : 'bbb2222\tcycle one work\naaa1111\told work of an earlier run\n', '');
+        }
         if (command === `git merge-base --is-ancestor ${EARLIER_SHA} origin/main`) return mockCmdResult(0, '', '');
         if (command === `git ls-tree --name-only ${EARLIER_SHA} -- deploy.md`) return mockCmdResult(0, 'deploy.md\n', '');
         if (command === `git show ${EARLIER_SHA}:deploy.md`) return mockCmdResult(0, EARLIER_DEPLOY_MD, '');
@@ -150,6 +157,8 @@ test('mock sprint: a passed:true integ cycle emits exactly one PASSED summary lo
         check(left.length === 1, `only the other repository's record is left: ${JSON.stringify(left)}`);
         check(createInstanceRecords({ dir: recordDir }).list('local', repoKeyOf('https://github.com/mock-org/other-repo.git')).length === 1, 'the other repository\'s record is untouched');
         check(!fs.existsSync(path.join(process.env.APRA_FLEET_DATA_DIR, 'sprint-instances')), 'no record is written to the data dir every test process shares');
+        check(/bbb2222 "cycle one work"/.test(finalReviewPrompt || '') && !/aaa1111/.test(finalReviewPrompt || ''), `cycle 1 lists only its own commits: ${finalReviewPrompt}`);
+        check(/integration test: ran/.test(finalReviewPrompt || ''), 'the integration test is in the per-cycle record');
         check(finalReviewPrompt && /Per-cycle record/.test(finalReviewPrompt) && /teardown after integration test on local: passed/.test(finalReviewPrompt),
             `the final review sees the per-cycle record: ${finalReviewPrompt}`);
     });

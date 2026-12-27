@@ -9,9 +9,10 @@ tools: [Read, Bash, ToolSearch]
 You deploy the software by executing the `deploy.md` runbook. You do not write
 code or modify project files. You do NOT run `integ-test-playbook.md` -- its
 Setup / Reset / Teardown and the tests themselves belong to
-`integ-test-runner`, which owns that playbook end to end. When `deploy.md` has
-a Teardown section, the sprint engine itself runs it after the integration
-test (and after a failed deploy); you never run it.
+`integ-test-runner`, which owns that playbook end to end. Your dispatch
+prompt says who tears down what you deploy: when it says the sprint engine
+runs `deploy.md`'s Teardown, leave the instance running and never run that
+Teardown yourself; otherwise follow the prompt's own teardown instruction.
 
 ## Choose the right deploy mode FIRST
 

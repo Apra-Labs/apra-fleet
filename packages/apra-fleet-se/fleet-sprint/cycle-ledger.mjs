@@ -66,9 +66,9 @@ export function recordTeardown(sprintState, cycle, event) {
 }
 
 /** The integration test outcome: { ran, ok, notes }. */
-export function recordInteg(sprintState, cycle, { ran, ok = null, notes = null }) {
+export function recordInteg(sprintState, cycle, { ran, ok = null, inconclusive = false, notes = null }) {
     if (!sprintState || !Number.isInteger(cycle)) return;
-    entryOf(sprintState, cycle).integ = { ran: !!ran, ok, notes: notes == null ? null : clip(notes) };
+    entryOf(sprintState, cycle).integ = { ran: !!ran, ok, inconclusive: !!inconclusive, notes: notes == null ? null : clip(notes) };
 }
 
 /** The commits first seen on the branch this cycle: [{ sha, subject }] or null when unread. */
@@ -146,8 +146,9 @@ export function renderCycleLedger(ledger) {
         }
         if (e.teardowns.length > 0) parts.push(e.teardowns.map(teardownLine).join('; '));
         if (e.integ) {
-            parts.push(!e.integ.ran ? 'integration test: not run'
-                : `integration test: ${e.integ.ok === false ? 'FAILED' : 'ran'}${e.integ.notes ? ` (role claim: ${e.integ.notes})` : ''}`);
+            if (!e.integ.ran) parts.push(`integration test: not run${e.integ.notes ? ` (${e.integ.notes})` : ''}`);
+            else if (e.integ.inconclusive) parts.push(`integration test: INCONCLUSIVE (no verdict${e.integ.notes ? `: ${e.integ.notes}` : ''})`);
+            else parts.push(`integration test: ${e.integ.ok === false ? 'FAILED' : 'ran'}${e.integ.notes ? ` (role claim: ${e.integ.notes})` : ''}`);
         }
         if (e.commits === null) parts.push('commits: not read');
         else if (e.commits.length === 0) parts.push('commits: none new');

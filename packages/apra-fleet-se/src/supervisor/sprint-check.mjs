@@ -28,7 +28,7 @@ import { getSeCommands } from '../../fleet-sprint/se-os-commands.mjs';
 import { assertPrMemberProviderMatchesRepo, redactUrlUserinfo, VCS_PROVIDER_MISMATCH } from '../../fleet-sprint/vcs-auth.mjs';
 import { fleetMembersUnavailableReason } from './fleet-members.mjs';
 import { createScopeGuard, formatMissingRoots, formatScopeConflict } from './scope-overlap.mjs';
-import { extractTeardownSection, teardownLooksRunnable, TEARDOWN_NOT_RUNNABLE } from '../../fleet-sprint/teardown.mjs';
+import { extractTeardownSection, teardownProblem } from '../../fleet-sprint/teardown.mjs';
 
 /** Total time for all member probes of one launch. */
 export const LAUNCH_CHECK_BUDGET_MS = 8_000;
@@ -396,14 +396,20 @@ function judgeFiles(plan, factsOf, base) {
 
 /** deploy.md's Teardown on the base branch: missing or not runnable only warns, never refuses. */
 function judgeTeardown(plan, factsOf, base) {
-    const text = plan.probed.map((m) => factsOf(m).deployText).find((r) => r && r.ok);
-    if (!text) return [];
+    const reads = plan.probed.map((m) => factsOf(m).deployText).filter(Boolean);
+    const text = reads.find((r) => r.ok);
+    if (!text) {
+        // deploy.md is on the base branch but could not be read in time: say
+        // the Teardown was not checked rather than skip it silently.
+        return reads.length === 0 ? [] : [finding('warning', 'teardown_unchecked', `${DEPLOY_FILE}'s Teardown on the base branch '${base}' was not checked: reading it failed (${String(reads[0].output || reads[0].error || 'no output').trim().slice(0, 200)}). The sprint checks it again at start.`)];
+    }
     const section = extractTeardownSection(text.output);
     if (section === null) {
         return [finding('warning', 'teardown_missing', `${DEPLOY_FILE} on the base branch '${base}' has no Teardown section, so instances its deploys start are left running. Add one: commands plus a Check line.`)];
     }
-    if (!teardownLooksRunnable(section)) {
-        return [finding('warning', 'teardown_not_runnable', `${DEPLOY_FILE} on the base branch '${base}': ${TEARDOWN_NOT_RUNNABLE}.`)];
+    const problem = teardownProblem(section);
+    if (problem) {
+        return [finding('warning', 'teardown_not_runnable', `${DEPLOY_FILE} on the base branch '${base}': ${problem}.`)];
     }
     return [];
 }

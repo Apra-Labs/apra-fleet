@@ -317,7 +317,7 @@ any other role goes to the default members, with a warning.
 | Registration and roles | `member_not_registered`, `role_without_member`, `kb_maintainer_not_in_members` |
 | Member state | `member_offline`, `member_busy`, `member_in_use`, `stale_reservation`, `llm_credential_missing` |
 | Repository | `origin_unreadable`, `origin_differs`, `base_branch_missing`, `base_not_a_branch`, `base_branch_unverified`, `git_provider_mismatch` |
-| Files on the base branch | `deploy_file_missing`, `playbook_missing`, `base_files_unverified` |
+| Files on the base branch | `deploy_file_missing`, `playbook_missing`, `base_files_unverified`, `teardown_missing`, `teardown_not_runnable`, `teardown_unchecked` (warnings only: deploy.md's Teardown) |
 | Tools and beads | `tool_missing`, `tool_version`, `beads_other_project`, `beads_setup_needed`, `beads_not_pushed`, `beads_push_unverified`, `beads_size` |
 | Items | `item_not_found`, `item_in_use`, `item_closed`, `items_all_closed`, `items_unverified` |
 | The check itself | `check_failed`, `check_not_finished` |

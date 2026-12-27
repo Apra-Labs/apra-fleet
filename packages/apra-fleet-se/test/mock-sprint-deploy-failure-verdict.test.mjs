@@ -48,6 +48,13 @@ test('mock sprint: a deploy that fails every cycle can never publish a PASS spri
     await withScenarioMarkers('deployfailverdict', async () => {
         let deployCalls = 0;
         const run = await runDevelopLoopScenario('deployfailverdict', {
+            // deploy.md is not on the base branch (only on the sprint branch):
+            // one warning that the engine runs no Teardown, at the first deploy.
+            onCommand: async ({ command }) => {
+                if (command === 'git rev-parse --verify origin/main') return mockCmdResult(0, `${'b'.repeat(40)}\n`, '');
+                if (command === `git ls-tree --name-only ${'b'.repeat(40)} -- deploy.md`) return mockCmdResult(0, '', '');
+                return undefined;
+            },
             members: ['local'],
             taskSpecs: [{ title: 'Task: work that is done but never deployed' }],
             maxCycles: 3,
@@ -68,6 +75,7 @@ test('mock sprint: a deploy that fails every cycle can never publish a PASS spri
 
         // Re-attempted every cycle the budget allowed, never integ-tested.
         assert.equal(deployCalls, 3, 'deploy must be re-attempted in each cycle up to maxCycles');
+        assert.equal(run.logs.filter((l) => /deploy\.md is not on the base branch origin\/main, so the engine runs no Teardown/.test(l)).length, 1, 'warned once that the engine runs no Teardown');
         assert.equal(run.dispatched.filter((d) => d.agent === 'integ-test-runner').length, 0);
         assert.ok(run.logs.some((l) => /NOT exiting as satisfied/.test(l) && l.includes('C1')), `expected the deploy-blocked exit refusal, logs: ${JSON.stringify(run.logs)}`);
         // From C2 the epic is verify-routed and stays unverified (integ never
@@ -286,6 +294,8 @@ test('mock sprint: deploy.md Teardown -- teardown right after a failed deploy, a
         assert.match(run.result.teardownWarnings[0], /Teardown FAILED on local/);
         assert.match(run.result.teardownWarnings[0], /printed no 'stopped'/);
         assert.ok(run.result.warnings.some((w) => /Teardown FAILED on local/.test(w)), JSON.stringify(run.result.warnings));
+        const pr = findPrCreate(run.commandLog);
+        assert.ok(pr && /Teardown warning: Teardown FAILED on local/.test(pr), `the PR body names the failed teardown: ${pr}`);
     });
 });
 

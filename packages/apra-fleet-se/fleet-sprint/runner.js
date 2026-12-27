@@ -4007,6 +4007,10 @@ async function runSprintCycle(context) {
     // deploy + integration test, before every deploy when an instance record
     // is still there, at the end of the cycle loop, and in main() for an
     // abort or a stop. A target without a Teardown only gets the warning.
+    // deploy.md absent at the base commit (it may exist only on the sprint
+    // branch): warned once, at the first deploy dispatch.
+    let teardownBaseDeployAbsent = false;
+    let teardownBaseAbsentWarned = false;
     const teardownCtl = await setUpTeardown();
     context.teardownCtl = teardownCtl;
     const teardownMembers = () => [...new Set([getMemberForRole('deployer')].filter(Boolean))];
@@ -4017,19 +4021,23 @@ async function runSprintCycle(context) {
         return !!(stopSignal && stopSignal() && stopSignal().aborted);
     }
 
-    async function recordCycleCommits(cycleNo) {
+    // seedOnly (sprint start): the commits a relaunched sprint's branch
+    // already carries are marked seen, so cycle 1 lists only its own work.
+    async function recordCycleCommits(cycleNo, { seedOnly = false } = {}) {
         try {
             const member = getMemberForRole(ROLE_REVIEWER);
             const res = await command(`git log --format=%h%x09%s -n 50 origin/${validated.baseBranch}..HEAD`, {
                 member_name: member, silent: true, failSoft: true, label: `Commits on the branch after C${cycleNo}`,
             });
+            if (seedOnly) { if (res && res.ok) newCommits(parseGitLogLines(res.output), ledgerSeenCommits); return; }
             if (!res || !res.ok) { recordCommits(sprintState, cycleNo, null); return; }
             recordCommits(sprintState, cycleNo, newCommits(parseGitLogLines(res.output), ledgerSeenCommits));
         } catch (err) {
             if (runStopped()) throw err;
-            recordCommits(sprintState, cycleNo, null);
+            if (!seedOnly) recordCommits(sprintState, cycleNo, null);
         }
     }
+    await recordCycleCommits(0, { seedOnly: true });
 
     async function setUpTeardown() {
         const deployer = getMemberForRole('deployer');
@@ -4047,6 +4055,8 @@ async function runSprintCycle(context) {
             const read = await (context.readBaseDeployMd ?? readBaseDeployMd)({ exec, member: deployer, baseBranch: validated.baseBranch, gitRefPath });
             if (!read.ok) {
                 log(`[teardown] WARNING: deploy.md could not be read at origin/${validated.baseBranch} (${read.error}); the engine runs no deploy.md Teardown this sprint (an instance record an earlier sprint left is still torn down).`);
+            } else if (read.absent) {
+                teardownBaseDeployAbsent = true;
             } else if (!read.absent) {
                 const sectionText = extractTeardownSection(read.text);
                 base = { sha: read.sha, sectionText };
@@ -4797,8 +4807,10 @@ async function runSprintCycle(context) {
         const deploySetAside = sprintState.deploySetAside || null;
         if (deployProbe.failed) {
             log(`Skipping Deploy Phase C${cycle}: the deploy.md probe failed (${deployProbe.error}); counting this cycle's deploy as failed. Skipping Integration Test phase.`);
+            recordDeploy(sprintState, cycle, { ok: false, blocked: true, notes: `the deploy.md probe failed (${deployProbe.error}); counted as failed` });
         } else if (hasDeploy && deploySetAside) {
             log(`Skipping Deploy Phase C${cycle}: ${formatDeploySetAsideNotes(deploySetAside)}. Skipping Integration Test phase.`);
+            recordDeploy(sprintState, cycle, { ok: false, blocked: true, notes: `set aside for the run: ${formatDeploySetAsideNotes(deploySetAside)}` });
         } else if (hasDeploy) {
             // The phase body lives in ./phases/deploy.mjs
             // (apra-fleet-3swo.6.5), which receives its state explicitly
@@ -4823,6 +4835,10 @@ async function runSprintCycle(context) {
                     log(`Deploy C${cycle} NOT started: ${pre.reason} Skipping Integration Test phase.`);
                     return false;
                 }
+                if (teardownBaseDeployAbsent && !teardownBaseAbsentWarned) {
+                    teardownBaseAbsentWarned = true;
+                    log(`[teardown] WARNING: deploy.md is not on the base branch origin/${validated.baseBranch}, so the engine runs no Teardown this sprint; instances this sprint's deploys start are left running. Merge deploy.md with a Teardown section to the base branch.`);
+                }
                 deployDispatchedThisCycle = true;
                 teardownAfterLastDeploy = false;
                 engineTeardownThisCycle = !!pre.engineTeardown;
@@ -4834,7 +4850,7 @@ async function runSprintCycle(context) {
                     deployFailures, deployedThisCycle,
                     engineTeardown: engineTeardownThisCycle,
                 }));
-                const failure = deployedThisCycle ? null : [...deployFailures].reverse().find((f) => f && f.cycle === cycle);
+                const failure = latestDeployFailure({ hasDeploy: true, deployedThisCycle, cycle, deployFailures });
                 recordDeploy(sprintState, cycle, { ok: deployedThisCycle, notes: failure ? failure.notes : null });
                 return true;
             };
@@ -4875,6 +4891,7 @@ async function runSprintCycle(context) {
             // in integFailures so Final Review and the sprint report see it.
             log(formatRedBuildIntegSkipReason(cycle));
             integFailures.push(redBuildIntegSkipEntry(cycle));
+            recordInteg(sprintState, cycle, { ran: false, notes: 'skipped: the last review reported the build or tests failing' });
             redBuildIntegSkip = { cycle };
         } else if (hasPlaybook && deployedThisCycle) {
             redBuildIntegSkip = null;
@@ -4904,11 +4921,16 @@ async function runSprintCycle(context) {
             }));
             if (integVerifyOutcome && Array.isArray(integVerifyOutcome.bugsFiled)) integBugsByCycle.set(cycle, integVerifyOutcome.bugsFiled);
             const newIntegFailure = integFailures.length > integFailuresBefore ? integFailures[integFailures.length - 1] : null;
-            recordInteg(sprintState, cycle, { ran: true, ok: !newIntegFailure, notes: newIntegFailure ? newIntegFailure.notes : null });
+            recordInteg(sprintState, cycle, {
+                ran: true, ok: !newIntegFailure, inconclusive: !!(newIntegFailure && newIntegFailure.inconclusive),
+                notes: newIntegFailure ? newIntegFailure.notes : null,
+            });
         } else if (hasPlaybook && !deployedThisCycle) {
             log('Skipping Integration Test Phase (deploy did not succeed this cycle, or no deploy.md was present to attempt)');
+            recordInteg(sprintState, cycle, { ran: false, notes: 'skipped: no successful deploy this cycle' });
         } else {
             log('Skipping Integration Test Phase (no playbook found, or the probe itself failed -- see prior log line)');
+            recordInteg(sprintState, cycle, { ran: false, notes: 'skipped: no integ-test-playbook.md, or its probe failed' });
         }
         } finally {
             // Never after a stop: the deployer's or test runner's prompt may
@@ -5649,6 +5671,7 @@ async function runSprintCycle(context) {
     const lowerQualityBanner = logLowerQualityWarn(log, MEMBER_INIT_LOG_PREFIX, sprintState.memberInit, 'summary');
     const { pushed, prSkipped, beadsSyncFailure } = await runPublishPrPhase({
         lowerQualityBanner,
+        teardownWarnings: teardownCtl.warnings(),
         phase, log, command, publishState,
         args, validated, targetIssues, backlogMember, finalCycleLabel,
         gitSync, getMemberForRole,
@@ -5850,7 +5873,7 @@ export async function main(context) {
     // sprint's own prompts have ended and BEFORE the end is written. After a
     // stop agent()/command() reject, so the controller runs it through the
     // fleet client directly, within STOP_TEARDOWN_MS. Never throws.
-    const endTeardown = async () => {
+    const endTeardown = async (stopResult = null) => {
         const ctl = runContext.teardownCtl;
         if (!ctl) return;
         const stopped = typeof context.stopSignal === 'function' && context.stopSignal() && context.stopSignal().aborted;
@@ -5859,6 +5882,9 @@ export async function main(context) {
         try {
             const run = ctl.atEnd({
                 members: sprintPromptMembers(validatedForLock.members, validatedForLock.roleMap),
+                // A member whose prompt could not be shown to have ended may
+                // still start an instance: its record is kept after the teardown.
+                keepRecords: new Set(stopResult && Array.isArray(stopResult.notEnded) ? stopResult.notEnded : []),
                 deadline,
                 when: stopped ? 'sprint stop' : 'sprint end',
             });
@@ -5879,13 +5905,11 @@ export async function main(context) {
 
     try {
         const result = await runSprintCycle(runContext);
-        await settleStop();
-        await endTeardown();
+        await endTeardown(await settleStop());
         return result;
     } catch (err) {
         if (!runContext.sprintWorkStarted) markInitFailure(err);
-        await settleStop(err);
-        await endTeardown();
+        await endTeardown(await settleStop(err));
         // An aborted sprint commits nothing further to the KB bible: its
         // queued confirmations are not flushed.
         if (runContext.kbWork && typeof runContext.kbWork.seal === 'function') {

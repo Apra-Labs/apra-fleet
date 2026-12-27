@@ -12,7 +12,7 @@ import path from 'node:path';
 import {
     extractTeardownSection, parseTeardownSection, selectTeardown, teardownShellOf, runTeardown,
     formatTeardownResult, createInstanceRecords, createTeardownController, readBaseDeployMd,
-    teardownLooksRunnable, TEARDOWN_NOT_RUNNABLE, parseCheckLine, stdoutOfText, makeCommandExec,
+    teardownLooksRunnable, TEARDOWN_NOT_RUNNABLE, parseCheckLine, teardownProblem, stdoutOfText, makeCommandExec,
     makeDirectExec, limitsFor, repoKeyOf, defaultInstanceRecordDir,
 } from '../fleet-sprint/teardown.mjs';
 
@@ -80,6 +80,55 @@ describe('parsing the Teardown section', () => {
     });
 });
 
+describe('Markdown forms: bold labels, fence info strings, unbalanced fences, section end', () => {
+    test('a bold or italic Check label runs only the backticked command', async () => {
+        for (const line of ['**Check:** `node status.mjs` prints `stopped`', '**Check**: `node status.mjs` prints `stopped`', '_Check:_ `node status.mjs` prints `stopped`', '- **Check (sh):** `node status.mjs` prints `stopped`']) {
+            const c = parseCheckLine(line);
+            assert.equal(c.command, 'node status.mjs', line);
+            assert.equal(c.expect, 'stopped', line);
+        }
+        const text = '## Teardown\n```\nnode stop.mjs\n```\n**Check:** `node status.mjs` prints `stopped`\n';
+        const { exec, calls } = fakeExec({ 'node status.mjs': { ok: true, output: 'stopped', exitCode: 0 } });
+        const r = await runTeardown({ sectionText: extractTeardownSection(text), member: 'm', target: LINUX, exec });
+        assert.equal(r.status, 'verified', r.reason);
+        assert.deepEqual(calls.map((c) => c.command), ['node stop.mjs', 'node status.mjs']);
+    });
+    test('expected text written without backticks makes the Check line not runnable (never an exit-code-only check)', async () => {
+        assert.match(parseCheckLine('Check: `node status.mjs` prints stopped').problem, /no expected text in backticks/);
+        const text = '## Teardown\n```\nnode stop.mjs\n```\nCheck: `node status.mjs` prints stopped\n';
+        const { exec, calls } = fakeExec();
+        const r = await runTeardown({ sectionText: extractTeardownSection(text), member: 'm', target: LINUX, exec });
+        assert.equal(r.status, 'not-runnable');
+        assert.match(r.reason, /no expected text in backticks/);
+        assert.equal(calls.length, 0);
+    });
+    test('a fence with an info string takes its first word as the language and closes on its own bare fence', () => {
+        const text = '## Teardown\n```sh title=stop\nsh stop.sh\n```\nSome prose that must never run.\n```bash {.x}\nsh stop2.sh\n```\nCheck: `sh status.sh`\n';
+        const parsed = parseTeardownSection(extractTeardownSection(text));
+        assert.deepEqual(parsed.issues, []);
+        assert.deepEqual(parsed.blocks.map((b) => [b.shell, b.commands]), [['posix', ['sh stop.sh']], ['posix', ['sh stop2.sh']]]);
+        assert.ok(!selectTeardown(parsed, 'posix').commands.some((c) => /prose/.test(c)));
+        assert.ok(!selectTeardown(parsed, 'powershell').runnable, 'sh blocks never run in PowerShell');
+    });
+    test('a fence that is never closed makes the Teardown not runnable, with a clear message; nothing runs', async () => {
+        const text = '## Teardown\n```sh\nsh stop.sh\nCheck: `sh status.sh`\n';
+        assert.match(teardownProblem(extractTeardownSection(text)), /code fence \(```sh\) is never closed/);
+        const { exec, calls } = fakeExec();
+        const r = await runTeardown({ sectionText: extractTeardownSection(text), member: 'm', target: LINUX, exec });
+        assert.equal(r.status, 'not-runnable');
+        assert.equal(calls.length, 0);
+        // A longer or tilde fence closes only on its own kind.
+        const tilde = parseTeardownSection('~~~~\nnode stop.mjs\n```\nstill inside\n~~~~\nCheck: `node status.mjs`\n');
+        assert.deepEqual(tilde.blocks[0].commands, ['node stop.mjs', '```', 'still inside']);
+    });
+    test('the section ends at a level-1 heading too; a heading inside a fence does not end it', () => {
+        const text = '## Teardown\n```\n# a comment line\nnode stop.mjs\n```\nCheck: `node status.mjs`\n# Rollback\n```\nrm -rf everything\n```\n';
+        const section = extractTeardownSection(text);
+        assert.ok(section.includes('node stop.mjs'));
+        assert.ok(!section.includes('rm -rf'), 'code under a following level-1 heading is not Teardown');
+    });
+});
+
 describe('block choice follows the member shell, not its OS', () => {
     const parsed = parseTeardownSection(extractTeardownSection(CROSS));
     test('Linux: the sh block and the untagged block, in document order', () => {
@@ -138,8 +187,9 @@ describe('prose-only and the Check rule', () => {
         assert.equal(teardownLooksRunnable('```\nnode stop.mjs\n```\n'), false);
     });
     test('a Check line in prose (no command in backticks) is no check and is never executed', async () => {
-        assert.equal(parseCheckLine('Check: make sure nothing listens on port 3001'), null);
-        assert.equal(parseCheckLine('Check: nothing should answer on `http://localhost:3001`'), null);
+        assert.match(parseCheckLine('Check: make sure nothing listens on port 3001').problem, /no command in backticks/);
+        assert.match(parseCheckLine('Check: nothing should answer on `http://localhost:3001`').problem, /no command in backticks/);
+        assert.match(parseCheckLine('Check: run `x` and look').problem, /no command in backticks/);
         const text = '## Teardown\n```\nnode stop.mjs\n```\nCheck: make sure nothing listens on port 3001\n';
         assert.equal(teardownLooksRunnable(extractTeardownSection(text)), false);
         const { exec, calls } = fakeExec();
@@ -434,6 +484,16 @@ describe('the instance record and the placements', () => {
         assert.deepEqual(records.list('d', REPO), []);
     });
 
+    test('a relaunch under the same sprint id (no run id: the branch name) tears down what its crashed earlier run left', async () => {
+        const dir = tmpDir();
+        writeRawRecord(dir, 'd', REPO, { sprintId: 's1', pid: 999999, baseSha: OLD });
+        const { ctl, calls } = controller({ dir, sprintId: 's1', answers: DERIVE_OLD });
+        await ctl.prepare('d');
+        const [ev] = await ctl.recoverLeftover({ member: 'd' });
+        assert.equal(ev && ev.status, 'verified');
+        assert.ok(calls.some((c) => c.command === 'node old-stop.mjs'));
+    });
+
     test('command text written into a record file is never executed', async () => {
         const dir = tmpDir();
         writeRawRecord(dir, 'd', REPO, { sprintId: 'old', pid: 999999, baseSha: OLD, teardown: '```\necho INJECTED\n```\nCheck: `echo INJECTED`\n' });
@@ -617,6 +677,16 @@ describe('the instance record and the placements', () => {
         assert.equal(pre.engineTeardown, true);
         assert.equal((await ctl.afterDeploy({ member: 'd', cycle: 1 })).status, 'verified');
         assert.deepEqual(ctl.warnings(), []);
+    });
+
+    test('a stop whose deploy prompt could not be shown to have ended: the teardown runs, the record is kept', async () => {
+        const directExec = async () => ({ ok: true, output: 'stopped', exitCode: 0 });
+        const { ctl, records } = controller({ answers: OK, directExec, isStopped: () => true });
+        await ctl.prepare('d');
+        await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        const [ev] = await ctl.atEnd({ members: ['d'], deadline: Date.now() + 30_000, keepRecords: new Set(['d']) });
+        assert.equal(ev.status, 'verified');
+        assert.ok(records.read('d', REPO, 's1'), 'the deployer may still start an instance: the next sprint tears down again');
     });
 
     test('sprint end with no time left keeps the record for the next sprint', async () => {

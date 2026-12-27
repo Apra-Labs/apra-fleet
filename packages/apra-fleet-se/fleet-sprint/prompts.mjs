@@ -751,7 +751,7 @@ export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, merg
     ];
     if (deployFailures.length > 0) {
         lines.push(
-            `Deploy phase FAILED in ${deployFailures.length} cycle(s): ` +
+            `Deploy phase FAILED in ${new Set(deployFailures.map((d) => d.cycle)).size} cycle(s) (${deployFailures.length} attempt(s)): ` +
             deployFailures.map((d) => `C${d.cycle}: ${d.notes}`).join(' | ')
         );
     }

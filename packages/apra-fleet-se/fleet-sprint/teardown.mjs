@@ -11,7 +11,11 @@
 //      blocks: a command in backticks, optionally followed by the text its
 //      output must contain in backticks, e.g.
 //          Check: `node scripts/server.mjs status` prints `stopped`
-//      A Check line without a command in backticks is prose: not run.
+//      A fence's language is the first word of its info string (```sh
+//      title=stop is an sh block); a fence closes only on a bare fence of
+//      the same kind. A fence never closed, or a Check line whose command or
+//      expected text is not in backticks, makes the section not runnable:
+//      nothing the parser does not fully understand is executed.
 // Success = every selected command exits 0, and the check passes: with an
 // expected text, the check ran to an exit code (any) and its stdout contains
 // the text; without one, the check exits 0. Each line of a block is its own
@@ -52,6 +56,7 @@ import { ApraFleet, commandFailureOf } from '@apralabs/apra-fleet-client';
 import { getFleetDataDir } from '@apralabs/apra-fleet-client/server-resolution';
 import { redactCommandSecrets } from './vcs-providers/index.mjs';
 import { normalizeRemoteUrl, remoteAddressLine } from './beads-identity.mjs';
+import { isPidAlive as isEnginePidAlive } from './sprint-lock.mjs';
 
 /** The deploy.md heading this module reads. */
 export const TEARDOWN_HEADING = 'Teardown';
@@ -83,72 +88,128 @@ function shellOfTag(tag) {
     return 'other';
 }
 
+/** An opening code fence: its marker and the first word of its info string. */
+function fenceOpenOf(line) {
+    const m = String(line).match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (!m) return null;
+    const info = m[2].trim();
+    // CommonMark: a backtick fence's info string has no backtick.
+    if (m[1][0] === '`' && info.includes('`')) return null;
+    return { marker: m[1], tag: info.split(/\s+/)[0] || '' };
+}
+
+/** Whether `line` closes the fence `open`: the same character, at least as long, nothing else. */
+function closesFence(line, open) {
+    const m = String(line).match(/^\s*(`{3,}|~{3,})\s*$/);
+    return !!m && m[1][0] === open.marker[0] && m[1].length >= open.marker.length;
+}
+
 /**
- * The body of deploy.md's Teardown section (text after the heading line up to
- * the next level-2 heading), or null when the section is absent.
+ * The body of deploy.md's Teardown section (text after the `## Teardown`
+ * line up to the next level-1 or level-2 heading outside a code fence), or
+ * null when the section is absent.
  * @param {string} deployMd
  * @returns {string|null}
  */
 export function extractTeardownSection(deployMd) {
     const lines = String(deployMd ?? '').replace(/\r\n?/g, '\n').split('\n');
     let start = -1;
-    let inFence = false;
+    let fence = null;
     for (let i = 0; i < lines.length; i++) {
-        if (/^\s*```/.test(lines[i])) inFence = !inFence;
-        if (!inFence && /^##\s+Teardown\s*$/i.test(lines[i])) { start = i + 1; break; }
+        if (fence) { if (closesFence(lines[i], fence)) fence = null; continue; }
+        const open = fenceOpenOf(lines[i]);
+        if (open) { fence = open; continue; }
+        if (/^##\s+Teardown\s*$/i.test(lines[i])) { start = i + 1; break; }
     }
     if (start < 0) return null;
     const out = [];
-    inFence = false;
+    fence = null;
     for (let i = start; i < lines.length; i++) {
-        if (/^\s*```/.test(lines[i])) inFence = !inFence;
-        if (!inFence && /^##\s/.test(lines[i])) break;
+        if (fence) {
+            if (closesFence(lines[i], fence)) fence = null;
+        } else {
+            const open = fenceOpenOf(lines[i]);
+            if (open) fence = open;
+            else if (/^#{1,2}\s/.test(lines[i])) break;
+        }
         out.push(lines[i]);
     }
     return out.join('\n');
 }
 
 /**
- * Parses a Teardown section body.
+ * Parses a Teardown section body. Anything the parser does not fully
+ * understand -- a fence that is never closed, a Check line whose command or
+ * expected text is not in backticks -- is an issue, and a section with an
+ * issue is not runnable: nothing in it is executed.
  * @param {string|null} section extractTeardownSection()'s result
  * @returns {{ present: boolean, blocks: Array<{ shell: string, tag: string, commands: string[] }>,
- *   checks: Array<{ shell: string, command: string, expect: string|null }> }}
+ *   checks: Array<{ shell: string, command: string, expect: string|null }>, issues: string[] }}
  */
 export function parseTeardownSection(section) {
-    if (section == null) return { present: false, blocks: [], checks: [] };
+    if (section == null) return { present: false, blocks: [], checks: [], issues: [] };
     const blocks = [];
     const checks = [];
+    const issues = [];
     let fence = null;
     for (const raw of String(section).split('\n')) {
-        const open = raw.match(/^\s*```\s*([A-Za-z0-9_+-]*)\s*$/);
         if (fence) {
-            if (/^\s*```\s*$/.test(raw)) { blocks.push(fence); fence = null; continue; }
+            if (closesFence(raw, fence.open)) { blocks.push(fence.block); fence = null; continue; }
             const line = raw.trim();
-            if (line && !line.startsWith('#')) fence.commands.push(line);
+            if (line && !line.startsWith('#')) fence.block.commands.push(line);
             continue;
         }
-        if (open) { fence = { shell: shellOfTag(open[1]), tag: open[1] || '', commands: [] }; continue; }
+        const open = fenceOpenOf(raw);
+        if (open) { fence = { open, block: { shell: shellOfTag(open.tag), tag: open.tag, commands: [] } }; continue; }
         const check = parseCheckLine(raw);
-        if (check) checks.push(check);
+        if (check && check.problem) issues.push(check.problem);
+        else if (check) checks.push(check);
     }
-    // An unclosed fence is not a block: nothing in it is run.
-    return { present: true, blocks, checks };
+    if (fence) issues.push(`a code fence (${fence.open.marker}${fence.open.tag}) is never closed`);
+    return { present: true, blocks, checks, issues };
 }
 
 /**
- * One `Check:` line, or null. `Check (sh): ...` / `Check (powershell): ...`
- * applies to that shell only.
+ * One `Check:` line, or null when the line is no Check line. `Check (sh):` /
+ * `Check (powershell):` applies to that shell only; bold or italic markers
+ * around the label (`**Check:**`) are allowed. A Check line whose command is
+ * not in backticks, or with text after the command but no expected text in
+ * backticks, comes back as `{ problem }` and makes the Teardown not runnable.
  * @param {string} raw
  */
 export function parseCheckLine(raw) {
-    const m = String(raw).match(/^\s*(?:[-*]\s+)?\**Check(?:\s*\(\s*([A-Za-z0-9_+-]+)\s*\))?\**\s*:\s*(.+?)\s*$/i);
+    const m = String(raw).match(/^\s*(?:[-*+]\s+)?[*_]*Check(?:\s*\(\s*([A-Za-z0-9_+-]+)\s*\))?[*_]*\s*:[*_]*\s*(.*?)\s*$/i);
     if (!m) return null;
     const shell = m[1] ? shellOfTag(m[1]) : 'any';
     const rest = m[2];
-    const spans = [...rest.matchAll(/`([^`]+)`/g)].map((s) => s[1].trim());
+    const spans = [...rest.matchAll(/`([^`]+)`/g)];
     // Prose ("Check: make sure nothing runs") is never run as a command.
-    if (!rest.trimStart().startsWith('`') || spans.length === 0 || !spans[0]) return null;
-    return { shell, command: spans[0], expect: spans.length > 1 ? spans[1] : null };
+    if (!rest.startsWith('`') || spans.length === 0 || !spans[0][1].trim()) {
+        return { problem: `the Check line "${clipLine(raw)}" has no command in backticks` };
+    }
+    const command = spans[0][1].trim();
+    const after = rest.slice(spans[0].index + spans[0][0].length).trim();
+    if (spans.length < 2 && after) {
+        return { problem: `the Check line "${clipLine(raw)}" has text after the command but no expected text in backticks` };
+    }
+    return { shell, command, expect: spans.length > 1 ? spans[1][1].trim() || null : null };
+}
+
+function clipLine(raw) {
+    const t = String(raw).trim();
+    return t.length > 80 ? `${t.slice(0, 80)}...` : t;
+}
+
+/**
+ * Why a Teardown text is not runnable in any shell, or null when it is
+ * runnable somewhere (or absent).
+ * @param {string|null} sectionText
+ */
+export function teardownProblem(sectionText) {
+    if (sectionText == null) return null;
+    const parsed = parseTeardownSection(sectionText);
+    if (parsed.issues.length > 0) return `teardown is not runnable: ${parsed.issues.join('; ')}`;
+    return teardownLooksRunnable(sectionText) ? null : TEARDOWN_NOT_RUNNABLE;
 }
 
 /**
@@ -179,6 +240,7 @@ function describeShell(target, kind) {
  */
 export function selectTeardown(parsed, kind) {
     if (!parsed || !parsed.present) return { runnable: false, commands: [], check: null, problem: 'absent' };
+    if (parsed.issues && parsed.issues.length > 0) return { runnable: false, commands: [], check: null, problem: 'malformed', issues: parsed.issues };
     const fits = (s) => s === 'any' || (kind !== null && s === kind);
     const anyCommands = parsed.blocks.some((b) => b.commands.length > 0);
     if (!anyCommands || parsed.checks.length === 0) {
@@ -229,7 +291,7 @@ export async function runTeardown({ sectionText, member, target, exec, log = () 
     const sel = selectTeardown(parsed, kind);
     if (!sel.runnable) {
         if (sel.problem === 'absent') return { ...base, status: 'absent', reason: null };
-        return { ...base, status: 'not-runnable', reason: notRunnableReason(sel.problem, member, shell), problem: sel.problem };
+        return { ...base, status: 'not-runnable', reason: notRunnableReason(sel.problem, member, shell, sel.issues), problem: sel.problem };
     }
     const timeLeft = () => (deadline === null ? Infinity : deadline - Date.now());
     const results = [];
@@ -282,8 +344,9 @@ export async function runTeardown({ sectionText, member, target, exec, log = () 
     return { ...base, commands: results, check, status: failed ? 'failed' : 'verified', reason: failed, ran: true, cancelled };
 }
 
-function notRunnableReason(problem, member, shell) {
+function notRunnableReason(problem, member, shell, issues = []) {
     if (problem === 'prose') return TEARDOWN_NOT_RUNNABLE;
+    if (problem === 'malformed') return `teardown is not runnable: ${issues.join('; ')}`;
     if (problem === 'no-shell') return `teardown is not runnable on ${member} (shell unknown): the member's OS and shell could not be resolved`;
     return `teardown is not runnable on ${member} (${shell}): no command block and Check line for this shell`;
 }
@@ -486,10 +549,6 @@ export function createInstanceRecords({ dir = defaultInstanceRecordDir(), log = 
     };
 }
 
-function pidAlive(pid) {
-    if (!Number.isInteger(pid) || pid <= 0) return false;
-    try { process.kill(pid, 0); return true; } catch (err) { return !!(err && err.code === 'EPERM'); }
-}
 
 // -----------------------------------------------------------------------------
 // deploy.md at a commit
@@ -558,7 +617,7 @@ export function createTeardownController({
     sprintId, repoKey = null, base, baseBranch = 'main', gitRefPath = (c) => c,
     exec, directExec = null, resolveTarget, records,
     log = () => {}, publish = () => {}, isStopped = () => false,
-    pid = process.pid, isPidAlive = pidAlive,
+    pid = process.pid, isPidAlive = isEnginePidAlive,
 }) {
     const sectionText = base && typeof base.sectionText === 'string' ? base.sectionText : null;
     const parsedBase = parseTeardownSection(sectionText);
@@ -624,7 +683,7 @@ export function createTeardownController({
     }
 
     function noteNotRunnableHere(member, fit) {
-        const message = `${notRunnableReason(fit.sel.problem, member, fit.shell)}; the engine does not tear down on ${member}` +
+        const message = `${notRunnableReason(fit.sel.problem, member, fit.shell, fit.sel.issues)}; the engine does not tear down on ${member}` +
             (repoKey ? ` and keeps the instance record ${records.path(member, repoKey, sprintId)}` : '') + '.';
         note(`shell:${member}:${fit.shell}`, message);
         return message;
@@ -673,7 +732,7 @@ export function createTeardownController({
     }
 
     /** This sprint's own deploy on `member`: always the in-memory base text. */
-    function tearDownOwn({ member, when, cycle, deadline = null }) {
+    function tearDownOwn({ member, when, cycle, deadline = null, keepRecord = false }) {
         return track(member, async () => {
             attemptedSinceDeploy.set(member, true);
             const fit = await fitOf(member, deadline);
@@ -685,7 +744,9 @@ export function createTeardownController({
             }
             clearShellNotes(member);
             const ev = await runOne({ member, text: sectionText, when, cycle, deadline, target: fit.target });
-            if (ev.status === 'verified') {
+            if (ev.status === 'verified' && keepRecord) {
+                log(`[teardown] WARNING: the prompt on ${member} could not be shown to have ended, so it may still start an instance after this teardown; the instance record ${repoKey ? records.path(member, repoKey, sprintId) : '(none)'} is kept for the next sprint.`);
+            } else if (ev.status === 'verified') {
                 pending.delete(member);
                 if (repoKey) records.clear(member, repoKey, sprintId);
             } else if (ev.interrupted) {
@@ -735,7 +796,9 @@ export function createTeardownController({
      */
     function foreignRecords(member) {
         if (!repoKey) return [];
-        const all = records.list(member, repoKey).filter((r) => r.sprintId !== sprintId);
+        // Another sprint's record, or one an earlier run of this same sprint
+        // id left (a relaunch after a crash, when the id is the branch name).
+        const all = records.list(member, repoKey).filter((r) => r.sprintId !== sprintId || (r.pid && r.pid !== pid));
         const live = all.filter((r) => r.pid && r.pid !== pid && isPidAlive(r.pid));
         for (const r of live) {
             log(`[teardown] ${member} has an instance record of sprint ${r.sprintId}, whose engine (pid ${r.pid}) is still running; it is left alone.`);
@@ -776,8 +839,9 @@ export function createTeardownController({
          */
         async prepare(member) {
             if (sectionText !== null && !looksRunnable) {
-                log(`[teardown] WARNING: deploy.md's Teardown on the base branch is not run: ${TEARDOWN_NOT_RUNNABLE}.`);
-                record({ cycle: 0, member, when: 'sprint start', status: 'not-runnable', message: `${TEARDOWN_NOT_RUNNABLE}.`, result: null });
+                const why = teardownProblem(sectionText) || TEARDOWN_NOT_RUNNABLE;
+                log(`[teardown] WARNING: deploy.md's Teardown on the base branch is not run: ${why}.`);
+                record({ cycle: 0, member, when: 'sprint start', status: 'not-runnable', message: `${why}.`, result: null });
                 primaryRunnable = false;
                 return false;
             }
@@ -853,7 +917,7 @@ export function createTeardownController({
          * A teardown still running is waited for first. `deadline` bounds the
          * whole call (stop time limits).
          */
-        async atEnd({ members, cycle = null, deadline = null, when = 'sprint end' }) {
+        async atEnd({ members, cycle = null, deadline = null, when = 'sprint end', keepRecords = new Set() }) {
             const out = [];
             for (const member of members) {
                 await waitInFlight(member, deadline);
@@ -863,7 +927,7 @@ export function createTeardownController({
                     log(`[teardown] WARNING: no time left to run the teardown on ${member} at the end of the sprint${file ? `; the instance record ${file} stays for the next sprint` : ''}.`);
                     continue;
                 }
-                const ev = await tearDownOwn({ member, when, cycle, deadline });
+                const ev = await tearDownOwn({ member, when, cycle, deadline, keepRecord: keepRecords.has(member) });
                 if (ev.interrupted && deadline === null) {
                     // The sprint's own end (before the Final Review) was cut by
                     // a stop: still pending, the stopped end runs it again.

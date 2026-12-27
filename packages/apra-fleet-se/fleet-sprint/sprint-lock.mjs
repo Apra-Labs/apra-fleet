@@ -77,7 +77,7 @@ export function sprintLockKey(branch, members) {
  * @param {number} pid
  * @returns {boolean}
  */
-function isPidAlive(pid) {
+export function isPidAlive(pid) {
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
     try {
         process.kill(pid, 0);

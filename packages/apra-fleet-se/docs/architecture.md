@@ -1076,7 +1076,9 @@ otherwise `status: 'failed'`. A PASS whose branch was pushed but whose PR was
 skipped (a VCS auth failure, an answer that names no PR, or, on a member's own
 credential without a GitHub App, any failed call) returns `status: 'success-with-warnings'` with
 `prSkipped` and a `warnings` array (e.g. `PR not opened: VCS auth failure (reason:
-auth-failure)`); the verdict stays PASS. The supervisor's `GET /api/sprints/:id`
+auth-failure)`); the verdict stays PASS. The same status, with `teardownWarnings`
+(also in `warnings` and the PR body), comes back when a `deploy.md` Teardown run
+by the engine failed or could not run on the deployer's shell. The supervisor's `GET /api/sprints/:id`
 for a finished sprint lifts `resultStatus` and `warnings` from `state.result`,
 the watchdog FINISHED detail repeats them, and the viewer/History result strip
 shows an amber WARNING badge. Consumers must treat `success-with-warnings` as

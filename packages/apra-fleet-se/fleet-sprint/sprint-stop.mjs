@@ -96,13 +96,17 @@ export function notEndedWarning(result) {
  * is not touched.
  */
 export async function settleStoppedRun({ err, stopSignal, endPrompts, publishState, log = () => {} }) {
-    if (!stopSignal || !stopSignal.aborted) return;
+    if (!stopSignal || !stopSignal.aborted) return null;
+    let result = null;
     if (typeof endPrompts === 'function') {
-        const result = await endPrompts();
+        result = await endPrompts();
         if (typeof publishState === 'function') publishState(SPRINT_STOP_NAMESPACE, result);
         log(`[sprint-stop] ${notEndedWarning(result) ?? 'no prompt of this sprint is running any more.'}`);
     }
     if (err && typeof err === 'object') {
         try { err.sprintStopped = true; } catch { /* unmarkable: keeps the grace window */ }
     }
+    // The endPrompts() result (null without one): the end-of-sprint teardown
+    // keeps the instance record of a member whose prompt may still be running.
+    return result;
 }

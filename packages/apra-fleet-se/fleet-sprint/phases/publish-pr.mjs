@@ -150,6 +150,9 @@ export async function checkTerminalBeadsSync({ gitSync, log, flushBeadsSync }) {
 export async function runPublishPrPhase({
     // Lower-quality banner (lower-quality.mjs), or null when every member was verified.
     lowerQualityBanner = null,
+    // deploy.md Teardown warnings (fleet-sprint/teardown.mjs): one line each
+    // in the PR body, so a left-up instance is seen where the work is judged.
+    teardownWarnings = [],
     // Presentation + command seams.
     phase,
     log,
@@ -392,6 +395,7 @@ export async function runPublishPrPhase({
             details: [
                 validated.skipRegression ? 'Regression pass: skipped by launch option -- not run this sprint.' : null,
                 lowerQualityBanner || null,
+                ...(Array.isArray(teardownWarnings) ? teardownWarnings.map((w) => `Teardown warning: ${w}`) : []),
                 terminalBeadsFailure ? `${terminalBeadsFailure.message} (reason: ${terminalBeadsFailure.reason}); the changes are safe in each member's local clone and were not published to the shared beads remote.` : null,
             ],
             setAside,
