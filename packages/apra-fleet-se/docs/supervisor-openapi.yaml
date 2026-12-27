@@ -866,7 +866,7 @@ paths:
                       latest: { $ref: "#/components/schemas/HistoryEvent" }
                       resultStatus:
                         type: string
-                        description: present for a finished sprint; success or success-with-warnings (a PASS with warnings: branch pushed but PR skipped, a beads sync failure, or a deploy.md Teardown that failed or could not run; the reasons are in warnings). Treat both as success.
+                        description: "present for a finished sprint; success or success-with-warnings (a PASS with warnings: branch pushed but PR skipped, a beads sync failure, or a deploy.md Teardown that failed or could not run; the reasons are in warnings). Treat both as success."
                       warnings:
                         type: array
                         items: { type: string }
