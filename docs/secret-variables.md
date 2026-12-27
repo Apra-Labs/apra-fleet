@@ -350,7 +350,7 @@ the switch off, is not affected by any failure in the cloud code.
     with the name of a secret (`*TOKEN*`, `*API_KEY*`, `*SECRET*`, `*PASSWORD*` and the like). When they, or the key
     they are encrypted with, cannot be read, no text is sent until they can. A value that is replaced or deleted is still looked for while
     recorded texts wait. After a server restart it no longer can be, nor can a value that was only in
-    memory (a session secret, a live token, an environment variable such as `GITHUB_TOKEN`: with one, each restart during
+    memory (a session secret, a live token, an environment variable such as `GITHUB_TOKEN` that is stored in none of these places: with one, each restart during
     a sprint costs this): the texts of the sprints that waited while it was known are then deleted, with a log line
     for each sprint, and a reply that was still to come is not sent. Other sprints keep theirs. When `cloud-sprint-texts.json`, which
     records this, is missing or cannot be read at the start, all texts that waited are deleted. Texts are recorded before
@@ -363,7 +363,7 @@ the switch off, is not affected by any failure in the cloud code.
     of provider command lines and of git on this computer or a member, tokens given to a tool as plain
     text, a KB token file outside the data dir, the gateway's own secrets, and what nobody declared.
     When a cloud secret goes before this computer could decrypt it, the texts that wait are deleted.
-    A text that would take too much work to check (very long, with many kinds of escapes in each other) is not
+    A text that would take too much work to check (source code or HTML of more than about 2 MB, or many kinds of escapes in each other) is not
     sent: a short note stands in its place, and the server logs it once for each sprint. **Names, e-mail addresses, folder names and the
     project's source code that prompts and replies quote are sent as they are.**
   - The text of the role is the one the member has installed: the server compares the hash of the

@@ -96,17 +96,22 @@ export function deviceSecrets(s: DeviceSecretSources): RedactionSecret[] {
   // One file per variable: export NAME="value" # marker, written by `apra-fleet auth` and the provider sign-in.
   const envDir = s.envDir ?? path.join(path.dirname(FLEET_KEY_PATH), 'env');
   for (const name of filesIn(envDir)) {
-    const f = fileText(path.join(envDir, name));
+    const file = path.join(envDir, name);
+    if (fs.statSync(file).isDirectory()) continue;
+    const f = fileText(file);
     const line = f && /^export [A-Za-z0-9_]+="((?:[^"\\]|\\[\s\S])*)"/m.exec(f.text);
     if (line) out.push({ value: line[1].replace(/\\([\s\S])/g, '$1'), mark: f.mark });
     else if (f?.text) out.push({ value: f.text.replace(/^export [A-Za-z0-9_]+=/, ''), mark: f.mark });
   }
 
-  for (const [name, value] of Object.entries(s.env ?? process.env)) {
-    // A path to a secret is none, and neither is a short setting: it is not looked for in a text.
-    if (value && value.length >= MIN_LENGTH && SECRET_ENV_NAME.test(name) && !(path.isAbsolute(value) && fs.existsSync(value))) out.push({ value, mark: `env@${name}@${STARTED}` });
-  }
   const device = s.readCredentials()?.credential;
   if (device) out.push({ value: device, mark: `device@${fs.statSync(s.hubCredentialsPath ?? HUB_CREDENTIALS_PATH).mtimeMs}` });
+
+  // Last: a value another place has too goes by that mark, which holds over a restart.
+  const elsewhere = new Set(out.map((o) => o.value));
+  for (const [name, value] of Object.entries(s.env ?? process.env)) {
+    // A path to a secret is none, and neither is a short setting: it is not looked for in a text.
+    if (value && value.length >= MIN_LENGTH && !elsewhere.has(value) && SECRET_ENV_NAME.test(name) && !(path.isAbsolute(value) && fs.existsSync(value))) out.push({ value, mark: `env@${name}@${STARTED}` });
+  }
   return out;
 }

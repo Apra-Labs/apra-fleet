@@ -327,7 +327,7 @@ describe('cleaning', () => {
 
   it('texts deleted or a secret stored while a text is cleaned: nothing old is sent, the new secret is not in it', async () => {
     const long = `${'a "b\\\\n" %20 &lt; c\n'.repeat(20_000)}late-value-333`;
-    for (const what of ['off', 'secret']) {
+    for (const what of ['off', 'off and on', 'secret']) {
       sw.learn(true);
       const r = recorder();
       clock += 2000;
@@ -336,9 +336,9 @@ describe('cleaning', () => {
       const t = make({ secretValues: () => now_ });
       t.sprint(target());
       calls = [];
-      setImmediate(() => { if (what === 'off') sw.learn(false); else { now_ = known(SECRET, 'late-value-333'); t.secretsChanged(); } });
+      setImmediate(() => { if (what !== 'secret') { sw.learn(false); if (what !== 'off') sw.learn(true); } else { now_ = known(SECRET, 'late-value-333'); t.secretsChanged(); } });
       await advance(t, 0);
-      if (what === 'off') expect(calls).toEqual([]);
+      if (what !== 'secret') expect(calls).toEqual([]);
       else expect(calls.filter((c) => c.what === 'PUT bucket').map((c) => c.body.reply?.text.endsWith('[removed]'))).toEqual([true]);
       t.stop();
       timers = [];
