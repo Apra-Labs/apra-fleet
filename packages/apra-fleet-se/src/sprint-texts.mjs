@@ -80,8 +80,12 @@ export function createPromptTextRecorder(deps) {
         let n = 0;
         try {
             const v = Number.parseInt(fsx.readFileSync(path.join(p.runDir, SPRINT_TEXTS_SEQ_FILE), 'utf-8').trim(), 10);
-            if (Number.isInteger(v) && v > 0) n = v;
-        } catch { /* none yet */ }
+            // Damaged: which numbers were given is not known, and none may be given twice.
+            if (!Number.isInteger(v) || v <= 0) return null;
+            n = v;
+        } catch (err) {
+            if (err?.code !== 'ENOENT') return null;
+        }
         return n;
     };
     const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
@@ -92,10 +96,15 @@ export function createPromptTextRecorder(deps) {
         sent(info) {
             if (!switchOn()) return null;
             try {
-                const n = lastNumber() + 1;
+                const before = lastNumber();
+                if (before === null) return null;
+                const n = before + 1;
                 if (n > MAX_PROMPT_NUMBER) return null;
                 // The number is stored before it is used: never given twice, also after a crash.
-                fsx.writeFileSync(path.join(runDir(), SPRINT_TEXTS_SEQ_FILE), String(n), { mode: 0o600 });
+                // Renamed into place, so a crash never leaves half a number.
+                const seq = path.join(runDir(), SPRINT_TEXTS_SEQ_FILE);
+                fsx.writeFileSync(`${seq}.tmp`, String(n), { mode: 0o600 });
+                fsx.renameSync(`${seq}.tmp`, seq);
                 last = n;
                 append(`${n}.jsonl`, {
                     kind: 'sent', n,

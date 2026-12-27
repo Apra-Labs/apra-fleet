@@ -56,6 +56,28 @@ describe('sprint texts recorder', () => {
         assert.strictEqual(b.sent({ prompt: 'z' }), 3);
     });
 
+    test('a damaged seq: nothing is recorded, no number is given twice; seq is renamed into place', () => {
+        switchOn();
+        const r = createPromptTextRecorder({ dataDir, runId: 'r', now });
+        assert.strictEqual(r.sent({ prompt: 'x' }), 1);
+        const { runDir } = sprintTextsPaths(dataDir, 'r');
+        const seq = path.join(runDir, SPRINT_TEXTS_SEQ_FILE);
+        assert.deepStrictEqual(fs.readdirSync(runDir).sort(), ['1.jsonl', SPRINT_TEXTS_SEQ_FILE]);
+        fs.rmSync(path.join(runDir, '1.jsonl'));
+        for (const bad of ['', 'x', '0']) {
+            fs.writeFileSync(seq, bad);
+            assert.strictEqual(createPromptTextRecorder({ dataDir, runId: 'r', now }).sent({ prompt: 'y' }), null);
+            assert.deepStrictEqual(fs.readdirSync(runDir), [SPRINT_TEXTS_SEQ_FILE]);
+        }
+        // Never written in place: a crash in the middle leaves the old number.
+        fs.writeFileSync(seq, '7');
+        const written = [];
+        const fsx = { ...fs, writeFileSync: (f, ...a) => { written.push(f); return fs.writeFileSync(f, ...a); } };
+        assert.strictEqual(createPromptTextRecorder({ dataDir, runId: 'r', now, fs: fsx }).sent({ prompt: 'z' }), 8);
+        assert.ok(!written.includes(seq));
+        assert.strictEqual(fs.readFileSync(seq, 'utf-8'), '8');
+    });
+
     test('no reply and a failure: state no_reply with the problem', () => {
         switchOn();
         const r = createPromptTextRecorder({ dataDir, runId: 'r', now });
