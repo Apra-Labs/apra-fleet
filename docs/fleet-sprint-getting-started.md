@@ -206,15 +206,17 @@ own role definition):
   The engine reads this section more strictly than a Markdown viewer, so a
   line runs only when every reader sees it as a command:
   1. Only a code fence that starts at the very start of a line (no indent) at
-     the section's top level runs. A fence that is indented (spaces or a
-     tab), quoted (`> `), in a list item, inside an HTML block, or inside
-     another fence makes the Teardown not runnable.
+     the section's top level runs. A fence that is indented (even 1-3
+     spaces, or a tab), quoted (`> `), in a list item, or inside another
+     fence makes the Teardown not runnable. So does any line that starts with
+     an HTML tag (`<details>`, `<pre>`): write the Teardown without HTML.
   2. HTML comments (`<!-- ... -->`) are removed first: a block you commented
      out never runs. A comment that is never closed makes the Teardown not
      runnable.
   3. A `Check:` line counts only at the start of a line (a `-` bullet is
      fine). A Check line that is quoted, indented as code, in a numbered list
-     or inside a fence makes the Teardown not runnable.
+     or inside a fence makes the Teardown not runnable, and so does a Check
+     line with `---` or `===` right under it (that makes it a heading).
   4. The section ends at the next level-1 or level-2 heading, written with
      `#`/`##` or as a text line underlined with `===` or `---`. A second
      Teardown heading in `deploy.md` makes the Teardown not runnable.
