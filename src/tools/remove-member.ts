@@ -149,7 +149,7 @@ export async function removeMember(input: RemoveMemberInput): Promise<string> {
     }
   }
 
-  const cloudLeft = await takeAwayCloudSignIns(agent, reachable);
+  const cloudLeft = [...(await takeAwayCloudSignIns(agent, reachable)).values()];
 
   // Best-effort: clear auth credentials from the member, and finally the
   // fleet's own SSH key. Skip for local members -- their credentials belong to

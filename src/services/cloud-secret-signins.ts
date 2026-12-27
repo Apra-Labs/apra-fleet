@@ -31,7 +31,7 @@ import type { Agent, CloudSignIn, CloudSignInEnd, UnsettledCloudDeploy, VcsCrede
 import type { CloudSecretStore } from './cloud-secret-store.js';
 import { getOsCommands } from '../os/index.js';
 import { cutLineEnd } from '../os/git-sign-in-value.js';
-import { GIT_HELPER_SHA256, GIT_HELPER_UNRESTRICTED } from '../os/os-commands.js';
+import { GIT_HELPER_NO_PASSWORD, GIT_HELPER_SHA256, GIT_HELPER_UNRESTRICTED } from '../os/os-commands.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { decryptPassword, sha256Hex } from '../utils/crypto.js';
 import { logSafe } from './cloud-http.js';
@@ -205,7 +205,7 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
     const strategy = getStrategy(agent);
     const exec = async (cmd: string): Promise<string> => {
       const r = await strategy.execCommand(cmd, COMMAND_TIMEOUT_MS);
-      if (r.code !== 0) throw new Error('the command failed on the member');
+      if (r.code !== 0) throw new Error(r.stderr?.includes(GIT_HELPER_NO_PASSWORD) ? GIT_HELPER_NO_PASSWORD : 'the command failed on the member');
       if (r.stdout.includes(GIT_HELPER_UNRESTRICTED) && !unrestricted.has(agent.id)) {
         unrestricted.add(agent.id);
         deps.log(`cloud secrets: member ${logSafe(agent.friendlyName)}: ${UNRESTRICTED_SIGN_IN_TEXT}`);
@@ -220,7 +220,8 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
     if (rec?.unsettled) {
       const note = rec.unsettled;
       const drop = (): boolean => changeVcsRecord(agent.id, label, (r) => { const { unsettled: _done, ...rest } = r; return rest; });
-      if (await holds(decryptPassword(note.digest))) {
+      // A file that gives no password does not hold the value.
+      if (await holds(decryptPassword(note.digest)).catch((e: Error) => { if (e.message !== GIT_HELPER_NO_PASSWORD) throw e; return false; })) {
         if (!rec.memberScoped) {
           // The recorded sign-in is the shared file of an older release; the member's own file is only the cloud one.
           if (!await removeFile()) return false;

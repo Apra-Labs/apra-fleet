@@ -25,13 +25,13 @@ import { asPersonsVcsChange, asVcsUpkeep } from '../src/services/vcs-sign-in-gua
 import { cloudSecretsPath, setCloudSignInsListener } from '../src/services/cloud-secret-gate.js';
 import { startCloudServices, type CloudStartupDeps } from '../src/services/cloud-startup.js';
 import { credentialDelete, credentialSet } from '../src/services/credential-store.js';
-import { CLEANUP_RETRY_MS, cancelCredentialCleanup, scheduleCredentialCleanup, _getCleanupTimers } from '../src/services/credential-cleanup.js';
+import { CLEANUP_RETRY_MAX_MS, CLEANUP_RETRY_MS, cancelCredentialCleanup, scheduleCredentialCleanup, _getCleanupTimers } from '../src/services/credential-cleanup.js';
 import { updateCloudSignIn } from '../src/services/vcs-credential-record.js';
 import { vcsGitHelperRegistrations } from '../src/services/vcs-git-env.js';
 import { LinuxCommands } from '../src/os/linux.js';
 import { WindowsCommands } from '../src/os/windows.js';
 import { WindowsGitBashCommands } from '../src/os/windows-gitbash.js';
-import { GIT_HELPER_GONE, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_THERE } from '../src/os/os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_NO_PASSWORD, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_THERE } from '../src/os/os-commands.js';
 import { CONFIRM_REFUSAL_MS, startCloudSecretSync, type CloudSecretSyncHandle } from '../src/services/cloud-secret-sync.js';
 import { FAKE_CREDENTIAL, FAKE_WS, startFakeCloud, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
 import type { Agent } from '../src/types.js';
@@ -42,6 +42,8 @@ vi.mock('../src/services/cloud-joined.js', async (orig) => ({ ...(await orig() a
 /** The helper files on each fake member, and which members are away. */
 const files = new Map<string, Map<string, string>>();
 const away = new Set<string>();
+/** A sign-in file that gives no password. */
+const EMPTY_FILE = 'no password in here';
 /** Addresses where nothing answers (any more). */
 const deadHosts = new Set<string>();
 const hangs = new Set<string>();
@@ -64,6 +66,7 @@ vi.mock('../src/services/strategy.js', () => ({
       const held = files.get(agent.id) ?? files.set(agent.id, new Map()).get(agent.id)!;
       const stem = /\.fleet-git-credential-([a-z-]+)\./.exec(cmd)?.[1];
       if (stem && cmd.includes('FLEET_GIT_HELPER_SHA256')) {
+        if (held.get(stem) === EMPTY_FILE) return { stdout: '', stderr: GIT_HELPER_NO_PASSWORD, code: 1 };
         const token = tokenInSignInWrite(held.get(stem) ?? '');
         return { stdout: token === undefined ? 'FLEET_GIT_HELPER=gone' : `FLEET_GIT_HELPER_SHA256=${crypto.createHash('sha256').update(token).digest('hex')}\n`, stderr: '', code: 0 };
       }
@@ -532,6 +535,76 @@ describe('the sign-in follows the cloud secret', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  /** The sign-in of `member` has an expiry of its own, and it is past. */
+  const expireNow = (): string => {
+    const expiresAt = new Date(clock - 1000).toISOString();
+    updateAgent(member.id, { vcsCredentials: { github: { ...getAgent(member.id)!.vcsCredentials!.github, expiresAt } } });
+    return expiresAt;
+  };
+
+  it('provision_vcs_auth while the expired sign-in is being cleaned up: the new file and its record stay', async () => {
+    const expiresAt = expireNow();
+    const content = fileOf()!;
+    let again: Promise<unknown> | null = null;
+    onSend = (id, cmd) => {
+      // Between two removals: the file is held, and the sign-in is set up again.
+      if (again || !cmd.includes('FLEET_GIT_HELPER=')) return;
+      files.get(id)!.set('github', content);
+      again = github();
+    };
+    scheduleCredentialCleanup(member.id, 'github', expiresAt);
+    await vi.waitFor(() => expect(again).not.toBeNull());
+    expect(((await again!) as any).structuredContent).toMatchObject({ ok: true });
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(fileOf()).toContain(`v1-${MARK}`);
+    expect(signInOf()).toMatchObject({ id: 's1' });
+    expect(getAgent(member.id)!.vcsCredentials!.github.expiresAt).toBeUndefined();
+    expect(_getCleanupTimers().size).toBe(0);
+  });
+
+  it('the clean-up of an expired sign-in while a person works on it: nothing is sent, and it is done later', async () => {
+    const expiresAt = expireNow();
+    let end!: () => void;
+    const held = asPersonsVcsChange(member.id, 'github', () => new Promise<void>((r) => { end = r; }));
+    sent.length = 0;
+    vi.useFakeTimers();
+    try {
+      scheduleCredentialCleanup(member.id, 'github', expiresAt);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(sent).toEqual([]);
+      end(); await held;
+      await vi.advanceTimersByTimeAsync(CLEANUP_RETRY_MS);
+      expect(fileOf()).toBeUndefined();
+      expect(getAgent(member.id)!.vcsCredentials).toEqual({});
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    ['the member is away', () => { away.add(member.id); }, () => away.clear()],
+    ['the command breaks off', () => { onSend = () => { throw new Error('connection lost'); }; }, () => { onSend = null; }],
+  ])('the clean-up of an expired sign-in when %s: tried again at growing intervals, at most half an hour, and said once', async (_n, fail, heal) => {
+    const expiresAt = expireNow();
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    fail();
+    vi.useFakeTimers();
+    try {
+      scheduleCredentialCleanup(member.id, 'github', expiresAt);
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(CLEANUP_RETRY_MS);
+      heal(); // the next try comes two minutes after the second
+      await vi.advanceTimersByTimeAsync(2 * CLEANUP_RETRY_MS - 1000);
+      expect(fileOf()).toBeDefined();
+      fail();
+      await vi.advanceTimersByTimeAsync(5 * 60 * 60_000);
+      expect(signInOf()).toBeDefined();
+      heal();
+      await vi.advanceTimersByTimeAsync(CLEANUP_RETRY_MAX_MS);
+      expect(fileOf()).toBeUndefined();
+      expect(getAgent(member.id)!.vcsCredentials).toEqual({});
+      expect(said.mock.calls.filter((c) => String(c[0]).includes('could not be removed from the member'))).toHaveLength(1);
+    } finally { vi.useRealTimers(); said.mockRestore(); }
+  });
+
   it('after a restart without a list from the cloud nothing is removed; not even with an empty store', async () => {
     fs.rmSync(path.join(dir, 's.json'), { force: true });
     newServer();
@@ -646,6 +719,27 @@ describe('a deploy from a cloud secret over another sign-in that breaks off', ()
     expect(signIns.open()).toBe(false);
   });
 
+  it.each([['settled', false], ['taken away with the member', true]])('a file that gives no password does not hold the value: the note is %s', async (_n, remove) => {
+    await byHand();
+    lost.add(member.id);
+    signIns.stop();
+    await github();
+    lost.clear();
+    files.get(member.id)!.set('github', EMPTY_FILE);
+    if (remove) { expect(JSON.stringify(await removeMember({ member_id: member.id, force: true } as any))).not.toContain('are still on the member'); return; }
+    newServer();
+    await later(SETTLE_AFTER_MS + 60_000);
+    expect(getAgent(member.id)!.vcsCredentials!.github.unsettled).toBeUndefined();
+  });
+
+  it('a renewal is not done while the file gives no password', async () => {
+    await github();
+    onSend = (id, cmd) => { if (cmd.includes('FLEET_GIT_HELPER_SHA256')) files.get(id)!.set('github', EMPTY_FILE); };
+    await list(entry({ valueVersion: 2 }));
+    onSend = null;
+    expect(signInOf()).toMatchObject({ valueVersion: 1 });
+  });
+
   it('over a sign-in from another cloud secret: the file is removed', async () => {
     await list(entry({ id: 's0', name: 'OLD_TOKEN' }), entry());
     await github({ token: '{{secret.OLD_TOKEN}}' });
@@ -712,7 +806,28 @@ describe('update_member to another host, port or user', () => {
     const text = String(await updateMember({ member_id: member.id, host: 'new-address.example' } as any));
     expect(fileOf()).toBeUndefined();
     expect(text).not.toContain('could not be removed');
+    expect(text).toMatch(/taken away at the new address, because .* did not answer: "github" .*If that is another computer, these files may still be there/);
     expect(getAgent(member.id)!.vcsCredentials).toEqual({});
+  });
+
+  it('only what the old address left is looked for at the new one: a sign-in that was in order there is not named', async () => {
+    signIns.stop();
+    await github({ token: 'typed-by-hand', label: 'hand' });
+    onSend = (_id, cmd) => { if (tokenInSignInWrite(cmd) !== undefined) throw new Error('connection lost'); };
+    await github({ label: 'hand' }); // leaves a note; its file stays the typed one
+    onSend = null;
+    await github();
+    expect(getAgent(member.id)!.vcsCredentials!.hand.unsettled).toBeDefined();
+    const content = fileOf()!;
+    onSend = (id, cmd) => {
+      if (!cmd.includes('credential-github.') || !cmd.includes('FLEET_GIT_HELPER=')) return;
+      files.get(id)!.set('github', content); // held by another program
+      files.get(id)!.delete('hand'); // looked at already; the new address does not have it
+    };
+    const text = String(await updateMember({ member_id: member.id, host: 'other.example' } as any));
+    onSend = null;
+    expect(text).toMatch(/could not be removed from .*"github"/);
+    expect(text).not.toContain('"hand"');
   });
 
   it('another computer at the new address: no file there is no removal, the answer names the one that stays', async () => {

@@ -159,6 +159,9 @@ Mint the highest level you plan to use on one member, e.g.:
                        github_mode: "github-app", git_access: "push+pr",
                        repos: ["<org>/<repo>"])
 
+In App mode each entry of `repos`, or of the member's `git_repos` when `repos` is not given, must be
+`owner/name`: a full address is refused.
+
 Expected:
 - `structuredContent.ok: true`.
 - `metadata.permissions` lists every permission of that level -- for
