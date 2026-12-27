@@ -24,7 +24,7 @@ import { CloudSecretStore, setActiveCloudSecretStore, type CloudSecretEntry } fr
 import { cloudSecretsPath, setCloudSignInsListener } from '../src/services/cloud-secret-gate.js';
 import { startCloudServices, type CloudStartupDeps } from '../src/services/cloud-startup.js';
 import { credentialDelete, credentialSet } from '../src/services/credential-store.js';
-import { cancelCredentialCleanup, _getCleanupTimers } from '../src/services/credential-cleanup.js';
+import { CLEANUP_RETRY_MS, cancelCredentialCleanup, scheduleCredentialCleanup, _getCleanupTimers } from '../src/services/credential-cleanup.js';
 import { updateCloudSignIn } from '../src/services/vcs-credential-record.js';
 import { vcsGitHelperRegistrations } from '../src/services/vcs-git-env.js';
 import { LinuxCommands } from '../src/os/linux.js';
@@ -400,6 +400,47 @@ describe('the sign-in follows the cloud secret', () => {
     await list(entry({ valueVersion: 2 }));
     expect(sent).toEqual([]);
     expect(fileOf()).toBeUndefined();
+  });
+
+  /** Another program holds the file: the remove command ends well and the file stays. */
+  const holdFile = () => { const content = fileOf()!; onSend = (id, cmd) => { if (cmd.includes('FLEET_GIT_HELPER=')) files.get(id)!.set('github', content); }; };
+
+  it.each([['made from a cloud secret', false], ['that may hold a cloud value', true]])('revoke_vcs_auth of a sign-in %s whose file stays: it says so and keeps the record; the next try ends it', async (_n, noted) => {
+    if (noted) {
+      signIns.stop(); // or the upkeep settles it first
+      await github({ token: 'typed-by-hand' });
+      lost.add(member.id);
+      await github();
+      lost.clear();
+    }
+    const before = getAgent(member.id)!.vcsCredentials!.github;
+    expect(!!before.unsettled).toBe(noted);
+    holdFile();
+    const text = await revokeVcsAuth({ member_id: member.id, provider: 'github' } as any);
+    expect(text).toMatch(/^\[FAIL\] .*"github" on "build-box".*could not be removed/);
+    expect(getAgent(member.id)!.vcsCredentials!.github).toEqual(before);
+    onSend = null;
+    expect(await revokeVcsAuth({ member_id: member.id, provider: 'github' } as any)).toMatch(/^\[OK\]/);
+    expect(fileOf()).toBeUndefined();
+    expect(getAgent(member.id)!.vcsCredentials).toEqual({});
+  });
+
+  it('the clean-up at the expiry a person gave: a file that stays keeps the record, and it is tried again until it is gone', async () => {
+    const expiresAt = new Date(clock - 1000).toISOString();
+    updateAgent(member.id, { vcsCredentials: { github: { ...getAgent(member.id)!.vcsCredentials!.github, expiresAt } } });
+    holdFile();
+    vi.useFakeTimers();
+    try {
+      scheduleCredentialCleanup(member.id, 'github', expiresAt);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(sent.some((s) => s.cmd.startsWith('rm -f'))).toBe(true);
+      expect(signInOf()).toBeDefined();
+      onSend = null;
+      await vi.advanceTimersByTimeAsync(CLEANUP_RETRY_MS);
+      expect(fileOf()).toBeUndefined();
+      expect(getAgent(member.id)!.vcsCredentials).toEqual({});
+      expect(_getCleanupTimers().size).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it('after a restart without a list from the cloud nothing is removed; not even with an empty store', async () => {
