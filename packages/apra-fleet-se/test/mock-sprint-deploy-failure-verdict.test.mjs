@@ -248,8 +248,8 @@ test('mock sprint: deploy.md Teardown -- teardown right after a failed deploy, a
             if (command === 'node scripts/server.mjs stop') { order.push('teardown'); return mockCmdResult(0, '', ''); }
             if (command === 'node scripts/server.mjs status') {
                 checks++;
-                order.push(checks === 1 ? 'check:fail' : 'check');
-                return mockCmdResult(0, checks === 1 ? 'running pid 4242\n' : 'stopped\n', '');
+                order.push(checks === 2 ? 'check' : 'check:fail');
+                return mockCmdResult(0, checks === 2 ? 'stopped\n' : 'running pid 4242\n', '');
             }
             return undefined;
         };
@@ -284,7 +284,7 @@ test('mock sprint: deploy.md Teardown -- teardown right after a failed deploy, a
         assert.deepEqual(order, [
             'deploy', 'teardown', 'check:fail', // C1: failed deploy -> teardown at once; it fails
             'teardown', 'check', 'deploy', 'integ', // C2: unverified -> teardown before the deploy
-            'teardown', 'check', // C2: after the integration test
+            'teardown', 'check:fail', // C2: after the integration test; the one failure still open at the end
         ], `order: ${JSON.stringify(order)}`);
         assert.ok(run.logs.some((l) => /not retried in this cycle because the teardown did not pass/.test(l)));
         assert.ok(!run.logs.some((l) => l.includes(TEARDOWN_MISSING_WARNING)));

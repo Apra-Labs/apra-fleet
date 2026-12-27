@@ -213,7 +213,9 @@ own role definition):
   If the instance is named after the sprint, write `{{sprintId}}` where its id
   goes, in a command or the Check line
   (`node scripts/server.mjs stop --name {{sprintId}}`): the engine fills in the
-  same `sprintId` it gave the deployer and the test runner. Without it the
+  same `sprintId` it gave the deployer and the test runner. An id with other
+  characters than letters, digits, `.`, `_`, `-` and `/` is refused and nothing
+  runs. Without it the
   Teardown must find the instance on its own.
 
   The engine reads this section more strictly than a Markdown viewer, so a
@@ -284,7 +286,9 @@ own role definition):
   member: it re-reads `deploy.md` at the noted base commit and runs that
   Teardown, and when that one fails or cannot run there, the current Teardown
   of the base branch once. So a Teardown you fixed also clears what the broken
-  one left. When the noted commit is not on the base branch it runs nothing
+  one left; the sprint result then still warns that the old instance may be up
+  and how to check it, because the current Teardown may stop something else.
+  When the noted commit is not on the base branch it runs nothing
   and reports the leftover instance. If the teardown runs and fails, deploys of
   this repository on that member are not started until it passes or you stop
   the instance and remove the note (the warning in the sprint result names its

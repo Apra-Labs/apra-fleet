@@ -878,7 +878,36 @@ describe('the instance record and the placements', () => {
         assert.equal(pre.events.length, 1);
         assert.match(pre.events[0].message, /passed on d with the current Teardown of origin\/main/);
         assert.equal(records.read('d', REPO, 'old'), null);
+        // The current Teardown may stop something else: the doubt is reported, with the old check.
+        assert.equal(ctl.warnings().length, 1);
+        for (const [w] of [ctl.warnings(), ctl.publicWarnings()]) {
+            assert.match(w, /the instance sprint old left on d may still be running: its own Teardown failed/);
+            assert.match(w, /Check it on d with 'node old-status\.mjs'/);
+        }
+    });
+
+    test('this sprint\'s own failed teardown is no warning any more once a later one passed', async () => {
+        let n = 0;
+        const { ctl } = controller({ answers: { 'node scripts/server.mjs status': () => ({ ok: true, output: ++n === 1 ? 'running' : 'stopped', exitCode: 0 }) } });
+        await ctl.prepare('d');
+        await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        await ctl.afterDeploy({ member: 'd', cycle: 1 });
+        assert.equal(ctl.warnings().length, 1);
+        await ctl.beforeDeploy({ member: 'd', cycle: 2 });
         assert.deepEqual(ctl.warnings(), []);
+    });
+
+    test('a stop during the teardown of a leftover: the deploy is not started and nothing of this sprint is torn down', async () => {
+        const dir = tmpDir();
+        writeRawRecord(dir, 'd', REPO, { sprintId: 'old', pid: 999999, baseSha: OLD });
+        const { ctl, records, calls } = controller({ dir, sprintId: 'mine', answers: { ...DERIVE_OLD, 'node old-stop.mjs': { ok: false, output: '', exitCode: null, error: 'stopped', cancelled: true } } });
+        await ctl.prepare('d');
+        assert.equal((await ctl.beforeDeploy({ member: 'd', cycle: 1 })).proceed, false);
+        assert.equal(records.read('d', REPO, 'mine'), null);
+        assert.ok(records.read('d', REPO, 'old'));
+        const before = calls.length;
+        assert.deepEqual(await ctl.atEnd({ members: ['d'], deadline: Date.now() + 30_000 }), []);
+        assert.equal(calls.length, before);
     });
 
     test('a leftover is torn down with the id of the sprint that left it, also by the current Teardown', async () => {
@@ -892,6 +921,8 @@ describe('the instance record and the placements', () => {
         await ctl.prepare('d');
         assert.equal((await ctl.recoverLeftover({ member: 'd' }))[0].status, 'verified');
         assert.deepEqual(calls.filter((c) => !isGit(c)).map((c) => c.command), ['node stop.mjs old-1', 'node status.mjs old-1']);
+        assert.equal(ctl.warnings().length, 1);
+        assert.match(ctl.warnings()[0], new RegExp(`its own Teardown cannot run there.*as deploy\\.md at commit ${OLD} describes`));
     });
 
     test('every teardown before a deploy is returned, and a failed leftover is not reported any more once it passes', async () => {

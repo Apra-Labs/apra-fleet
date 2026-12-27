@@ -1092,6 +1092,9 @@ export function createTeardownController({
                 log(`[teardown] WARNING: the prompt on ${member} could not be shown to have ended, so it may still start an instance after this teardown; the instance record ${ownRecordFile(member) || '(none)'} is kept for the next sprint.`);
             } else if (ev.status === 'verified') {
                 pending.delete(member);
+                // This member's earlier failures no longer hold: nothing is up.
+                for (const e of events) if (e.member === member && !e.foreignSprintId) e.superseded = true;
+                publishNow();
                 if (repoKey) records.clear(ownRecordFile(member));
             } else if (ev.interrupted) {
                 attemptedSinceDeploy.set(member, false);
@@ -1103,7 +1106,9 @@ export function createTeardownController({
     /**
      * A record a gone sprint left: deploy.md re-read at its base commit. When
      * that text fails or cannot run here, this sprint's own frozen base text
-     * is tried once (a Teardown fixed since then). When the commit cannot be
+     * is tried once (a Teardown fixed since then). When that one passes the
+     * record goes, but a warning stays: it may have checked something else than
+     * what the gone sprint started. When the commit cannot be
      * re-derived nothing is run. Never anything else.
      */
     function tearDownForeign({ member, rec, when, cycle }) {
@@ -1144,6 +1149,11 @@ export function createTeardownController({
                 const second = await attempt(sectionText);
                 if (second.interrupted) return second;
                 if (second.status === 'verified') {
+                    const oldCheck = selectTeardown(parseTeardownSection(oldText), kind, rec.sprintId).check;
+                    const howToCheck = oldCheck ? 'with ' + quoted(clip(oldCheck.command)) : `as deploy.md at commit ${rec.baseSha} describes`;
+                    const doubt = `the instance sprint ${rec.sprintId} left on ${member} may still be running: its own Teardown ${first ? 'failed' : 'cannot run there'}, and only the current Teardown of origin/${baseBranch} passed, which may stop something else. ` +
+                        `Check it on ${member} ${howToCheck}, and stop it by hand if it is up.`;
+                    note(`cleared:${rec.file}`, first ? `${doubt} Its own Teardown said: ${first.message}` : doubt, doubt);
                     const how = `with the current Teardown of origin/${baseBranch} (the one sprint ${rec.sprintId} was started with ${first ? 'failed' : 'cannot run on this member'})`;
                     return done({ ...second, message: `Teardown passed on ${member} ${how}.`, publicMessage: `Teardown passed on ${member} ${how}.` });
                 }
@@ -1287,6 +1297,7 @@ export function createTeardownController({
                     ? await tearDownOwn({ member, when: 'before deploy', cycle })
                     : await tearDownForeign({ member, rec: step.rec, when: 'before deploy', cycle });
                 if (!event.repeated) ran.push(event);
+                if (event.interrupted) return { proceed: false, events: ran, engineTeardown: runnableHere, reason: 'deploy not started: the sprint was stopped during the teardown before it.' };
                 if (event.status === 'failed' && event.ran && runnableHere) {
                     const fix = `fix the Teardown on origin/${baseBranch} for the next sprint`;
                     return {
