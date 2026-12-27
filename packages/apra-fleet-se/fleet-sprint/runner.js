@@ -4947,7 +4947,7 @@ async function runSprintCycle(context) {
                 try {
                     teardownAfterLastDeploy = true;
                     const when = !deployedThisCycle ? 'after the failed deploy' : integRanThisCycle ? 'after integration test' : 'after the deploy (no integration test ran)';
-                    const td = await teardownCtl.afterDeploy({ member: deployerMember, cycle, when });
+                    const td = await teardownCtl.afterDeploy({ member: deployerMember, cycle, when, keepRecord: deployUnreported });
                     if (td) recordTeardown(sprintState, cycle, td);
                 } catch (err) {
                     log(`[teardown] WARNING: the teardown after this cycle's deploy could not run: ${err && err.message ? err.message : String(err)}`);

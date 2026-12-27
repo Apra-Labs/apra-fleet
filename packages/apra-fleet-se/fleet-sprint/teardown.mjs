@@ -126,7 +126,12 @@ function shellOfTag(tag) {
  * - A line that starts with an HTML tag makes the section not runnable (HTML
  *   blocks can hide or show fences in ways readers disagree on).
  * - HTML comments (`<!-- ... -->`) are removed before anything else; a
- *   comment that is never closed makes the section not runnable.
+ *   comment that is never closed makes the section not runnable, and so does
+ *   a comment marker in inline code.
+ * - Text of another section never runs: a line that reads as a level-1 or
+ *   level-2 heading but does not end the section (inside a comment, `##` in a
+ *   code fence, or no space after the `#`) makes the section not runnable, and
+ *   so do code fences anywhere in deploy.md that do not pair up.
  * - A Check line is read only at the top level (0-3 spaces, an optional
  *   `-`/`*`/`+` bullet). A Check line that is quoted, indented as code, in a
  *   numbered list or inside a fence makes the section not runnable, and so
@@ -145,6 +150,8 @@ function shellOfTag(tag) {
 const FENCE_LIKE = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t>]+)*(`{3,}|~{3,})/;
 /** Indent, quote markers and list markers in front of a line's content. */
 const BLOCK_PREFIX = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t>]+)*/;
+/** Inline code on one line; the backtick that opens it is not escaped. */
+const CODE_SPAN = /(?<![\\\x60])(\x60+)(?!\x60)(.*?[^\x60])\1(?!\x60)/g;
 /** An HTML block start other than a comment (the comment is removed first). */
 const HTML_START = /^ {0,3}<(?:[A-Za-z][A-Za-z0-9-]*(?=[\s/>]|$)|\/[A-Za-z]|[?!])/;
 /** An ATX heading: level and text. */
@@ -172,7 +179,8 @@ function closesFence(line, open) {
 
 /**
  * Removes HTML comments from one line outside a fence. `state.open` carries
- * a comment across lines; `state.line` is the index it opened on.
+ * a comment across lines; `state.line` is the index it opened on. A marker in
+ * inline code opens no comment and stays in the text.
  */
 function stripComments(line, state, index) {
     let out = '';
@@ -184,7 +192,7 @@ function stripComments(line, state, index) {
             rest = rest.slice(j + 3);
             state.open = false;
         } else {
-            const i = rest.indexOf('<!--');
+            const i = rest.replace(CODE_SPAN, (span) => 'x'.repeat(span.length)).indexOf('<!--');
             if (i < 0) return out + rest;
             out += rest.slice(0, i);
             rest = rest.slice(i + 4);
@@ -202,30 +210,36 @@ function isTeardownTitle(text) {
 /**
  * Classifies deploy.md lines for finding headings: each line is
  * 'blank', 'fence' (an open, body or close line), 'comment' (all comment),
- * 'atx' (with level and text) or 'text'.
+ * 'atx' (with level and text) or 'text'. `unpaired` on the result is the
+ * index of a fence that is never closed, or that another fence with a language
+ * follows before it is closed; -1 when all pair up.
  */
 function classifyLines(lines) {
     const out = [];
+    out.unpaired = -1;
     let fence = null;
     let fenceLine = -1;
     const comment = { open: false, line: -1 };
     for (let i = 0; i < lines.length; i++) {
         const raw = lines[i];
         if (fence) {
+            const inner = fenceOpenOf(raw);
             if (closesFence(raw, fence)) fence = null;
+            else if (out.unpaired < 0 && inner && inner.marker.startsWith(fence.marker)) out.unpaired = fenceLine;
             out.push({ kind: 'fence', raw, commentOpen: false, fenceLine });
             continue;
         }
         const had = comment.open || raw.includes('<!--');
         const text = stripComments(raw, comment, i);
         const commentOpen = comment.open;
-        if (!text.trim()) { out.push({ kind: had && raw.trim() ? 'comment' : 'blank', raw, commentOpen }); continue; }
+        if (!text.trim()) { out.push({ kind: had && raw.trim() ? 'comment' : 'blank', raw, commentOpen, commentLine: comment.line }); continue; }
         const open = fenceOpenOf(text);
         if (open) { fence = open; fenceLine = i; out.push({ kind: 'fence', raw, commentOpen, fenceLine }); continue; }
         const atx = text.match(ATX);
         if (atx) { out.push({ kind: 'atx', level: atx[1].length, title: atx[2] || '', raw, commentOpen }); continue; }
         out.push({ kind: 'text', text, raw, commentOpen });
     }
+    if (fence && out.unpaired < 0) out.unpaired = fenceLine;
     return out;
 }
 
@@ -260,7 +274,9 @@ function teardownStartAt(cls, i) {
  * fence and HTML comment), or null when the section is absent. A second
  * Teardown heading in deploy.md is appended to the body as a `## Teardown`
  * line, which parseTeardownSection() reports as an issue; so is the only
- * Teardown heading when it is inside a code fence. A comment left open
+ * Teardown heading when it is inside a code fence or a comment that opens in
+ * the middle of a line or never closes, and so are code fences in deploy.md
+ * that do not pair up. A comment left open
  * on the heading line is carried into the body (`<!--` before its first
  * line), and a setext heading whose text is a Check line stays in the body,
  * where it is an issue too.
@@ -275,8 +291,12 @@ export function extractTeardownSection(deployMd) {
     if (start < 0) {
         // Never "no Teardown" for a heading someone wrote: a fence opened in a
         // form this parser does not follow (on a list item line) can swallow it.
-        const hidden = cls.find((c) => c.kind === 'fence' && isTeardownTitle((c.raw.match(/^##[ \t]+(.*)$/) || [])[1]));
-        return hidden ? `## ${TEARDOWN_HEADING} (inside the code fence that deploy.md line ${hidden.fenceLine + 1} opens)` : null;
+        // So can a comment nobody meant; one written as a block of its own is
+        // a Teardown somebody turned off.
+        const meant = (c) => /^ {0,3}<!--/.test(lines[c.commentLine]) && !cls[cls.length - 1].commentOpen;
+        const hidden = cls.find((c) => (c.kind === 'fence' || (c.kind === 'comment' && !meant(c))) && isTeardownTitle((c.raw.match(/^##[ \t]+(.*)$/) || [])[1]));
+        if (!hidden) return null;
+        return `## ${TEARDOWN_HEADING} (inside the ${hidden.kind === 'fence' ? 'code fence' : 'HTML comment'} that deploy.md line ${(hidden.kind === 'fence' ? hidden.fenceLine : hidden.commentLine) + 1} opens)`;
     }
     let end = lines.length;
     for (let j = start; j < cls.length; j++) {
@@ -288,10 +308,18 @@ export function extractTeardownSection(deployMd) {
         if (out.length === 0) out.push('');
         out[0] = `<!--${out[0]}`;
     }
+    if (cls.unpaired >= 0) out.push(`## ${TEARDOWN_HEADING} (code fence without its own end, deploy.md line ${cls.unpaired + 1})`);
     for (let k = end; k < cls.length; k++) {
         if (teardownStartAt(cls, k) >= 0) { out.push(`## ${TEARDOWN_HEADING} (a second Teardown heading, deploy.md line ${k + 1})`); break; }
     }
     return out.join('\n');
+}
+
+/** Whether the raw line `i` reads as a level-1 or level-2 heading, whatever is around it. */
+function headingLike(lines, i) {
+    const atx = lines[i].match(ATX);
+    if (atx) return atx[1].length <= 2;
+    return UNDERLINE.test(lines[i]) && i > 0 && !!lines[i - 1].trim() && !BREAK_LIKE.test(lines[i - 1]) && !lines[i - 1].includes('<!--');
 }
 
 /** A line that reads as a Check line once its indent, quote and list markers are removed. */
@@ -323,6 +351,7 @@ export function parseTeardownSection(section) {
             if (closesFence(raw, fence.open)) { blocks.push(fence.block); fence = null; prevText = false; continue; }
             if (FENCE_LIKE.test(raw)) { issues.push(`${at(i, raw)} is a fence inside another code fence`); continue; }
             if (checkLike(raw)) { issues.push(`${at(i, raw)} is a Check line inside a code fence`); continue; }
+            if (/^ {0,3}##[ \t]+\S/.test(raw)) { issues.push(`${at(i, raw)} is a level-2 heading inside a code fence; close the fence before it, or start a comment with one #`); continue; }
             const line = raw.trim();
             if (!line || line.startsWith('#')) continue;
             const why = fence.block.shell === 'other' ? null : incompleteCommand(line, fence.block.shell);
@@ -331,10 +360,19 @@ export function parseTeardownSection(section) {
             continue;
         }
         const had = comment.open || raw.includes('<!--');
+        if (comment.open && headingLike(lines, i)) issues.push(`${at(i, raw)} is a heading inside the HTML comment that opens on ${at(comment.line, lines[comment.line])}`);
         const text = stripComments(raw, comment, i);
         const afterText = prevText;
         prevText = false;
         if (!text.trim()) continue;
+        if (text.includes('<!--')) {
+            issues.push(`${at(i, raw)} has an HTML comment marker in inline code; write the Teardown without it`);
+            continue;
+        }
+        if (/^ {0,3}#{1,2}[^# \t]/.test(text)) {
+            issues.push(`${at(i, raw)} looks like a heading without a space after the #`);
+            continue;
+        }
         if (had && (FENCE_LIKE.test(text) || checkLike(text))) {
             issues.push(`${at(i, raw)} puts a code fence or Check line on a line with an HTML comment`);
             continue;
@@ -349,8 +387,10 @@ export function parseTeardownSection(section) {
         }
         const atx = text.match(ATX);
         if (atx && atx[1].length <= 2) {
-            const hidden = String(atx[2] || '').match(/\(inside the code fence that (deploy\.md line \d+) opens\)$/);
-            if (hidden) issues.push(`the only Teardown heading is inside the code fence that ${hidden[1]} opens; write and close that fence at the start of a line`);
+            const hidden = String(atx[2] || '').match(/\(inside the (code fence|HTML comment) that (deploy\.md line \d+) opens\)$/);
+            const unpaired = String(atx[2] || '').match(/\(code fence without its own end, (deploy\.md line \d+)\)$/);
+            if (hidden) issues.push(`the only Teardown heading is inside the ${hidden[1]} that ${hidden[2]} opens; write and close that ${hidden[1] === 'code fence' ? 'fence' : 'comment'} at the start of a line`);
+            else if (unpaired) issues.push(`the code fence that ${unpaired[1]} opens has no end of its own, so where the Teardown ends is not certain; close every fence`);
             else issues.push(isTeardownTitle(String(atx[2] || '').replace(/\s*\(a second Teardown heading.*$/, ''))
                 ? `deploy.md has more than one Teardown section: "${clipLine(raw)}"`
                 : `${at(i, raw)} is a heading inside the Teardown section`);
@@ -779,14 +819,18 @@ export function makeDirectExec(callTool) {
 /**
  * The repository key records are tied to: the normalized origin address of
  * the member's clone, or null when the answer is no address (then no record
- * is kept or acted on).
+ * is kept or acted on). A `host:path` address without a user (often an alias
+ * in the member's ssh config) and an absolute path are kept as written: they
+ * name a repository on this member only, and may differ in case alone. Both
+ * count only as the whole answer, so a line a shell profile prints is no key.
+ * A relative path names no certain repository.
  * @param {string} getUrlOutput the output of `git remote get-url origin`
  */
 export function repoKeyOf(getUrlOutput) {
     const line = remoteAddressLine(getUrlOutput);
-    const looksLikeRemote = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(line) || /^[\w.-]+@[\w.-]+:\S+$/.test(line)
-        || /^(\/|[A-Za-z]:[\\/]|\.{1,2}[\\/])\S*$/.test(line);
-    if (!looksLikeRemote) return null;
+    const local = /^file:\/\/\S/i.test(line) || /^(?:[\\/]|[A-Za-z]:[\\/])/.test(line) || /^[\w.-]{2,}:(?!\/\/)\S+$/.test(line);
+    if (local) return String(getUrlOutput).trim() === line ? `as written: ${line}` : null;
+    if (!/^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(line) && !/^[\w.-]+@[\w.-]+:\S+$/.test(line)) return null;
     const key = normalizeRemoteUrl(line);
     return key || null;
 }
@@ -987,9 +1031,9 @@ export function createTeardownController({
         publishNow();
     }
 
-    function note(key, message, publicMessage = message) {
+    function note(key, message, publicMessage = message, recordFile = null) {
         if (notes.has(key)) return;
-        notes.set(key, { message, publicMessage });
+        notes.set(key, { message, publicMessage, recordFile });
         log(`[teardown] WARNING: ${message}`);
         publishNow();
     }
@@ -1022,9 +1066,14 @@ export function createTeardownController({
 
     function noteNotRunnableHere(member, fit) {
         const publicMessage = `${notRunnableReason(fit.sel.problem, member, fit.shell, fit.sel.issues)}; the engine does not tear down on ${member}.`;
-        const message = repoKey ? `${publicMessage} It keeps the instance record ${ownRecordFile(member)}.` : publicMessage;
-        note(`shell:${member}:${fit.shell}`, message, publicMessage);
-        return { message, publicMessage };
+        const recordFile = ownRecordFile(member);
+        note(`shell:${member}:${fit.shell}`, publicMessage, publicMessage, recordFile);
+        return { message: withRecord(publicMessage, recordFile), publicMessage };
+    }
+
+    /** A message with the record it keeps, once that file is there (written by the first deploy). */
+    function withRecord(message, recordFile) {
+        return recordFile && fs.existsSync(recordFile) ? `${message} It keeps the instance record ${recordFile}.` : message;
     }
 
     /** The member's shell now fits a block: a warning from a failed earlier lookup no longer holds. */
@@ -1204,7 +1253,7 @@ export function createTeardownController({
     /** What still needs a human: failed teardowns, members the Teardown cannot run on, leftovers nothing could be run for. */
     function open() {
         const failed = events.filter((e) => e.status === 'failed' && !e.superseded);
-        const out = [...notes.values(), ...failed.filter((e) => !e.unrunnable)];
+        const out = [...[...notes.values()].map((n) => ({ ...n, message: withRecord(n.message, n.recordFile) })), ...failed.filter((e) => !e.unrunnable)];
         // One line per member, however many sprints left such a record.
         for (const member of new Set(failed.filter((e) => e.unrunnable).map((e) => e.member))) {
             const left = failed.filter((e) => e.unrunnable && e.member === member);
@@ -1220,7 +1269,7 @@ export function createTeardownController({
         return out;
     }
 
-    // A prose Teardown is reported in the log and the run state only: such a
+    // A prose Teardown (no commands with a Check line) is reported in the log and the run state only: such a
     // target ends as it did before.
     function warnings() {
         return open().map((w) => w.message);
@@ -1251,6 +1300,11 @@ export function createTeardownController({
                 const why = teardownProblem(sectionText) || TEARDOWN_NOT_RUNNABLE;
                 log(`[teardown] WARNING: deploy.md's Teardown on the base branch is not run: ${why}.`);
                 record({ cycle: 0, member, when: 'sprint start', status: 'not-runnable', message: `${why}.`, result: null });
+                // Commands and a Check line are there, so its author expects the
+                // engine to run it: that is no plain success.
+                if (parsedBase.issues.length > 0 && parsedBase.blocks.length > 0 && sectionText.split('\n').some(checkLike)) {
+                    note('malformed', `deploy.md's Teardown on origin/${baseBranch} was not run by the engine: ${why}. An instance this sprint deployed may still be up.`);
+                }
                 primaryRunnable = false;
                 return false;
             }
@@ -1318,10 +1372,14 @@ export function createTeardownController({
             return { proceed: true, reason: null, events: ran, engineTeardown: runnableHere };
         },
 
-        /** After deploy (+ integration test) or a failed deploy. */
-        async afterDeploy({ member, cycle, when = 'after integration test' }) {
+        /**
+         * After deploy (+ integration test) or a failed deploy. `keepRecord`:
+         * the deployer gave no report, so its prompt may still be running and
+         * start an instance later; the next deploy or sprint tears down again.
+         */
+        async afterDeploy({ member, cycle, when = 'after integration test', keepRecord = false }) {
             if (!pending.has(member)) return null;
-            return tearDownOwn({ member, when, cycle });
+            return tearDownOwn({ member, when, cycle, keepRecord });
         },
 
         /**

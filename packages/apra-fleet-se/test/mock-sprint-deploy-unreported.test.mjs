@@ -50,6 +50,7 @@ test('mock sprint: a deploy dispatch without a report is left to the next cycle,
         assert.ok(!run.error, `scenario must not throw: ${run.error && run.error.message}`);
         assert.equal(deployCalls, 2);
         assert.ok(!run.logs.some((l) => /runs once more in this cycle/.test(l)), 'no retry in the same cycle');
+        assert.ok(run.logs.some((l) => /could not be shown to have ended.*is kept for the next sprint/.test(l)), 'the deployer may still work: the record stays');
         assert.equal(run.result.verdict, 'PASS', JSON.stringify(run.result));
         assert.match(finalPrompt, /C1: .*deploy: no result \(the deployer gave no report/);
         assert.match(finalPrompt, /C1: .*teardown after the failed deploy on local: passed/, 'not labelled as after an integration test that never ran');

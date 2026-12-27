@@ -141,7 +141,7 @@ export function renderCycleLedger(ledger) {
                 return d.ok ? `${n}ok` : `${n}FAILED${d.notes ? ` (role claim: ${d.notes})` : ''}`;
             }).join(', ')}`);
             const earlier = foreign.filter((f) => f.cycle <= c).slice(-2);
-            if (e.deploys.some((d) => !d.ok) && earlier.length > 0) {
+            if (e.deploys.some((d) => !d.ok && !d.unreported && !d.blocked) && earlier.length > 0) {
                 parts.push(`while this deploy failed, ${earlier.map((f) => `an instance recorded by sprint ${f.t.foreignSprintId} had been found on ${f.t.member} (${f.cycle === 0 ? 'sprint start' : `C${f.cycle}`}): teardown ${f.t.status === 'verified' ? 'passed' : f.t.status}`).join('; ')}`);
             }
         } else {

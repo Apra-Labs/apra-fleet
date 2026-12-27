@@ -151,6 +151,14 @@ describe('per-cycle record for the Final Review', () => {
         assert.doesNotMatch(text.split('\n').find((l) => l.startsWith('- C2')), /instance recorded/);
     });
 
+    test('a deploy without a report, or never started, is not called failed next to an earlier instance', () => {
+        const s = {};
+        recordTeardown(s, 0, { when: 'sprint start', member: 'lin1', status: 'verified', foreignSprintId: 'sprint-old', message: 'x' });
+        recordDeploy(s, 1, { ok: false, unreported: true, notes: 'timeout' });
+        recordDeploy(s, 2, { ok: false, blocked: true, notes: 'teardown before it' });
+        assert.doesNotMatch(renderCycleLedger(ledgerOf(s)), /while this deploy failed/);
+    });
+
     test('a review or deploy the role never answered is no verdict and no failed deploy', () => {
         const s = {};
         recordReview(s, 1, 'Review', { verdict: 'CHANGES_NEEDED', dispatchFailed: true });

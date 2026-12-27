@@ -183,7 +183,22 @@ describe('adversarial deploy.md inputs: only top-level fences run; anything ambi
         ['a Check line for an unknown shell', doc('```', 'node stop.mjs', '```', OK_CHECK, 'Check (cmd): `status.bat`'), { problem: /names a shell that is not known/ }],
         ['another spelling of the sprint id placeholder', doc('```', 'node stop.mjs --id <your-sprint-id>', '```', OK_CHECK), { problem: /the sprint id is written \{\{sprintId\}\}/ }],
         ['a ## Teardown inside a comment is not a heading', ['# Deploy', '<!--', '## Teardown', '```', 'rm -rf /data', '```', '-->', '## Teardown', '```', 'node stop.mjs', '```', OK_CHECK].join('\n'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        // Text of another section never runs.
+        ['a comment marker in inline code, and an arrow in a later section', doc('Notes use `<!--` markers.', '```', 'node stop.mjs', '```', OK_CHECK, '', '## Deploy', 'build --> ship', '```', 'npm run deploy', '```'), { problem: /line 1 of the Teardown section .* HTML comment marker in inline code/ }],
+        ['a comment marker in inline code above the Teardown heading', ['# Deploy', 'Notes use `<!--` markers.', '', '## Teardown', '```', 'node stop.mjs', '```', OK_CHECK].join('\n'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
+        ['a comment marker in plain text that hides the next heading', doc(OK_CHECK, 'Notes use <!-- markers.', '', '## Deploy', 'build --> ship', '```', 'npm run deploy', '```'), { problem: /line 4 .* is a heading inside the HTML comment that opens on line 2/ }],
+        ['a comment closed only after the next heading (setext)', doc(OK_CHECK, '<!-- old', '', 'Deploy', '------', '-->', '```', 'npm run deploy', '```'), { problem: /line 5 .* is a heading inside the HTML comment/ }],
+        ['a comment marker in plain text hides the only Teardown heading', ['# Deploy', 'Notes use <!-- markers.', '', '## Teardown', '```', 'node stop.mjs', '```', OK_CHECK].join('\n'), { problem: /only Teardown heading is inside the HTML comment that deploy\.md line 2 opens/ }],
+        ['a fence closed only by the next section (level-2 heading)', doc(OK_CHECK, '```', 'node stop.mjs', '', '## Deploy', 'reboot', '```', '# build', 'npm run deploy', '```'), { problem: /line 5 .* is a level-2 heading inside a code fence/ }],
+        ['a fence closed only by the next section (level-1 heading)', doc(OK_CHECK, '```', 'node stop.mjs', '', '# Deploy', 'reboot', '```', '# build', 'npm run deploy', '```'), { problem: /code fence that deploy\.md line 12 opens has no end of its own/ }],
+        ['the same, where a later tagged fence evens the count out', doc(OK_CHECK, '```', 'node stop.mjs', '', '# Deploy', 'reboot', '```', '# build', 'npm run deploy', '```', '```sh', 'x', '```'), { problem: /code fence that deploy\.md line 12 opens has no end of its own/ }],
+        ['a next heading without a space after the #', doc('```', 'node stop.mjs', '```', OK_CHECK, '', '##Deploy', '```', 'npm run deploy', '```'), { problem: /line 6 .* looks like a heading without a space/ }],
+        ['a longer fence that shows a shorter one elsewhere in deploy.md', doc('```', '# stop it', 'node stop.mjs', '```', OK_CHECK, '## Notes', '````md', '```sh', 'x', '```', '````'), { commands: ['node stop.mjs'], check: 'node status.mjs' }],
     ];
+    test('a Teardown commented out as a block of its own is no Teardown', () => {
+        assert.equal(extractTeardownSection('# Deploy\n<!--\n## Teardown\nx\n-->\n'), null);
+        assert.match(teardownProblem(extractTeardownSection('# Deploy\n<!--\n## Teardown\nx\n')), /HTML comment that deploy\.md line 2 opens/);
+    });
     for (const [name, md, want] of CASES) {
         test(name, async () => {
             const section = extractTeardownSection(md);
@@ -462,6 +477,17 @@ describe('the repository key', () => {
         assert.equal(repoKeyOf('ok (mocked)'), null);
         assert.equal(repoKeyOf(''), null);
     });
+    test('an ssh alias and an absolute path (also with spaces) give a key; two repositories never share one', () => {
+        const addresses = ['work:org/repo.git', 'work:org/Repo.git', 'Work:org/repo.git', 'https://work/org/repo.git', '/srv/my repos/app', '/srv/My repos/app', '/srv/repo', '/srv/Repo', '/srv/repo.git', 'file:///srv/repo', 'file:///srv/Repo', 'C:\\My Repos\\app', 'c:org/repo'];
+        const keys = addresses.map((a) => repoKeyOf(`${a}\n`));
+        assert.equal(keys.pop(), null, 'one letter is a drive, no host');
+        assert.ok(keys.every(Boolean), JSON.stringify(keys));
+        assert.equal(new Set(keys).size, keys.length, JSON.stringify(keys));
+    });
+    test('a line of a shell profile or a relative path is no key', () => {
+        for (const out of ['/etc/profile loaded\nmy alias:org/repo', 'Welcome:bob\n/srv/repo a', '../repo', './repo', 'fatal: no remote']) assert.equal(repoKeyOf(out), null, out);
+        assert.equal(repoKeyOf('/etc/profile loaded\nhttps://github.com/org/repo.git'), 'github.com/org/repo');
+    });
     test('APRA_FLEET_SPRINT_INSTANCE_DIR gives a run its own record dir', () => {
         assert.equal(defaultInstanceRecordDir({ APRA_FLEET_SPRINT_INSTANCE_DIR: '/tmp/x-records' }), path.resolve('/tmp/x-records'));
         assert.equal(path.basename(defaultInstanceRecordDir({ APRA_FLEET_DATA_DIR: path.resolve('/tmp/x-data') })), 'sprint-instances');
@@ -552,6 +578,45 @@ describe('the instance record and the placements', () => {
         const pre = await ctl.beforeDeploy({ member: 'd', cycle: 2 });
         assert.equal(pre.proceed, true);
         assert.equal(pre.events[0].status, 'verified');
+    });
+
+    test('a Teardown with commands and a Check line that does not parse is a result warning; prose, or commands without a Check line, is not', async () => {
+        const warningsOf = async (sectionText) => {
+            const { ctl } = controller({ sectionText });
+            assert.equal(await ctl.prepare('d'), false);
+            assert.equal((await ctl.beforeDeploy({ member: 'd', cycle: 1 })).proceed, true);
+            return ctl.warnings();
+        };
+        const w = await warningsOf('```\nnode stop.mjs\n```\nCheck: nothing runs\n');
+        assert.equal(w.length, 1);
+        assert.match(w[0], /was not run by the engine: .*no command in backticks.*may still be up/);
+        assert.deepEqual(await warningsOf('Check: nothing runs on port 3001\n'), []);
+        assert.deepEqual(await warningsOf('```\nif x; then\n  stop\nfi\n```\n'), []);
+    });
+
+    test('after a deploy without a report a passed teardown keeps the record and runs again before the next deploy', async () => {
+        const { ctl, records, calls } = controller({ answers: OK });
+        await ctl.prepare('d');
+        await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.equal((await ctl.afterDeploy({ member: 'd', cycle: 1, keepRecord: true })).status, 'verified');
+        assert.ok(records.read('d', REPO, 's1'), 'the record stays');
+        assert.deepEqual(ctl.warnings(), []);
+        const before = calls.length;
+        assert.equal((await ctl.beforeDeploy({ member: 'd', cycle: 2 })).proceed, true);
+        assert.ok(calls.length > before, 'torn down again first');
+        await ctl.afterDeploy({ member: 'd', cycle: 2 });
+        assert.equal(records.read('d', REPO, 's1'), null);
+    });
+
+    test('a member the Teardown cannot run on: the warning names a record only once a deploy wrote it', async () => {
+        const { ctl } = controller({ target: { os: '', shell: '' } });
+        await ctl.prepare('d');
+        assert.equal(ctl.warnings().length, 1);
+        assert.doesNotMatch(ctl.warnings()[0], /instance record/);
+        await ctl.beforeDeploy({ member: 'd', cycle: 1 });
+        assert.equal(ctl.warnings().length, 1);
+        assert.match(ctl.warnings()[0], /It keeps the instance record .*\.json/);
+        assert.doesNotMatch(ctl.publicWarnings()[0], /\.json/);
     });
 
     test('a prose Teardown never blocks a deploy, writes no record, runs nothing, and is reported once', async () => {
@@ -863,6 +928,7 @@ describe('the instance record and the placements', () => {
     test('a member without a fitting block: the pull request warning names no record file', async () => {
         const { ctl, dir } = controller({ sectionText: '\n```sh\nsh stop.sh\n```\nCheck: `sh status.sh`\n', target: WIN_PS });
         await ctl.prepare('d');
+        await ctl.beforeDeploy({ member: 'd', cycle: 1 });
         assert.ok(ctl.warnings()[0].includes(dir));
         assert.ok(!ctl.publicWarnings()[0].includes(dir), ctl.publicWarnings()[0]);
     });

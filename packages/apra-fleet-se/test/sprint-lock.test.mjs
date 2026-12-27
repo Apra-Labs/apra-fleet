@@ -620,6 +620,9 @@ test('isEngineProcessAlive: a live pid that is another program is no engine; an 
     assert.equal(isEngineProcessAlive(process.pid, cmd('apra-fleet workflow fleet-sprint --run-id r')), true);
     assert.equal(isEngineProcessAlive(process.pid, cmd('node /usr/local/bin/fleet-sprint --branch x')), true);
     assert.equal(isEngineProcessAlive(process.pid, cmd('"apra-fleet" "workflow" "fleet-sprint" "--branch" "x"')), true);
+    assert.equal(isEngineProcessAlive(process.pid, cmd('node /Users/me/My Tools/bin/fleet-sprint --branch x')), true);
+    assert.equal(isEngineProcessAlive(process.pid, cmd('node /srv/app/server.js --root /src/fleet-sprint')), false);
+    assert.equal(isEngineProcessAlive(process.pid, cmd('node /srv/app/server.js /src/fleet-sprint')), false);
     assert.equal(isEngineProcessAlive(process.pid, cmd('notepad.exe')), false);
     assert.equal(isEngineProcessAlive(process.pid, cmd('vim /src/fleet-sprint')), false);
     assert.equal(isEngineProcessAlive(process.pid, cmd(null)), true);

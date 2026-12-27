@@ -226,8 +226,8 @@ own role definition):
      fence makes the Teardown not runnable. So does any line that starts with
      an HTML tag (`<details>`, `<pre>`): write the Teardown without HTML.
   2. HTML comments (`<!-- ... -->`) are removed first: a block you commented
-     out never runs. A comment that is never closed makes the Teardown not
-     runnable.
+     out never runs. A comment that is never closed, that hides a heading, or
+     a comment marker in inline code makes the Teardown not runnable.
   3. A `Check:` line counts only at the start of a line (a `-` bullet is
      fine). A Check line that is quoted, indented as code, in a numbered list
      or inside a fence makes the Teardown not runnable, and so does a Check
@@ -238,7 +238,10 @@ own role definition):
      `#`/`##` or as a text line underlined with `===` or `---`. A second
      Teardown heading in `deploy.md` makes the Teardown not runnable, and so
      do a `---` right under a list item or a quote (put a blank line between
-     them) and a Teardown heading that is inside a code fence.
+     them) and a Teardown heading that is inside a code fence. To be sure
+     where the section ends, the same goes for a `##` line inside a block, a
+     heading without a space after the `#`, and code fences anywhere in
+     `deploy.md` that do not pair up.
   5. A fence that is never closed, a Check line whose command is not in
      backticks, or an expected text written without backticks also makes it
      not runnable. A fence's language is the first word of its info string
@@ -249,7 +252,9 @@ own role definition):
      `<#` comment.
 
   When the Teardown is not runnable nothing in it runs, and the warning names
-  the line (counted from the line after the Teardown heading).
+  the line (counted from the line after the Teardown heading). When it has
+  commands and a Check line, a passed sprint then ends as
+  `success-with-warnings`; a Teardown in prose only gets a log warning.
 
   ````markdown
   ## Teardown

@@ -130,10 +130,11 @@ export function readProcessCommandLine(pid) {
 // Markers of a real fleet-sprint engine process: the fleet-sprint CLI entry
 // (installed workflows/fleet-sprint/bin/cli.mjs or the dev
 // packages/apra-fleet-se/bin/cli.mjs, or a relative bin/cli.mjs launched from
-// the package folder), node running the package's `fleet-sprint` bin link, the runner script, or `apra-fleet workflow
+// the package folder), node running the package's `fleet-sprint` bin link
+// (`ps` prints a path with spaces unquoted), the runner script, or `apra-fleet workflow
 // fleet-sprint`. Deliberately NOT the fleet server, the supervisor
 // (bin/serve.mjs), or any other absolute .../cli.mjs.
-const ENGINE_MARKER_RE = /(?:fleet-sprint|apra-fleet-se)[\\/]+bin[\\/]+cli\.mjs\b|(?:^|[\s"'])(?:\.[\\/]+)?bin[\\/]+cli\.mjs\b|fleet-sprint[\\/]+runner\.js\b|\bworkflow["']?\s+["']?fleet-sprint\b|\bnode(?:\.exe)?["']?\s+(?:-\S+\s+)*["']?[^\s"']*[\\/]fleet-sprint(?=["']?(?:\s|$))/i;
+const ENGINE_MARKER_RE = /(?:fleet-sprint|apra-fleet-se)[\\/]+bin[\\/]+cli\.mjs\b|(?:^|[\s"'])(?:\.[\\/]+)?bin[\\/]+cli\.mjs\b|fleet-sprint[\\/]+runner\.js\b|\bworkflow["']?\s+["']?fleet-sprint\b|\bnode(?:\.exe)?["']?\s+(?:-\S+\s+)*["']?(?:(?!\s-|\.[cm]?js\b)[^"'])*[\\/]fleet-sprint(?=["']?(?:\s|$))/i;
 /**
  * Whether `pid` is a running fleet-sprint engine: alive, and not another
  * program that was given the number of an engine that is gone. A command line
