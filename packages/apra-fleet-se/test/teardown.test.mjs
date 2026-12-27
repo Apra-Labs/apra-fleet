@@ -601,7 +601,7 @@ describe('the instance record and the placements', () => {
             ['## Teardown\n```bat\nstop.bat\n```\n```cmd\nstop.cmd\n```\nCheck: `node status.mjs`\n', /runs only blocks tagged sh or powershell, or with no tag, not bat, cmd/],
             ['## Teardown\n```sh\nsh stop.sh\n```\nCheck (powershell): `node status.mjs`\n', /no command block has a Check line for the same shell/],
             ['1. ```sh\n   x\n   ```\n\n## Teardown\n' + body.slice(4), /only Teardown heading is inside the code fence that deploy\.md line 3 opens/],
-            ['# Deploy\n### Teardown\n' + body, /deploy\.md line 2 \("### Teardown"\) is not read as the Teardown heading; write that line as ## Teardown/],
+            ['# Deploy\n### Teardown\n' + body, /deploy\.md line 2 \("### Teardown"\) is not read as the Teardown heading; write it as a level-2 heading/],
             ['## Teardown (stop the server)\n' + body, /deploy\.md line 1 \("## Teardown \(stop the server\)"\) is not read/],
             ['## 4. Tear down\n' + body, /line 1 .* is not read/],
             ['##Teardown\n' + body, /line 1 .* is not read/],

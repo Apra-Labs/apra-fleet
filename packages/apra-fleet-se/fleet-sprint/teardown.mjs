@@ -398,7 +398,7 @@ export function parseTeardownSection(section) {
             const hidden = String(atx[2] || '').match(/\(inside the (code fence|HTML comment) that (deploy\.md line \d+) opens\)$/);
             const unpaired = String(atx[2] || '').match(/\(code fence without its own end, (deploy\.md line \d+)\)$/);
             const near = String(atx[2] || '').match(/\((deploy\.md line \d+) reads (.*)\)$/);
-            if (near) issues.push(`${near[1]} ("${near[2]}") is not read as the Teardown heading; write that line as ## ${TEARDOWN_HEADING}`);
+            if (near) issues.push(`${near[1]} ("${near[2]}") is not read as the Teardown heading; write it as a level-2 heading with only the word ${TEARDOWN_HEADING}`);
             else if (hidden) issues.push(`the only Teardown heading is inside the ${hidden[1]} that ${hidden[2]} opens; write and close that ${hidden[1] === 'code fence' ? 'fence' : 'comment'} at the start of a line`);
             else if (unpaired) issues.push(`the code fence that ${unpaired[1]} opens has no end of its own, so where the Teardown ends is not certain; close every fence`);
             else issues.push(isTeardownTitle(String(atx[2] || '').replace(/\s*\(a second Teardown heading.*$/, ''))
