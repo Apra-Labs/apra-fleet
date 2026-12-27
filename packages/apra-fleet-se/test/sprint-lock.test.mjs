@@ -138,6 +138,74 @@ describe('acquireSprintLock', () => {
         lock.release();
     });
 
+    test('concurrent stale reclaim cannot remove the lock won by another launcher', (t) => {
+        const lockDir = freshLockDir();
+        t.after(() => fs.rmSync(lockDir, { recursive: true, force: true }));
+        const branch = 'fleet-sprint/stale-race';
+        const members = ['local'];
+        const entryDir = path.join(lockDir, `${sprintLockKey(branch, members)}.lock.d`);
+        const deadPid = process.pid + 1;
+        const secondPid = process.pid + 2;
+        const deadEntry = path.join(entryDir, `1-${deadPid}`);
+        fs.mkdirSync(entryDir);
+        fs.writeFileSync(deadEntry, String(deadPid));
+        t.mock.method(process, 'kill', (pid) => {
+            if (pid !== deadPid) return true;
+            throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+        });
+
+        const unlinkSync = fs.unlinkSync;
+        const acquire = (pid) => acquireSprintLock({ branch, members, lockDir, pid, readCommandLine: engineCmd(branch) });
+        let second;
+        t.mock.method(fs, 'unlinkSync', (file) => {
+            if (file === deadEntry && !second) {
+                // Pause the first launcher after its stale check. The second
+                // gets to run to completion before the first unlinks anything.
+                second = {};
+                try { second.lock = acquire(secondPid); } catch (err) { second.err = err; }
+            }
+            return unlinkSync(file);
+        });
+
+        const first = acquire(process.pid);
+        assert.ok(second.err instanceof SprintLockHeldError, 'both launchers acquired the sprint lock');
+        assert.equal(second.err.existingPid, process.pid);
+        assert.deepEqual(fs.readdirSync(entryDir), [path.basename(first.path)]);
+        first.release();
+        assert.deepEqual(fs.readdirSync(lockDir), [], 'nothing is left behind');
+    });
+
+    test('an entry of a dead launcher is deleted; one of a live launcher refuses, even while it is still empty', () => {
+        const lockDir = freshLockDir();
+        const branch = 'fleet-sprint/entries';
+        const entryDir = path.join(lockDir, `${sprintLockKey(branch, ['local'])}.lock.d`);
+        const acquire = () => acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: engineCmd(branch) });
+        const deadPid = spawnSync(process.execPath, ['-e', 'process.exit(0)']).pid;
+        fs.mkdirSync(entryDir);
+        fs.writeFileSync(path.join(entryDir, `1-${deadPid}`), String(deadPid));
+
+        const lock = acquire();
+        assert.deepEqual(fs.readdirSync(entryDir), [path.basename(lock.path)]);
+        assert.match(path.basename(lock.path), new RegExp(`^\\d+-${process.pid}$`));
+        lock.release();
+
+        fs.mkdirSync(entryDir);
+        fs.writeFileSync(path.join(entryDir, `1-${LIVE_PID}`), '');
+        assert.throws(acquire, (err) => err instanceof SprintLockHeldError && err.existingPid === LIVE_PID);
+        assert.deepEqual(fs.readdirSync(entryDir), [`1-${LIVE_PID}`], 'a refused launcher removes its own entry only');
+    });
+
+    test('an entry left behind that names our own pid is stale', () => {
+        const lockDir = freshLockDir();
+        const branch = 'fleet-sprint/own-pid-entry';
+        const entryDir = path.join(lockDir, `${sprintLockKey(branch, ['local'])}.lock.d`);
+        fs.mkdirSync(entryDir);
+        fs.writeFileSync(path.join(entryDir, `1-${process.pid}`), String(process.pid));
+        const lock = acquireSprintLock({ branch, members: ['local'], lockDir, readCommandLine: engineCmd(branch), log: () => {} });
+        assert.deepEqual(fs.readdirSync(entryDir), [path.basename(lock.path)]);
+        lock.release();
+    });
+
     test('an unreadable/corrupt pidfile is treated as stale and reclaimed, not a false block', () => {
         const lockDir = freshLockDir();
         fs.mkdirSync(lockDir, { recursive: true });

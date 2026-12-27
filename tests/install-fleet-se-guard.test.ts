@@ -63,6 +63,21 @@ describe('detectRunningFleetSe', () => {
     expect(await detectRunningFleetSe(fakeProbes())).toEqual({ supervisor: null, sprints: [], warnings: [] });
   });
 
+  it('finds the entries of a lock directory by the pid in their name', async () => {
+    const dirs: Record<string, string[]> = {
+      [LOCK_DIR]: ['a.lock', 'b.lock.d', 'gone.lock.d'],
+      [path.join(LOCK_DIR, 'b.lock.d')]: ['1796451251146-222', '1796451251147-333', 'notes.txt'],
+    };
+    const r = await detectRunningFleetSe({
+      ...fakeProbes({ locks: { 'a.lock': '111' }, alive: [111, 222] }),
+      readDir: (dir) => dirs[dir] ?? ENOENT(),
+    });
+    expect(r.sprints).toEqual([
+      { pid: 111, lockFile: path.join(LOCK_DIR, 'a.lock') },
+      { pid: 222, lockFile: path.join(LOCK_DIR, 'b.lock.d', '1796451251146-222') },
+    ]);
+  });
+
   it('a stale lock whose pid was reused by an unrelated process is not a running sprint', async () => {
     const r = await detectRunningFleetSe(fakeProbes({
       locks: { 'a.lock': '111', 'b.lock': '222' },

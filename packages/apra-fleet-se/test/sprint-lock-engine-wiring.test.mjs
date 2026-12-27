@@ -154,7 +154,7 @@ describe('runner.js main(): sprint-lock wiring (apra-fleet-eft.75.2)', () => {
         // Poll for the lock file to appear -- proves main() acquired it
         // before/at the very first dispatch, exactly as designed (the lock
         // acquire call precedes runSprintCycle() entirely).
-        const files = () => fs.readdirSync(lockDir).filter((f) => f.endsWith('.lock'));
+        const files = () => fs.readdirSync(lockDir).filter((f) => f.endsWith('.lock.d'));
         const deadline = Date.now() + 5000;
         while (files().length === 0 && Date.now() < deadline) {
             await new Promise((r) => setTimeout(r, 10));
@@ -203,6 +203,6 @@ describe('runner.js main(): sprint-lock wiring (apra-fleet-eft.75.2)', () => {
             if (priorLockDir === undefined) delete process.env.APRA_FLEET_SPRINT_LOCK_DIR;
             else process.env.APRA_FLEET_SPRINT_LOCK_DIR = priorLockDir;
         }
-        assert.equal(fs.readdirSync(lockDir).filter((f) => f.endsWith('.lock')).length, 0);
+        assert.equal(fs.readdirSync(lockDir).filter((f) => f.endsWith('.lock.d')).length, 0);
     });
 });

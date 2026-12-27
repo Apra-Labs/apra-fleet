@@ -719,10 +719,13 @@ written synchronously and the supervisor stops. A launch from an interactive
 console now detaches by default, so closing that console no longer stops the
 supervisor; only an explicit `--foreground` launch stays attached to it.
 
-**Sprint lock.** Each (branch, members) pair has a machine-local pidfile lock
-(directory overridable with `APRA_FLEET_SPRINT_LOCK_DIR`; test sandboxes set
-it). The first line is always a bare pid. On a conflict the engine inspects
-the live pid's command line. Only a real engine counts: the fleet-sprint
+**Sprint lock.** Each (branch, members) pair has a machine-local lock directory,
+`<key>.lock.d` (parent directory overridable with `APRA_FLEET_SPRINT_LOCK_DIR`;
+test sandboxes set it). Every engine creates its own entry in it, named
+`<start-time>-<pid>`, and starts only when that is the only live entry. Two
+launches at the same instant may both be refused; launch again. The single
+pidfile `<key>.lock` of older versions is still honoured. On a conflict the
+engine inspects the live pid's command line. Only a real engine counts: the fleet-sprint
 `bin/cli.mjs` entry, `runner.js`, or `apra-fleet workflow fleet-sprint` (not
 the fleet server, the supervisor, or any other `cli.mjs`). An engine whose
 `--branch`/`-b` matches (case-insensitive, as the lock file is keyed) raises

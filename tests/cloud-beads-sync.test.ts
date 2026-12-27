@@ -1149,6 +1149,22 @@ describe('whether a sprint uses a clone', () => {
     expect(await u.check(agent)).toBe('in-use');
   });
 
+  it('an entry of a lock directory counts as a lock does', async () => {
+    const u = sprints();
+    fs.mkdirSync(path.join(u.lockDir, 'feat__a__backlog+oak.lock.d'), { recursive: true });
+    expect(await u.check(agent)).toBe('free');
+    const dead = u.lock(path.join('feat__a__backlog+oak.lock.d', '1-999'), 999);
+    expect(await u.check(agent)).toBe('free');
+    u.lock(path.join('feat__a__backlog+oak.lock.d', '2-4242'));
+    expect(await u.check(agent)).toBe('in-use');
+    fs.rmSync(dead);
+    // Listed by the supervisor: only the clones of its members are in use.
+    u.state.up = [{ sprintId: 's1', live: true, childPid: 4242, members: ['oak'] }];
+    expect(await u.check(agent)).toBe('in-use');
+    fs.renameSync(path.join(u.lockDir, 'feat__a__backlog+oak.lock.d'), path.join(u.lockDir, 'feat__a__oak.lock.d'));
+    expect(await u.check(agent)).toBe('free');
+  });
+
   it('left behind locks do not count: a dead process, one from before the start of the computer, an old empty file', async () => {
     const u = sprints();
     const file = u.lock('b__backlog.lock', 999);

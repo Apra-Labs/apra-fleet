@@ -18,9 +18,10 @@
  *
  * Signals:
  *   - sprints: every fleet-sprint engine run (supervisor-launched or a direct
- *     `apra-fleet workflow fleet-sprint`) holds a pidfile lock under
+ *     `apra-fleet workflow fleet-sprint`) holds a lock under
  *     APRA_FLEET_SPRINT_LOCK_DIR or <tmpdir>/apra-fleet-sprint-locks
- *     (fleet-sprint/sprint-lock.mjs). A lock whose pid is alive is a running
+ *     (fleet-sprint/sprint-lock.mjs): `<key>.lock.d/<start-time>-<pid>`, or
+ *     the pidfile `<key>.lock` of an older version. A lock whose pid is alive is a running
  *     sprint. isPidAlive() is false on EPERM, so another user's sprints in a
  *     shared /tmp do not count. A lock left behind by a killed run can name a
  *     pid since reused by an unrelated process, so the pid's command line must
@@ -217,6 +218,33 @@ function loggedSupervisorPort(probes: FleetSeProbes): number | null {
   return Number.isInteger(port) && port > 0 && port < 65536 ? port : null;
 }
 
+/** The pid in the name of a `<key>.lock.d/<start-time>-<pid>` entry of sprint-lock.mjs, or null. */
+export function sprintLockEntryPid(name: string): number | null {
+  const m = /^\d+-(\d+)$/.exec(name);
+  return m ? Number(m[1]) : null;
+}
+
+/** Every sprint lock and the pid it names (NaN when it names none). */
+function readSprintLocks(probes: FleetSeProbes): Array<{ lockFile: string; pid: number }> {
+  const read = <T>(fn: () => T, missing: T): T => {
+    try { return fn(); } catch (err) { if (isEnoent(err)) return missing; throw err; }
+  };
+  const lockDir = probes.lockDir();
+  const locks: Array<{ lockFile: string; pid: number }> = [];
+  for (const f of read(() => probes.readDir(lockDir), [])) {
+    const lockFile = path.join(lockDir, f);
+    if (f.endsWith('.lock')) {
+      locks.push({ lockFile, pid: parseInt(read(() => probes.readFile(lockFile), '').trim(), 10) });
+    } else if (f.endsWith('.lock.d')) {
+      for (const name of read(() => probes.readDir(lockFile), [])) {
+        const pid = sprintLockEntryPid(name);
+        if (pid !== null) locks.push({ lockFile: path.join(lockFile, name), pid });
+      }
+    }
+  }
+  return locks;
+}
+
 /**
  * What fleet-se work is running for this OS user. Throws only on an
  * unexpected detection error (the caller then warns and proceeds).
@@ -225,13 +253,7 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
   const sprints = new Map<number, RunningSprint>();
   const warnings: string[] = [];
 
-  const lockDir = probes.lockDir();
-  let lockFiles: string[] = [];
-  try { lockFiles = probes.readDir(lockDir).filter(f => f.endsWith('.lock')); } catch (err) { if (!isEnoent(err)) throw err; }
-  for (const f of lockFiles) {
-    const lockFile = path.join(lockDir, f);
-    let pid: number;
-    try { pid = parseInt(probes.readFile(lockFile).trim(), 10); } catch (err) { if (isEnoent(err)) continue; throw err; }
+  for (const { lockFile, pid } of readSprintLocks(probes)) {
     if (!Number.isInteger(pid) || pid <= 0 || pid === probes.selfPid() || !probes.isPidAlive(pid)) continue;
     const cmd = probes.commandLine(pid);
     if (cmd === null) {
