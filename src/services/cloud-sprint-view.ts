@@ -11,7 +11,9 @@
  * merge assessment leave in the run file (see finalReviewOf), never in the
  * state row. Every text that leaves (those, names, item titles, questions for
  * a person) goes through cleanText. Which single item of a streak is worked on
- * is never told: see itemRows.
+ * is never told: see itemRows. The complete prompts, replies and log lines,
+ * when the workspace keeps them, are files of their own: cloud-sprint-texts.ts.
+ * Here only their numbers (`prompts` of an activity row) and `logParts`.
  *
  * A field the engine does not record is left out or null ("not recorded").
  */
@@ -133,8 +135,12 @@ const CUT_TEXT_MIN = 200;
 /** A text that ends with this many first characters of a known secret was cut inside it. */
 const MIN_SECRET_START = 6;
 
-/** Replaces the known forms of secrets, also one of which only the beginning is there because the text ends. */
-function replaceSecrets(text: string, forms: string[]): string {
+/**
+ * Replaces the known forms of secrets, also one of which only the beginning is
+ * there because the text ends. `flatMax`: the longest text that is also searched
+ * for a secret broken over lines (that search keeps an index per character).
+ */
+export function replaceSecrets(text: string, forms: string[], mask = REDACTED, flatMax = Infinity): string {
   const hits: [number, number][] = [];
   const end = text.endsWith('...') ? text.length - 3 : text.length;
   for (const f of forms) {
@@ -144,7 +150,7 @@ function replaceSecrets(text: string, forms: string[]): string {
     }
   }
   // A secret of one line that the writer broke over lines: looked for without the breaks.
-  if (text.includes('\n')) {
+  if (text.length <= flatMax && text.includes('\n')) {
     const at: number[] = [];
     for (let i = 0; i < text.length; i++) if (text[i] !== '\n') at.push(i);
     const flat = text.replace(/\n/g, '');
@@ -159,7 +165,7 @@ function replaceSecrets(text: string, forms: string[]): string {
   let from = 0;
   let to = -1;
   for (const [a, b] of hits) {
-    if (a >= to) { out += text.slice(from, a) + REDACTED; to = b; } else to = Math.max(to, b);
+    if (a >= to) { out += text.slice(from, a) + mask; to = b; } else to = Math.max(to, b);
     from = to;
   }
   return out + text.slice(from);
@@ -240,6 +246,8 @@ export interface RunActivity {
   startedAt: string; ms: number | null; ok: boolean; outcome: string | null; asked: number; costUsd: number | null;
   tokens: { in: number; out: number; cacheRead: number; cacheWrite: number } | null;
   reasons: RunReason[]; text: { sent: null; received: number | null };
+  /** The numbers of the recorded prompts of the row (Sprint texts); left out when none was recorded. */
+  prompts?: number[];
 }
 export interface RunContent {
   schema: typeof RUN_SCHEMA;
@@ -252,6 +260,8 @@ export interface RunContent {
   finalReview?: RunFinalReview;
   questions: { id: string; item: string | null; question: string; options: string[]; recommendation: string | null; raisedAt: string; answer: string | null }[];
   problems: { step: string | null; at: string; kind: string; text: string }[];
+  /** How many parts the sprint's log has (Sprint texts); left out when none was begun. */
+  logParts?: number;
   details: {
     why: string | null;
     roots: string[];
@@ -351,6 +361,8 @@ export interface SprintInput {
   /** Facts of the replies that were read, by activity id. */
   replies: ReadonlyMap<string, ReplyFacts>;
   clean: CleanContext;
+  /** Parts of the sprint's log begun so far (Sprint texts); 0 or missing: none. */
+  logParts?: number;
 }
 
 // ------------------------------------------------------------------ helpers
@@ -413,6 +425,11 @@ export function endWordOf(run: Obj): SprintWord | null {
 }
 
 interface Phase { id: string; kind: string; cycle: number | null; round: number | null; startedAt: string; endedAt: string | null; events: Obj[] }
+
+/** The steps of a run as the run file names them, with their times (Sprint texts: the step of a log line). */
+export function stepTimes(run: Obj): { id: string; startedAt: string; endedAt: string | null }[] {
+  return phasesOf(run).map((p) => ({ id: p.id, startedAt: p.startedAt, endedAt: p.endedAt }));
+}
 
 function phasesOf(run: Obj): Phase[] {
   const out: Phase[] = [];
@@ -641,6 +658,9 @@ function tokensOf(u: Obj): RunActivity['tokens'] {
   return { in: count(u.input_tokens) ?? 0, out: count(u.output_tokens) ?? 0, cacheRead: count(u.cache_read_input_tokens) ?? 0, cacheWrite: count(u.cache_creation_input_tokens) ?? 0 };
 }
 
+/** The number of a recorded prompt (textN of an activity, 1..100000), or null. */
+const promptNumber = (v: unknown): number | null => (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 100_000 ? (v as number) : null);
+
 /** A label without its repair or resume mark: the rows of one prompt share it. It can hold prompt text and is never sent. */
 const baseLabel = (l: string) => l.replace(/ \[schema repair \d+\/\d+\]$/, '').replace(/ \(resume[^)]*\)$/, '');
 
@@ -682,6 +702,7 @@ function activityRows(input: SprintInput, b: Built, over: boolean, final: FinalO
         tokens: tokensOf(obj(a.usage)),
         reasons: waiting || !ok ? [] : (facts?.reasons ?? []).map((x) => ({ ...x, item: x.item && known.has(x.item) ? x.item : null })),
         text: { sent: null, received: facts?.length ?? count(a.outputByteLength) },
+        ...(promptNumber(a.textN) !== null ? { prompts: [promptNumber(a.textN)!] } : {}),
       };
       const key = `${p.id}|${String(a.member)}|${baseLabel(label)}`;
       const prev = rows.length ? rows[rows.length - 1] : null;
@@ -694,6 +715,8 @@ function activityRows(input: SprintInput, b: Built, over: boolean, final: FinalO
           ms: row.ms === null ? null : sum(q.ms, row.ms), costUsd: sum(q.costUsd, row.costUsd),
           tokens: q.tokens && row.tokens ? { in: q.tokens.in + row.tokens.in, out: q.tokens.out + row.tokens.out, cacheRead: q.tokens.cacheRead + row.tokens.cacheRead, cacheWrite: q.tokens.cacheWrite + row.tokens.cacheWrite } : row.tokens ?? q.tokens,
         };
+        const joined = [...(q.prompts ?? []), ...(row.prompts ?? [])].filter((x, i, all) => all.indexOf(x) === i);
+        if (joined.length) prev.row.prompts = joined; else delete prev.row.prompts;
         continue;
       }
       rows.push({ row, key });
@@ -983,6 +1006,7 @@ export function buildSprintView(input: SprintInput): BuiltView | null {
       items,
       activity: activityRows(input, b, over, final),
       ...(finalReview ? { finalReview } : {}),
+      ...(input.logParts && input.logParts > 0 ? { logParts: Math.min(Math.floor(input.logParts), 100) } : {}),
       questions,
       problems: problemRows(input, b),
       details: detailsOf(input, reason),
