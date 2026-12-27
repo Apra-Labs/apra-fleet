@@ -21,6 +21,7 @@ import { memberDetail } from '../src/tools/member-detail.js';
 import { vcsCredentialExec } from '../src/tools/vcs-credential-exec.js';
 import { createCloudSignIns, endCloudSecrets, RETRY_FIRST_MS, SETTLE_AFTER_MS, type CloudSignIns } from '../src/services/cloud-secret-signins.js';
 import { CloudSecretStore, setActiveCloudSecretStore, type CloudSecretEntry } from '../src/services/cloud-secret-store.js';
+import { asPersonsVcsChange, asVcsUpkeep } from '../src/services/vcs-sign-in-guard.js';
 import { cloudSecretsPath, setCloudSignInsListener } from '../src/services/cloud-secret-gate.js';
 import { startCloudServices, type CloudStartupDeps } from '../src/services/cloud-startup.js';
 import { credentialDelete, credentialSet } from '../src/services/credential-store.js';
@@ -290,6 +291,57 @@ describe('the sign-in follows the cloud secret', () => {
     expect(signInOf()).toMatchObject({ valueVersion: 1 });
   });
 
+  it('a new value reaches the sign-ins of the other two git hosts too, with their own user name and host', async () => {
+    await provisionVcsAuth({ member_id: member.id, provider: 'bitbucket', workspace: 'w', email: 'a@b.c', api_token: '{{secret.GIT_TOKEN}}', non_interactive: true } as any);
+    await provisionVcsAuth({ member_id: member.id, provider: 'azure-devops', org_url: 'https://dev.azure.com/o', pat: '{{secret.GIT_TOKEN}}', non_interactive: true } as any);
+    const before = ['bitbucket', 'azure-devops'].map((l) => fileOf(l)!);
+    for (const f of before) expect(f).toContain(`v1-${MARK}`);
+    await list(entry({ valueVersion: 2 }));
+    expect(['bitbucket', 'azure-devops'].map((l) => fileOf(l))).toEqual(before.map((f) => f.replaceAll(`v1-${MARK}`, `v2-${MARK}`)));
+    expect(signInOf('bitbucket')).toMatchObject({ valueVersion: 2 });
+    expect(signInOf('azure-devops')).toMatchObject({ valueVersion: 2 });
+  });
+
+  it('a new value that cannot be written on a member that answers: the old one stays recorded, and the next tries come later and later', async () => {
+    onSend = (_id, cmd) => { if (tokenInSignInWrite(cmd) !== undefined) throw new Error(GIT_HELPER_NOT_WRITTEN); };
+    timers = [];
+    await list(entry({ valueVersion: 2 }));
+    for (const n of [1, 2, 4]) {
+      const next = timers.find((t) => t.ms === RETRY_FIRST_MS * n)!;
+      expect(next).toBeDefined();
+      expect(signInOf()).toMatchObject({ valueVersion: 1 });
+      timers = [];
+      next.fn(); await signIns.idle();
+    }
+    expect(logs.filter((l) => l.includes('could not be written again'))).toHaveLength(1);
+    onSend = null;
+    timers.find((t) => t.ms === RETRY_FIRST_MS * 8)!.fn(); await signIns.idle();
+    expect(fileOf()).toContain(`v2-${MARK}`);
+  });
+
+  it('upkeep and a call by a person never work on one sign-in at the same time', async () => {
+    const order: string[] = [];
+    let release!: () => void;
+    const step = asVcsUpkeep(member.id, 'github', async () => { order.push('upkeep'); await new Promise<void>((r) => { release = r; }); order.push('upkeep done'); return true; });
+    const call = github({ token: 'typed-by-hand' });
+    onSend = () => { if (!order.includes('call')) order.push('call'); };
+    await new Promise((r) => setTimeout(r, 20));
+    expect(order).toEqual(['upkeep']);
+    release(); await step; await call;
+    expect(order).toEqual(['upkeep', 'upkeep done', 'call']);
+
+    // The other way round: the step is not run and is tried again.
+    await github();
+    let end!: () => void;
+    const held = asPersonsVcsChange(member.id, 'github', () => new Promise<void>((r) => { end = r; }));
+    sent.length = 0; timers = [];
+    await list(entry({ valueVersion: 2 }));
+    expect(sent.filter((s) => tokenInSignInWrite(s.cmd) !== undefined)).toEqual([]);
+    end(); await held;
+    timers.find((t) => t.ms === RETRY_FIRST_MS)!.fn(); await signIns.idle();
+    expect(fileOf()).toContain(`v2-${MARK}`);
+  });
+
   it('a sign-in by hand over it: the cloud one is taken away first; when the new one then fails, nothing of either is left to be mistaken', async () => {
     onSend = (_id, cmd) => { if (tokenInSignInWrite(cmd) !== undefined) throw new Error('connection lost'); };
     expect((await github({ token: 'typed-by-hand' })).structuredContent).toMatchObject({ ok: false });
@@ -387,6 +439,16 @@ describe('the sign-in follows the cloud secret', () => {
     signIns.stop();
     updateAgent(member.id, { vcsCredentials: held.vcsCredentials });
     expect((await detail())[0]).toMatchObject({ cloudSecret: 'GIT_TOKEN', removalPending: { reason: 'the cloud secret was withdrawn or deleted', since: expect.any(String) } });
+  });
+
+  it('vcs_credential_exec by URL, when the only sign-in waits for its removal: refused with the reason, and its file is not read', async () => {
+    await provisionVcsAuth({ member_id: member.id, provider: 'bitbucket', workspace: 'w', email: 'a@b.c', api_token: 'typed', non_interactive: true } as any);
+    away.add(member.id);
+    await list();
+    away.clear(); sent.length = 0;
+    const r = await vcsCredentialExec({ member_id: member.id, url: 'https://github.com/acme/widgets.git', command: 'true' } as any);
+    expect(JSON.stringify(r)).toContain('is no longer used: the cloud secret was withdrawn or deleted');
+    expect(sent).toEqual([]);
   });
 
   it('a file that is still there after the remove command keeps the removal open', async () => {
@@ -491,6 +553,24 @@ describe('the sign-in follows the cloud secret', () => {
     store.wipe();
     signIns.endAll('refused'); await signIns.idle();
     expect(fileOf()).toBeUndefined();
+  });
+
+  it('refused for good while the records cannot be written: tried again until the sign-ins are gone', async () => {
+    store.wipe();
+    timers = [];
+    const write = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); });
+    try { signIns.endAll('refused'); await signIns.idle(); } finally { write.mockRestore(); }
+    expect(fileOf()).toBeDefined();
+    expect(signIns.open()).toBe(true);
+    timers.find((t) => t.ms === RETRY_FIRST_MS)!.fn(); await signIns.idle();
+    expect(fileOf()).toBeUndefined();
+    expect(logs.join('\n')).toContain('was removed: the cloud no longer accepts this computer');
+    // Accepted again: a sign-in that is set up again stays.
+    await list(entry());
+    await github();
+    signIns.reconcile(); await signIns.idle();
+    expect(fileOf()).toBeDefined();
+    expect(signInOf()?.removal).toBeUndefined();
   });
 
   it('another join: removed', async () => {
@@ -796,6 +876,33 @@ describe('at the start of the server, when cloud secrets are no longer used', ()
     expect(fs.existsSync(cloudSecretsPath())).toBe(false);
     expect([fileOf(), !!fileOf('bitbucket')]).toEqual([undefined, true]);
     expect(Object.keys(getAgent(member.id)!.vcsCredentials!)).toEqual(['bitbucket']);
+  });
+
+  it('the file cannot be deleted: said once, and tried again until it is gone', async () => {
+    fs.mkdirSync(cloudSecretsPath()); // rmSync refuses a folder
+    joined.ended = 'off';
+    timers = [];
+    await start();
+    const said = () => logs.filter((l) => l.includes('could not be deleted')).length;
+    expect(said()).toBe(1);
+    timers.splice(0).filter((t) => t.ms === RETRY_FIRST_MS).forEach((t) => t.fn());
+    expect(said()).toBe(1);
+    fs.rmdirSync(cloudSecretsPath());
+    fs.writeFileSync(cloudSecretsPath(), 'x');
+    timers.splice(0).filter((t) => t.ms === RETRY_FIRST_MS).forEach((t) => t.fn());
+    expect(fs.existsSync(cloudSecretsPath())).toBe(false);
+  });
+
+  it('what is left over cannot be cleaned up: the server starts all the same, and the log has it', async () => {
+    fs.writeFileSync(cloudSecretsPath(), 'x');
+    joined.ended = 'off';
+    const beats = vi.fn(() => ({ stop: () => {} }));
+    await startCloudServices((m) => logs.push(m), {
+      importDevice: async () => ({ realHeartbeatDeps: () => ({}), startDeviceHeartbeat: beats }),
+      importSync: async () => ({ startCloudSecretSyncIfEnabled: () => null }), importSignIns: async () => { throw new Error('boom'); }, usesCloud: () => true,
+    } as unknown as CloudStartupDeps);
+    expect(beats).toHaveBeenCalledTimes(1);
+    expect(logs.join('\n')).toContain('boom');
   });
 
   it('nothing of a cloud secret is here, or it is not certain that the use has ended: nothing loads and nothing is written', async () => {

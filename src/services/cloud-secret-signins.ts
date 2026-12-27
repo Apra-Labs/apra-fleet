@@ -104,6 +104,8 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
   const open = new Set<string>();
   const retries = new Map<string, { attempt: number; timer: unknown }>();
   let expiryTimer: unknown = null;
+  /** Why every sign-in is to go, kept until the cloud sends a list again: marking them can fail and is then tried again. */
+  let ending: CloudSignInEnd | null = null;
   const failing = new Set<string>();
   /** Members where a sign-in file could not be restricted: logged once. */
   const unrestricted = new Set<string>();
@@ -116,6 +118,7 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
 
   /** Why a sign-in must go, or null while nothing says so for certain. */
   function endOf(agent: Agent, cs: CloudSignIn): CloudSignInEnd | null {
+    if (ending && !store?.manifestKnown()) return ending;
     const join = deps.join();
     if (join && (join.workspaceId !== cs.workspaceId || join.deviceId !== cs.deviceId)) return 'left';
     if (!store) return null;
@@ -332,8 +335,11 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
   return {
     reconcile,
     endAll(why) {
-      for (const { agent, label, rec } of cloudRecords(agents())) mark(agent.id, label, rec.cloudSecret, why);
-      for (const { agent, label } of notedRecords(agents())) markNote(agent.id, label, why);
+      ending = why;
+      try {
+        for (const { agent, label, rec } of cloudRecords(agents())) mark(agent.id, label, rec.cloudSecret, why);
+        for (const { agent, label } of notedRecords(agents())) markNote(agent.id, label, why);
+      } catch { /* the records could not be written: marked by a later try */ }
       reconcile();
     },
     open: () => open.size > 0 || running.size > 0,

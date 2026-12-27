@@ -98,6 +98,14 @@ const abort = (s) => finalizeAbort({
 });
 
 describe('no GitHub App on the server, the member has a GitHub credential', () => {
+    test('a credential that waits for its removal does not count', async () => {
+        const s = fakeServer({ credentials: [{ ...PAT, removalPending: { reason: 'withdrawn', since: '2026-01-01T00:00:00.000Z' } }] });
+        const { result } = await publish(s);
+        assert.equal(result.prSkipped?.reason, 'auth-failure', s.text());
+        assert.equal(s.creates, 0);
+        assert.doesNotMatch(s.text(), /going on with the credential recorded/);
+    });
+
     test('Publish PR opens the pull request with that credential, chosen by URL', async () => {
         const s = fakeServer();
         const { result } = await publish(s);
