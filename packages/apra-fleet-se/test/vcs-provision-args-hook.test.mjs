@@ -308,5 +308,8 @@ test('a stored secret that cannot be used now is not called missing: the error h
         assert.match(said({ unavailableSecrets: { [name]: 'it has expired' } }), new RegExp(`'${name}' cannot be used now: it has expired$`));
         assert.match(said({ unavailableSecrets: {} }), new RegExp(`no entry named '${name}'`));
         assert.match(said({}), new RegExp(`no entry named '${name}'`));
+        const fix = impl.credentialProbe.remedy({ memberName: 'm', repoRef, availableSecrets: [], unavailableSecrets: { [name]: 'it has expired' } });
+        assert.match(fix, new RegExp(`^Fix: the stored secret ${name} cannot be used now: it has expired\\. Once it can, run provision_vcs_auth `));
+        assert.doesNotMatch(fix, /credential_store_set/);
     }
 });
