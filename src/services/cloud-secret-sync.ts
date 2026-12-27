@@ -803,6 +803,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     setCloudSignInsListener(null);
     store.onLocalChange = null;
     try { deps.signIns?.stop(); } catch { /* never blocks the stop */ }
+    try { deps.sprintTexts?.stop(); } catch { /* never blocks the stop */ }
     try { deps.beads?.stop(); } catch { /* never blocks the stop */ }
     try { deps.orders?.stop(); } catch { /* never blocks the stop */ }
     for (const ch of channels) { try { ch.stop(); } catch { /* a channel never blocks the stop */ } }

@@ -14,7 +14,7 @@ import {
   createCloudSprintTexts, createRoleTextResolver, memberInstruction, buildPromptFile, logLine, fitPromptFile, cutMiddle, fillPart, parseLocalPrompt, stepAt, textCleaner,
   type CloudSprintTexts, type CloudSprintTextsDeps,
 } from '../src/services/cloud-sprint-texts.js';
-import { createTextsSwitch, type TextsSwitch } from '../src/services/cloud-texts-switch.js';
+import { createTextsSwitch, HOUSEKEEP_MS, type TextsSwitch } from '../src/services/cloud-texts-switch.js';
 import * as files from '../src/services/sprint-texts-files.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
 // @ts-expect-error -- plain JavaScript module of the fleet-sprint package, without types
@@ -96,7 +96,7 @@ beforeEach(() => {
   clock = Date.parse(at(30)); timers = []; nextId = 0; logs = []; calls = [];
   answers = { link: [], bucket: [] };
   stored = new Map();
-  sw = createTextsSwitch({ log: (m) => logs.push(m), dataDir: dir });
+  sw = createTextsSwitch({ log: (m) => logs.push(m), dataDir: dir, now: () => clock, setInterval: () => 0, clearInterval: () => {} });
 });
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -607,5 +607,92 @@ describe('409 stale_generation', () => {
     expect(fs.existsSync(runDir())).toBe(true);
     t.generations([{ projectId: 'proj-shop', generation: 3 }]);
     expect(fs.existsSync(runDir())).toBe(false);
+  });
+});
+
+describe('round 3: local texts never outlive their limit, residue after off, owner-only, bounded log memory', () => {
+  const age = (p: string, days: number) => { const t = new Date(clock - days * 86_400_000); fs.utimesSync(p, t, t); };
+  const plantRun = (name: string, days: number) => {
+    const d = path.join(dir, files.SPRINT_TEXTS_DIR, name);
+    fs.mkdirSync(d, { recursive: true });
+    for (const f of ['seq', '1.jsonl', 'log.jsonl']) { fs.writeFileSync(path.join(d, f), 'x\n'); age(path.join(d, f), days); }
+    age(d, days);
+    return d;
+  };
+
+  it('a sprint folder silent for 7 days goes at the start and on the look-over timer, with no cloud sprint and no sender', () => {
+    sw.learn(true);
+    const old = plantRun('old-run', 8);
+    const fresh = plantRun('fresh-run', 1);
+    const ticks: (() => void)[] = [];
+    const s2 = createTextsSwitch({ log: () => {}, dataDir: dir, now: () => clock, setInterval: (fn, ms) => { expect(ms).toBe(HOUSEKEEP_MS); ticks.push(fn); return 1; }, clearInterval: () => {} });
+    expect(fs.existsSync(old)).toBe(false);
+    expect(fs.existsSync(fresh)).toBe(true);
+    clock += 7 * 86_400_000;
+    ticks[0]();
+    expect(fs.existsSync(fresh)).toBe(false);
+    s2.stop();
+  });
+
+  it('lines written in the second after off are deleted at the next off word and never uploaded when texts come back', async () => {
+    sw.learn(true);
+    const r = recorder();
+    r.log('before off', Date.parse(at(2)));
+    sw.learn(false);
+    // The recorder still sees the switch for up to a second.
+    r.log('after off', Date.parse(at(2)));
+    expect(fs.readFileSync(path.join(runDir(), files.SPRINT_TEXTS_LOG_FILE), 'utf-8')).toContain('after off');
+    sw.learn(false);
+    expect(fs.readdirSync(runDir()).filter((f) => f !== 'seq')).toEqual([]);
+    // Off, residue, then on at once: the residue goes before anything is recorded or sent.
+    r.log('after off again', Date.parse(at(2)));
+    sw.learn(true);
+    const t = make();
+    t.sprint(target());
+    await advance(t, 120_000);
+    expect(JSON.stringify(calls)).not.toContain('after off');
+  });
+
+  it('the texts folder is owner-only on Windows by its ACL (icacls, inherited by what fleet-sprint writes)', () => {
+    const ran: [string, string[]][] = [];
+    const s2 = createTextsSwitch({ log: () => {}, dataDir: dir, setInterval: () => 0, clearInterval: () => {}, ownerOnly: { platform: 'win32', windowsUser: 'PC\\me', execFile: (f, a) => { ran.push([f, a]); } } });
+    s2.learn(true);
+    expect(ran).toEqual([['icacls', [path.join(dir, files.SPRINT_TEXTS_DIR), '/inheritance:r', '/grant:r', 'PC\\me:(OI)(CI)F']]]);
+    s2.learn(true);
+    expect(ran).toHaveLength(1);
+  });
+
+  it('only the open part of the log is held, and each line is cleaned once', async () => {
+    sw.learn(true);
+    const r = recorder();
+    for (let i = 0; i < 5003; i++) r.log(`line ${i}`, Date.parse(at(2)));
+    const t = make();
+    t.sprint(target());
+    await advance(t, 0);
+    expect(stored.get('log-1')!.lines).toHaveLength(5000);
+    expect(t.logStats(RUN).held).toBe(3);
+    const cleaned = t.logStats(RUN).cleaned;
+    for (let i = 0; i < 10; i++) t.logParts(RUN, run());
+    await advance(t, 120_000);
+    expect(t.logStats(RUN).cleaned).toBe(cleaned);
+    r.log('one more', Date.parse(at(3)));
+    r.log('and another', Date.parse(at(3)));
+    t.logParts(RUN, run());
+    expect(t.logStats(RUN).cleaned).toBe(cleaned + 2);
+    expect(t.logStats(RUN).held).toBe(5);
+  });
+
+  it('a very long log line keeps only its ends in memory; its secret is removed and cut.left counts every character taken out', async () => {
+    sw.learn(true);
+    const msg = `${'a'.repeat(100_000)} ${SECRET} end`;
+    recorder().log(msg, Date.parse(at(2)));
+    const t = make();
+    t.sprint(target({ ended: true }));
+    await advance(t, 0);
+    const line = stored.get('log-1')!.lines[0];
+    expect(line.text).toHaveLength(4000);
+    expect(line.text.endsWith(' [removed] end')).toBe(true);
+    expect(line.cut.at).toBe(2000);
+    expect(line.cut.left).toBe(msg.length - SECRET.length + '[removed]'.length - 4000);
   });
 });

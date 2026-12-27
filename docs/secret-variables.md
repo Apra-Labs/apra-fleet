@@ -310,8 +310,8 @@ the switch off, is not affected by any failure in the cloud code.
   - The server keeps the cloud's word as `cloud-sprint-texts.on` in the data dir. While it exists, a
     sprint launched by the supervisor appends to `cloud-sprint-texts/<sprint>/`: one file per prompt
     (`<n>.jsonl`, a line when it is sent and one when it ended, also on a failure, stop or timeout),
-    `log.jsonl` and `seq`, the last number given. On Linux and macOS readable by this user only; on
-    Windows they have the permissions of the data dir. A direct command-line launch records nothing.
+    `log.jsonl` and `seq`, the last number given. Readable by this user only: the folder is
+    0700 on Linux and macOS, and on Windows its ACL grants only this user (inherited by its files). A direct command-line launch records nothing.
   - Each prompt has a number from 1, unique in its sprint; a retry or a schema repair is a new prompt.
     The numbers are in the run details (`prompts` of an activity row), with `logParts`, the count of
     log parts.
@@ -334,9 +334,13 @@ the switch off, is not affected by any failure in the cloud code.
   - Failures never touch the sprint: a text that cannot be uploaded is tried again with growing waits
     and dropped, with one log line, 7 days after the sprint ended. Over the cloud's daily allowance a
     text is dropped (one log line a day). When the cloud turns texts off, or refuses texts of a sprint,
-    the recorded texts are deleted, and so they are when this computer leaves the workspace or is
+    the recorded texts are deleted (on every off word, and again before texts turn back on, so what a
+    sprint wrote in the second before it saw the switch go is never sent), and so they are when this
+    computer leaves the workspace or is
     joined to another one (the switch file names the device and workspace it is for). When the server
-    starts without cloud device sync, the switch and every recorded text are removed.
+    starts without cloud device sync, the switch and every recorded text are removed. Recorded files
+    never stay longer than 7 days after a sprint's last write, uploaded or not: they are looked over
+    when the server starts and every 10 minutes, also while no sprint is shown in the cloud.
 - The cloud's policy applies only in a running HTTP server, and only after its first pull. The
   stdio server and the CLI never contact the cloud for secrets: a local secret resolves there with
   its own local policy, even where the cloud's is stricter, and a cloud-only secret is not found.

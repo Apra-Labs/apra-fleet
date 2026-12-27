@@ -39,6 +39,9 @@ import { getProvider } from '../providers/index.js';
 export const PROMPT_SCHEMA = 'fleet-sprint-prompt/1';
 export const LOG_SCHEMA = 'fleet-sprint-log/1';
 export const MAX_PROMPT_BYTES = 10_000_000;
+/** Of a longer local log line only its first and last 8,000 characters are kept in memory (4,000 are shown). */
+export const RAW_LINE_KEEP = 16_000;
+const LOG_READ_CHUNK = 4 * 1024 * 1024;
 export const MAX_LOG_PART_BYTES = 2_500_000;
 export const PART_CLOSE_LINES = 5000;
 export const PART_CLOSE_BYTES = 2_000_000;
@@ -64,7 +67,6 @@ const MAX_LOCAL_FILE_BYTES = 64 * 1024 * 1024;
 const PROMPTS_PER_PASS = 30;
 /** Texts longer than this are not searched for a secret broken over lines (that search costs memory per character). */
 const FLAT_SEARCH_MAX = 2_000_000;
-const ORPHAN_SWEEP_MS = 10 * 60 * 1000;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -276,7 +278,8 @@ export function packText(obj: unknown): PackedText {
 }
 
 /** A raw log entry of the local log file. */
-export interface LogEntry { atMs: number | null; msg: string }
+/** A line of the local log. `omitted`: characters of a very long line not kept in memory (its middle). */
+export interface LogEntry { atMs: number | null; msg: string; omitted?: number }
 export interface LogLine { at: string | null; step: string | null; text: string; cut?: { at: number; left: number } }
 
 /** The step whose time contains `atMs`; between two steps the one before; null before the first. */
@@ -290,7 +293,9 @@ export function stepAt(atMs: number | null, steps: { id: string; startMs: number
 export function logLine(e: LogEntry, steps: { id: string; startMs: number }[], clean: Clean): LogLine {
   const cleaned = clean(e.msg).replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ');
   const t = cutMiddle(cleaned, Math.max(0, cleaned.length - MAX_LINE_CHARS));
-  return { at: e.atMs === null ? null : new Date(e.atMs).toISOString(), step: stepAt(e.atMs, steps), text: t.text, ...(t.cut ? { cut: t.cut } : {}) };
+  const omitted = e.omitted && e.omitted > 0 ? e.omitted : 0;
+  const cut = t.cut ? { at: t.cut.at, left: t.cut.left + omitted } : null;
+  return { at: e.atMs === null ? null : new Date(e.atMs).toISOString(), step: stepAt(e.atMs, steps), text: t.text, ...(cut ? { cut } : {}) };
 }
 
 const PART_OVERHEAD = Buffer.byteLength(JSON.stringify({ schema: LOG_SCHEMA, part: 100, lines: [] }));
@@ -311,7 +316,8 @@ export function fillPart(lines: LogLine[], maxLines = PART_CLOSE_LINES, maxBytes
 
 // ------------------------------------------------------------------ state
 
-interface PendingPart { part: number; start: number; count: number }
+/** A closed part not taken yet: its lines by index and by bytes of the local log, so it is read again from the file, not kept. */
+interface PendingPart { part: number; start: number; count: number; byteStart: number; byteEnd: number }
 
 /** The texts record of one sprint, on disk until its texts are done. */
 interface TextsRecord {
@@ -354,7 +360,7 @@ export function readTextsState(file: string, c: DeviceCredentials): TextsState {
       viewId: r.viewId, projectId: r.projectId, generation: r.generation as number,
       endedAt: typeof r.endedAt === 'number' ? r.endedAt : null,
       closedParts: Math.min(int(r.closedParts), MAX_LOG_PARTS), openStart: int(r.openStart),
-      pending: Array.isArray(r.pending) ? r.pending.filter((x): x is PendingPart => isObj(x) && Number.isInteger(x.part) && Number.isInteger(x.start) && Number.isInteger(x.count)) : [],
+      pending: Array.isArray(r.pending) ? r.pending.filter((x): x is PendingPart => isObj(x) && [x.part, x.start, x.count, x.byteStart, x.byteEnd].every((v) => Number.isInteger(v) && (v as number) >= 0)) : [],
       ...(r.shut === true ? { shut: true as const } : {}),
       ...(r.openSent === true ? { openSent: true as const } : {}),
       ...(Number.isInteger(r.staleGen) ? { staleGen: r.staleGen as number, staleLists: int(r.staleLists) } : {}),
@@ -413,6 +419,8 @@ export interface CloudSprintTexts {
   logParts(runId: string, run: Obj | null): number;
   /** What changes when a prompt is numbered or a log line is written; '' while off. The views read the state again when it changes. */
   mark(runId: string): string;
+  /** Log lines of a sprint held in memory (the open part only) and log lines cleaned so far; for tests and diagnostics. */
+  logStats(runId: string): { held: number; cleaned: number };
   /** The newest generation of each project (an ended sprint gets no other news). */
   generations(list: { projectId: string; generation: number }[]): void;
   stop(): void;
@@ -421,9 +429,15 @@ export interface CloudSprintTexts {
 
 type Outcome = { kind: 'done' } | { kind: 'retry'; afterMs?: number } | { kind: 'drop' } | { kind: 'too_large' } | { kind: 'shut' } | { kind: 'off' } | { kind: 'wait' } | { kind: 'stale' };
 
+/** A line of the open part: kept raw (for a new cleaning) and as cleaned once. */
+interface LogItem extends LogEntry { byteStart: number; byteEnd: number; line?: LogLine; lineKey?: string }
 interface LiveLog {
+  /** Bytes of the local log read so far, and lines in them. */
   offset: number;
-  entries: LogEntry[];
+  count: number;
+  /** Lines from index `base` on (the open part); earlier ones are dropped. */
+  base: number;
+  entries: LogItem[];
   /** Line count and time of the last upload of the open part. */
   sentLines: number;
   sentAt: number;
@@ -457,15 +471,16 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
   let running: Promise<void> | null = null;
   let stopped = false;
   let limitDay = '';
-  let sweptAt = -Infinity;
   let cleanCache: { key: string; fn: Clean; gen: number } | null = null;
+  /** Log lines cleaned so far (each once per cleaning and step list). */
+  let cleanedLines = 0;
   /** run id + n -> the role text the prompt was first sent with, so its final version says the same. */
   const roleOfPrompt = new Map<string, string | null>();
 
   const once = (key: string, msg: string): void => { if (!said.has(key)) { if (said.size > 1000) said.clear(); said.add(key); deps.log(msg); } };
   const liveOf = (id: string): Live => {
     let l = live.get(id);
-    if (!l) { l = { rowTaken: false, run: null, log: { offset: 0, entries: [], sentLines: 0, sentAt: 0, sentFinal: false, openKey: '', open: [] }, sentPrompts: new Map(), retryAt: 0, attempt: 0 }; live.set(id, l); }
+    if (!l) { l = { rowTaken: false, run: null, log: { offset: 0, count: 0, base: 0, entries: [], sentLines: 0, sentAt: 0, sentFinal: false, openKey: '', open: [] }, sentPrompts: new Map(), retryAt: 0, attempt: 0 }; live.set(id, l); }
     return l;
   };
   function loadState(c: DeviceCredentials): TextsState {
@@ -509,40 +524,109 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
 
   // ---------------------------------------------------------------- the log
 
-  /** Reads what was appended to the local log since the last read; complete lines only. True: the file began anew (texts were off meanwhile). */
-  function readLog(id: string, l: LiveLog, rec?: TextsRecord): boolean {
+  /** A local log line as an entry; a very long one keeps only its beginning and end. */
+  function entryOf(raw: string): LogEntry | null {
+    try {
+      const v = JSON.parse(raw);
+      if (!isObj(v) || typeof v.msg !== 'string') return null;
+      const ms = Date.parse(String(v.at ?? ''));
+      const atMs = Number.isFinite(ms) ? ms : null;
+      if (v.msg.length <= RAW_LINE_KEEP) return { atMs, msg: v.msg };
+      const half = RAW_LINE_KEEP / 2;
+      return { atMs, msg: `${v.msg.slice(0, half)}\n${v.msg.slice(-half)}`, omitted: v.msg.length - RAW_LINE_KEEP - 1 };
+    } catch {
+      return null;
+    }
+  }
+
+  function resetLog(l: LiveLog): void { l.offset = 0; l.count = 0; l.base = 0; l.entries = []; l.openKey = ''; l.open = []; }
+
+  /**
+   * Reads what was appended to the local log since the last read, complete lines only, in steps of
+   * at most 4 MB; keeps only the lines from `keepFrom` on. True: the file began anew (texts were off
+   * meanwhile).
+   */
+  function readLog(id: string, l: LiveLog, rec: TextsRecord): boolean {
     const file = path.join(runDir(id), SPRINT_TEXTS_LOG_FILE);
     let fd: number | null = null;
+    let reset = false;
     try {
       const size = fs.statSync(file).size;
-      let reset = false;
-      if (size < l.offset) { l.offset = 0; l.entries = []; reset = true; }
-      if (size === l.offset) return reset;
+      if (size < l.offset) { resetLog(l); reset = true; }
       fd = fs.openSync(file, 'r');
-      const len = Math.min(size - l.offset, 32 * 1024 * 1024);
-      const buf = Buffer.alloc(len);
-      const got = fs.readSync(fd, buf, 0, len, l.offset);
-      const text = buf.subarray(0, got).toString('utf-8');
-      const end = text.lastIndexOf('\n');
-      if (end < 0) return reset;
-      if (l.offset === 0 && rec) {
-        // Read from the start: another first line than the one the record knows is a log that began anew.
-        const head = createHash('sha256').update(text.slice(0, text.indexOf('\n'))).digest('hex');
-        if (rec.logHead !== undefined && rec.logHead !== head) reset = true;
-        if (rec.logHead !== head) { rec.logHead = head; save(); }
+      while (l.offset < size) {
+        const len = Math.min(size - l.offset, LOG_READ_CHUNK);
+        const buf = Buffer.alloc(len);
+        const got = fs.readSync(fd, buf, 0, len, l.offset);
+        const end = buf.subarray(0, got).lastIndexOf(0x0a);
+        if (end < 0) {
+          // One line longer than a read: skipped whole when it ends, never kept.
+          const more = Buffer.alloc(Math.min(size - l.offset - got, 64 * 1024 * 1024));
+          const g2 = fs.readSync(fd, more, 0, more.length, l.offset + got);
+          const e2 = more.subarray(0, g2).indexOf(0x0a);
+          if (e2 < 0) break;
+          const whole = Buffer.concat([buf.subarray(0, got), more.subarray(0, e2)]);
+          pushLine(l, rec, whole, l.offset, l.offset + got + e2 + 1);
+          l.offset += got + e2 + 1;
+          continue;
+        }
+        let at = 0;
+        const chunk = buf.subarray(0, end + 1);
+        if (l.offset === 0 && l.count === 0) {
+          // From the start: another first line than the one the record knows is a log that began anew.
+          const first = chunk.indexOf(0x0a);
+          const head = createHash('sha256').update(chunk.subarray(0, first)).digest('hex');
+          if (rec.logHead !== undefined && rec.logHead !== head) reset = true;
+          if (rec.logHead !== head) { rec.logHead = head; save(); }
+        }
+        while (at <= end) {
+          const nl = chunk.indexOf(0x0a, at);
+          pushLine(l, rec, chunk.subarray(at, nl), l.offset + at, l.offset + nl + 1);
+          at = nl + 1;
+        }
+        l.offset += end + 1;
       }
-      for (const line of text.slice(0, end).split('\n')) {
-        try {
-          const v = JSON.parse(line);
-          if (isObj(v) && typeof v.msg === 'string') { const ms = Date.parse(String(v.at ?? '')); l.entries.push({ atMs: Number.isFinite(ms) ? ms : null, msg: v.msg }); }
-        } catch { /* a broken line is left out */ }
-      }
-      l.offset += Buffer.byteLength(text.slice(0, end + 1));
       return reset;
     } catch {
       // No log (any more): when lines were read before, it begins anew.
-      if (l.offset > 0) { l.offset = 0; l.entries = []; return true; }
-      return false;
+      if (l.offset > 0) { resetLog(l); return true; }
+      return reset;
+    } finally {
+      if (fd !== null) try { fs.closeSync(fd); } catch { /* closed */ }
+    }
+  }
+
+  function pushLine(l: LiveLog, rec: TextsRecord, raw: Buffer, byteStart: number, byteEnd: number): void {
+    const e = entryOf(raw.toString('utf-8'));
+    if (!e) return;
+    const index = l.count++;
+    // Lines of parts already closed are not kept; they are read again from the file when needed.
+    if (index < rec.openStart) { l.base = l.count; return; }
+    if (l.entries.length === 0) l.base = index;
+    l.entries.push({ ...e, byteStart, byteEnd });
+  }
+
+  /** The lines of a closed part, read again from the local log. */
+  function readPart(id: string, p: PendingPart): LogEntry[] | null {
+    const file = path.join(runDir(id), SPRINT_TEXTS_LOG_FILE);
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(file, 'r');
+      const buf = Buffer.alloc(p.byteEnd - p.byteStart);
+      const got = fs.readSync(fd, buf, 0, buf.length, p.byteStart);
+      if (got !== buf.length) return null;
+      const out: LogEntry[] = [];
+      let at = 0;
+      while (at < buf.length) {
+        let nl = buf.indexOf(0x0a, at);
+        if (nl < 0) nl = buf.length;
+        const e = entryOf(buf.subarray(at, nl).toString('utf-8'));
+        if (e) out.push(e);
+        at = nl + 1;
+      }
+      return out.length === p.count ? out : null;
+    } catch {
+      return null;
     } finally {
       if (fd !== null) try { fs.closeSync(fd); } catch { /* closed */ }
     }
@@ -559,43 +643,59 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     return { steps, limitMs };
   }
 
-  /** Closes the parts that are full; the open part is from openStart to `limit`. */
+  /** Closes the parts that are full; the open part is from openStart to `limit`. Each line is cleaned once per cleaning and step list. */
   function splitLog(id: string, rec: TextsRecord, l: Live, clean: Clean): { lines: LogLine[]; limit: number } {
-    const reset = readLog(id, l.log, rec);
-    const entries = l.log.entries;
-    if (reset || rec.openStart > entries.length) {
+    const log = l.log;
+    const reset = readLog(id, log, rec);
+    if (reset || rec.openStart > log.count) {
       // The local log began anew (texts were off meanwhile): what of the open part is in the cloud stays a part of its own.
       if (rec.openSent && rec.closedParts < MAX_LOG_PARTS) rec.closedParts++;
       delete rec.openSent;
       rec.openStart = 0;
       rec.pending = [];
-      l.log.sentLines = 0;
-      l.log.sentAt = 0;
+      log.sentLines = 0;
+      log.sentAt = 0;
       save();
+      // Read again from the start with the new boundary.
+      resetLog(log);
+      readLog(id, log, rec);
     }
     const { steps, limitMs } = stepsOf(id, l);
-    let limit = entries.length;
-    if (limitMs !== Infinity) { limit = rec.openStart; while (limit < entries.length && entries[limit].atMs !== null && (entries[limit].atMs as number) <= limitMs) limit++; }
+    const lineKey = `${cleanCache?.gen ?? 0}|${steps.length}`;
+    const item = (i: number): LogItem => log.entries[i - log.base];
+    const lineAt = (i: number): LogLine => {
+      const it = item(i);
+      if (it.lineKey !== lineKey || !it.line) { it.line = logLine(it, steps, clean); it.lineKey = lineKey; cleanedLines++; }
+      return it.line;
+    };
+    let limit = log.count;
+    if (limitMs !== Infinity) { limit = rec.openStart; while (limit < log.count && item(limit).atMs !== null && (item(limit).atMs as number) <= limitMs) limit++; }
     let changed = false;
     while (rec.closedParts < MAX_LOG_PARTS && rec.openStart < limit) {
-      const lines = entries.slice(rec.openStart, limit).map((e) => logLine(e, steps, clean));
+      const lines: LogLine[] = [];
+      for (let i = rec.openStart; i < limit; i++) lines.push(lineAt(i));
       const { take, full } = fillPart(lines);
       if (!full) break;
-      rec.pending.push({ part: rec.closedParts + 1, start: rec.openStart, count: take });
+      rec.pending.push({ part: rec.closedParts + 1, start: rec.openStart, count: take, byteStart: item(rec.openStart).byteStart, byteEnd: item(rec.openStart + take - 1).byteEnd });
       rec.closedParts++;
       rec.openStart += take;
+      // The closed lines leave memory; the part is read again from the file for its upload.
+      log.entries.splice(0, rec.openStart - log.base);
+      log.base = rec.openStart;
       delete rec.openSent;
-      l.log.sentLines = 0;
-      l.log.sentAt = 0;
+      log.sentLines = 0;
+      log.sentAt = 0;
       changed = true;
     }
     if (changed) save();
-    const key = `${rec.closedParts}|${rec.openStart}|${limit}|${steps.length}|${cleanCache?.gen ?? 0}`;
-    if (key !== l.log.openKey) {
-      l.log.open = rec.closedParts < MAX_LOG_PARTS ? entries.slice(rec.openStart, limit).map((e) => logLine(e, steps, clean)) : [];
-      l.log.openKey = key;
+    const key = `${rec.closedParts}|${rec.openStart}|${limit}|${lineKey}`;
+    if (key !== log.openKey) {
+      const open: LogLine[] = [];
+      if (rec.closedParts < MAX_LOG_PARTS) for (let i = rec.openStart; i < limit; i++) open.push(lineAt(i));
+      log.open = open;
+      log.openKey = key;
     }
-    return { lines: l.log.open, limit };
+    return { lines: log.open, limit };
   }
 
   function partsOf(rec: TextsRecord, openLines: number): number {
@@ -702,9 +802,15 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     const { lines: open } = splitLog(id, rec, l, clean);
     while (rec.pending.length) {
       const p = rec.pending[0];
-      readLog(id, l.log);
       const { steps } = stepsOf(id, l);
-      const part = { schema: LOG_SCHEMA, part: p.part, lines: l.log.entries.slice(p.start, p.start + p.count).map((e) => logLine(e, steps, clean)) };
+      const entries = readPart(id, p);
+      if (!entries) {
+        once(`${rec.viewId}:partgone:${p.part}`, `cloud sprint texts: log part ${p.part} of sprint view ${rec.viewId} can no longer be read; it is dropped`);
+        rec.pending.shift();
+        save();
+        continue;
+      }
+      const part = { schema: LOG_SCHEMA, part: p.part, lines: entries.map((e) => logLine(e, steps, clean)) };
       const packed = packText(part);
       const a = packed.raw > MAX_LOG_PART_BYTES ? { kind: 'too_large' as const } : await upload(c, rec, `log part ${p.part}`, { piece: 'log', part: p.part }, packed);
       if (a.kind === 'too_large') { once(`${rec.viewId}:part:${p.part}`, `cloud sprint texts: log part ${p.part} of sprint view ${rec.viewId} is too large; it is dropped`); }
@@ -779,24 +885,6 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
     try { return !fs.readdirSync(runDir(id)).some((f) => /^[0-9]+\.jsonl$/.test(f)); } catch { return true; }
   }
 
-  function sweepOrphans(st: TextsState): void {
-    if (now() - sweptAt < ORPHAN_SWEEP_MS) return;
-    sweptAt = now();
-    let dirs: string[] = [];
-    try { dirs = fs.readdirSync(paths.root); } catch { return; }
-    const known = new Set(Object.keys(st.sprints).map((id) => path.basename(runDir(id))));
-    for (const id of live.keys()) known.add(path.basename(runDir(id)));
-    for (const d of dirs) {
-      if (known.has(d)) continue;
-      const dir = path.join(paths.root, d);
-      try {
-        const newest = Math.max(fs.statSync(dir).mtimeMs, ...fs.readdirSync(dir).map((f) => fs.statSync(path.join(dir, f)).mtimeMs));
-        // Never shown in the cloud (no project matched it) and silent for a week.
-        if (now() - newest > AFTER_END_MS) fs.rmSync(dir, { recursive: true, force: true });
-      } catch { /* the next sweep */ }
-    }
-  }
-
   async function pass(): Promise<void> {
     const c = deps.readCredentials();
     if (!c || !deps.switch.on()) return;
@@ -851,7 +939,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
       if (rec.staleGen !== undefined) { delete rec.staleGen; delete rec.staleLists; save(); }
       if (finished(id, rec, l)) dropSprint(st, id);
     }
-    sweepOrphans(st);
+    // Folders of sprints never shown in the cloud are swept by the switch's own look-over (cloud-texts-switch.ts).
   }
 
   function wanted(): boolean {
@@ -927,6 +1015,7 @@ export function createCloudSprintTexts(deps: CloudSprintTextsDeps): CloudSprintT
         return 0;
       }
     },
+    logStats(runId) { return { held: live.get(runId)?.log.entries.length ?? 0, cleaned: cleanedLines }; },
     mark(runId) {
       if (!deps.switch.on()) return '';
       const dir = runDir(runId);
