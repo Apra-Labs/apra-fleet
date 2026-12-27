@@ -29,9 +29,15 @@ export function run(cmd, cwd, env) {
     });
 }
 
-/** Run a sandbox setup step; throw with the exit detail and both streams when it fails. */
-export async function runOrThrow(sb, cmd, cwd) {
-    const r = await run(cmd, cwd, sb.env);
+/** A quoted reference to environment variable `name`, for the shell run() uses (cmd.exe on Windows). */
+export const envRef = (name) => (process.platform === 'win32' ? `"%${name}%"` : `"$${name}"`);
+
+/**
+ * Run a sandbox setup step; throw with the exit detail and both streams when it fails.
+ * Paths and URLs go in `vars` and are named in `cmd` with envRef(), so no path is ever shell text.
+ */
+export async function runOrThrow(sb, cmd, cwd, vars = {}) {
+    const r = await run(cmd, cwd, { ...sb.env, ...vars });
     if (r.ok) return r.stdout.trim();
     throw new Error(`sandbox setup: '${cmd}' failed in ${cwd} (code=${r.code} signal=${r.signal} killed=${r.killed} after ${r.ms}ms):
 stdout: ${r.stdout.trim() || '(empty)'}

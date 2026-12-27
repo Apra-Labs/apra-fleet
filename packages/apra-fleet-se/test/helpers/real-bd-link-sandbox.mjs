@@ -14,9 +14,9 @@ import path from 'node:path';
 import { createBeadsScope } from '../../fleet-sprint/beads-scope.mjs';
 import { parseBdJson } from '../../fleet-sprint/runner.js';
 import { bdChildEnv } from './bd-replay.mjs';
-import { run, runOrThrow } from './real-bd-run.mjs';
+import { envRef, run, runOrThrow } from './real-bd-run.mjs';
 
-export { run, runOrThrow };
+export { envRef, run, runOrThrow };
 
 export function bdAvailable() {
     // A PATH lookup, not `bd version`: any bd invocation records an event
@@ -94,13 +94,13 @@ export async function buildScenario() {
     await runOrThrow(sb, 'git config --global user.email link-guard@test.local', sb.root);
     await runOrThrow(sb, 'git config --global commit.gpgsign false', sb.root);
     await enableWindowsLongPaths(sb);
-    await runOrThrow(sb, `git init -q --bare -b main "${sb.remote}"`, sb.root);
+    await runOrThrow(sb, `git init -q --bare -b main ${envRef('SB_REMOTE')}`, sb.root, { SB_REMOTE: sb.remote });
     // A real file URL (file:///C:/... on Windows): `bd init` only adopts
     // git origin as its dolt remote when the URL parses.
     const url = fileUrl(sb.remote);
     fs.mkdirSync(A);
     await runOrThrow(sb, 'git init -q -b main', A);
-    await runOrThrow(sb, `git remote add origin "${url}"`, A);
+    await runOrThrow(sb, `git remote add origin ${envRef('SB_URL')}`, A, { SB_URL: url });
     await runOrThrow(sb, 'git commit -q --allow-empty -m init', A);
     await runOrThrow(sb, 'git push -q origin main', A);
     await runOrThrow(sb, 'bd init --prefix lg', A);
@@ -116,7 +116,7 @@ export async function buildScenario() {
     await runOrThrow(sb, `bd dep add ${ids.Z} ${ids.X}`, A);
     await runOrThrow(sb, 'bd dolt push', A);
     fs.mkdirSync(B);
-    await runOrThrow(sb, `git clone -q "${url}" .`, B);
+    await runOrThrow(sb, `git clone -q ${envRef('SB_URL')} .`, B, { SB_URL: url });
     await runOrThrow(sb, 'bd bootstrap --yes', B);
 
     await runOrThrow(sb, `bd update ${ids.C} --parent ${ids.P}`, A);
@@ -181,7 +181,7 @@ export const pushOptsFor = (eng) => ({
 export async function remoteLinks(sb, name) {
     const dir = path.join(sb.root, name);
     fs.mkdirSync(dir);
-    await runOrThrow(sb, `git clone -q "${fileUrl(sb.remote)}" .`, dir);
+    await runOrThrow(sb, `git clone -q ${envRef('SB_URL')} .`, dir, { SB_URL: fileUrl(sb.remote) });
     await runOrThrow(sb, 'bd bootstrap --yes', dir);
     return linksOf(sb, dir);
 }

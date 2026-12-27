@@ -39,7 +39,7 @@ import {
     createSandbox as createSharedSandbox,
     assertSandboxOwnsEnv,
     initRemote,
-    runOrThrow,
+    envRef, runOrThrow,
     createBead,
     issueIds,
     pause,
@@ -62,7 +62,7 @@ async function buildScenario({ unpushedOnB = false } = {}) {
     const url = await initRemote(sb);
     fs.mkdirSync(A);
     await runOrThrow(sb, 'git init -q -b main', A);
-    await runOrThrow(sb, `git remote add origin "${url}"`, A);
+    await runOrThrow(sb, `git remote add origin ${envRef('SB_URL')}`, A, { SB_URL: url });
     await runOrThrow(sb, 'git commit -q --allow-empty -m init', A);
     await runOrThrow(sb, 'git push -q origin main', A);
     await runOrThrow(sb, 'bd init --prefix fi', A);
@@ -76,7 +76,7 @@ async function buildScenario({ unpushedOnB = false } = {}) {
     await runOrThrow(sb, 'bd dolt push', A);
 
     fs.mkdirSync(B);
-    await runOrThrow(sb, `git clone -q "${url}" .`, B);
+    await runOrThrow(sb, `git clone -q ${envRef('SB_URL')} .`, B, { SB_URL: url });
     await runOrThrow(sb, 'bd bootstrap --yes', B);
     await runOrThrow(sb, 'bd dolt pull', B);
 

@@ -74,7 +74,7 @@ import {
     assertSandboxOwnsEnv,
     initRemote,
     run,
-    runOrThrow,
+    envRef, runOrThrow,
     createBead,
     issueIds,
     pause,
@@ -101,7 +101,7 @@ async function buildScenario({ unpushedOnB = false, prune = false, onB = null } 
     const url = await initRemote(sb);
     fs.mkdirSync(A);
     await runOrThrow(sb, 'git init -q -b main', A);
-    await runOrThrow(sb, `git remote add origin "${url}"`, A);
+    await runOrThrow(sb, `git remote add origin ${envRef('SB_URL')}`, A, { SB_URL: url });
     await runOrThrow(sb, 'git commit -q --allow-empty -m init', A);
     await runOrThrow(sb, 'git push -q origin main', A);
     await runOrThrow(sb, 'bd init --prefix fr', A);
@@ -119,7 +119,7 @@ async function buildScenario({ unpushedOnB = false, prune = false, onB = null } 
     await runOrThrow(sb, 'bd dolt push', A);
 
     fs.mkdirSync(B);
-    await runOrThrow(sb, `git clone -q "${url}" .`, B);
+    await runOrThrow(sb, `git clone -q ${envRef('SB_URL')} .`, B, { SB_URL: url });
     await runOrThrow(sb, 'bd bootstrap --yes', B);
     ids.b = await createBead(sb, 'from B', B);
     await runOrThrow(sb, 'bd dolt push', B);
@@ -129,12 +129,12 @@ async function buildScenario({ unpushedOnB = false, prune = false, onB = null } 
     // The rewrite: an independent database carrying A's issues, written over
     // the remote's data.
     const exportFile = path.join(sb.root, 'a-export.jsonl');
-    await runOrThrow(sb, `bd export --all -o "${exportFile}"`, A);
+    await runOrThrow(sb, `bd export --all -o ${envRef('SB_FILE')}`, A, { SB_FILE: exportFile });
     fs.mkdirSync(A2);
     await runOrThrow(sb, 'git init -q -b main', A2);
     await runOrThrow(sb, 'bd init --prefix fr', A2);
-    await runOrThrow(sb, `bd import "${exportFile}"`, A2);
-    await runOrThrow(sb, `bd dolt remote add origin "${url}"`, A2);
+    await runOrThrow(sb, `bd import ${envRef('SB_FILE')}`, A2, { SB_FILE: exportFile });
+    await runOrThrow(sb, `bd dolt remote add origin ${envRef('SB_URL')}`, A2, { SB_URL: url });
     await runOrThrow(sb, 'bd dolt remote reset-data origin --yes', A2);
 
     let unpushedId = null;

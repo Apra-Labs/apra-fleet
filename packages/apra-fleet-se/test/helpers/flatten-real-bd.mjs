@@ -14,9 +14,9 @@ import { spawnSync } from 'node:child_process';
 
 import { getSeCommands } from '../../fleet-sprint/se-os-commands.mjs';
 import { bdChildEnv } from './bd-replay.mjs';
-import { run, runOrThrow } from './real-bd-run.mjs';
+import { envRef, run, runOrThrow } from './real-bd-run.mjs';
 
-export { run, runOrThrow };
+export { envRef, run, runOrThrow };
 
 export function bdAvailable() {
     // A PATH lookup, not `bd version`: any bd invocation records state under
@@ -80,7 +80,7 @@ export async function initRemote(sb, name = 'Flatten Recovery') {
     // dolt's git remote cache inside .beads passes MAX_PATH on Windows; this
     // is the member-side fix the product names on that failure (longPathHint).
     if (process.platform === 'win32') await runOrThrow(sb, 'git config --global core.longpaths true', sb.root);
-    await runOrThrow(sb, `git init -q --bare -b main "${sb.remote}"`, sb.root);
+    await runOrThrow(sb, `git init -q --bare -b main ${envRef('SB_REMOTE')}`, sb.root, { SB_REMOTE: sb.remote });
     return `file://${sb.remote.split(path.sep).join('/')}`;
 }
 

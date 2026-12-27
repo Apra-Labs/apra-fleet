@@ -37,7 +37,7 @@ import { getSeCommands } from '../fleet-sprint/se-os-commands.mjs';
 import { BeadsFlattenRecoveryRefusedError } from '../fleet-sprint/errors.mjs';
 import { FLATTEN_BACKUP_PREFIX, FLATTEN_RECOVERY_WARNING_PREFIX } from '../fleet-sprint/beads-flatten-recovery.mjs';
 import { bdChildEnv } from './helpers/bd-replay.mjs';
-import { run, runOrThrow } from './helpers/real-bd-run.mjs';
+import { envRef, run, runOrThrow } from './helpers/real-bd-run.mjs';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 
@@ -98,34 +98,34 @@ async function buildScenario({ unpushedOnB = false } = {}) {
     // dolt's git remote cache inside .beads passes MAX_PATH on Windows; this
     // is the member-side fix the product names on that failure (longPathHint).
     if (process.platform === 'win32') await runOrThrow(sb, 'git config --global core.longpaths true', sb.root);
-    await runOrThrow(sb, `git init -q --bare -b main "${sb.remote}"`, sb.root);
+    await runOrThrow(sb, `git init -q --bare -b main ${envRef('SB_REMOTE')}`, sb.root, { SB_REMOTE: sb.remote });
     const url = `file://${sb.remote.split(path.sep).join('/')}`;
     fs.mkdirSync(A);
     await runOrThrow(sb, 'git init -q -b main', A);
-    await runOrThrow(sb, `git remote add origin "${url}"`, A);
+    await runOrThrow(sb, `git remote add origin ${envRef('SB_URL')}`, A, { SB_URL: url });
     await runOrThrow(sb, 'git commit -q --allow-empty -m init', A);
     await runOrThrow(sb, 'git push -q origin main', A);
     await runOrThrow(sb, 'bd init --prefix lp', A);
-    await runOrThrow(sb, `bd config set sync.remote ${url}`, A);
+    await runOrThrow(sb, `bd config set sync.remote ${envRef('SB_URL')}`, A, { SB_URL: url });
     await createBead(sb, 'from A one', A);
     await createBead(sb, 'from A two', A);
     await runOrThrow(sb, 'bd dolt push', A);
 
     fs.mkdirSync(B);
-    await runOrThrow(sb, `git clone -q "${url}" .`, B);
+    await runOrThrow(sb, `git clone -q ${envRef('SB_URL')} .`, B, { SB_URL: url });
     await runOrThrow(sb, 'bd bootstrap --yes', B);
-    await runOrThrow(sb, `bd config set sync.remote ${url}`, B);
+    await runOrThrow(sb, `bd config set sync.remote ${envRef('SB_URL')}`, B, { SB_URL: url });
     await createBead(sb, 'from B', B);
     await runOrThrow(sb, 'bd dolt push', B);
     await runOrThrow(sb, 'bd dolt pull', A);
 
     const exportFile = path.join(sb.root, 'a-export.jsonl');
-    await runOrThrow(sb, `bd export --all -o "${exportFile}"`, A);
+    await runOrThrow(sb, `bd export --all -o ${envRef('SB_FILE')}`, A, { SB_FILE: exportFile });
     fs.mkdirSync(A2);
     await runOrThrow(sb, 'git init -q -b main', A2);
     await runOrThrow(sb, 'bd init --prefix lp', A2);
-    await runOrThrow(sb, `bd import "${exportFile}"`, A2);
-    await runOrThrow(sb, `bd dolt remote add origin "${url}"`, A2);
+    await runOrThrow(sb, `bd import ${envRef('SB_FILE')}`, A2, { SB_FILE: exportFile });
+    await runOrThrow(sb, `bd dolt remote add origin ${envRef('SB_URL')}`, A2, { SB_URL: url });
     await runOrThrow(sb, 'bd dolt remote reset-data origin --yes', A2);
 
     const unpushedId = unpushedOnB ? await createBead(sb, 'unpushed on B', B) : null;
