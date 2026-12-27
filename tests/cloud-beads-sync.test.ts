@@ -1443,3 +1443,98 @@ describe('an export stopped at its limit', () => {
     sync.stop();
   });
 });
+
+// ------------------------------------------------------------------ supervisor export
+
+describe("the supervisor's backlog export (cloud outbox)", () => {
+  const header = (over: Record<string, unknown> = {}) => ({ workFolder: '/work/backlog', member: 'backlog', exportedAt: '2026-12-01T10:00:00.000Z', checkedAt: '2026-12-01T09:59:58.000Z', remoteTip: 'feedfacefeedfacefeedfacefeedfacefeedface', bdVersion: '1.3.4', issuePrefix: 'foo', ...over });
+  const fileText = () => [JSON.stringify({ _type: 'fleet-backlog-export', schema: 1, ...header() }), issue('foo-f1'), issue('bar-z1')].join('\n');
+
+  it('a supervised project is read from the export: no bd command, no clone-use check, header values uploaded', async () => {
+    const asked: boolean[] = [];
+    let cloneChecks = 0;
+    const sync = makeSync({
+      supervisedBacklog: async (_a: Agent, o: { refresh: boolean }) => { asked.push(o.refresh); return { header: header(), text: fileText() }; },
+      cloneUse: async () => { cloneChecks++; return 'in-use'; },
+    });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(commands).toEqual([]);
+    expect(cloneChecks).toBe(0);
+    expect(asked).toEqual([true]);
+    expect(cloud.reports.map((r) => (r.beads as Record<string, unknown>).state)).toEqual(['checking-tools', 'pulling', 'uploading', 'ready']);
+    expect(cloud.uploadLinks[0]).toMatchObject({ remoteTip: header().remoteTip, exportedAt: header().exportedAt, bdVersion: '1.3.4', prefix: 'foo', issueCount: 1 });
+    expect(cloud.reports.at(-1)!.beads).toMatchObject({ checkedAt: Date.parse(header().checkedAt) });
+    expect(JSON.parse(cloud.puts[0].text).issues.map((i: { id: string }) => i.id)).toEqual(['foo-f1']);
+  });
+
+  it('a project without a supervisor export: today\'s path (bd in the clone, held back while a sprint uses it)', async () => {
+    const sync = makeSync({ supervisedBacklog: async () => null, cloneUse: async () => 'in-use' });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.uploadLinks).toHaveLength(0);
+    expect(logs.some((l) => l.includes('a sprint uses the backlog clone'))).toBe(true);
+    const free = makeSync({ supervisedBacklog: async () => null });
+    free.hint(2);
+    await advance(free, 10);
+    expect(commands).toContain(BEADS_COMMANDS.export);
+  });
+
+  it('a prefix unknown to the cloud is read from the header and sent', async () => {
+    cloud.projects = [project({ prefix: null })];
+    const sync = makeSync({ supervisedBacklog: async () => ({ header: header(), text: fileText() }) });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(commands).toEqual([]);
+    expect(cloud.reports.some((r) => (r.beads as Record<string, unknown>).prefix === 'foo')).toBe(true);
+    expect(cloud.puts).toHaveLength(1);
+  });
+
+  it('a bd version off the pin in the header is a tool_version_mismatch', async () => {
+    const sync = makeSync({ supervisedBacklog: async () => ({ header: header({ bdVersion: '1.2.0' }), text: fileText() }) });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect((cloud.reports.at(-1)!.beads as Record<string, unknown>).state).toBe('tool_version_mismatch');
+    expect(cloud.puts).toHaveLength(0);
+  });
+
+  it('a new export file starts a pass for the supervised project only, without asking the supervisor or reading the list', async () => {
+    cloud.projects = [project({ setup: { mode: 'checkout', requestedAt: 2000, state: 'ready' } })];
+    writeBeadsState(stateFile, { version: 1, binding: { deviceId: 'dev-1', workspaceId: 'ws1' }, projects: { p1: { generation: 1, setupDoneFor: 2000, seenRequestedAt: 2000, handledRefreshSeq: 0, state: 'ready' } } });
+    let text = fileText();
+    const asked: boolean[] = [];
+    const sync = makeSync({ supervisedBacklog: async (_a: Agent, o: { refresh: boolean }) => { asked.push(o.refresh); return { header: header(), text }; } });
+    sync.hint(1);
+    await advance(sync, 10);
+    expect(cloud.puts).toHaveLength(1);
+    const reads = cloud.beadsReads;
+    text = [JSON.stringify({ _type: 'fleet-backlog-export', schema: 1, ...header() }), issue('foo-f1'), issue('foo-f2')].join('\n');
+    await advance(sync, 120_000);
+    await sync.exportFile();
+    await sync.idle();
+    expect(cloud.beadsReads).toBe(reads);
+    expect(asked).toEqual([true, false]);
+    expect(cloud.puts).toHaveLength(2);
+    expect(commands).toEqual([]);
+  });
+
+  it('a new export file before any list: a normal pass runs instead', async () => {
+    const sync = makeSync({ supervisedBacklog: async () => ({ header: header(), text: fileText() }) });
+    await sync.exportFile();
+    await advance(sync, 10);
+    expect(cloud.beadsReads).toBe(1);
+    expect(cloud.puts).toHaveLength(1);
+  });
+
+  it('a new export file never runs bd for a project read with bd', async () => {
+    cloud.projects = [project({ setup: { mode: 'checkout', requestedAt: 2000, state: 'ready' } })];
+    writeBeadsState(stateFile, { version: 1, binding: { deviceId: 'dev-1', workspaceId: 'ws1' }, projects: { p1: { generation: 1, setupDoneFor: 2000, seenRequestedAt: 2000, handledRefreshSeq: 0, state: 'ready' } } });
+    const sync = makeSync({ supervisedBacklog: async () => null });
+    sync.hint(1);
+    await advance(sync, 10);
+    commands = [];
+    await sync.exportFile();
+    await sync.idle();
+    expect(commands).toEqual([]);
+  });
+});

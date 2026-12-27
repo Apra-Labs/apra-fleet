@@ -1,0 +1,218 @@
+/**
+ * The cloud outbox (src/services/cloud-outbox.ts), the shared hand-off from
+ * the supervisor to the fleet server: the switch on and off, the watch with
+ * its debounce, the fallback look at a normal pass, the backlog kind's reader,
+ * and the names both sides must agree on. Temp folders only.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  CLOUD_OUTBOX_DIR,
+  CLOUD_OUTBOX_SWITCH_FILE,
+  BACKLOG_EXPORT_HEADER_TYPE,
+  BACKLOG_EXPORT_SCHEMA,
+  BACKLOG_EXPORT_REFRESH_ROUTE,
+  cloudOutboxPaths,
+  createOutboxWatcher,
+  createSupervisedBacklog,
+  outboxFiles,
+  readBacklogExport,
+  turnOutboxOff,
+  turnOutboxOn,
+} from '../src/services/cloud-outbox.js';
+import { withOutbox } from '../src/services/cloud-secret-sync.js';
+import type { CloudBeadsSync } from '../src/services/cloud-beads-sync.js';
+import type { Agent } from '../src/types.js';
+import * as seOutbox from '../packages/apra-fleet-se/src/supervisor/cloud-outbox.mjs';
+import * as seExport from '../packages/apra-fleet-se/src/supervisor/backlog-export.mjs';
+import { ROUTE_POLICY } from '../packages/apra-fleet-se/src/supervisor/auth.mjs';
+
+const ended = vi.hoisted(() => ({ value: null as null | 'left' | 'off' }));
+vi.mock('../src/services/cloud-joined.js', async (orig) => ({ ...(await orig<typeof import('../src/services/cloud-joined.js')>()), cloudSyncEnded: () => ended.value }));
+const { startCloudServices } = await import('../src/services/cloud-startup.js');
+
+let dataDir: string;
+const workFolder = '/work/backlog';
+const agent = { id: 'local-1', friendlyName: 'backlog', agentType: 'local', workFolder } as unknown as Agent;
+
+beforeEach(() => { dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-outbox-')); ended.value = null; });
+afterEach(() => { fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+const p = () => cloudOutboxPaths(dataDir);
+function writeExport(name = seExport.backlogExportName(workFolder), over: Record<string, unknown> = {}, body = '{"id":"foo-1"}') {
+  const file = path.join(p().kindDir('backlog'), name);
+  fs.writeFileSync(file, `${JSON.stringify({ _type: BACKLOG_EXPORT_HEADER_TYPE, schema: BACKLOG_EXPORT_SCHEMA, workFolder, member: 'backlog', exportedAt: new Date().toISOString(), checkedAt: null, remoteTip: 'abc', bdVersion: '1.3.4', issuePrefix: 'foo', ...over })}\n${body}\n`);
+  return file;
+}
+
+describe('the names both sides agree on', () => {
+  it('the switch, folder, kind, header and route match the supervisor', () => {
+    expect(seOutbox.CLOUD_OUTBOX_SWITCH_FILE).toBe(CLOUD_OUTBOX_SWITCH_FILE);
+    expect(seOutbox.CLOUD_OUTBOX_DIR).toBe(CLOUD_OUTBOX_DIR);
+    expect(seExport.BACKLOG_EXPORT_KIND).toBe('backlog');
+    expect(seExport.BACKLOG_EXPORT_HEADER_TYPE).toBe(BACKLOG_EXPORT_HEADER_TYPE);
+    expect(seExport.BACKLOG_EXPORT_SCHEMA).toBe(BACKLOG_EXPORT_SCHEMA);
+    expect(ROUTE_POLICY.some((r: { method: string; path: string }) => r.method === 'POST' && r.path === BACKLOG_EXPORT_REFRESH_ROUTE)).toBe(true);
+    expect(seOutbox.cloudOutboxPaths(dataDir).switchFile).toBe(p().switchFile);
+  });
+});
+
+describe('the switch', () => {
+  it('on: the switch and the owner-only folders; off: the switch, then all files', () => {
+    turnOutboxOn(() => {}, dataDir);
+    expect(fs.existsSync(p().switchFile)).toBe(true);
+    expect(fs.statSync(p().kindDir('backlog')).isDirectory()).toBe(true);
+    if (process.platform !== 'win32') expect(fs.statSync(p().dir).mode & 0o777).toBe(0o700);
+    writeExport();
+    turnOutboxOff(dataDir);
+    expect(fs.existsSync(p().switchFile)).toBe(false);
+    expect(fs.existsSync(p().dir)).toBe(false);
+  });
+
+  it('off where nothing was ever on creates nothing', () => {
+    turnOutboxOff(dataDir);
+    expect(fs.readdirSync(dataDir)).toEqual([]);
+  });
+
+  it('startup: device sync ended (left or off) clears the outbox; a device that never joined loads nothing', async () => {
+    const importOutbox = vi.fn(async () => ({ turnOutboxOff: () => turnOutboxOff(dataDir) }));
+    const deps = {
+      importDevice: async () => ({ realHeartbeatDeps: () => ({}), startDeviceHeartbeat: () => ({ stop() {} }) }),
+      importSync: async () => ({ startCloudSecretSyncIfEnabled: () => null }),
+      usesCloud: () => false,
+      importOutbox,
+    } as any;
+    (await startCloudServices(() => {}, deps)).stop();
+    expect(importOutbox).not.toHaveBeenCalled();
+    turnOutboxOn(() => {}, dataDir);
+    ended.value = 'off';
+    (await startCloudServices(() => {}, deps)).stop();
+    expect(importOutbox).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(p().switchFile)).toBe(false);
+  });
+});
+
+describe('the watcher', () => {
+  function timers() {
+    const list: { fn: () => void; ms: number }[] = [];
+    return {
+      list,
+      setTimeout: (fn: () => void, ms: number) => { const h = { fn, ms }; list.push(h); return h; },
+      clearTimeout: (h: unknown) => { const i = list.indexOf(h as never); if (i >= 0) list.splice(i, 1); },
+      fire: () => { for (const h of list.splice(0)) h.fn(); },
+    };
+  }
+
+  it('a change seen by the watch triggers the handler once after the debounce; a burst is merged', async () => {
+    turnOutboxOn(() => {}, dataDir);
+    const t = timers();
+    let fireWatch: () => void = () => {};
+    const backlog = vi.fn(async () => {});
+    const w = createOutboxWatcher({ dataDir, handlers: { backlog }, log: () => {}, debounceMs: 3000, ...t, watch: (_d, on) => { fireWatch = on; return () => {}; } });
+    writeExport();
+    fireWatch(); fireWatch(); fireWatch();
+    expect(t.list).toHaveLength(1);
+    expect(t.list[0].ms).toBe(3000);
+    t.fire();
+    await w.idle();
+    expect(backlog).toHaveBeenCalledTimes(1);
+    // The same file again: not handled twice.
+    fireWatch();
+    t.fire();
+    await w.idle();
+    expect(backlog).toHaveBeenCalledTimes(1);
+    w.stop();
+  });
+
+  it('the fallback look at a normal pass picks up a file the watch missed', async () => {
+    turnOutboxOn(() => {}, dataDir);
+    const backlog = vi.fn(async () => {});
+    const w = createOutboxWatcher({ dataDir, handlers: { backlog }, log: () => {}, ...timers(), watch: () => () => {} });
+    writeExport();
+    await w.check();
+    expect(backlog).toHaveBeenCalledTimes(1);
+    w.stop();
+  });
+
+  it('without the switch: no watch is opened and nothing is handled', async () => {
+    const backlog = vi.fn(async () => {});
+    const watch = vi.fn(() => () => {});
+    fs.mkdirSync(p().kindDir('backlog'), { recursive: true });
+    writeExport();
+    const w = createOutboxWatcher({ dataDir, handlers: { backlog }, log: () => {}, ...timers(), watch });
+    await w.check();
+    expect(watch).not.toHaveBeenCalled();
+    expect(backlog).not.toHaveBeenCalled();
+    w.stop();
+  });
+
+  it('temporary files are never handed over', () => {
+    turnOutboxOn(() => {}, dataDir);
+    fs.writeFileSync(path.join(p().kindDir('backlog'), '.x.jsonl.12.tmp'), 'partial');
+    expect(outboxFiles('backlog', dataDir)).toEqual([]);
+  });
+
+  it('a watch event leads to an upload pass (the watcher drives the sync)', async () => {
+    turnOutboxOn(() => {}, dataDir);
+    const t = timers();
+    let fireWatch: () => void = () => {};
+    const sync = { hint: vi.fn(), detect: vi.fn(), exportFile: vi.fn(async () => {}), stop: vi.fn(), idle: async () => {} } as unknown as CloudBeadsSync;
+    let watcher: ReturnType<typeof createOutboxWatcher> | null = null;
+    const wrapped = withOutbox(sync, (handlers) => (watcher = createOutboxWatcher({ dataDir, handlers, log: () => {}, ...t, watch: (_d, on) => { fireWatch = on; return () => {}; } })));
+    writeExport();
+    fireWatch();
+    t.fire();
+    await wrapped.idle();
+    expect(sync.exportFile).toHaveBeenCalledTimes(1);
+    // The periodic detection also looks at the outbox (and runs the normal pass).
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(writeExport('second.jsonl'), later, later);
+    wrapped.detect();
+    await watcher!.idle();
+    expect(sync.detect).toHaveBeenCalledTimes(1);
+    expect(sync.exportFile).toHaveBeenCalledTimes(2);
+    wrapped.stop();
+    expect(sync.stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the backlog kind', () => {
+  const up = () => ({ state: 'up', file: 'x', pid: 1, port: 8787, updatedAt: 'x', ageMs: 1 }) as const;
+
+  it('reads the export of the member\'s clone, after asking the supervisor for a round', async () => {
+    turnOutboxOn(() => {}, dataDir);
+    writeExport();
+    const calls: string[] = [];
+    const fetchFn = (async (url: string, init: RequestInit) => { calls.push(`${init.method} ${url}`); return new Response('{}', { status: 200 }); }) as unknown as typeof fetch;
+    const read = createSupervisedBacklog({ dataDir, liveness: up, fetch: fetchFn, log: () => {} });
+    const exp = await read(agent, { refresh: true });
+    expect(calls).toEqual([`POST http://127.0.0.1:8787${BACKLOG_EXPORT_REFRESH_ROUTE}`]);
+    expect(exp?.header.issuePrefix).toBe('foo');
+    expect(exp?.text).toContain('"foo-1"');
+    expect(await read(agent, { refresh: false })).not.toBeNull();
+    expect(calls).toHaveLength(1);
+  });
+
+  it('no export (today\'s path): no switch, supervisor not up, a remote member, or another clone', async () => {
+    const fetchFn = (async () => new Response('{}')) as unknown as typeof fetch;
+    fs.mkdirSync(p().kindDir('backlog'), { recursive: true });
+    writeExport();
+    expect(await createSupervisedBacklog({ dataDir, liveness: up, fetch: fetchFn, log: () => {} })(agent, { refresh: false })).toBeNull();
+    turnOutboxOn(() => {}, dataDir);
+    expect(await createSupervisedBacklog({ dataDir, liveness: () => ({ state: 'stopped', file: 'x', stoppedAt: 'x' }), fetch: fetchFn, log: () => {} })(agent, { refresh: false })).toBeNull();
+    const read = createSupervisedBacklog({ dataDir, liveness: up, fetch: fetchFn, log: () => {} });
+    expect(await read({ ...agent, agentType: 'remote' } as Agent, { refresh: false })).toBeNull();
+    expect(await read({ ...agent, workFolder: '/work/other' } as Agent, { refresh: false })).toBeNull();
+    expect(await read(agent, { refresh: false })).not.toBeNull();
+  });
+
+  it('a file over the size limit keeps its header but no text; a bad header is no export', () => {
+    turnOutboxOn(() => {}, dataDir);
+    const f = writeExport(undefined, {}, 'x'.repeat(5000));
+    expect(readBacklogExport(f, 1000)).toMatchObject({ text: null, header: { workFolder } });
+    fs.writeFileSync(f, '{"id":"foo-1"}\n');
+    expect(readBacklogExport(f)).toBeNull();
+  });
+});

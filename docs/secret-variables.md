@@ -220,6 +220,25 @@ the switch off, is not affected by any failure in the cloud code.
   usable, nothing uploads and it is tried again at each later pass. A backlog without any issue uploads as empty when bd's own
   prefix is exactly the project's. If the snapshot code cannot load, only the snapshots stop (one fleet log
   line); secrets still resolve.
+- A project whose supervisor member works in the clone of this computer's running supervisor is
+  read from the supervisor's backlog export instead, and the server runs no bd for it. While cloud
+  device sync runs, the server keeps a switch file `cloud-outbox.on` and an owner-only folder
+  `cloud-outbox/` in the supervisor's data folder (`FLEET_SE_DATA_DIR`, default
+  `~/.apra-fleet-se`): the cloud outbox, through which the supervisor hands files to the server.
+  The supervisor writes `cloud-outbox/backlog/<clone key>.jsonl`, a full `bd export` (issues only)
+  with a first header line (clone folder, export time, when the clone was last confirmed current,
+  remote tip, bd version, issue prefix), to a temporary name and then renamed. It writes it a few
+  seconds after each sprint push (the release of the dolt push mutex) when the backlog changed, once
+  more when a sprint ends, and when the server's normal pass asks for it; a round that finds the
+  beads lock or its view busy is tried again with a backoff up to 5 minutes until it is written,
+  and an export stopped at 60 seconds pauses the exports as described below. The server watches the
+  folder (a few seconds of debounce) and uploads a new file at once, and also looks at it at each
+  normal pass. Setup, version, prefix, remote tip and freshness come from the header. Without a
+  running supervisor, or without a file of that clone, the project is read with bd as described
+  here. When device sync ends (the computer left the workspace, or `cloud.deviceSync` is off) the
+  switch and then the folder are removed, and the supervisor writes nothing; without the switch it
+  never writes a file. A sprint's backlog commands wait for a running export (bd waits on its lock)
+  and then go on; the export is stopped after 60 seconds.
 - No bd command of the cloud starts in a clone that a sprint uses, whatever asked for it: bd holds
   the beads lock while it runs, and a sprint fails when another process holds that lock for long.
   A clone is one work folder on one machine, with every member registered on it. A sprint is seen in
@@ -230,7 +249,7 @@ the switch off, is not affected by any failure in the cloud code.
   role map can name members that nothing else shows). The supervisor's backlog member, which no
   sprint lists, is in use during any sprint, also one seen by a reservation only. A clone is also
   left alone while this can not be told.
-- A pass that a sprint held back is not made up for, and the end of a sprint starts none: the
+- For a project read with bd, a pass that a sprint held back is not made up for, and the end of a sprint starts none: the
   backlog moves at the next periodic pull (every 25 to 35 minutes) or change marker, and so does a
   setup or a refresh asked in the console meanwhile. After the last sprint ended the cloud's backlog
   is therefore usually up to about 35 minutes old. It gets older while every pull finds a sprint
