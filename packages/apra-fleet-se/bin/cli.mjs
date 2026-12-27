@@ -14,6 +14,7 @@ import {
     resolveFleetServerConnection as sharedResolveFleetServerConnection,
     createFleetHttpTransport,
     getServerInfoPath,
+    getFleetDataDir,
 } from '@apralabs/apra-fleet-client/server-resolution';
 import { beadsExtension, kbCodeIntelExtension, decisionsExtension } from '../fleet-sprint/viewer-extensions.mjs';
 import { DECISION_PAUSE_SOURCE } from '../fleet-sprint/decision-wait.mjs';
@@ -26,6 +27,7 @@ import { createAppSignInRenewal } from '../fleet-sprint/app-sign-in-renewal.mjs'
 import { ROLE_BACKLOG, resolveBacklogRoleAlias, selectBacklogMember, formatBacklogSelection } from '../fleet-sprint/backlog-role.mjs';
 import { createMemberLookup, pruneMissingRoleMembers, describeEmptiedRoles } from '../fleet-sprint/role-members.mjs';
 import { beadsSizeLaunchLine } from '../src/supervisor/beads-size.mjs';
+import { attachPromptTexts } from '../src/sprint-texts.mjs';
 import { BEADS_IDENTITY_PROBES, parseBeadsIdentity, formatBeadsIdentity, parseExpectedIdentity } from '../fleet-sprint/beads-identity.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1282,6 +1284,10 @@ async function main() {
     }
 
     const workflow = new FleetWorkflow(fleetApi);
+    // Prompt texts for the cloud console (src/sprint-texts.mjs): only for a
+    // sprint the supervisor launched (a direct launch is never shown in the
+    // cloud), and recorded only while the fleet server's switch file exists.
+    if (values['run-id']) attachPromptTexts(workflow, { dataDir: getFleetDataDir(), runId: effectiveRunId });
     const engine = new WorkflowEngine(workflow);
 
     const server = await createViewerOrRelease({ sprintReservation, closeTransport: closeFleetTransport, create: () => createDashboardViewer(workflow, {
