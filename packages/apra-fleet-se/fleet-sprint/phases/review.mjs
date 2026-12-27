@@ -66,6 +66,7 @@
 // =============================================================================
 
 import { applyGuardedReopens, buildReasonedReopenCommand, recordReopenApplied, foldReplanIds, ensureRedBranchFixTask, isInGoalPriority, belowGoalOnlyReopenIds } from '../beads-transitions.mjs';
+import { recordReview } from '../cycle-ledger.mjs';
 import {
     validateNewTask, appendRejectedFindingToParentNotes, persistNewTaskBestEffort,
 } from '../abort.mjs';
@@ -303,6 +304,7 @@ export async function runReviewPhase({
     // The last Review/Re-Review verdict and notes of the run (kept across
     // cycles, unlike lastReviewVerdict): a stall abort names it.
     if (sprintState) sprintState.lastReview = { verdict: verdict.verdict, notes: typeof verdict.notes === 'string' ? verdict.notes : '', site: 'Review', cycle };
+    recordReview(sprintState, cycle, 'Review', verdict.verdict);
     // Sticky red-build flag (../red-build-integ-gate.mjs): gates the
     // Integration Test dispatch until a later review reports the build green.
     lastBuildFailing = nextLastBuildFailing(lastBuildFailing, verdict);

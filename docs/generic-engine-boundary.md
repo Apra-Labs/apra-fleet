@@ -76,7 +76,7 @@ to `docs/fleet-sprint-getting-started.md` sections 2.2/2.3):
 
 | File | Required | Optional (conditional phrasing only) |
 |------|----------|--------------------------------------|
-| `deploy.md` | `## Deploy`, `## Smoke test` | `## Permissions` |
+| `deploy.md` | `## Deploy`, `## Smoke test` | `## Permissions`, `## Teardown` |
 | `integ-test-playbook.md` | (none) | `## Permissions`, `## Setup`, `## Reset`, `## Teardown` |
 | `regression-test-playbook.md` | (none) | `## Permissions`, `## Setup`, `## Teardown` |
 

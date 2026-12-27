@@ -179,12 +179,49 @@ own role definition):
   needs allowed in its CLI permission settings. The deployer checks this *before
   running anything* and stops with a clear report if your allowlist is missing
   entries, rather than failing mid-deploy.
+- `## Teardown` (optional, recommended; the sprint warns at start when it is
+  missing) -- how to stop what a deploy started. The sprint engine itself runs
+  it on the deployer's member, in its work folder, with a time limit: after
+  every integration test (passed, failed or skipped), right after a deploy that
+  failed, before the next deploy when an earlier teardown failed, and before a
+  sprint reports its end (also after a stop). It is never run by an AI role and
+  never taken from the sprint branch: the engine reads it from `deploy.md` on
+  the base branch when the sprint starts. Write it as:
+  1. one or more fenced code blocks, one command per line. A block tagged
+     `sh` / `bash` runs only on a member whose shell is POSIX (Linux, macOS,
+     and Windows with Git Bash); a block tagged `powershell` / `pwsh` only on
+     a PowerShell member; an untagged block in any shell (for one
+     cross-platform command such as `node scripts/server.mjs stop`). A member
+     with no matching block runs nothing and the sprint reports it.
+  2. a `Check:` line (or `Check (sh):` / `Check (powershell):`) outside the
+     blocks: a command in backticks, optionally followed by the text its
+     output must contain, also in backticks.
+
+  ````markdown
+  ## Teardown
+  ```
+  node scripts/server.mjs stop
+  ```
+  Check: `node scripts/server.mjs status` prints `stopped`
+  ````
+
+  The teardown passed when every command exited 0 and the check command
+  exited 0 and printed the expected text. A failed teardown is reported
+  (member, commands, check output) as a sprint warning; the next deploy on that
+  member runs the teardown first and is not started if it fails again. Rules:
+  stopping nothing must succeed (running it twice, or with nothing up, must
+  exit 0 -- so use a check that exits 0 when everything is gone); stop what the
+  deploy started (a pid file or the project's own stop script), never
+  "whatever listens on port X", which on a shared machine may be someone
+  else's program. A Teardown without commands or without a Check line is not
+  run ("teardown is not runnable: write commands and a Check line").
 - A sandbox / isolated test-deploy mode (optional) -- if `deploy.md` distinguishes
   one from its production deploy, sprint-dispatched deploys (always for
-  integration/regression testing) use it, leave the instance running for the
-  test phase, and your test playbooks own its teardown. Every phase's dispatch
-  prompt carries the sprint's own `sprintId` line, so a runbook can key the
-  instance's location on it.
+  integration/regression testing) use it and leave the instance running for the
+  test phase; the `## Teardown` above stops it afterwards (without one, your
+  test playbooks own its teardown). Every phase's dispatch prompt carries the
+  sprint's own `sprintId` line, so a runbook can key the instance's location
+  on it.
 
 Write every step as plain commands. Recent Claude Code CLIs in headless mode
 refuse shell `for`/`while` loops and `$(...)` command substitution even when each

@@ -28,6 +28,7 @@ import { getSeCommands } from '../../fleet-sprint/se-os-commands.mjs';
 import { assertPrMemberProviderMatchesRepo, redactUrlUserinfo, VCS_PROVIDER_MISMATCH } from '../../fleet-sprint/vcs-auth.mjs';
 import { fleetMembersUnavailableReason } from './fleet-members.mjs';
 import { createScopeGuard, formatMissingRoots, formatScopeConflict } from './scope-overlap.mjs';
+import { extractTeardownSection, teardownLooksRunnable, TEARDOWN_NOT_RUNNABLE } from '../../fleet-sprint/teardown.mjs';
 
 /** Total time for all member probes of one launch. */
 export const LAUNCH_CHECK_BUDGET_MS = 8_000;
@@ -205,6 +206,10 @@ async function readMember({ member, row, session, readGit, base, timeoutS, beads
         const sha = headSha(facts.refs, base);
         // The commit is only readable when this clone already has it.
         if (sha) facts.files = await run(`git ls-tree --name-only ${sha} -- ${DEPLOY_FILE} ${PLAYBOOK_FILE}`);
+        // Its Teardown section is checked only when deploy.md is there.
+        if (sha && facts.files.ok && facts.files.output.split(/\r?\n/).some((l) => l.trim() === DEPLOY_FILE)) {
+            facts.deployText = await run(`git show ${sha}:${DEPLOY_FILE}`);
+        }
     };
     const bdVersion = run(TOOL_VERSION_PROBES.bd);
     const tools = async () => {
@@ -385,7 +390,22 @@ function judgeFiles(plan, factsOf, base) {
         [DEPLOY_FILE, 'deploy_file_missing', 'Without it the sprint does not deploy and runs no integration test.'],
         [PLAYBOOK_FILE, 'playbook_missing', 'Without it the sprint runs no integration test.'],
     ].filter(([file]) => !present.has(file))
-        .map(([file, code, effect]) => finding('warning', code, `${file} is not on the base branch '${base}'. ${effect} Add it if you need that.`));
+        .map(([file, code, effect]) => finding('warning', code, `${file} is not on the base branch '${base}'. ${effect} Add it if you need that.`))
+        .concat(present.has(DEPLOY_FILE) ? judgeTeardown(plan, factsOf, base) : []);
+}
+
+/** deploy.md's Teardown on the base branch: missing or not runnable only warns, never refuses. */
+function judgeTeardown(plan, factsOf, base) {
+    const text = plan.probed.map((m) => factsOf(m).deployText).find((r) => r && r.ok);
+    if (!text) return [];
+    const section = extractTeardownSection(text.output);
+    if (section === null) {
+        return [finding('warning', 'teardown_missing', `${DEPLOY_FILE} on the base branch '${base}' has no Teardown section, so instances its deploys start are left running. Add one: commands plus a Check line.`)];
+    }
+    if (!teardownLooksRunnable(section)) {
+        return [finding('warning', 'teardown_not_runnable', `${DEPLOY_FILE} on the base branch '${base}': ${TEARDOWN_NOT_RUNNABLE}.`)];
+    }
+    return [];
 }
 
 async function judgeProvider(plan, factsOf) {

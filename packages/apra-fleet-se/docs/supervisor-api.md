@@ -406,15 +406,16 @@ These are two different operator actions, easy to confuse:
 - **`POST /api/sprints/:id/stop`** is COOPERATIVE: it proxies to the still-
   live child's own `/stop` endpoint and asks it to wind down. The child ends
   the prompts of this sprint on its members (never a manual prompt or another
-  sprint's), gives its other open fleet calls 10 s to finish and cancels the
-  rest, releases its members and exits, without the failure grace. It
+  sprint's), runs `deploy.md`'s Teardown for a deploy whose teardown has not
+  run yet (up to 30 s), gives its other open fleet calls 10 s to finish and
+  cancels the rest, releases its members and exits, without the failure grace. It
   requires the reservation to still resolve to a reachable port (`409` if
   not); it does NOT release the ledger reservation itself -- that happens
   later, normally, once the child actually exits and the watchdog/spawner
   observe it.
 - **`POST /api/reservations/:sprintId/force-release`** is UNCONDITIONAL, and
   is what the dashboard's Stop and Restart buttons call. It first asks the
-  child to stop as above and waits up to 60 s for it to exit. If the child does
+  child to stop as above and waits up to 90 s for it to exit. If the child does
   not answer or exit, it is SIGKILLed (best effort) and the supervisor ends the
   sprint's prompts itself. Then it releases both ledger axes. The answer
   therefore can take over a minute; a second request for the same sprint

@@ -13,11 +13,13 @@ export const SPRINT_STOP_NAMESPACE = 'sprint-stop';
 // close of the connection (up to 10 s).
 /** Ending the prompts, all members in parallel. Above the server's own 15 s. */
 export const STOP_PROMPTS_MS = 20_000;
+/** Running deploy.md's Teardown for a deploy whose teardown had not run yet (fleet-sprint/teardown.mjs), after the prompts ended. */
+export const STOP_TEARDOWN_MS = 30_000;
 /** Calls still open at the fleet server (a git or bd command) may finish this long, then they are cancelled. */
 export const STOP_OPEN_CALLS_MS = 10_000;
 /** Releasing the member reservations. */
 export const STOP_RELEASE_MS = 10_000;
-export const STOP_CHILD_EXIT_MS = 60_000;
+export const STOP_CHILD_EXIT_MS = 90_000;
 
 const ENDED_OUTCOMES = new Set(['stopped', 'not_running', 'member_not_found']);
 

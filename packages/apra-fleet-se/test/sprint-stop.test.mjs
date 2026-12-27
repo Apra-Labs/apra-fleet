@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 
 import { releaseRunMembers, releaseOnStopSigint, finishFailedSprint } from '../bin/cli.mjs';
-import { settleStoppedRun, endSprintPrompts, STOP_PROMPTS_MS, STOP_OPEN_CALLS_MS, STOP_RELEASE_MS, STOP_CHILD_EXIT_MS } from '../fleet-sprint/sprint-stop.mjs';
+import { settleStoppedRun, endSprintPrompts, STOP_PROMPTS_MS, STOP_TEARDOWN_MS, STOP_OPEN_CALLS_MS, STOP_RELEASE_MS, STOP_CHILD_EXIT_MS } from '../fleet-sprint/sprint-stop.mjs';
 import { createChildStopper } from '../src/supervisor/stop-child.mjs';
 import { SPRINT_STOP_SCRIPT, SPRINT_RESTART_SCRIPT } from '../src/supervisor/dashboard.mjs';
 
@@ -78,7 +78,7 @@ describe('a stopped run', () => {
     });
 
     test('the supervisor waits longer than all steps of the exit together', () => {
-        assert.ok(STOP_CHILD_EXIT_MS >= STOP_PROMPTS_MS + STOP_OPEN_CALLS_MS + STOP_RELEASE_MS + 10_000);
+        assert.ok(STOP_CHILD_EXIT_MS >= STOP_PROMPTS_MS + STOP_TEARDOWN_MS + STOP_OPEN_CALLS_MS + STOP_RELEASE_MS + 10_000);
     });
 });
 

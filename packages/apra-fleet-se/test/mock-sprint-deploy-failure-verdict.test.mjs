@@ -22,7 +22,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runCmd, runDevelopLoopScenario, withScenarioMarkers, withStagedBodies } from './helpers/mock-sprint-harness.mjs';
+import { runCmd, runDevelopLoopScenario, withScenarioMarkers, withStagedBodies, mockCmdResult } from './helpers/mock-sprint-harness.mjs';
+import { TEARDOWN_MISSING_WARNING } from '../fleet-sprint/teardown.mjs';
 
 const DEPLOY_NOTES = 'smoke test could not reach the sandbox instance on port 4100';
 
@@ -121,10 +122,22 @@ test('mock sprint: the root/target-already-closed exit obeys the same rule -- a 
     });
 });
 
+// deploy.md on the base branch WITHOUT a Teardown section (git answers only,
+// the bd recording is untouched): the sprint must behave exactly as before,
+// plus one warning at its start.
+const BASE_SHA = 'd'.repeat(40);
+const noTeardownBase = async ({ command }) => {
+    if (command === 'git rev-parse --verify origin/main') return mockCmdResult(0, `${BASE_SHA}\n`, '');
+    if (command === `git ls-tree --name-only ${BASE_SHA} -- deploy.md`) return mockCmdResult(0, 'deploy.md\n', '');
+    if (command === `git show ${BASE_SHA}:deploy.md`) return mockCmdResult(0, '# Deploy\n## Deploy\n```\nnpm publish\n```\n## Smoke test\n```\nnpm view x\n```\n', '');
+    return undefined;
+};
+
 test('mock sprint: a deploy that fails in C1 and succeeds in C2 can still end PASS after integ runs', async () => {
     await withScenarioMarkers('deployretrypass', async () => {
         let deployCalls = 0;
         const run = await runDevelopLoopScenario('deployretrypass', {
+            onCommand: noTeardownBase,
             members: ['local'],
             taskSpecs: [{ title: 'Task: work deployed on the second attempt' }],
             maxCycles: 3,
@@ -147,6 +160,10 @@ test('mock sprint: a deploy that fails in C1 and succeeds in C2 can still end PA
         assert.equal(deployCalls, 2);
         assert.ok(run.dispatched.filter((d) => d.agent === 'integ-test-runner').length >= 1, 'integ must run after the successful deploy');
         assert.ok(run.logs.some((l) => /Re-attempting deploy next cycle/.test(l)));
+        // No Teardown: one warning at the start, no in-cycle retry, no teardown run.
+        assert.equal(run.logs.filter((l) => l.includes(TEARDOWN_MISSING_WARNING)).length, 1, `expected the missing-Teardown warning once: ${JSON.stringify(run.logs.filter((l) => /teardown/i.test(l)))}`);
+        assert.ok(!run.logs.some((l) => /runs once more in this cycle/.test(l)));
+        assert.ok(!run.result.teardownWarnings && run.result.status === 'success');
         assert.ok(!run.logs.some((l) => /Deploy FAILED in the last cycle/.test(l) && /forced to FAIL/.test(l)));
         const pr = findPrCreate(run.commandLog);
         assert.ok(pr && /"title":"[^"]*PASS[^"]*"/.test(pr), `PR title should carry PASS: ${pr}`);
@@ -201,5 +218,72 @@ test('mock sprint: with no deploy.md the sprint is unchanged -- deploy and integ
         assert.ok(run.logs.some((l) => l.includes('Skipping Integration Test Phase (no playbook found')));
         assert.ok(run.logs.some((l) => /satisfied: 0 open bead\(s\) in scope and last reviewer verdict was APPROVED\. Exiting cycle loop\./.test(l)));
         assert.ok(!run.logs.some((l) => /NOT exiting as satisfied|forced to FAIL/.test(l)));
+    });
+});
+
+// The same scenario with a runnable Teardown in deploy.md on the base branch
+// (git answers only; its bd recording is the same run as above): the engine tears down
+// right after the failed deploy; that teardown fails, so the deploy is NOT
+// retried in the cycle; the next deploy tears down first (an unverified
+// teardown is left), and the run ends with the failure as a warning.
+test('mock sprint: deploy.md Teardown -- teardown right after a failed deploy, again before the next deploy, after the integration test; a failed one is a warning', async () => {
+    await withScenarioMarkers('deploytdfail', async () => {
+        const TD_SHA = 'f'.repeat(40);
+        const order = [];
+        let checks = 0;
+        const onCommand = async ({ command }) => {
+            if (command === 'git rev-parse --verify origin/main') return mockCmdResult(0, `${TD_SHA}\n`, '');
+            if (command === `git ls-tree --name-only ${TD_SHA} -- deploy.md`) return mockCmdResult(0, 'deploy.md\n', '');
+            if (command === `git show ${TD_SHA}:deploy.md`) {
+                return mockCmdResult(0, '## Deploy\n```\nnpm publish\n```\n## Teardown\n```\nnode scripts/server.mjs stop\n```\nCheck: `node scripts/server.mjs status` prints `stopped`\n', '');
+            }
+            if (command === 'node scripts/server.mjs stop') { order.push('teardown'); return mockCmdResult(0, '', ''); }
+            if (command === 'node scripts/server.mjs status') {
+                checks++;
+                order.push(checks === 1 ? 'check:fail' : 'check');
+                return mockCmdResult(0, checks === 1 ? 'running pid 4242\n' : 'stopped\n', '');
+            }
+            return undefined;
+        };
+        let deployCalls = 0;
+        const run = await runDevelopLoopScenario('deploytdfail', {
+            onCommand,
+            members: ['local'],
+            taskSpecs: [{ title: 'Task: work deployed on the second attempt' }],
+            maxCycles: 3,
+            withRunbooks: true,
+            doerHandler: closeAssignedDoer,
+            reviewerHandler: approvingReviewer,
+            deployHandler: async () => {
+                deployCalls++;
+                order.push('deploy');
+                return deployCalls === 1
+                    ? { content: [{ text: JSON.stringify({ deployed: false, notes: DEPLOY_NOTES }) }] }
+                    : { content: [{ text: JSON.stringify({ deployed: true, notes: 'Deployed on retry.' }) }] };
+            },
+            integHandler: async ({ opts, runCmd: rc, tempDir: td }) => {
+                order.push('integ');
+                // Like the default mock: close what the prompt hands over.
+                const m = opts.prompt.match(/verification-closure:\s*([^.]+)\./);
+                const ids = m ? m[1].split(',').map((x) => x.trim()).filter(Boolean) : [];
+                for (const id of ids) await rc(`bd close ${id} --reason "Verified against the deployed build."`, td);
+                return { content: [{ text: JSON.stringify({ featuresClosed: ids.length, issuesCreated: 0, passed: true, bugsFiled: [], summary: 'ok' }) }] };
+            },
+            finalReviewHandler: rubberStampPass,
+        });
+        assert.ok(!run.error, `scenario must not throw: ${run.error && run.error.message}`);
+        assert.deepEqual(order, [
+            'deploy', 'teardown', 'check:fail', // C1: failed deploy -> teardown at once; it fails
+            'teardown', 'check', 'deploy', 'integ', // C2: unverified -> teardown before the deploy
+            'teardown', 'check', // C2: after the integration test
+        ], `order: ${JSON.stringify(order)}`);
+        assert.ok(run.logs.some((l) => /not retried in this cycle because the teardown did not pass/.test(l)));
+        assert.ok(!run.logs.some((l) => l.includes(TEARDOWN_MISSING_WARNING)));
+        assert.equal(run.result.verdict, 'PASS');
+        assert.equal(run.result.status, 'success-with-warnings', JSON.stringify(run.result));
+        assert.equal(run.result.teardownWarnings.length, 1);
+        assert.match(run.result.teardownWarnings[0], /Teardown FAILED on local/);
+        assert.match(run.result.teardownWarnings[0], /printed no 'stopped'/);
+        assert.ok(run.result.warnings.some((w) => /Teardown FAILED on local/.test(w)), JSON.stringify(run.result.warnings));
     });
 });

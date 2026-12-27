@@ -158,6 +158,30 @@ export function applyDeployFailureVerdictGate(verdictResult, failure) {
     };
 }
 
+// =============================================================================
+// IN-CYCLE DEPLOY RETRY.
+//
+// A deploy that failed when nothing is left to develop used to cost a whole
+// new cycle (Route, Plan, an empty Develop, Deploy) just to try the deploy
+// again. Now the deploy runs once more in the same cycle -- but only after
+// deploy.md's Teardown ran and passed, since a half-started instance would
+// make the retry fail the same way (a held port, a stale pid file). A deploy
+// set aside for the run (Permissions pre-step) is never retried, and a target
+// without a runnable Teardown keeps the old per-cycle behaviour.
+// =============================================================================
+
+/**
+ * Whether a failed deploy is retried once in the same cycle (the caller still
+ * requires the teardown after the failed attempt to pass).
+ *
+ * @param {{ deployedThisCycle: boolean, nothingLeftToDevelop: boolean,
+ *   deploySetAside: object|null, teardownRunnable: boolean, stopped: boolean }} opts
+ * @returns {boolean}
+ */
+export function shouldRetryDeployInCycle({ deployedThisCycle, nothingLeftToDevelop, deploySetAside, teardownRunnable, stopped }) {
+    return !deployedThisCycle && !!nothingLeftToDevelop && !deploySetAside && !!teardownRunnable && !stopped;
+}
+
 /**
  * Runs the per-cycle Deploy phase.
  *
@@ -185,6 +209,9 @@ export async function runDeployPhase({
     // Mutated in place; reassigned and returned, respectively (see header).
     deployFailures,
     deployedThisCycle,
+    // True when the engine runs deploy.md's Teardown itself this sprint
+    // (../teardown.mjs): the deployer is then told not to tear down.
+    engineTeardown = false,
 }) {
     phase(`Deploy C${cycle}`);
     await ensureUnattendedAuto(getMemberForRole('deployer'));
@@ -207,9 +234,10 @@ export async function runDeployPhase({
     //
     // The instance must SURVIVE this phase: Integration Test runs after
     // Deploy and is the phase that tests against it, so the deployer
-    // leaves it running and the test phase tears it down (locating it
-    // from the sprintId line, per the target's own playbook). The
-    // deployer tears down only what it started if the deploy FAILS.
+    // leaves it running. When deploy.md's Teardown is runnable the engine
+    // itself runs it after the integration test (../teardown.mjs), also
+    // after a failed deploy, and the deployer tears nothing down; otherwise
+    // the deployer tears down what it started only if the deploy fails.
     //
     // sprintSelfIdLine is not decoration: deploy.md's active-sprints
     // gate stops for any foreign reservation, so a prompt that omits
@@ -227,9 +255,15 @@ export async function runDeployPhase({
         'This deploy is for INTEGRATION/REGRESSION TESTING, not a production rollout. If deploy.md ' +
         'distinguishes a sandbox/isolated deploy mode for testing from its production deploy, use ' +
         'that mode; otherwise follow deploy.md as written.\n' +
-        'If you stood up an isolated test instance, leave it RUNNING when you return: the test phase ' +
-        "that follows locates it from the sprintId above (per the repo's own runbook) and owns its " +
-        'teardown. Tear down what you started only if the deploy itself fails.';
+        (engineTeardown
+            ? 'Leave what you deployed RUNNING when you return, also when the deploy fails: the integration test ' +
+              "that follows locates it from the sprintId above (per the repo's own runbook), and after the test the " +
+              "sprint engine itself runs deploy.md's Teardown. Do not tear it down yourself."
+            : 'If you stood up an isolated test instance, leave it RUNNING when you return: the test phase ' +
+              "that follows locates it from the sprintId above (per the repo's own runbook) and owns its " +
+              'teardown. Tear down what you started only if the deploy itself fails.') +
+        '\n"This run" in your rules means this sprint (the sprintId above): an instance an earlier deploy of the ' +
+        "same sprintId started is this run's own.";
     // apra-fleet-3swo.5.7: the deployer ladder -- its dispatch, its
     // read-side git-sync bracket, its max_turns-exhaustion resume at
     // doubled turns, its one bounded LLM-auth self-heal (so the NEXT

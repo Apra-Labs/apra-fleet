@@ -1,0 +1,132 @@
+// Plan skip when nothing needs planning (fleet-sprint/plan-skip.mjs), the
+// in-cycle deploy retry rule (phases/deploy.mjs shouldRetryDeployInCycle) and
+// the per-cycle record of the Final Review (fleet-sprint/cycle-ledger.mjs).
+
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { planSkipDecision } from '../fleet-sprint/plan-skip.mjs';
+import { shouldRetryDeployInCycle } from '../fleet-sprint/phases/deploy.mjs';
+import {
+    ledgerOf, recordPlan, recordReview, recordDeploy, recordTeardown, recordInteg, recordCommits,
+    renderCycleLedger, parseGitLogLines, newCommits, LEDGER_MAX_COMMITS,
+} from '../fleet-sprint/cycle-ledger.mjs';
+import { buildFinalVerdictPrompt } from '../fleet-sprint/prompts.mjs';
+
+const epic = { id: 'p-1', status: 'open', issue_type: 'epic' };
+const task = (id, status, parent = 'p-1', extra = {}) => ({ id, status, parent, issue_type: 'task', ...extra });
+
+describe('Plan skip', () => {
+    test('skips when every open in-scope bead is verify-routed (root verify-routed, all tasks closed)', () => {
+        const d = planSkipDecision({ allBeads: [epic, task('p-2', 'closed')], targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 2 });
+        assert.equal(d.skip, true);
+        assert.match(d.reason, /verify-routed/);
+    });
+
+    test('skips for a parent whose only open children are verify-routed', () => {
+        const feature = { id: 'p-2', status: 'open', parent: 'p-1', issue_type: 'feature' };
+        const d = planSkipDecision({ allBeads: [epic, feature, task('p-3', 'closed', 'p-2')], targetIssues: ['p-1'], verifyIds: ['p-2'], cycle: 3 });
+        assert.equal(d.skip, true);
+    });
+
+    test('does NOT skip when a new [integ] bug (or any plain open bead) is in scope', () => {
+        const bug = { id: 'p-9', status: 'open', parent: 'p-1', issue_type: 'bug', title: '[integ] port clash' };
+        const d = planSkipDecision({ allBeads: [epic, task('p-2', 'closed'), bug], targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 2 });
+        assert.equal(d.skip, false);
+        assert.deepEqual(d.needsPlanIds.includes('p-9'), true);
+    });
+
+    test('does NOT skip with nothing verify-routed, pending rejected newTasks, an answered decision, or cycle 1 with requirements', () => {
+        const beads = [epic, task('p-2', 'closed')];
+        assert.equal(planSkipDecision({ allBeads: beads, targetIssues: ['p-1'], verifyIds: [], cycle: 2 }).skip, false);
+        assert.equal(planSkipDecision({ allBeads: beads, targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 2, pendingRejectedNewTasks: [{ title: 'x' }] }).skip, false);
+        assert.equal(planSkipDecision({ allBeads: beads, targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 2, reworkLiftIds: ['p-1'] }).skip, false);
+        assert.equal(planSkipDecision({ allBeads: beads, targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 1, requirementsContent: 'R1: do it' }).skip, false);
+        assert.equal(planSkipDecision({ allBeads: beads, targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 1 }).skip, true);
+    });
+
+    test('does NOT skip for an open gap bug under a verify-routed parent', () => {
+        const bug = { id: 'p-1.1', status: 'open', parent: 'p-1', issue_type: 'bug' };
+        const d = planSkipDecision({ allBeads: [epic, task('p-2', 'closed'), bug], targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 2 });
+        assert.equal(d.skip, false);
+    });
+
+    test('does NOT skip when the last Integration Test filed bugs, even if the snapshot predates them', () => {
+        const d = planSkipDecision({ allBeads: [epic, task('p-2', 'closed')], targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 2, filedLastCycleIds: ['p-1.1'] });
+        assert.equal(d.skip, false);
+        assert.deepEqual(d.needsPlanIds, ['p-1.1']);
+    });
+
+    test('a deferred bead neither blocks nor forces planning', () => {
+        const d = planSkipDecision({ allBeads: [epic, task('p-2', 'closed'), task('p-3', 'deferred')], targetIssues: ['p-1'], verifyIds: ['p-1'], cycle: 2 });
+        assert.equal(d.skip, true);
+    });
+});
+
+describe('in-cycle deploy retry rule', () => {
+    const base = { deployedThisCycle: false, nothingLeftToDevelop: true, deploySetAside: null, teardownRunnable: true, stopped: false };
+    test('retries a failed deploy with nothing left to develop and a runnable teardown', () => {
+        assert.equal(shouldRetryDeployInCycle(base), true);
+    });
+    test('never without a runnable teardown (a target without one behaves as before)', () => {
+        assert.equal(shouldRetryDeployInCycle({ ...base, teardownRunnable: false }), false);
+    });
+    test('never when the deploy passed, work is left, it is set aside, or the sprint is stopping', () => {
+        assert.equal(shouldRetryDeployInCycle({ ...base, deployedThisCycle: true }), false);
+        assert.equal(shouldRetryDeployInCycle({ ...base, nothingLeftToDevelop: false }), false);
+        assert.equal(shouldRetryDeployInCycle({ ...base, deploySetAside: { reason: 'permissions' } }), false);
+        assert.equal(shouldRetryDeployInCycle({ ...base, stopped: true }), false);
+    });
+});
+
+describe('per-cycle record for the Final Review', () => {
+    test('renders verdicts, deploy, teardown, integ and commits per cycle, role notes as claims', () => {
+        const s = {};
+        recordTeardown(s, 0, { when: 'sprint start', member: 'lin1', status: 'verified', foreignSprintId: 'sprint-old', message: 'Teardown passed on lin1.' });
+        recordPlan(s, 1, 'plan review APPROVED after 1 round(s)');
+        recordReview(s, 1, 'Review', 'APPROVED');
+        recordDeploy(s, 1, { ok: false, notes: 'EADDRINUSE on port 3001, not started by this run' });
+        recordTeardown(s, 1, { when: 'after the failed deploy', member: 'lin1', status: 'verified', message: 'Teardown passed on lin1.' });
+        recordDeploy(s, 1, { ok: true });
+        recordInteg(s, 1, { ran: true, ok: true });
+        recordTeardown(s, 1, { when: 'after integration test', member: 'lin1', status: 'failed', message: 'Teardown FAILED on lin1: check printed running.' });
+        recordCommits(s, 1, [{ sha: 'abc1234', subject: 'fix: the port' }]);
+        recordPlan(s, 2, 'skipped (nothing to plan)');
+        recordCommits(s, 2, null);
+        const text = renderCycleLedger(ledgerOf(s));
+        assert.match(text, /engine facts/);
+        assert.match(text, /an instance recorded by sprint sprint-old was found on lin1: teardown passed/);
+        assert.match(text, /C1: plan: plan review APPROVED/);
+        assert.match(text, /reviews: Review APPROVED/);
+        assert.match(text, /deploy: #1 FAILED \(role claim: EADDRINUSE/);
+        assert.match(text, /#2 ok/);
+        assert.match(text, /teardown after integration test on lin1: failed/);
+        assert.match(text, /commits: abc1234 fix: the port/);
+        assert.match(text, /C2: plan: skipped \(nothing to plan\) \| deploy: not run \| commits: not read/);
+    });
+
+    test('is bounded: commits per cycle are capped', () => {
+        const s = {};
+        recordCommits(s, 1, Array.from({ length: LEDGER_MAX_COMMITS + 5 }, (_, i) => ({ sha: `abcdef${i}`, subject: `c${i}` })));
+        assert.match(renderCycleLedger(ledgerOf(s)), /\+5 more/);
+    });
+
+    test('git log lines are parsed and attributed to the first cycle that saw them', () => {
+        const seen = new Set();
+        const c1 = newCommits(parseGitLogLines('aaaaaaa\tone\nnot a commit line\n'), seen);
+        const c2 = newCommits(parseGitLogLines('bbbbbbb\ttwo\naaaaaaa\tone\n'), seen);
+        assert.deepEqual(c1.map((c) => c.sha), ['aaaaaaa']);
+        assert.deepEqual(c2.map((c) => c.subject), ['two']);
+    });
+
+    test('the final verdict prompt carries the record; without one it is unchanged', () => {
+        const args = {
+            targetIssues: ['p-1'], branch: 'feat/x', baseBranch: 'main', mergeBaseSha: 'a'.repeat(40), goal: 'P1',
+            cyclesRun: 1, closedCount: 1, openAtGoalCount: 0, deployFailures: [], integFailures: [],
+        };
+        const without = buildFinalVerdictPrompt(args);
+        assert.equal(buildFinalVerdictPrompt({ ...args, cycleLedger: '' }), without);
+        const withLedger = buildFinalVerdictPrompt({ ...args, cycleLedger: 'Per-cycle record (engine facts...):\n- C1: deploy: ok' });
+        assert.ok(withLedger.includes('- C1: deploy: ok'));
+    });
+});
