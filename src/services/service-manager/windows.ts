@@ -506,8 +506,8 @@ export function legacyTaskFix(problems: LegacyTaskProblem[], execPath: string = 
 }
 
 /**
- * `install --force` as a command that works where this runs. A standalone
- * install does not put apra-fleet on PATH: the running installer names its
+ * `install --force` as a command that works where this runs. A bare apra-fleet
+ * would be the installed one, not the new one: the running installer names its
  * own path (like the running-server refusal); the installed binary (status,
  * stop) points at the downloaded installer; node (npm global/dev) has
  * apra-fleet on PATH.

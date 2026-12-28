@@ -126,10 +126,10 @@ apra-fleet start             # npm install registers no OS service: start the se
 ```
 
 The standalone installer instead registers and starts a user-level service
-(no `start` needed) and does not add anything to PATH: the binary is
-`~/.apra-fleet/bin/apra-fleet` (Windows PowerShell:
-`& "$HOME\.apra-fleet\bin\apra-fleet.exe" status`). See
-[docs/install.md](docs/install.md).
+(no `start` needed) and puts `apra-fleet` on your PATH: open a new terminal and
+run `apra-fleet status`. See
+[docs/install.md](docs/install.md#apra-fleet-on-your-path) for what it changes
+and how to switch that off (`--no-path`).
 
 The default install includes fleet-se (fleet-sprint, supervisor, bd), which requires a system Node.js 22.16+ and npm on PATH; the installer fails up front if they are missing. Use `apra-fleet install --workflows none` to install the core only.
 
@@ -188,9 +188,7 @@ Open the dashboard, watch your fleet PLAN->BUILD->REVIEW->TEST->SHIP in a loop t
 fleet-sprint ...` command above is the same one command for everyone --
 whether you installed via `npm install -g @apralabs/apra-fleet`, the
 standalone binary, or a git-clone dev checkout. There is no separate
-`fleet-sprint` command to install or remember. (Standalone installer: the
-binary is not on PATH, so use `~/.apra-fleet/bin/apra-fleet` or add
-`~/.apra-fleet/bin` to PATH -- see step 1.) See
+`fleet-sprint` command to install or remember. See
 [the full flag reference](packages/apra-fleet-se/fleet-sprint/docs/README.md)
 for every option.
 
@@ -1233,10 +1231,12 @@ download can take minutes.)
 curl -fsSL https://github.com/Apra-Labs/apra-fleet/releases/latest/download/apra-fleet-installer-darwin-x64 -o apra-fleet-installer && chmod +x apra-fleet-installer && ./apra-fleet-installer
 ```
 
-After install, `apra-fleet` is in `~/.apra-fleet/bin/`, which is not added to
-PATH. Run it by full path, for example `~/.apra-fleet/bin/apra-fleet status`
-(PowerShell: `& "$HOME\.apra-fleet\bin\apra-fleet.exe" status`), or add that
-directory to your PATH.
+After install, open a new terminal and run `apra-fleet status`. A terminal that
+was open already does not know the new PATH; there, use the full path:
+`~/.apra-fleet/bin/apra-fleet status`
+(PowerShell: `& "$HOME\.apra-fleet\bin\apra-fleet.exe" status`). See
+[apra-fleet on your PATH](#apra-fleet-on-your-path) for what is changed and how
+to switch it off.
 
 ## Manual install
 
@@ -1348,8 +1348,8 @@ described in `packages/apra-fleet-se/docs/cli-reference.md`).
 
 **What `install` does NOT do:**
 
-- No system-level changes -- no `/usr/local`, no PATH modification, no
-  admin/sudo required.
+- No system-level changes -- no `/usr/local`, no machine-wide PATH change, no
+  admin/sudo required. Your own PATH is changed as described in the next section.
 - The MCP registration makes no network calls -- the binary stays local.
 - No system service. The standalone installer (HTTP transport, the default)
   registers and starts a user-level service -- a Scheduled Task on Windows, a
@@ -1379,6 +1379,47 @@ the fleet-sprint supervisor keeps in the data directory: UP (fresh heartbeat, li
 older than three intervals, or its pid is gone -- e.g. after a hard kill), stopped (clean shutdown)
 or not running (never started). Launch the supervisor with `serve.mjs --detach`, which respawns
 it in the background and waits for the child pid to answer its health check.
+
+## apra-fleet on your PATH
+
+A full install with the standalone installer, and `apra-fleet update`, make the
+bare `apra-fleet` work in every new terminal:
+
+| OS | What is added |
+|----|---------------|
+| Windows | `<home>\.apra-fleet\bin` at the end of your user Path. The other entries and the type of the value stay as they are. |
+| Linux, macOS | The link `~/.local/bin/apra-fleet`. Only when `~/.local/bin` is not on your PATH: also a marked block in your start-up file, which appends that folder in interactive shells. |
+
+The start-up file depends on your login shell: `.zshrc` for zsh (in `$ZDOTDIR`
+when that is exported), `.bashrc` for bash on Linux, the first of
+`.bash_profile`, `.bash_login` and `.profile` that exists for bash on macOS, and
+`~/.config/fish/conf.d/apra-fleet.fish` for fish. A bash login shell on Linux,
+for example over SSH, does not read `.bashrc` by itself: when the first of
+`.bash_profile`, `.bash_login` and `.profile` that exists neither runs `.bashrc`
+nor puts `~/.local/bin` on PATH, the block goes into that file too. When none of
+them exists, install makes none and says which line to add. For another shell, and when
+the file is a link, belongs to another user or cannot be written, install does
+not touch it and prints the line to add.
+
+- `apra-fleet install --no-path` takes off what install added and leaves PATH
+  alone at each later update. `apra-fleet install --path` turns it on again (use
+  the full path of `apra-fleet` for that). Given alone, both change only PATH of
+  the standalone install that is there: the server keeps running, and
+  providers, skills and workflows stay as they are. Without such an install they
+  stop with an error.
+- To leave PATH alone from the first install on, give `--no-path` together with
+  what to install, for example `install --llm claude --no-path`.
+- What you take off by hand stays off; install says so once. `--path` adds it again.
+- An entry, link or file that you made yourself is never changed or removed.
+- When another `apra-fleet` comes first on PATH, install names it. An old npm
+  install is removed with `npm uninstall -g @apralabs/apra-fleet`.
+- On Linux `~/.local/bin` is often early on PATH, so the link can come before an
+  `apra-fleet` from npm: the bare name then runs the standalone one.
+- A problem here is a warning with the full path to use. It never fails the install.
+
+PATH is not changed by an npm install (npm puts `apra-fleet` on PATH itself), by
+a `--member` install without `--path`, by an install with its own data folder or
+port, or when `HOME` (Windows: `USERPROFILE`) is not the home folder of the account.
 
 ## The `--skill` flag
 
@@ -1541,7 +1582,8 @@ apra-fleet uninstall --skill workflows
 If the fleet server is running, uninstall aborts and tells you to re-run with
 `--force`. A full uninstall also stops and removes a leftover supervisor OS service
 (systemd user unit, launchd agent, or Windows scheduled task) that runs the installed
-tree, and ends with a "Kept (intentionally)" list (`data/`, `fleet.key`, user workflows).
+tree, takes off what install added to [your PATH](#apra-fleet-on-your-path), and
+ends with a "Kept (intentionally)" list (`data/`, `fleet.key`, user workflows).
 Full detail: [docs/features/uninstall.md](features/uninstall.md).
 
 ## Upgrade a member host (a full install refuses there)
@@ -1589,7 +1631,7 @@ installer cannot parse counts as a mismatch.
 
 - A `bd` found on PATH that is off the pin is reported as `version-mismatch` and
   never modified (it is not ours). A stale `bd` in the fleet `BIN_DIR` is
-  replaced and re-verified.
+  replaced and re-verified, also when PATH finds that one first.
 - A `dolt` in `BIN_DIR` of the wrong version is replaced; if that fails it is
   reported loudly rather than skipped.
 - An install with an off-pin `bd` exits 1, and the last stderr line carries the

@@ -14,7 +14,15 @@
         { "id": "A07", "title": "GET /health 200 on candidate version", "expect": { "exit": 200, "observed": "^${expectVersion}$" } },
         { "id": "A08", "title": "GET /ui serves the shell", "severity": "advisory", "expect": { "exit": 200, "keyline": "id=\"root\"" }, "na": { "exit": [404], "reason": "this build does not serve /ui" } },
         { "id": "A09", "title": "GET /api/fleet/members without credential is 401", "expect": { "exit": 401 }, "na": { "exit": [404], "reason": "route not served by this build" } },
-        { "id": "A10", "title": "apra-fleet status", "expect": { "exit": 0, "keyline": "running" } }
+        { "id": "A10", "title": "apra-fleet status", "expect": { "exit": 0, "keyline": "running" } },
+        { "id": "A11", "title": "a new interactive shell finds the bare apra-fleet", "platforms": ["linux", "macos"], "expect": { "exit": 0, "keyline": "/\\.local/bin/apra-fleet$", "observed": "^${expectVersion}$" } },
+        { "id": "A12", "title": "a new login shell finds the bare apra-fleet", "platforms": ["linux", "macos"], "expect": { "exit": 0, "keyline": "/\\.local/bin/apra-fleet$", "observed": "^${expectVersion}$" } },
+        { "id": "A13", "title": "PATH of a shell that is not interactive is unchanged", "platforms": ["linux", "macos"], "expect": { "exit": 0 } },
+        { "id": "A14", "title": "uninstall takes off only what install added to PATH", "expect": { "exit": 0, "keyline": "left behind: nothing" } },
+        { "id": "A15", "title": "a new cmd finds the bare apra-fleet", "platforms": ["windows"], "expect": { "exit": 0, "keyline": "\\\\.apra-fleet\\\\bin\\\\apra-fleet\\.exe$", "observed": "^${expectVersion}$" } },
+        { "id": "A16", "title": "a new PowerShell finds the bare apra-fleet", "platforms": ["windows"], "expect": { "exit": 0, "keyline": "\\\\.apra-fleet\\\\bin\\\\apra-fleet\\.exe$", "observed": "^${expectVersion}$" } },
+        { "id": "A17", "title": "a new Git Bash finds the bare apra-fleet", "platforms": ["windows"], "expect": { "exit": 0, "keyline": "/\\.apra-fleet/bin/apra-fleet", "observed": "^${expectVersion}$" } },
+        { "id": "A18", "title": "user Path: one entry added, the rest and the kind kept", "platforms": ["windows"], "expect": { "exit": 0 } }
       ]
     },
     "B": {
@@ -59,7 +67,15 @@
         { "id": "U14", "title": "fleet.key unchanged", "expect": { "exit": 0 } },
         { "id": "U15", "title": "server service running after upgrade", "expect": { "exit": 0, "keyline": "Running|active" } },
         { "id": "U16", "title": "apra-fleet status after upgrade", "expect": { "exit": 0, "keyline": "running" } },
-        { "id": "U17", "title": "apra-fleet update --check (informational)", "severity": "advisory", "expect": { "exit": 0 } }
+        { "id": "U17", "title": "apra-fleet update --check (informational)", "severity": "advisory", "expect": { "exit": 0 } },
+        { "id": "U18", "title": "a new interactive shell finds the bare apra-fleet", "platforms": ["linux", "macos"], "expect": { "exit": 0, "keyline": "/\\.local/bin/apra-fleet$", "observed": "^${expectVersion}$" } },
+        { "id": "U19", "title": "a new login shell finds the bare apra-fleet", "platforms": ["linux", "macos"], "expect": { "exit": 0, "keyline": "/\\.local/bin/apra-fleet$", "observed": "^${expectVersion}$" } },
+        { "id": "U20", "title": "PATH of a shell that is not interactive is unchanged", "platforms": ["linux", "macos"], "expect": { "exit": 0 } },
+        { "id": "U21", "title": "uninstall takes off only what install added to PATH", "expect": { "exit": 0, "keyline": "left behind: nothing" } },
+        { "id": "U22", "title": "a new cmd finds the bare apra-fleet", "platforms": ["windows"], "expect": { "exit": 0, "keyline": "\\\\.apra-fleet\\\\bin\\\\apra-fleet\\.exe$", "observed": "^${expectVersion}$" } },
+        { "id": "U23", "title": "a new PowerShell finds the bare apra-fleet", "platforms": ["windows"], "expect": { "exit": 0, "keyline": "\\\\.apra-fleet\\\\bin\\\\apra-fleet\\.exe$", "observed": "^${expectVersion}$" } },
+        { "id": "U24", "title": "a new Git Bash finds the bare apra-fleet", "platforms": ["windows"], "expect": { "exit": 0, "keyline": "/\\.apra-fleet/bin/apra-fleet", "observed": "^${expectVersion}$" } },
+        { "id": "U25", "title": "user Path: one entry added, the rest and the kind kept", "platforms": ["windows"], "expect": { "exit": 0 } }
       ]
     },
     "U2": {
@@ -79,7 +95,15 @@
         { "id": "V09", "title": "server back on candidate version", "expect": { "exit": 200, "observed": "^${expectVersion}$" } },
         { "id": "V10", "title": "dummy member + secret survived", "expect": { "exit": 0 } },
         { "id": "V11", "title": "server service running after upgrade", "expect": { "exit": 0, "keyline": "Running|active" } },
-        { "id": "V12", "title": "apra-fleet status after upgrade", "expect": { "exit": 0, "keyline": "running" } }
+        { "id": "V12", "title": "apra-fleet status after upgrade", "expect": { "exit": 0, "keyline": "running" } },
+        { "id": "V13", "title": "a new interactive shell finds the bare apra-fleet", "platforms": ["linux", "macos"], "expect": { "exit": 0, "keyline": "/\\.local/bin/apra-fleet$", "observed": "^${expectVersion}$" } },
+        { "id": "V14", "title": "a new login shell finds the bare apra-fleet", "platforms": ["linux", "macos"], "expect": { "exit": 0, "keyline": "/\\.local/bin/apra-fleet$", "observed": "^${expectVersion}$" } },
+        { "id": "V15", "title": "PATH of a shell that is not interactive is unchanged", "platforms": ["linux", "macos"], "expect": { "exit": 0 } },
+        { "id": "V16", "title": "uninstall takes off only what install added to PATH", "expect": { "exit": 0, "keyline": "left behind: nothing" } },
+        { "id": "V17", "title": "a new cmd finds the bare apra-fleet", "platforms": ["windows"], "expect": { "exit": 0, "keyline": "\\\\.apra-fleet\\\\bin\\\\apra-fleet\\.exe$", "observed": "^${expectVersion}$" } },
+        { "id": "V18", "title": "a new PowerShell finds the bare apra-fleet", "platforms": ["windows"], "expect": { "exit": 0, "keyline": "\\\\.apra-fleet\\\\bin\\\\apra-fleet\\.exe$", "observed": "^${expectVersion}$" } },
+        { "id": "V19", "title": "a new Git Bash finds the bare apra-fleet", "platforms": ["windows"], "expect": { "exit": 0, "keyline": "/\\.apra-fleet/bin/apra-fleet", "observed": "^${expectVersion}$" } },
+        { "id": "V20", "title": "user Path: one entry added, the rest and the kind kept", "platforms": ["windows"], "expect": { "exit": 0 } }
       ]
     }
   }

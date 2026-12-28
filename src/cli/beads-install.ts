@@ -2,7 +2,9 @@
  * Beads (bd) CLI install step for `apra-fleet install`.
  *
  * Order, first hit wins:
- *   1. a bd already on PATH that answers --version -> left untouched. Its
+ *   1. a bd already on PATH that answers --version -> left untouched. A bd that
+ *      PATH finds in BIN_DIR itself is not such a bd: it is ours, see 2 (the
+ *      installer puts BIN_DIR on the user's Path on Windows). Its
  *      major.minor must equal BEADS_VERSION's; otherwise the result is
  *      'version-mismatch' (a PATH bd is never uninstalled or overwritten --
  *      the installer does not own it);
@@ -28,6 +30,7 @@
  */
 import path from 'node:path';
 import { BEADS_PACKAGE, BEADS_VERSION, bdConflictedPullAffected, bdConflictedPullWarningText } from './beads-pin.js';
+import { samePath } from '../utils/find-on-path.js';
 import { checkPinnedVersion, parseVersionLine, type PinCheck } from './version-pin.js';
 
 /** The ONE pin (src/cli/beads-pin.ts) -- never a second literal here. */
@@ -48,6 +51,8 @@ export interface BeadsInstallDeps {
   platform: NodeJS.Platform;
   /** execFileSync-shaped; returns stdout, throws on non-zero exit. */
   exec(cmd: string, args: string[], opts: { shell: boolean }): string;
+  /** The file a bare `name` resolves to on PATH, or null. */
+  findOnPath(name: string): string | null;
   existsSync(p: string): boolean;
   mkdirSync(p: string): void;
   rmSync(p: string): void;
@@ -98,6 +103,19 @@ function probe(deps: BeadsInstallDeps, cmd: string, shell: boolean): string | nu
   }
 }
 
+/** True when a bare `bd` is the fleet-owned one in `binDir`, so it is ours to check and replace. */
+function pathBdIsOurs(findOnPath: BeadsInstallDeps['findOnPath'], binDir: string, platform: NodeJS.Platform): boolean {
+  const found = findOnPath('bd');
+  return found !== null && samePath(path.dirname(found), binDir, platform);
+}
+
+/** --version of a bd on PATH that is not ours; null when there is none or it does not run. */
+function probeForeign(deps: BeadsInstallDeps, binDir: string): string | null {
+  if (pathBdIsOurs(deps.findOnPath, binDir, deps.platform)) return null;
+  // shell:true -- on Windows an npm-global bd is a .cmd wrapper Node cannot spawn directly.
+  return probe(deps, 'bd', true);
+}
+
 function mismatch(check: PinCheck, location: 'path' | 'bin-dir', binPath: string, reason?: string): BeadsInstallResult {
   return {
     state: 'version-mismatch',
@@ -119,8 +137,7 @@ function shellQuote(p: string, platform: NodeJS.Platform): string {
 export function installBeads(binDir: string, deps: BeadsInstallDeps): BeadsInstallResult {
   const binPath = path.join(binDir, beadsBinaryName(deps.platform));
 
-  // shell:true -- on Windows an npm-global bd is a .cmd wrapper Node cannot spawn directly.
-  const onPath = probe(deps, 'bd', true);
+  const onPath = probeForeign(deps, binDir);
   if (onPath !== null) {
     const check = checkPinnedVersion(onPath, BEADS_VERSION);
     if (check.ok) return { state: 'present', version: onPath, location: 'path' };
@@ -146,7 +163,7 @@ export function installBeads(binDir: string, deps: BeadsInstallDeps): BeadsInsta
   } else {
     try {
       deps.exec('npm', ['install', '-g', BEADS_NPM_PACKAGE], { shell: true });
-      const v = probe(deps, 'bd', true);
+      const v = probeForeign(deps, binDir);
       if (v !== null) {
         const check = checkPinnedVersion(v, BEADS_VERSION);
         if (check.ok) return { state: 'installed', version: v, location: 'npm-global' };
@@ -209,13 +226,21 @@ export function beadsMismatchLines(r: Extract<BeadsInstallResult, { state: 'vers
 /**
  * One status Warning line when the bd on PATH runs but is off the pin; null
  * when it matches or cannot run (a missing bd is a separate, existing report).
+ * A bd that PATH finds in the fleet bin dir is named as such: the repair is to
+ * replace that file, not to take "the other bd" off PATH.
  */
-export function bdPinWarning(exec: BeadsInstallDeps['exec'], host: string): string | null {
+export function bdPinWarning(
+  exec: BeadsInstallDeps['exec'],
+  host: string,
+  fleet: Pick<BeadsInstallDeps, 'findOnPath' | 'platform'> & { binDir: string },
+): string | null {
   let out: string | null;
   try { out = firstLine(exec('bd', ['--version'], { shell: true })); } catch { return null; }
   const check = checkPinnedVersion(out, BEADS_VERSION);
   if (check.ok) return null;
-  const lines = beadsMismatchLines(mismatch(check, 'path', '') as Extract<BeadsInstallResult, { state: 'version-mismatch' }>, host);
+  const ours = pathBdIsOurs(fleet.findOnPath, fleet.binDir, fleet.platform);
+  const binPath = path.join(fleet.binDir, beadsBinaryName(fleet.platform));
+  const lines = beadsMismatchLines(mismatch(check, ours ? 'bin-dir' : 'path', binPath) as Extract<BeadsInstallResult, { state: 'version-mismatch' }>, host);
   return `  Warning:  ${lines.join(' ')}`;
 }
 
