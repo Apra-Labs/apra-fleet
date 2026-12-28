@@ -86,7 +86,7 @@ describe('the stop step deletes the command-bearing files after the kill', () =>
 describe.skipIf(process.platform !== 'win32')('the Windows stop step ends only the processes of the task', () => {
   type Row = [pid: number, parent: number, second: number];
   /** Runs the real script against a made-up process table; task.pid (100) is written at second 10. */
-  function stopped(table: Row[]): number[] {
+  function stopped(table: Row[], says = 'stopped', broken = false): number[] {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'task-tree-'));
     try {
       const dir = path.join(home, '.fleet-tasks', 'cleanup-t1');
@@ -96,12 +96,12 @@ describe.skipIf(process.platform !== 'win32')('the Windows stop step ends only t
       const base = new Date(2026, 0, 5, 12, 0, 0).getTime();
       fs.utimesSync(path.join(dir, 'task.pid'), new Date(base + 10_000), new Date(base + 10_000));
       const rows = table.map(([pid, parent, second]) => `[pscustomobject]@{ProcessId=${pid};ParentProcessId=${parent};CreationDate=([datetime]'2026-01-05T12:00:00').AddSeconds(${second})}`).join(',');
-      const fake = `$table = @(${rows}); function Get-CimInstance($Class, $Filter) { $n, $v = $Filter -split '='; $table | Where-Object { $_.$n -eq [int]$v } }; `
+      const fake = `$table = @(${rows}); function Get-CimInstance { param($Class, $Filter, $ErrorAction) ${broken ? "throw 'no process list'; " : ''}$n, $v = $Filter -split '='; $table | Where-Object { $_.$n -eq [int]$v } }; `
         + 'function Stop-Process { param($Id, [switch]$Force, $ErrorAction) if ($table.ProcessId -contains $Id) { Write-Output "ended $Id" } }; ';
       const script = path.join(home, 'stop.ps1');
       fs.writeFileSync(script, fake + ps1Script(stopTaskStep('cleanup-t1', true).command));
       const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { env: { ...process.env, USERPROFILE: home }, encoding: 'utf8' });
-      expect(r.stdout, r.stderr).toContain('stopped');
+      expect(r.stdout, r.stderr).toContain(says);
       expect(fs.existsSync(path.join(dir, 'run.ps1'))).toBe(false);
       return [...r.stdout.matchAll(/ended (\d+)/g)].map((m) => Number(m[1]));
     } finally {
@@ -118,7 +118,15 @@ describe.skipIf(process.platform !== 'win32')('the Windows stop step ends only t
   }, 60_000);
 
   it('its number belongs to a younger process now: ends what the task left, not that process and its children', () => {
-    expect(stopped([[100, 1, 50], [101, 100, 12], [300, 100, 51]])).toEqual([101]);
+    expect(stopped([[100, 1, 50], [101, 100, 12], [300, 100, 51]], 'was left alone')).toEqual([101]);
+  }, 60_000);
+
+  it('a clock that was set back a little does not save the wrapper', () => {
+    expect(stopped([[100, 1, 13], [101, 100, 14]])).toEqual([100, 101]);
+  }, 60_000);
+
+  it('no process list: ends the wrapper and says that it was only that', () => {
+    expect(stopped([[100, 1, 9], [101, 100, 12]], 'wrapper only', true)).toEqual([100]);
   }, 60_000);
 
   it('a real tree is gone afterwards', async () => {

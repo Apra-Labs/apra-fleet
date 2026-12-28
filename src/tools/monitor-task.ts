@@ -38,7 +38,8 @@ function errMessage(err: unknown): string {
  *
  * Windows keeps the number of a dead parent and reuses numbers, so start times
  * decide: a process older than its recorded parent is not its child, and one
- * that is younger than task.pid is not the wrapper.
+ * that is younger than task.pid (5 s of slack for a clock that was set) is not
+ * the wrapper. Without a process list only the wrapper is ended, and it says so.
  */
 export function stopTaskStep(taskId: string, isWindows: boolean): { command: string; description: string } {
   if (isWindows) {
@@ -48,14 +49,17 @@ export function stopTaskStep(taskId: string, isWindows: boolean): { command: str
       `if (-not (Test-Path "${pidFile}")) { echo 'no task.pid: the task is not running'; exit 0 }`,
       `$p = [int](Get-Content "${pidFile}" -Raw).Trim()`,
       `$at = (Get-Item "${pidFile}").LastWriteTime`,
-      '$w = Get-CimInstance Win32_Process -Filter "ProcessId=$p"',
-      '$other = $w -and ($w.CreationDate -gt $at)',
-      '$from = if ($w -and -not $other) { $w.CreationDate } else { $at }',
-      '$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$p" | Where-Object { ($_.CreationDate -ge $from) -and -not ($other -and ($_.CreationDate -ge $w.CreationDate)) })',
+      "$other = $false; $kids = @(); $said = 'stopped'",
+      'try { $w = Get-CimInstance Win32_Process -Filter "ProcessId=$p" -ErrorAction Stop; ' +
+        '$other = [bool]($w -and ($w.CreationDate -gt $at.AddSeconds(5))); ' +
+        '$from = if ($w -and -not $other) { $w.CreationDate } else { $at }; ' +
+        '$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$p" -ErrorAction Stop | Where-Object { ($_.CreationDate -ge $from) -and -not ($other -and ($_.CreationDate -ge $w.CreationDate)) }) } ' +
+        "catch { $said = 'stopped the task wrapper only: the process list could not be read, so check for processes that the task started' }",
+      'if ($other) { $said = "process $p is younger than the task and was left alone; ended what the task had left running" }',
       'if (-not $other) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }',
       'foreach ($k in $kids) { Stop-FleetTree $k.ProcessId $k.CreationDate }',
       `Remove-Item -Path "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\run.ps1", "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\main.cmd", "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\restart.cmd" -Force -ErrorAction SilentlyContinue`,
-      'echo stopped',
+      'echo $said',
     ].join('; ');
     return {
       command: wrapPowerShellEncoded(script),
