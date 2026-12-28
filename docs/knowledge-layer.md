@@ -1630,8 +1630,8 @@ table above. In summary:
   `kb_invalidate` with `files` (no own-scope invalidate on the server) and a
   MEMBER `kb_query` `flagged_only` read throw `E-KB-HTTP-UNSUPPORTED`.
 
-**Repository headers**: kb_* tools take no repository argument, but fleet
-passes the repository it resolved for the calling session to the provider,
+**Repository headers**: fleet passes the repository it resolved for the call
+(the calling session's own, or the one named with `repo_folder`) to the provider,
 and `HttpKbProvider` sends it on every request as
 `X-Repository` (the normalised origin remote, `host/path`: no scheme, no
 credentials, no trailing `.git`; Azure DevOps remotes folded to

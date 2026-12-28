@@ -705,8 +705,8 @@ a session in a plain parent folder that forgets `repo_folder` reads from or writ
 to the added repository, because fleet takes the first root with an origin. The
 `Repository` line does not appear then (the input was left out), so a wrong pick
 is silent. This is today's behaviour and stays, since nothing changes without the
-input. The plugin's rule to always pass `repo_folder` from a parent folder is what
-guards against it.
+input. Fleet cannot detect it, so a session in a parent folder should pass
+`repo_folder` on every call.
 
 ---
 
