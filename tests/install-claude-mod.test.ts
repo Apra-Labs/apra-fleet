@@ -294,8 +294,12 @@ describe('install --llm claude: fleet-kb', () => {
     await runClaudeInstall();
     const installed = JSON.parse(fs.readFileSync(path.join(PLUGINS_DIR, 'fleet-kb', 'hooks', 'hooks.json'), 'utf-8'));
     const commands = installed.hooks.SessionStart.flatMap((e: any) => e.hooks.map((h: any) => h.command));
-    expect(commands).toEqual([`"${process.execPath.replace(/\\/g, '/')}" "\${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs"`]);
+    const word = install.kbHookNodeWord(process.execPath)!;
+    expect(commands).toEqual([`${word} "\${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs"`]);
     for (const c of commands) expect(c).not.toMatch(/^node\b/);
+    if (process.platform === 'win32') expect(commands[0]).not.toMatch(/^"/); // PowerShell would read a string
+    // An update run with no node to resolve keeps the installed word, never a bare node.
+    expect(install.installedKbHookNodeWord()).toBe(word);
     const repo = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'plugins', 'claude-code', 'fleet-kb', 'hooks', 'hooks.json'), 'utf-8'));
     expect(repo.hooks.SessionStart[0].hooks[0].command).toMatch(/^node /);
     expect(() => install.withKbHookRuntime('{"hooks":{"SessionStart":[{"hooks":[{"command":"other"}]}]}}', '/n')).toThrow(/no command starts with 'node '/);
@@ -397,11 +401,20 @@ describe('install --llm claude: fleet-kb', () => {
     expect(out).toContain("Claude KB:   fleet-kb skipped: 'claude plugin install' failed");
   });
 
-  it('node missing: fleet-kb is skipped (its hook runs with node), the mod is not', async () => {
+  it('npm install without node on PATH: fleet-kb still installs, run by the node install runs on', async () => {
     const calls = fakeClaude({ noNode: true });
-    const out = await runClaudeInstall();
+    await runClaudeInstall();
+    expect(calls).toEqual([MARKETPLACE_ADD, PLUGIN_INSTALL, KB_INSTALL]);
+  });
+
+  it('no node to run the hook (a single executable without node on PATH): fleet-kb is skipped, the mod is not', () => {
+    const calls = fakeClaude({ noNode: true });
+    const files = (plugin: string) => Object.entries(testManifest().claudePlugins)
+      .filter(([k]) => k.startsWith(`${plugin}/`))
+      .map(([k, v]) => ({ relPath: k.slice(plugin.length + 1), content: fs.readFileSync(path.resolve(__dirname, '..', v as string)) }));
+    const result = mod.installClaudeMod(files('fleet-status'), { kbFiles: files('fleet-kb'), kbHookRuntime: null });
     expect(calls).toEqual([MARKETPLACE_ADD, PLUGIN_INSTALL]);
-    expect(out).toContain('Claude KB:   fleet-kb skipped: Node.js was not found on PATH');
+    expect(result.status === 'installed' && result.kb).toEqual({ status: 'skipped', reason: "Node.js was not found on PATH (fleet-kb's hook runs with node)" });
   });
 
   it('build without fleet-kb packaged: marketplace lists only the mod and no stale fleet-kb folder stays', async () => {

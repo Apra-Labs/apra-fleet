@@ -143,9 +143,13 @@ describe('install: fleet-kb skill for every provider', () => {
     expect(fs.readFileSync(skillFile('codex'), 'utf-8')).toBe(install.fleetKbSkillContent(testManifest()));
   });
 
-  it('claude whose fleet-kb plugin was skipped (no node): the standalone copy is written', async () => {
+  it('claude whose fleet-kb plugin was skipped (its plugin install failed): the standalone copy is written', async () => {
     process.env.APRA_FLEET_ENABLE_CLAUDE_MOD_STEP = '1';
-    fakeClaude({ noNode: true });
+    mod._setClaudeModDeps({
+      resolveClaude: () => '/fake/bin/claude',
+      resolveNode: () => '/fake/bin/node',
+      exec: (_f, args) => { if (args[2] === 'fleet-kb@apra-fleet-local') throw new Error('exit 1'); },
+    });
     await runInstall('claude');
     expect(fs.existsSync(skillFile('claude'))).toBe(true);
   });
@@ -161,7 +165,7 @@ describe('agy: fleet-kb SessionStart hook', () => {
     const hooks = readHooks();
     expect(hooks.hooks.PostToolUse).toBeDefined(); // fleet's existing hook stays
     expect(hooks['apra-fleet-kb']).toEqual({
-      SessionStart: [{ type: 'command', command: install.agyKbHookCommand(process.execPath, script(), process.platform) }],
+      SessionStart: [{ type: 'command', command: install.agyKbHookCommand(install.kbHookNodeWord(process.execPath)!, script()) }],
     });
     expect(hooks['apra-fleet-kb'].SessionStart[0].command).not.toMatch(/^node\b/);
     const plugin = fs.readFileSync(path.resolve(__dirname, '..', 'plugins', 'claude-code', 'fleet-kb', 'hooks', 'session-start.mjs'));
@@ -170,10 +174,15 @@ describe('agy: fleet-kb SessionStart hook', () => {
 
   it('the command runs the resolved node, never a bare one: npm install -> process.execPath, single executable -> node from PATH', () => {
     const script = '/h/.apra-fleet/hooks/fleet-kb-session-start.mjs';
-    expect(install.agyKbHookCommand('/usr/local/bin/node', script, 'linux')).toBe(`"/usr/local/bin/node" "${script}" --format=agy`);
-    // cmd.exe: no leading quote (it would strip it); node's folder goes first on PATH instead.
-    expect(install.agyKbHookCommand('C:\\Program Files\\nodejs\\node.exe', 'C:\\h\\hook.mjs', 'win32'))
-      .toBe('set PATH=C:\\Program Files\\nodejs;%PATH% && node "C:/h/hook.mjs" --format=agy');
+    expect(install.agyKbHookCommand(install.kbHookNodeWord('/usr/local/bin/node', 'linux')!, script))
+      .toBe(`"/usr/local/bin/node" "${script}" --format=agy`);
+    // Windows: never a quoted first word (PowerShell, cmd /c); a path with a space goes as its 8.3 short form.
+    const short = (p: string) => (p === 'C:\\Program Files\\nodejs\\node.exe' ? 'C:\\PROGRA~1\\nodejs\\node.exe' : null);
+    expect(install.kbHookNodeWord('C:\\Program Files\\nodejs\\node.exe', 'win32', short)).toBe('C:/PROGRA~1/nodejs/node.exe');
+    expect(install.kbHookNodeWord('C:\\nodejs\\node.exe', 'win32', () => { throw new Error('not called'); })).toBe('C:/nodejs/node.exe');
+    expect(install.kbHookNodeWord('C:\\Program Files\\nodejs\\node.exe', 'win32', () => null)).toBeNull();
+    expect(install.kbHookNodeWord('C:\\Program Files\\nodejs\\node.exe', 'win32', () => 'C:\\Program Files\\x')).toBeNull();
+    expect(install.agyKbHookCommand('C:/PROGRA~1/nodejs/node.exe', 'C:\\h\\hook.mjs')).toBe('C:/PROGRA~1/nodejs/node.exe "C:/h/hook.mjs" --format=agy');
     install._setSeaOverride(false);
     expect(install.kbHookRuntime()).toBe(process.execPath);
     install._setSeaOverride(true);
@@ -184,13 +193,33 @@ describe('agy: fleet-kb SessionStart hook', () => {
   it('npm install without node on PATH: still installed, run by the node install runs on', async () => {
     mod._setClaudeModDeps({ resolveNode: () => null });
     await runInstall('agy', 'none');
-    expect(readHooks()['apra-fleet-kb'].SessionStart[0].command).toBe(install.agyKbHookCommand(process.execPath, script(), process.platform));
+    expect(readHooks()['apra-fleet-kb'].SessionStart[0].command).toBe(install.agyKbHookCommand(install.kbHookNodeWord(process.execPath)!, script()));
   });
 
-  it('single executable without node on PATH: no runtime, so installAgyKbHook skips with a reason', () => {
+  it('single executable without node on PATH: skipped with a reason, nothing written', () => {
     install._setSeaOverride(true);
     mod._setClaudeModDeps({ resolveNode: () => null });
     expect(install.kbHookRuntime()).toBeNull();
+    expect(install.installAgyKbHook(testManifest())).toMatch(/Node\.js was not found on PATH/);
+    expect(fs.existsSync(hooksFile())).toBe(false);
+    expect(fs.existsSync(script())).toBe(false);
+  });
+
+  it('no space-free path to node on Windows: falls back to a bare node and says so', async () => {
+    install._setShortPathOverride(() => null);
+    try {
+      const word = install.kbHookNodeWord(process.execPath);
+      await runInstall('agy', 'none');
+      const command = readHooks()['apra-fleet-kb'].SessionStart[0].command;
+      if (word) {
+        expect(command).toBe(install.agyKbHookCommand(word, script()));
+      } else {
+        expect(command).toBe(install.agyKbHookCommand('node', script()));
+        expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toContain("runs a bare 'node'");
+      }
+    } finally {
+      install._setShortPathOverride(null);
+    }
   });
 
   it('no other provider gets it', async () => {

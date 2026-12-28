@@ -264,12 +264,16 @@ export function claudeKbBuiltinOnDisk(): boolean {
  * `claude plugin install fleet-kb@apra-fleet-local` runs; after that succeeds and
  * `opts.kbInterimInstalled` says the interim copy is enabled,
  * `claude plugin uninstall fleet-kb@apra --scope user` removes it. Both report in
- * `kb` and never change the mod's own result. fleet-kb's hook runs `node`, so
- * it is skipped when node is not on PATH.
+ * `kb` and never change the mod's own result. fleet-kb's hook runs with node
+ * (`opts.kbHookRuntime`), so it is skipped when there is none.
  */
 export function installClaudeMod(
   files: Array<{ relPath: string; content: Buffer | string }>,
-  opts: { alreadyRegistered?: boolean; kbFiles?: Array<{ relPath: string; content: Buffer | string }>; kbInterimInstalled?: boolean } = {},
+  opts: {
+    alreadyRegistered?: boolean; kbFiles?: Array<{ relPath: string; content: Buffer | string }>; kbInterimInstalled?: boolean;
+    /** The node the fleet-kb hook runs with (install's kbHookRuntime); undefined: the node on PATH. */
+    kbHookRuntime?: string | null;
+  } = {},
 ): ClaudeModResult {
   const runtime = files.filter((f) => isClaudeModRuntimeFile(f.relPath));
   if (!hasManifest(runtime)) {
@@ -317,7 +321,8 @@ export function installClaudeMod(
     }
   }
   if (!kbPackaged) return { status: 'installed', dir };
-  return { status: 'installed', dir, kb: installClaudeKb(claude, opts.kbInterimInstalled === true) };
+  const hookRuntime = opts.kbHookRuntime !== undefined ? opts.kbHookRuntime : nodeOnPath();
+  return { status: 'installed', dir, kb: installClaudeKb(claude, opts.kbInterimInstalled === true, hookRuntime) };
 }
 
 function hasManifest(files: Array<{ relPath: string }>): boolean {
@@ -340,9 +345,9 @@ export function nodeOnPath(): string | null {
 }
 
 /** Register fleet-kb with the claude CLI, then remove the interim copy it replaces. Never throws. */
-function installClaudeKb(claude: string, interimInstalled: boolean): ClaudeKbResult {
+function installClaudeKb(claude: string, interimInstalled: boolean, runtime: string | null): ClaudeKbResult {
   const deps = claudeModDeps;
-  if (!nodeOnPath()) return { status: 'skipped', reason: "Node.js was not found on PATH (fleet-kb's hook runs with node)" };
+  if (!runtime) return { status: 'skipped', reason: "Node.js was not found on PATH (fleet-kb's hook runs with node)" };
   try {
     deps.exec(claude, ['plugin', 'install', CLAUDE_KB_ID, '--scope', 'user'], CLAUDE_CLI_TIMEOUT_MS);
   } catch (err) {

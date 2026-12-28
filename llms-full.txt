@@ -1444,8 +1444,12 @@ claude plugin install fleet-kb@apra-fleet-local --scope user
 The hook runs with node. Install writes the absolute path of that node into
 the installed `hooks/hooks.json` (the node apra-fleet runs on for an npm
 install, the node found on PATH for a single-executable build), so a session
-whose PATH has no node still runs it. Install skips fleet-kb when Node.js is not
-on PATH; reinstall after moving or upgrading node to a new path.
+whose PATH has no node still runs it. On Windows the path is written unquoted,
+as its 8.3 short form when it has a space, so sh, Git Bash, PowerShell and
+cmd.exe all run it; with no short form install says so and writes a bare
+`node`. A single-executable build skips fleet-kb when Node.js is not on PATH
+(an update keeps the path an earlier install wrote). Reinstall after moving
+node to a new path.
 Its outcome is its own: a failure never affects the mod or the statusLine. The
 summary shows `Claude KB: fleet-kb installed` or `skipped: <reason>`.
 
@@ -1491,10 +1495,9 @@ The rules the fleet-kb hook prints reach every provider, not only Claude Code:
 4. **Antigravity CLI (agy).** agy has a SessionStart hook event and fleet already writes agy's
    global `~/.gemini/config/hooks.json`, so `install --llm agy` adds a hook named
    `apra-fleet-kb` there that runs `~/.apra-fleet/hooks/fleet-kb-session-start.mjs --format=agy`
-   (the plugin's hook script) with the same absolute node path as the Claude hook (on Windows,
-   where agy runs hook commands through cmd.exe, by putting node's folder first on PATH). It tells
-   each agy session its KB scope only. A single-executable build skips it when Node.js is not on
-   PATH, and `apra-fleet uninstall` removes it. Codex, Copilot and OpenCode
+   (the plugin's hook script) with the same node path as the Claude hook. It tells each agy
+   session its KB scope only. A single-executable build skips it when Node.js is not on PATH, and
+   `apra-fleet uninstall` removes it. Codex, Copilot and OpenCode
    get no session-start hook.
 
 ## Install for other providers (Antigravity, Codex, Copilot, OpenCode)
