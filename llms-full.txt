@@ -1450,7 +1450,7 @@ as its 8.3 short form when it has a space, so sh, Git Bash, PowerShell and
 cmd.exe all run it; with no short form install says so and writes a bare
 `node`. When the stored path is gone because node moved, the hook uses the
 `node` on PATH on Linux and macOS; on Windows it prints nothing. Either way it
-exits 0, so sessions show no hook error; reinstall to store the new path.
+exits 0 (in `cmd` it exits 1), so sessions show no hook error; reinstall to store the new path.
 A single-executable build skips fleet-kb when Node.js is not on PATH
 (an update keeps the path an earlier install wrote).
 Its outcome is its own: a failure never affects the mod or the statusLine. The
