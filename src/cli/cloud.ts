@@ -71,13 +71,13 @@ export async function runCloud(args: string[], deps: CloudCliDeps = realDeps): P
         if (was !== 'on') writeCloudMemberSettings({ deviceSync: true });
         refreshCloudConfig();
         deps.out('Sync with the cloud: on');
-        deps.out(joined ? 'A running apra-fleet server starts it within about 2 minutes, without a restart.' : 'It starts once this computer is joined to a workspace (apra-fleet join).');
+        deps.out(joined ? 'A running apra-fleet server starts it by itself, without a restart: usually within about 2 minutes, after failed tries within 30.' : 'It starts once this computer is joined to a workspace (apra-fleet join).');
         if (was !== 'on') await deps.tellCloud();
         return 0;
       }
       if (was !== 'off') writeCloudMemberSettings({ deviceSync: false });
       deps.out('Sync with the cloud: off');
-      if (joined) deps.out('A running apra-fleet server goes on with it until: apra-fleet restart   (sprints are running: do this after they end)\nThe restart also deletes the cloud secrets on this computer and the git sign-ins made from them. Secrets that moved to the workspace do not come back.');
+      if (joined) deps.out('A running apra-fleet server uploads nothing more: no secret, member, repository, backlog or sprint. The secrets of the workspace stay in use, and sprint orders from the console are still carried out and reported, until: apra-fleet restart   (sprints are running: do this after they end)\nThe restart also deletes the cloud secrets on this computer and the git sign-ins made from them. Secrets that moved to the workspace do not come back.');
       return 0;
     }
     if (group === 'main-folder' && values.length + flags.length <= 1 && flags.every((f) => f === '--clear')) {

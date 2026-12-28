@@ -251,6 +251,7 @@ describe('apra-fleet join --key', () => {
       expect(beat.problems).toBeUndefined();
       expect(out).toContain('Sync with the workspace is on.');
       expect(out).toMatch(/the local copy of each is removed once\nthe workspace has it/);
+      expect(out).not.toContain('a new one');
       expect(out).toMatch(/While the workspace is locked, all of these stay on this computer/);
     });
 
@@ -269,8 +270,12 @@ describe('apra-fleet join --key', () => {
       put(text);
       const { out, beat } = await join();
       expect(fs.readFileSync(config(), 'utf-8')).toBe(text);
-      expect(out).toMatch(/Sync with the workspace is OFF[\s\S]*apra-fleet cloud sync on/);
+      expect(out).toMatch(/Sync with the workspace is OFF[\s\S]*Only facts[\s\S]*apra-fleet cloud sync on/);
       expect(beat.problems).toEqual([{ code: 'device_sync_off' }]);
+      // A server that runs may still have the sync of before.
+      const running = joinMod.joinText({ state: 'off' }, true);
+      expect(running).not.toContain('Only facts');
+      expect(running).toMatch(/uploads nothing more[\s\S]*gets the secrets of this workspace[\s\S]*until: apra-fleet restart/);
     });
 
     it.each([

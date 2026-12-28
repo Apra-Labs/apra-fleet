@@ -297,12 +297,12 @@ describe('a secret that backs a git credential stays local', () => {
     expect(logs.join('\n')).toContain('the git-backing secret list could not be read');
   });
 
-  it('when the member list cannot be read, no secret uploads', async () => {
+  it('when the member list cannot be read, nothing uploads', async () => {
     credentialSet('DEPLOY_KEY', VALUE, true, 'allow');
     await start(uploader({ listAgents: () => { throw new Error('registry unreadable'); } }));
     expect(secretWrites()).toHaveLength(0);
     expect(localNames()).toContain('DEPLOY_KEY');
-    expect(logs.join('\n')).toContain('secrets stay local this pass: the member list could not be read');
+    expect(logs.join('\n')).toContain('the member list of this computer could not be read; nothing is sent');
   });
 });
 

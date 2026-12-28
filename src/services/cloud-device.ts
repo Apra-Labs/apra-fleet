@@ -344,7 +344,7 @@ export interface HeartbeatDeps {
   onSprintTexts?(raw: unknown): void;
   /** The sprint orders: the runs and the supervisors a beat names, and the `runs` of the reply (raw). */
   orders?: HeartbeatOrders;
-  /** The sync does not run, so nothing here takes an order: true when it is off, or why it could not start. Asked only when there is no `orders`. */
+  /** The sync does not run, so nothing here takes an order. True: it is switched off. A text: it is switched on, but its start failed, and why ('': it starts now). Asked only when there is no `orders`. */
   syncOff?(): boolean | string;
 }
 
@@ -493,7 +493,8 @@ function createBeat(deps: HeartbeatDeps, announce = false, keepTrying = false): 
       let orders: ReturnType<HeartbeatOrders['heartbeat']> = {};
       try {
         const off = deps.orders ? false : deps.syncOff?.();
-        orders = deps.orders ? deps.orders.heartbeat() : off ? { supervisors: [], problems: [{ code: 'device_sync_off', ...(typeof off === 'string' ? { message: off } : {}) }] } : {};
+        orders = deps.orders ? deps.orders.heartbeat() : off === undefined || off === false ? {}
+          : { supervisors: [], problems: off === true ? [{ code: 'device_sync_off' }] : off ? [{ code: 'device_sync_failed', message: off }] : [] };
       } catch { /* a beat without them */ }
       // Idle is never a guess: work that a sprint of an order left there may still run.
       for (const id of orders.left ?? []) if (memberStatus?.[id] === 'idle') memberStatus = { ...memberStatus, [id]: 'unknown' };

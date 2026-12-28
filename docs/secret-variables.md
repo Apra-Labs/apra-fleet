@@ -175,8 +175,14 @@ secrets from the cloud and resolves them from the local store only.
   about 2 minutes. Sprints go on: secrets are used as before until the server has the whole list from the
   cloud with every value and its members are linked, and only then do the cloud's rules apply. If
   that does not work, the server stays as it was without the sync, says so in the fleet log and to
-  the console (`device_sync_off` with the reason), and tries again at intervals that grow from 2 to 30 minutes.
-- **Off needs a restart** (`apra-fleet restart`, when no sprint runs).
+  the console (`device_sync_failed` with the reason), and tries again at intervals that grow from 2 to 30 minutes.
+  The same holds when a file that it needs cannot be read at that moment (the cloud credential, `config.json`, the member
+  registry, the upload state or the list of detached secrets).
+- **Off ends every upload at once:** no secret, member, repository, backlog or sprint goes up any more, and no
+  local copy is removed. A start that is under way does not complete. A sync that runs already goes on in one
+  direction until `apra-fleet restart` (do this when no sprint runs): the secrets of the workspace stay in use and
+  up to date, and sprint orders from the console are still carried out and reported. That holds also after another
+  `apra-fleet join`, then with the workspace joined last.
 
 If both conditions hold when the server starts but the sync cannot load or start, the server runs without it and refuses
 every `{{secret.NAME}}`, local ones included, and every static secret used as the KB token: the
@@ -497,10 +503,9 @@ the switch off, is not affected by any failure in the cloud code.
 ### Upload to the workspace
 
 With the same two conditions, the server also uploads this device's local secrets, members and
-repositories to the workspace while it is unlocked in the cloud dashboard. A new workspace is
-unlocked until an owner or admin locks it. The upload runs after each pull. A secret, member or repository
-that is new or changed on this computer starts one within about a minute (not while the workspace is
-locked: an unlock starts one).
+repositories to the workspace while it is unlocked in the cloud dashboard. The upload runs after each
+pull. A secret, member or repository that is new or changed on this computer starts one within about a
+minute (not while the workspace is locked: an unlock starts one).
 
 **While the workspace is locked** no secret, no member, no new name of a member and no repository is
 sent; they stay local until the unlock. Each pass that has something to send first reads from the
@@ -647,7 +652,9 @@ the computer itself work the same with and without orders, and the cloud never e
   finding of the set-up check that may hold one is sent with a fixed text, and the fleet log has the
   whole of it. The same reason is told once.
 - **The heartbeat says what stands in the way** before anybody starts something (`problems`, at most 8, only
-  what holds now; a change is sent within 30 seconds after it was noticed): `device_sync_off` (with a text when the sync is on but could not start while the server runs),
+  what holds now; a change is sent within 30 seconds after it was noticed): `device_sync_off` (the sync is
+  switched off), `device_sync_failed` (it is switched on, but its start failed: the computer goes on without it and
+  tries again by itself; the text says why),
   `supervisor_off`, `supervisor_other`, `backlog_member_not_ready`, `clock_wrong`, `order_log_unusable`,
   `work_record_damaged`, `order_record_damaged`, `orders_unchecked`, `order_left_open` (another version
   of apra-fleet began the order) and `sprint_lost` (the supervisor has no trace of the sprint).

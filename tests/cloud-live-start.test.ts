@@ -15,7 +15,7 @@ import { INSTALL_ID_PATH } from '../src/services/cloud-joined.js';
 import { activeCloudSecretStore, cloudSecretsBlocked, cloudSecretsPath, resetCloudSecretsBlock, setActiveCloudSecretStore } from '../src/services/cloud-secret-gate.js';
 import { LIVE_RETRY_MS, realCloudStartupDeps, startCloudServices, type CloudServicesHandle, type CloudStartupDeps } from '../src/services/cloud-startup.js';
 import { LOCAL_LOOK_MS, realCloudSecretSyncDeps, startCloudSecretSync } from '../src/services/cloud-secret-sync.js';
-import { credentialDelete, credentialList, credentialResolve, credentialSet } from '../src/services/credential-store.js';
+import { credentialDelete, credentialList, credentialResolve, credentialSet, credentialUpdate } from '../src/services/credential-store.js';
 import { addAgent, getAllAgents, removeAgent } from '../src/services/registry.js';
 import { _resetCache, cloudDeviceSyncSwitchOn } from '../src/services/user-config.js';
 import { CloudSecretStore } from '../src/services/cloud-secret-store.js';
@@ -94,6 +94,9 @@ describe('a join while the server runs', () => {
     let release = () => {};
     slow = { end: '/c1/value', until: new Promise((r) => { release = r; }) };
     join();
+    await beat();
+    await until(() => cloud.beats.length > 0);
+    expect(lastBeat().problems).toEqual([{ code: 'device_sync_off' }]);
     switchOnInFile();
     const seen = new Set<string>();
     let watching = true;
@@ -104,6 +107,8 @@ describe('a join while the server runs', () => {
     await beat(); await beat();
     await new Promise((r) => setTimeout(r, 100));
     expect(running()).toBe(false);
+    // It starts: neither off nor failed.
+    expect(lastBeat().problems ?? []).toEqual([]);
     release();
     await until(started);
     await until(() => !!lastBeat().facts?.memberOrders && !lastBeat().problems);
@@ -150,6 +155,15 @@ describe('a join while the server runs', () => {
     look();
     await new Promise((r) => setTimeout(r, 100));
     expect(cloud.hits.manifest).toBe(pulls);
+    // Another limit of a secret is a change too.
+    credentialSet('LIMITED_KEY', 'fake', true, 'allow', ['nobody']);
+    look();
+    await until(() => logs.some((l) => l.includes('secret LIMITED_KEY stays local')));
+    await new Promise((r) => setTimeout(r, 100));
+    credentialUpdate('LIMITED_KEY', { members: '*' });
+    look();
+    await until(() => !credentialList().some((c) => c.name === 'LIMITED_KEY'));
+    await new Promise((r) => setTimeout(r, 100));
     credentialSet('NEW_KEY', 'fake-new', true, 'allow');
     addAgent({ id: 'id-bob', friendlyName: 'bob', agentType: 'local', workFolder: path.join(FLEET_DIR, 'bob'), createdAt: new Date().toISOString(), gitRepos: ['https://github.com/acme/shop'] } as Agent);
     look();
@@ -167,6 +181,103 @@ describe('a join while the server runs', () => {
     look();
     await new Promise((r) => setTimeout(r, 100));
     expect([cloud.hits.manifest, cloud.hits.bootstrap, cloud.writes.length]).toEqual(before);
+  });
+});
+
+describe('switched off in config.json while the server runs', () => {
+  const off = () => fs.writeFileSync(CONFIG, JSON.stringify({ cloud: { deviceSync: false } }));
+  const look = () => { for (const i of intervals.filter((x) => x.ms === LOCAL_LOOK_MS)) i.fn(); };
+
+  it.each([['first list', '/device/secrets'], ['member list', '/bootstrap']])('during the start, at the %s: no take-over, nothing goes up, and it is not a failure', async (_what, end) => {
+    addAgent({ id: 'id-alice', friendlyName: 'alice', agentType: 'local', workFolder: path.join(FLEET_DIR, 'alice'), createdAt: new Date().toISOString() } as Agent);
+    await start();
+    let release = () => {};
+    slow = { end, until: new Promise((r) => { release = r; }) };
+    join();
+    switchOnInFile();
+    await beat();
+    await until(() => vi.mocked(globalThis.fetch).mock.calls.some(([u]) => String(u).endsWith(end)));
+    off();
+    release();
+    await until(() => logs.some((l) => l.includes('switched off while it started')));
+    expect(running()).toBe(false);
+    expect(valueNow()).toBe('fake-local');
+    expect(cloud.writes).toEqual([]);
+    await beat();
+    await until(() => !!lastBeat().problems);
+    expect(lastBeat().problems).toEqual([{ code: 'device_sync_off' }]);
+    slow = null;
+    switchOnInFile();
+    await beat();
+    await until(started);
+  });
+
+  it('before the restart: nothing more goes up, also with another join; the cloud secrets stay in use', async () => {
+    join();
+    switchOnInFile();
+    _resetCache();
+    await start();
+    await until(() => !credentialList().some((c) => c.name === NAME));
+    await new Promise((r) => setTimeout(r, 100));
+    off();
+    credentialSet('AFTER_OFF', 'fake-after', true, 'allow');
+    const writes = cloud.writes.length;
+    const pulls = cloud.hits.manifest;
+    look();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(cloud.hits.manifest).toBe(pulls);
+    expect(valueNow()).toBe('fake-local');
+    cloud.setAcceptedCredentials(['second']);
+    join('second');
+    await beat();
+    await until(() => logs.some((l) => l.includes('nothing more is uploaded')));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(cloud.writes).toHaveLength(writes);
+    expect(credentialList().some((c) => c.name === 'AFTER_OFF')).toBe(true);
+    expect(valueNow()).toBe('fake-local');
+    // On again before the restart: what waited goes up.
+    switchOnInFile();
+    look();
+    await until(() => !credentialList().some((c) => c.name === 'AFTER_OFF'));
+  });
+
+  it('in the middle of an upload: the local copy stays', async () => {
+    let release = () => {};
+    slow = { end: '/value', until: new Promise((r) => { release = r; }) };
+    join();
+    switchOnInFile();
+    _resetCache();
+    await start();
+    await until(() => cloud.writes.some((w) => w.route === 'secrets') && vi.mocked(globalThis.fetch).mock.calls.some(([u]) => String(u).endsWith('/value')));
+    off();
+    release();
+    await until(() => logs.some((l) => l.includes('switched off')));
+    expect(credentialList().some((c) => c.name === NAME)).toBe(true);
+  });
+
+  it('the backlog, the sprint views and the sprint texts get no credential and no request through', async () => {
+    const beadsMod = await import('../src/services/cloud-beads-sync.js');
+    const sprintsMod = await import('../src/services/cloud-sprint-sync.js');
+    const textsMod = await import('../src/services/cloud-sprint-texts.js');
+    const got: Record<string, any> = {};
+    const idle = { hint() {}, detect() {}, exportFile: async () => {}, projects() {}, stop() {}, idle: async () => {} };
+    vi.spyOn(beadsMod, 'createCloudBeadsSync').mockImplementation(((d: unknown) => { got.beads = d; return idle; }) as never);
+    vi.spyOn(sprintsMod, 'createCloudSprintSync').mockImplementation(((d: unknown) => { got.sprints = d; return idle; }) as never);
+    vi.spyOn(textsMod, 'createCloudSprintTexts').mockImplementation(((d: unknown) => { got.texts = d; return idle; }) as never);
+    join();
+    switchOnInFile();
+    const secrets = { complete: true };
+    const deps = realCloudSecretSyncDeps((m) => logs.push(m), new CloudSecretStore(), secrets);
+    await deps.beads!.idle();
+    const url = `${cloud.server}/v1/ws/${FAKE_WS}/bootstrap`;
+    expect(Object.keys(got).sort()).toEqual(['beads', 'sprints', 'texts']);
+    for (const d of Object.values(got)) { expect(d.readCredentials()?.credential).toBe(FAKE_CREDENTIAL); await expect(d.fetch(url)).resolves.toBeTruthy(); }
+    expect(got.beads.secretsReady()).toBe(true);
+    off();
+    for (const d of Object.values(got)) await expect(d.fetch(url)).rejects.toThrow('switched off');
+    expect([got.beads.readCredentials(), got.sprints.readCredentials(), got.beads.secretsReady()]).toEqual([null, null, false]);
+    deps.beads!.stop();
+    deps.orders!.stop();
   });
 });
 
@@ -203,7 +314,7 @@ describe('the start while the server runs fails', () => {
     const n = [cloud.hits.manifest, cloud.hits.bootstrap];
     await beat();
     await until(() => !!lastBeat().problems?.[0]?.message);
-    expect(lastBeat().problems).toEqual([{ code: 'device_sync_off', message: expect.stringContaining('could not start') }]);
+    expect(lastBeat().problems).toEqual([{ code: 'device_sync_failed', message: expect.stringContaining('could not start') }]);
     expect(lastBeat().facts?.supervisors ?? []).toEqual([]);
     await new Promise((r) => setTimeout(r, 50));
     expect([cloud.hits.manifest, cloud.hits.bootstrap]).toEqual(n);
@@ -265,6 +376,165 @@ describe('the start while the server runs fails', () => {
     await beat();
     await until(() => logs.some((l) => l.includes('could not start')));
     expect(order).toEqual(['stopped', 'start', 'outbox off']);
+  });
+
+  /** Each read of `name` numbered `from` to `to` fails, as when another program holds the file for a moment. */
+  const busy = (name: string, from: number, to = from) => {
+    const real = fs.readFileSync;
+    const n = { reads: 0 };
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((f: never, ...a: never[]) => {
+      if (String(f).endsWith(name) && ++n.reads >= from && n.reads <= to) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return (real as (...x: never[]) => unknown)(f, ...a);
+    }) as typeof fs.readFileSync);
+    return n;
+  };
+
+  it('one read of the credential file fails, whichever it is: the secret resolves at every moment', async () => {
+    const lost: string[] = [];
+    let reads = 0;
+    for (let at = 1; at <= Math.max(reads, 20); at++) {
+      credentialSet(NAME, 'fake-local', true, 'allow');
+      await start();
+      join();
+      switchOnInFile();
+      const n = busy('hub-credentials.json', at);
+      let watching = true;
+      const watch = (async () => { while (watching) { if (valueNow() !== 'fake-local') lost.push(`read ${at}: ${valueNow()}`); await new Promise((r) => setImmediate(r)); } })();
+      await beat();
+      await new Promise((r) => setTimeout(r, 350));
+      watching = false;
+      await watch;
+      vi.mocked(fs.readFileSync).mockRestore();
+      reads = Math.max(reads, Math.min(n.reads, 40));
+      server!.stop();
+      await new Promise((r) => setTimeout(r, 30));
+      for (const f of ['hub-credentials.json', 'config.json', 'cloud-upload-state.json', 'cloud-secrets.json']) fs.rmSync(path.join(FLEET_DIR, f), { force: true });
+      _resetCache();
+      cloud.secrets.clear();
+    }
+    expect([...new Set(lost)]).toEqual([]);
+  }, 60_000);
+
+  it.each([['registry.json'], ['cloud-upload-state.json'], ['cloud-detached-secrets.json']])('%s cannot be read during the first exchange: no take-over; it starts at the next try', async (file) => {
+    addAgent({ id: 'id-alice', friendlyName: 'alice', agentType: 'local', workFolder: path.join(FLEET_DIR, 'alice'), createdAt: new Date().toISOString() } as Agent);
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: path.join(FLEET_DIR, 'alice') });
+    cloud.secrets.set('c1', { id: 'c1', name: NAME, kind: 'static', valueVersion: 1, value: 'fake-cloud', updatedAt: Date.now() + 60_000, expiresAt: null, networkPolicy: 'allow', deviceLinked: false, members: ['m-alice'] });
+    if (file.startsWith('cloud-')) fs.writeFileSync(path.join(FLEET_DIR, file), file.includes('detached') ? '{"version":1,"detached":[]}' : '{"version":1}');
+    await start();
+    join();
+    switchOnInFile();
+    busy(file, 1, 1000);
+    await beat();
+    await until(() => logs.some((l) => /could not start|started while/.test(l)));
+    vi.mocked(fs.readFileSync).mockRestore();
+    expect(running()).toBe(false);
+    expect(valueNow()).toBe('fake-local');
+    expect(cloud.writes).toEqual([]);
+    expect(logs.some((l) => /not started this time|could not be read/.test(l))).toBe(true);
+    clock += LIVE_RETRY_MS;
+    await beat();
+    await until(started);
+    expect(valueNow()).toBe('fake-cloud');
+  });
+
+  it('config.json cannot be read at the take-over: no take-over', async () => {
+    let release = () => {};
+    slow = { end: '/device/secrets', until: new Promise((r) => { release = r; }) };
+    await start();
+    join();
+    switchOnInFile();
+    await beat();
+    await until(() => vi.mocked(globalThis.fetch).mock.calls.some(([u]) => String(u).endsWith('/device/secrets')));
+    busy('config.json', 1, 1000);
+    release();
+    await until(() => logs.some((l) => l.includes('could not start')));
+    expect(running()).toBe(false);
+    expect(valueNow()).toBe('fake-local');
+    expect(cloud.writes).toEqual([]);
+  });
+
+  it('a detached secret stays detached when its file cannot be read for a moment', () => {
+    const file = path.join(FLEET_DIR, 'cloud-detached-secrets.json');
+    fs.writeFileSync(file, JSON.stringify({ version: 1, detached: [{ name: NAME, id: 'c1', at: 1 }] }));
+    busy('cloud-detached-secrets.json', 1);
+    const store = new CloudSecretStore();
+    store.applyManifest([{ id: 'c1', name: NAME, kind: 'static', valueVersion: 1, updatedAt: 1, expiresAt: null, networkPolicy: 'allow', deviceLinked: true, members: [] } as never]);
+    expect(store.lookup(NAME).status).toBe('none');
+    expect(JSON.parse(fs.readFileSync(file, 'utf-8')).detached).toHaveLength(1);
+  });
+
+  it.each([['the only member was refused before', true], ['its members cannot be read', false]])('%s: the member list is read once more there, and the log says when that fails', async (_what, works) => {
+    addAgent({ id: 'id-alice', friendlyName: 'alice', agentType: 'local', workFolder: path.join(FLEET_DIR, 'alice'), createdAt: new Date().toISOString() } as Agent);
+    // As the upload wrote it: the workspace refused this member.
+    join();
+    switchOnInFile();
+    _resetCache();
+    cloud.faults.push({ route: 'members', mode: 'status', status: 400, code: 'invalid' });
+    await start();
+    await until(() => logs.some((l) => l.includes('is in the workspace')));
+    server!.stop();
+    await new Promise((r) => setTimeout(r, 50));
+    credentialSet(NAME, 'fake-local', true, 'allow');
+    cloud.secrets.clear();
+    fs.rmSync(CONFIG);
+    _resetCache();
+    logs.length = 0;
+    await start();
+    const reads = cloud.hits.bootstrap;
+    if (!works) cloud.faults.push({ route: 'bootstrap', mode: 'status', status: 500, code: 'internal' });
+    switchOnInFile();
+    await beat();
+    await until(() => logs.some((l) => /could not start|started while/.test(l)));
+    expect(running()).toBe(works);
+    expect(cloud.hits.bootstrap).toBeGreaterThan(reads);
+    expect(logs.some((l) => l.includes('it is not known which of them is alice here'))).toBe(!works);
+  });
+
+  it('the member registry cannot be read in a pass of a running sync: the links stay, and the next look sends what waits', async () => {
+    addAgent({ id: 'id-alice', friendlyName: 'alice', agentType: 'local', workFolder: path.join(FLEET_DIR, 'alice'), createdAt: new Date().toISOString() } as Agent);
+    cloud.members.set('m-alice', { id: 'm-alice', friendlyName: 'alice', deviceId: FAKE_DEVICE, workFolder: path.join(FLEET_DIR, 'alice') });
+    cloud.secrets.set('c1', { id: 'c1', name: NAME, kind: 'static', valueVersion: 1, value: 'fake-cloud', updatedAt: Date.now() + 60_000, expiresAt: null, networkPolicy: 'allow', deviceLinked: false, members: ['m-alice'] });
+    join();
+    switchOnInFile();
+    _resetCache();
+    await start();
+    await until(() => valueNow() === 'fake-cloud');
+    await new Promise((r) => setTimeout(r, 100));
+    credentialSet('LATER_KEY', 'fake', true, 'allow');
+    busy('registry.json', 1, 1000);
+    cloud.setAcceptedCredentials(['second']);
+    join('second');
+    await beat();
+    await until(() => logs.some((l) => l.includes('the member list of this computer could not be read')));
+    await new Promise((r) => setTimeout(r, 50));
+    vi.mocked(fs.readFileSync).mockRestore();
+    expect(valueNow()).toBe('fake-cloud');
+    for (const i of intervals.filter((x) => x.ms === LOCAL_LOOK_MS)) i.fn();
+    await until(() => !credentialList().some((c) => c.name === 'LATER_KEY'));
+  });
+
+  it('a server start with a credential file that cannot be read: the refusal names a new join, not a restart', async () => {
+    join();
+    switchOnInFile();
+    _resetCache();
+    fs.writeFileSync(HUB_CREDENTIALS_PATH, '{');
+    server = await startCloudServices((m) => logs.push(m), realCloudStartupDeps);
+    expect(cloudSecretsBlocked()).toBe(true);
+    expect(valueNow()).toMatch(/hub-credentials\.json.*apra-fleet join with a new key; no restart is needed/);
+  });
+
+  it('the store is not the active one when a local copy would go: it stays', async () => {
+    let release = () => {};
+    slow = { end: '/value', until: new Promise((r) => { release = r; }) };
+    join();
+    switchOnInFile();
+    _resetCache();
+    await start();
+    await until(() => vi.mocked(globalThis.fetch).mock.calls.some(([u]) => String(u).endsWith('/value')));
+    setActiveCloudSecretStore(null);
+    release();
+    await until(() => logs.some((l) => l.includes('do not resolve with the cloud store')));
+    expect(valueNow()).toBe('fake-local');
   });
 
   it.each([[true], [false]])('it throws after its first pull began (live %s): that pull goes no further', async (live) => {

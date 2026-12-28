@@ -716,6 +716,19 @@ describe('sprint orders in a heartbeat', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each<[string, boolean | string, unknown]>([
+    ['switched off', true, [{ code: 'device_sync_off' }]],
+    ['switched on, the start failed', 'why', [{ code: 'device_sync_failed', message: 'why' }]],
+    ['switched on, it starts now', '', undefined],
+  ])('the sync does not run, %s: no supervisor, and its own problem', async (_what, off, problems) => {
+    vi.useRealTimers();
+    const { deps, calls } = ORDERS_DEPS();
+    deps.syncOff = () => off;
+    await sendHeartbeatOnce(deps);
+    expect(calls[0].facts.supervisors).toEqual([]);
+    expect(calls[0].problems?.length ? calls[0].problems : undefined).toEqual(problems);
+  });
+
   it('the sync is off: no order is taken, and the beat says so; switched on, not joined, or with the orders there it does not', async () => {
     vi.useRealTimers();
     const { deps, calls } = ORDERS_DEPS();

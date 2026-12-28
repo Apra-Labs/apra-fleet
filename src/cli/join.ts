@@ -114,7 +114,9 @@ export function switchSyncOn(): { state: 'on' | 'off' } | { state: 'failed'; why
 export function joinText(sync: ReturnType<typeof switchSyncOn>, serverRuns: boolean): string {
   if (sync.state === 'off') {
     return 'Sync with the workspace is OFF: it was switched off on this computer, and join leaves that as it is.\n'
-      + 'Only facts about this computer are sent. To switch it on: apra-fleet cloud sync on';
+      + (serverRuns ? 'Facts about this computer are sent. If the server that runs now had the sync on, it uploads nothing more, but it\n'
+        + 'gets the secrets of this workspace, and carries out sprint orders and reports on them, until: apra-fleet restart\n' : 'Only facts about this computer are sent.\n')
+      + 'To switch it on: apra-fleet cloud sync on';
   }
   if (sync.state === 'failed') {
     return `Joined, but the sync with the workspace is NOT on: ${sync.why}\n`
@@ -128,7 +130,7 @@ export function joinText(sync: ReturnType<typeof switchSyncOn>, serverRuns: bool
     '            the same name is stored here too, the newer value is used.',
     'Goes up:    facts about this computer. For a project supervised from here also its backlog and the state,',
     '            cost and results of its sprints, with member names, also while the workspace is locked.',
-    'While the workspace is unlocked (a new one is), your stored secrets, your members and their repository',
+    'While the workspace is unlocked, your stored secrets, your members and their repository',
     'addresses go up too. Uploaded secrets then live in the workspace: the local copy of each is removed once',
     'the workspace has it. While the workspace is locked, all of these stay on this computer.',
     'If the sync cannot start when the server starts, no secret can be used here until it works or is off.',

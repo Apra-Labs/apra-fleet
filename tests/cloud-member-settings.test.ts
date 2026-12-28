@@ -102,8 +102,8 @@ describe('apra-fleet cloud sync', () => {
     const file = path.join(FLEET_DIR, 'hub-credentials.json');
     fs.writeFileSync(file, JSON.stringify({ server: 'https://cloud.invalid', workspaceId: 'w', deviceId: 'd', installId: 'i', credential: 'fake' }));
     try {
-      expect((await cli('sync', 'on')).out).toContain('without a restart');
-      expect((await cli('sync', 'off')).out).toMatch(/apra-fleet restart[\s\S]*do not come back/);
+      expect((await cli('sync', 'on')).out).toMatch(/without a restart.*after failed tries within 30/);
+      expect((await cli('sync', 'off')).out).toMatch(/uploads nothing more[\s\S]*apra-fleet restart[\s\S]*do not come back/);
     } finally { fs.rmSync(file); }
   });
   it('a damaged file is not overwritten; wrong words change nothing', async () => {

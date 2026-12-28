@@ -140,7 +140,10 @@ export async function startCloudServices(
       // Never called on a computer that has not joined.
       beatDeps.onAccepted = (credential) => { void startLive(credential); };
       const off = beatDeps.syncOff;
-      beatDeps.syncOff = () => liveProblem ?? (starting || (off?.() ?? false));
+      beatDeps.syncOff = () => {
+        const now = readDeviceSyncSwitch();
+        return now === 'off' || now === 'absent' ? true : liveProblem ?? (starting ? '' : off?.() ?? false);
+      };
     }
     if (sync?.sprintTexts) beatDeps.onSprintTexts = sync.sprintTexts;
     const before = heartbeat;
@@ -195,6 +198,13 @@ export async function startCloudServices(
       try { (await (deps.importOutbox ?? (() => import('./cloud-outbox.js')))()).turnOutboxOff(); } catch { /* the next try, or start, sets it */ }
       const wait = Math.min(LIVE_RETRY_MAX_MS, LIVE_RETRY_MS * 2 ** Math.min(liveTries++, 10));
       nextTry = performance.now() + wait - 1000;
+      const now = readDeviceSyncSwitch();
+      if (now === 'off' || now === 'absent') {
+        liveProblem = null;
+        triedFor = null;
+        log('cloud secret sync: it was switched off while it started; it does not run, and everything goes on as before');
+        return;
+      }
       const blocked = cloudSecretsBlocked();
       const text = `The sync is switched on, but could not start: ${why}. ${blocked ? 'No secret can be used there until it starts' : 'Everything there goes on as without it'}. It is tried again by itself.`;
       if (liveProblem !== text) log(`cloud secret sync is switched on but could not start: ${why.split(';')[0]}. ${blocked ? 'Every secret stays refused until it does' : 'Secrets and running sprints go on as before'}; it is tried again at growing intervals, and when the server restarts`);

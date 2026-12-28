@@ -24,7 +24,7 @@ import {
   type LiveSecretBinding,
 } from './live-secret-runner.js';
 import { activeCloudSecretStore, cloudDetachOnLocalDelete, cloudSecretsBlocked, cloudSecretsBlockedWhy, manifestPolicy } from './cloud-secret-gate.js';
-import { cloudDeviceSyncEnabled } from './cloud-joined.js';
+import { cloudDeviceSyncEnabled, deviceCredentialsUnusable } from './cloud-joined.js';
 import type { CloudSecretEntry, CloudSecretStore, MissingWhy } from './cloud-secret-store.js';
 
 // ---------------------------------------------------------------------------
@@ -1473,6 +1473,9 @@ export function cloudSecretList(): CloudSecretListing[] {
 function secretsBlockedText(name: string): string {
   if (cloudSecretsBlockedWhy() === 'damaged') {
     return `Credential '${name}' is not available: the file with the stored cloud secrets of this computer cannot be read (it is damaged, or the disk was full when it was written), so the limits the cloud sets for this name are unknown. The list is fetched again as soon as this computer reaches the cloud: check the connection. Without one, you can turn cloud.deviceSync off in config.json and restart the server to use the local secrets; that also removes the git sign-ins made from cloud secrets from the members, and they must be set up again later.`;
+  }
+  if (deviceCredentialsUnusable()) {
+    return `Credential '${name}' is not available: this device takes secrets from its cloud workspace (cloud.deviceSync is on), but hub-credentials.json, the cloud credential of this computer, cannot be read, so the policy the cloud sets for this name is unknown. If it stays so, run apra-fleet join with a new key; no restart is needed. Or turn cloud.deviceSync off in config.json and restart to use the local secrets; that also removes the git sign-ins made from cloud secrets from the members.`;
   }
   return `Credential '${name}' is not available: this device takes secrets from its cloud workspace (cloud.deviceSync is on), but the cloud secret sync could not start, so the policy the cloud sets for this name is unknown. The server log has the reason. Restart the server once it is fixed (reinstall apra-fleet if a module failed to load), or turn cloud.deviceSync off in config.json and restart to use the local secrets; that also removes the git sign-ins made from cloud secrets from the members.`;
 }

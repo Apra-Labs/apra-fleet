@@ -212,7 +212,7 @@ const LOCKED_LINE = 'cloud upload: the workspace is locked; local secrets, membe
 /** What the sync hands the upload for one pass. */
 export interface DeviceUploadContext {
   creds: DeviceCredentials;
-  /** True while `creds` is still the join stored on this device. Asked before every request and every local delete. */
+  /** True while `creds` is still the join stored on this device, and the sync is switched on. Asked before every request and every local delete. */
   isCurrent(): boolean;
   store: CloudSecretStore;
   /** Pulls the manifest again (after a 409, or when a new id is not listed yet). */
@@ -222,10 +222,13 @@ export interface DeviceUploadContext {
   /**
    * A sync that starts while the server runs: secrets still resolve from this
    * computer only. Called once the members are linked and before a secret goes
-   * up, so the cloud's rules apply before any local copy is removed. When the
-   * links cannot be known the pass stops before that.
+   * up, so the cloud's rules apply before any local copy is removed. False:
+   * the store did not take over, and the pass stops. When the links cannot be
+   * known the pass stops before that.
    */
-  ready?(): void;
+  ready?(): boolean;
+  /** Whether secrets resolve with `store` at this moment. Asked before each secret and each local delete: without it a removed local copy would leave the secret nowhere. */
+  inUse?(): boolean;
   /** True once a manifest refresh in this pass got a 429. */
   throttled?(): boolean;
 }
@@ -233,7 +236,7 @@ export interface DeviceUploadContext {
 /** locked: something waits for the unlock. throttled: a 429 ended the pass; the sync backs off before the next pull. */
 export type UploadOutcome = 'done' | 'locked' | 'stopped' | 'throttled';
 
-/** The device was joined again during the pass: nothing more is sent with the pass's credential, and nothing is deleted. */
+/** The pass's join, or the switch of the sync, does not hold any more: nothing more is sent with the pass's credential, and nothing is deleted. */
 class JoinChangedError extends Error {}
 
 export interface DeviceUploadDeps {
@@ -1075,6 +1078,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     if (!save(state)) return 'stopped';
     let gone: ReturnType<DeviceUploadDeps['deleteLocal']>;
     requireCurrent();
+    if (ctx.inUse && !ctx.inUse()) return notInUse();
     try { gone = deps.deleteLocal(cand); } catch (err: any) {
       deps.log(`cloud upload: secret ${cand.name}: the local copy could not be removed (${err?.code ?? 'error'}); it stays`);
       return 'kept';
@@ -1088,6 +1092,11 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     }
     deps.log(`cloud upload: secret ${cand.name} changed locally during the upload; the local copy stays and goes up at the next pull`);
     return 'kept';
+  }
+
+  function notInUse(): UploadOutcome {
+    deps.log('cloud upload: secrets do not resolve with the cloud store now; stopped, and the local copies stay');
+    return 'stopped';
   }
 
   async function uploadSecret(c: DeviceCredentials, ctx: DeviceUploadContext, state: CloudUploadState, cand: LocalUploadCandidate, memberIds: Map<string, string>): Promise<UploadOutcome | 'kept'> {
@@ -1242,10 +1251,13 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
         state.binding = binding;
         if (!save(state)) return 'stopped';
       }
-      let agents: Agent[] = [];
-      let agentsRead = true;
-      try { agents = deps.listAgents(); } catch { agents = []; agentsRead = false; }
       if (ctx.membersStale) cloudMembersStale = true;
+      let agents: Agent[];
+      // Without the member list no link and no git-backing secret is known: no pass, and the links that are known stay.
+      try { agents = deps.listAgents(); } catch {
+        deps.log('cloud upload: the member list of this computer could not be read; nothing is sent until the next pull');
+        return 'stopped';
+      }
       passAgents = agents;
       let out = await uploadMembers(c, state, agents, (id, localId) => ctx.store.rememberMember(id, localId));
       // Only members that still exist here keep their cloud id (a removed
@@ -1267,8 +1279,16 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (converted && !save(state)) return 'stopped';
       if (ctx.ready && (out === 'done' || out === 'locked')) {
         // A member without a known link would be denied the secrets limited to it.
-        if (cloudMembers === null && agents.some((a) => a.agentType === 'local' && !linkOf(c, state, a))) return 'stopped';
-        ctx.ready();
+        const without = agents.filter((a) => a.agentType === 'local' && !linkOf(c, state, a));
+        const unlinked = without.map((a) => a.friendlyName);
+        // Not every pass reads the list (a member refused before is not sent again). One the
+        // workspace has already is linked with the list: its read failed just now, the next try has it.
+        if (cloudMembers === null && unlinked.length > 0 && !without.some((a) => takenCode(state.members[a.id]))) await readCloudMembers(c);
+        if (cloudMembers === null && unlinked.length > 0) {
+          deps.log(`cloud secret sync: not started this time: the members of the workspace could not be read, so it is not known which of them is ${unlinked.join(', ')} here`);
+          return throttledThisPass ? 'throttled' : 'stopped';
+        }
+        if (!ctx.ready()) return 'stopped';
       }
       if (out !== 'done') return out;
       if (throttledThisPass) return 'throttled';
@@ -1279,8 +1299,6 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       // A limit names local members (by their current name); each goes up as its linked cloud id.
       const memberIds = new Map<string, string>();
       for (const a of agents) { const id = linkOf(c, state, a); if (id) memberIds.set(a.friendlyName, id); }
-      // Without the member list the git-backing secrets are unknown: upload no secret.
-      if (!agentsRead) { once('secrets:no-members', 'cloud upload: secrets stay local this pass: the member list could not be read'); return 'done'; }
       let gitNames: Set<string>;
       try { gitNames = gitCredentialSecretNames(agents); } catch {
         once('secrets:no-git-names', 'cloud upload: secrets stay local this pass: the git-backing secret list could not be read');
@@ -1312,6 +1330,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       }
       if (pruned && !save(state)) return 'stopped';
       for (const cand of candidates) {
+        if (ctx.inUse && !ctx.inUse()) return notInUse();
         const r = await uploadSecret(c, ctx, state, cand, memberIds);
         if (r === 'locked' || r === 'stopped' || r === 'throttled') return r;
         // A 429 anywhere in this pass (a read-back, a refresh) ends it: the sync backs off.
@@ -1319,7 +1338,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       }
       return heldBack ? 'locked' : 'done';
     } catch (err: any) {
-      if (err instanceof JoinChangedError) { deps.log('cloud upload: this device was joined again during the pass; stopped, nothing more is sent to the earlier workspace and the remaining local secrets stay'); return 'stopped'; }
+      if (err instanceof JoinChangedError) { deps.log('cloud upload: this device was joined again during the pass, the sync was switched off, or hub-credentials.json could not be read; stopped, nothing more is sent and the remaining local secrets stay'); return 'stopped'; }
       if (err instanceof UploadStateUnreadableError) { once(`state:${err.message}`, `cloud upload stopped: ${err.message}`); return 'stopped'; }
       deps.log(`cloud upload: pass failed (${err?.code ?? err?.name ?? 'error'}); nothing more was deleted`);
       return 'stopped';

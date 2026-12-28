@@ -173,6 +173,8 @@ export class CloudSecretStore {
   /** The local members (default: the member registry), read once per question. */
   private readonly listAgents: () => { id: string; friendlyName: string; cloudMember?: { id: string; deviceId: string } }[];
   private readonly uploadStateFile: string;
+  /** The file of the detached secrets is there but could not be read. */
+  private detachUnread = false;
   /** Set while the upload state file exists but cannot be read: no cloud value resolves (fail closed). */
   private stateError: UploadStateUnreadableError | null = null;
 
@@ -563,14 +565,26 @@ export class CloudSecretStore {
   /** Re-reads the detach file when another process (the CLI) changed it. */
   private reloadDetached(force = false): void {
     let mtime = 0;
-    try { mtime = fs.statSync(this.detachFile).mtimeMs; } catch { mtime = 0; }
-    if (!force && mtime === this.detachMtime) return;
+    let unread = false;
+    try { mtime = fs.statSync(this.detachFile).mtimeMs; } catch (err: any) { unread = err?.code !== 'ENOENT'; }
+    if (!force && !unread && !this.detachUnread && mtime === this.detachMtime) return;
+    const read = mtime === 0 ? [] : readDetachFile(this.detachFile, () => { unread = true; });
+    this.detachUnread = unread;
+    // What is known stays; it is read again at the next question.
+    if (unread) return;
     this.detachMtime = mtime;
-    this.detached = mtime === 0 ? [] : readDetachFile(this.detachFile);
+    this.detached = read;
     this.bindDetached();
     // A secret detached here is deleted here, also before the cloud answered.
     for (const h of this.byId.values()) if (this.isDetached(h.entry.id)) this.dropValue(h.entry.id);
     if (this.dirty) this.flush();
+  }
+
+  /** The file that the limits of this computer are in and that cannot be read now, or null. */
+  unreadFile(): string | null {
+    this.reloadDetached(true);
+    if (this.detachUnread) return this.detachFile;
+    return this.retryUploadState() ? this.uploadStateFile : null;
   }
 
   private saveDetached(): void {

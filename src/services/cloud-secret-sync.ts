@@ -84,7 +84,7 @@ import { cloudSidePolicy, credentialList, deleteLocalAfterCloudReceipt, localSec
 import { PING_INTERVAL_MS, createChangeTracker, readChangeSeq, resolvePingIntervalMs, type PullReason, type PullResult } from './cloud-change-tracker.js';
 import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate, type HintListener } from './cloud-change-channel.js';
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
-import { loadUserConfig } from './user-config.js';
+import { loadUserConfig, readDeviceSyncSwitch } from './user-config.js';
 import { getAllAgents } from './registry.js';
 import { setSecretStoredListener } from '../utils/secret-stored.js';
 import type { CloudBeadsSync } from './cloud-beads-sync.js';
@@ -218,6 +218,8 @@ export interface CloudSecretSyncDeps {
    * used at once, as at a server start.
    */
   live?: boolean;
+  /** Whether config.json says now that the sync is on. While it does not, nothing is uploaded and a `live` start does not complete; secrets are still pulled. Absent: on. */
+  switchedOn?(): boolean;
 }
 
 export interface CloudSecretSyncHandle {
@@ -700,17 +702,34 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       if (listArrived && !stopped && sameJoin(creds(), c)) followUp();
       return result;
     }
+    if (!switchedOn()) {
+      if (!offLogged) deps.log(inUse ? 'cloud secret sync: it was switched off (or config.json cannot be read), so nothing more is uploaded; the cloud secrets stay in use until the server restarts' : 'cloud secret sync: not started: it was switched off, or config.json cannot be read');
+      offLogged = true;
+      followUp();
+      return result;
+    }
+    offLogged = false;
+    const unreadFile = inUse ? null : store.unreadFile();
+    if (unreadFile) { deps.log(`cloud secret sync: not started this time: ${unreadFile} could not be read`); return result; }
     const stale = membersStale;
     membersStale = false;
-    seen = localItems();
+    // Not readable now: the next look finds all of it new and pulls again.
+    seen = localItems() ?? new Set();
     let outcome: UploadOutcome = 'done';
     let refreshThrottled = false;
-    const isCurrent = () => sameJoin(creds(), c);
-    const ready = () => {
-      if (inUse || stopped || !isCurrent()) return;
+    const joined = () => sameJoin(creds(), c);
+    const isCurrent = () => joined() && switchedOn();
+    const ready = (): boolean => {
+      const unread = store.unreadFile();
+      const why = stopped ? 'the server stops'
+        : !joined() ? 'this computer was joined again, or hub-credentials.json could not be read'
+        : !switchedOn() ? 'it was switched off, or config.json could not be read'
+        : unread ? `${unread} could not be read` : null;
+      if (why) { deps.log(`cloud secret sync: not started this time: ${why}`); return false; }
       inUse = true;
       setActiveCloudSecretStore(store);
       setComplete(true);
+      return true;
     };
     try {
       outcome = await deps.upload({
@@ -718,17 +737,18 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
         isCurrent,
         store,
         refreshManifest: async () => {
-          if (stopped || !isCurrent()) return;
+          if (stopped || !joined()) return;
           if ((await pullManifest(c)).kind === 'throttled') refreshThrottled = true;
         },
         membersStale: stale,
         ...(inUse ? {} : { ready }),
+        inUse: () => !stopped && activeCloudSecretStore() === store,
         throttled: () => refreshThrottled,
       });
     } catch { /* the uploader never throws; a throw ends its pass only */ }
     waitsForUnlock = outcome === 'locked';
     // After the upload: it learns which workspace member is which member here.
-    if (!stopped && isCurrent()) followUp();
+    if (!stopped && joined()) followUp();
     return outcome === 'throttled' || refreshThrottled ? { ...result, throttled: true } : result;
   }
 
@@ -736,11 +756,13 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   let seen: Set<string> | null = null;
   /** The unlock moves changeSeq, and that pull sends what waits. */
   let waitsForUnlock = false;
+  let offLogged = false;
+  const switchedOn = (): boolean => deps.switchedOn?.() ?? true;
   function localItems(): Set<string> | null {
     try { return deps.localItems ? new Set(deps.localItems()) : null; } catch { return null; }
   }
   function lookForNew(): void {
-    if (stopped || !seen || waitsForUnlock || !tracker.idle() || store.suspension() || !creds() || creds()?.credential === refusedCredential) return;
+    if (stopped || !seen || waitsForUnlock || !tracker.idle() || !switchedOn() || store.suspension() || !creds() || creds()?.credential === refusedCredential) return;
     const now = localItems();
     if (!now || [...now].every((i) => seen!.has(i))) return;
     // One try for each new thing: when it fails, the next regular pull sends it.
@@ -1051,11 +1073,20 @@ async function loadMemberOrders(log: (msg: string) => void, store: CloudSecretSt
 export function localUploadItems(): string[] {
   const members = getAllAgents().filter((a) => a.agentType === 'local');
   return [
-    ...credentialList().filter((s) => s.scope === 'persistent').map((s) => `secret ${s.name} ${s.created_at}`),
+    ...credentialList().filter((s) => s.scope === 'persistent').map((s) => `secret ${s.name} ${s.created_at} ${s.network_policy} ${s.allowedMembers} ${s.expiresAt}`),
     ...members.map((a) => `member ${a.id} ${a.friendlyName} ${a.workFolder}`),
     ...getAllAgents().flatMap((a) => (a.gitRepos ?? []).map((r) => `repository ${r}`)),
   ];
 }
+
+/** What config.json says now: `apra-fleet cloud sync off` ends every upload at once, not only at the restart. */
+const switchedOnInFile = (): boolean => readDeviceSyncSwitch() === 'on';
+/** For the backlog, the sprint views and texts: no request while the sync is switched off. */
+const uploadFetch: typeof fetch = async (...a) => {
+  if (!switchedOnInFile()) throw new Error('the cloud sync is switched off');
+  return globalThis.fetch(...a);
+};
+const uploadCredentials = (): DeviceCredentials | null => (switchedOnInFile() ? readDeviceCredentials() : null);
 
 export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore({ secretsFile: cloudSecretsPath(), log }), secrets = { complete: false }, orders = deviceOrders(log, store), textsSwitch: TextsSwitch = createTextsSwitch({ log, binding: () => { const c = readDeviceCredentials(); return c ? { deviceId: c.deviceId, workspaceId: c.workspaceId } : null; } })): CloudSecretSyncDeps => ({
   sprintTexts: textsSwitch,
@@ -1118,7 +1149,8 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
         now: () => Date.now(),
       });
       const texts = createCloudSprintTexts({
-        fetch: (...a) => globalThis.fetch(...a),
+        fetch: uploadFetch,
+        // It goes on noting which secrets were here while a text was recorded, also while nothing is sent.
         readCredentials: readDeviceCredentials,
         log,
         setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
@@ -1138,8 +1170,8 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
       store.onValue = () => texts.secretsChanged();
       return createCloudSprintSync({
         texts,
-        fetch: (...a) => globalThis.fetch(...a),
-        readCredentials: readDeviceCredentials,
+        fetch: uploadFetch,
+        readCredentials: uploadCredentials,
         log,
         setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
         clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
@@ -1152,8 +1184,8 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
       });
     }, (onProjects) => createCloudBeadsSync({
       onProjects,
-      fetch: (...a) => globalThis.fetch(...a),
-      readCredentials: readDeviceCredentials,
+      fetch: uploadFetch,
+      readCredentials: uploadCredentials,
       log,
       setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
       clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
@@ -1164,10 +1196,10 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
       cloneUse: createCloneUseCheck(),
       supervisedBacklog: outbox.createSupervisedBacklog({ fetch: (...a) => globalThis.fetch(...a), log }),
       secretValues,
-      secretsReady: () => secrets.complete,
+      secretsReady: () => secrets.complete && switchedOnInFile(),
       minUploadIntervalSec: loadUserConfig().cloud?.beadsMinUploadIntervalSec,
     }), log), (handlers) => outbox.createOutboxWatcher({ handlers, log, ...timers }),
-    () => { if (!outbox.outboxSwitchOn() && readDeviceCredentials() && cloudSyncEnded() === null) outbox.turnOutboxOn(log); });
+    () => { if (!outbox.outboxSwitchOn() && uploadCredentials() && cloudSyncEnded() === null) outbox.turnOutboxOn(log); });
   }, log),
   orders,
   upload: createDeviceUploader({
@@ -1180,6 +1212,7 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
     onBootstrap: (body, creds) => { captureCommandKeys('bootstrap', body.commandKeys, creds, { log }); },
   }).run,
   localItems: localUploadItems,
+  switchedOn: switchedOnInFile,
   fetch: (...a) => globalThis.fetch(...a),
   openSocket: realOpenSocket,
   readCredentials: readDeviceCredentials,
