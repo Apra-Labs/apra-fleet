@@ -1,14 +1,21 @@
 /**
- * `apra-fleet cloud`: what the owner of this computer allows the cloud console
- * to do with members. See src/services/cloud-member-settings.ts.
+ * `apra-fleet cloud`: the switch of the sync with the cloud workspace, and what
+ * the owner of this computer allows the cloud console to do with members. See
+ * src/services/cloud-member-settings.ts.
  */
 import path from 'node:path';
 import { checkMainFolder, gitAccountKey, readCloudMemberSettings, writeCloudMemberSettings } from '../services/cloud-member-settings.js';
-import { cloudDeviceSyncSwitchOn } from '../services/user-config.js';
+import { cloudDeviceSyncSwitchOn, readDeviceSyncSwitch, refreshCloudConfig } from '../services/user-config.js';
+import { readDeviceCredentials } from '../services/cloud-joined.js';
 
 const USAGE = `Usage:
+  apra-fleet cloud sync on|off|status
   apra-fleet cloud main-folder [<path> | --clear]
   apra-fleet cloud allow-git [<host>/<account> [--remove]]
+
+  sync         The sync of this computer with its cloud workspace: secrets,
+               members, repositories, backlog and sprints. apra-fleet join
+               switches it on, unless it was switched off here.
 
 What the cloud console may do with members on this computer. Both are set here
 only, never from the cloud.
@@ -52,6 +59,27 @@ export async function runCloud(args: string[], deps: CloudCliDeps = realDeps): P
   const values = rest.filter((a) => !a.startsWith('--'));
   const settings = readCloudMemberSettings();
   try {
+    if (group === 'sync' && rest.length === 1 && ['on', 'off', 'status'].includes(rest[0])) {
+      const was = readDeviceSyncSwitch();
+      const joined = readDeviceCredentials() !== null;
+      if (rest[0] === 'status') {
+        deps.out(`Sync with the cloud: ${was === 'on' ? 'on' : was === 'unclear' ? 'not readable (cloud.deviceSync in config.json is damaged or neither true nor false), so it counts as off' : 'off'}`);
+        deps.out(joined ? 'This computer is joined to a workspace.' : 'This computer is not joined to a workspace, so nothing is sent or received.');
+        return 0;
+      }
+      if (rest[0] === 'on') {
+        if (was !== 'on') writeCloudMemberSettings({ deviceSync: true });
+        refreshCloudConfig();
+        deps.out('Sync with the cloud: on');
+        deps.out(joined ? 'A running apra-fleet server starts it within about 2 minutes, without a restart.' : 'It starts once this computer is joined to a workspace (apra-fleet join).');
+        if (was !== 'on') await deps.tellCloud();
+        return 0;
+      }
+      if (was !== 'off') writeCloudMemberSettings({ deviceSync: false });
+      deps.out('Sync with the cloud: off');
+      if (joined) deps.out('A running apra-fleet server goes on with it until: apra-fleet restart   (sprints are running: do this after they end)\nThe restart also deletes the cloud secrets on this computer and the git sign-ins made from them. Secrets that moved to the workspace do not come back.');
+      return 0;
+    }
     if (group === 'main-folder' && values.length + flags.length <= 1 && flags.every((f) => f === '--clear')) {
       if (rest.length === 0) { deps.out(settings.mainFolder ?? 'No main folder is set. Set it with: apra-fleet cloud main-folder <path>'); return 0; }
       if (flags.length) {
@@ -62,7 +90,7 @@ export async function runCloud(args: string[], deps: CloudCliDeps = realDeps): P
         if (!checked.ok) return fail(`${path.resolve(values[0])} cannot be the main folder: ${checked.why}.`);
         writeCloudMemberSettings({ mainFolder: checked.folder });
         deps.out(`Main folder: ${checked.folder}`);
-        if (!cloudDeviceSyncSwitchOn()) deps.out('The sync with the cloud is off on this computer (cloud.deviceSync), so the console cannot create members here yet.');
+        if (!cloudDeviceSyncSwitchOn()) deps.out('The sync with the cloud is off on this computer (apra-fleet cloud sync on), so the console cannot create members here yet.');
       }
       await deps.tellCloud();
       return 0;

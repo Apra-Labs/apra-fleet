@@ -203,6 +203,7 @@ describe('apra-fleet join --key', () => {
     });
 
     it('with cloud.deviceSync off the member registry is neither created nor changed, and nothing is said about linking', async () => {
+      fs.writeFileSync(path.join(tmpDataDir, 'config.json'), JSON.stringify({ cloud: { deviceSync: false } }));
       const out = vi.spyOn(console, 'log').mockImplementation(() => {});
       const err = vi.spyOn(console, 'error').mockImplementation(() => {});
       const file = path.join(tmpDataDir, 'registry.json');
@@ -223,6 +224,113 @@ describe('apra-fleet join --key', () => {
       const reg = await seed(['other'], path.join(tmpDataDir, 'elsewhere'));
       await joinMod.runJoin([KEY], { fetch: okFetch() });
       expect(reg.getAgent('id-other')!.cloudMember).toBeUndefined();
+    });
+  });
+
+  describe('the switch of the sync', () => {
+    const config = () => path.join(tmpDataDir, 'config.json');
+    const put = (v: unknown) => fs.writeFileSync(config(), typeof v === 'string' ? v : JSON.stringify(v));
+    async function join(body: unknown = OK_BODY): Promise<{ out: string; beat: any }> {
+      const out: string[] = [];
+      vi.spyOn(console, 'log').mockImplementation((l) => { out.push(String(l)); });
+      vi.spyOn(console, 'error').mockImplementation((l) => { out.push(String(l)); });
+      const fetchMock = okFetch(body);
+      await joinMod.runJoin([KEY], { fetch: fetchMock });
+      expect(process.exitCode ?? 0).toBe(0);
+      expect(fs.existsSync(deviceMod.HUB_CREDENTIALS_PATH)).toBe(true);
+      return { out: out.join('\n'), beat: JSON.parse(fetchMock.mock.calls[1][1].body) };
+    }
+
+    it('no file: true is written, the keys are pinned and the first heartbeat says that the sync is on', async () => {
+      const { newKey } = await import('./helpers/signed-orders.js');
+      const { out, beat } = await join({ ...OK_BODY, commandKeys: [newKey().key] });
+      expect(JSON.parse(fs.readFileSync(config(), 'utf-8'))).toEqual({ cloud: { deviceSync: true } });
+      expect(fs.existsSync(path.join(tmpDataDir, 'cloud-command-keys.json'))).toBe(true);
+      expect(beat.facts.attributes).toEqual({ beadsPrefix: '1' });
+      expect(beat.facts.memberOrders.orders).toContain('addMember');
+      expect(beat.problems).toBeUndefined();
+      expect(out).toContain('Sync with the workspace is on.');
+      expect(out).toMatch(/the local copy of each is removed once\nthe workspace has it/);
+      expect(out).toMatch(/While the workspace is locked, all of these stay on this computer/);
+    });
+
+    it('no switch in the file: the rest of the file stays; again: nothing is written', async () => {
+      put({ logging: { previewChars: 5 }, cloud: { mainFolder: tmpDataDir } });
+      await join();
+      expect(JSON.parse(fs.readFileSync(config(), 'utf-8'))).toEqual({ logging: { previewChars: 5 }, cloud: { mainFolder: tmpDataDir, deviceSync: true } });
+      const odd = '{"cloud":{"deviceSync":true}}  \n';
+      put(odd);
+      await join();
+      expect(fs.readFileSync(config(), 'utf-8')).toBe(odd);
+    });
+
+    it('false stays false: said, with the command that switches it on', async () => {
+      const text = '{"cloud":{"deviceSync":false}}';
+      put(text);
+      const { out, beat } = await join();
+      expect(fs.readFileSync(config(), 'utf-8')).toBe(text);
+      expect(out).toMatch(/Sync with the workspace is OFF[\s\S]*apra-fleet cloud sync on/);
+      expect(beat.problems).toEqual([{ code: 'device_sync_off' }]);
+    });
+
+    it.each([
+      ['damaged', '{"cloud":{"device'], ['with comments', '{ // mine\n "cloud": {} }'], ['the switch is a text', '{"cloud":{"deviceSync":"true"}}'],
+    ])('%s: joined, the file is not touched, and it is said that the sync is not on', async (_what, text) => {
+      put(text);
+      const { out } = await join();
+      expect(fs.readFileSync(config(), 'utf-8')).toBe(text);
+      expect(out).toContain('Joined workspace ws-1');
+      expect(out).toContain('the sync with the workspace is NOT on');
+      expect(out).toContain(config());
+    });
+
+    it('write protected: joined, the file is not replaced', async (ctx) => {
+      put({ logging: {} });
+      fs.chmodSync(config(), 0o444);
+      try {
+        // root may write to it.
+        if (process.getuid?.() === 0) return ctx.skip();
+        const { out } = await join();
+        expect(fs.readFileSync(config(), 'utf-8')).toBe('{"logging":{}}');
+        expect(out).toContain('write protected');
+      } finally { fs.chmodSync(config(), 0o644); }
+    });
+
+    it('a linked file is changed at its target', async (ctx) => {
+      const target = path.join(tmpDataDir, 'dotfile.json');
+      fs.writeFileSync(target, '{"logging":{}}');
+      try { fs.symlinkSync(target, config(), 'file'); } catch { return ctx.skip(); }
+      await join();
+      expect(fs.lstatSync(config()).isSymbolicLink()).toBe(true);
+      expect(JSON.parse(fs.readFileSync(target, 'utf-8'))).toEqual({ logging: {}, cloud: { deviceSync: true } });
+    });
+
+    it('a byte order mark, with which the server reads no setting, goes when the switch is written', async () => {
+      put('\uFEFF{"cloud":{"deviceSync":true}}');
+      await join();
+      expect(fs.readFileSync(config(), 'utf-8').startsWith('{')).toBe(true);
+    });
+
+    it('a refused key writes nothing', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      await joinMod.runJoin([KEY], { fetch: vi.fn().mockResolvedValue({ ok: false, status: 401, text: async () => '{}' }) });
+      expect(fs.existsSync(config())).toBe(false);
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('while a server runs the member registry is left to it', async () => {
+      const reg = await import('../src/services/registry.js');
+      reg.addAgent({ id: 'id-main', friendlyName: 'main', agentType: 'local', workFolder: deviceMod.defaultMemberFolder(), createdAt: new Date().toISOString() } as any);
+      const file = path.join(tmpDataDir, 'server.json');
+      const record = JSON.stringify({ pid: process.pid, url: 'http://127.0.0.1:1/mcp' });
+      fs.writeFileSync(file, record);
+      const { out } = await join();
+      expect(reg.getAgent('id-main')!.cloudMember).toBeUndefined();
+      expect(out).toContain('No restart is needed');
+      expect(fs.readFileSync(file, 'utf-8')).toBe(record);
+      fs.rmSync(file);
+      expect((await join()).out).toContain('apra-fleet start');
+      expect(reg.getAgent('id-main')!.cloudMember).toMatchObject({ id: 'm-1' });
     });
   });
 

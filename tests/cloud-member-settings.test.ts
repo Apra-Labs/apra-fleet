@@ -85,6 +85,38 @@ describe('apra-fleet cloud main-folder', () => {
   });
 });
 
+describe('apra-fleet cloud sync', () => {
+  it('on and off write the switch and keep the rest; status only reads', async () => {
+    write({ logging: { previewChars: 5 } });
+    expect((await cli('sync', 'status')).out).toMatch(/: off\n.*not joined/);
+    expect(read()).toEqual({ logging: { previewChars: 5 } });
+    expect(await cli('sync', 'on')).toMatchObject({ code: 0, told: 1 });
+    expect(read()).toEqual({ logging: { previewChars: 5 }, cloud: { deviceSync: true } });
+    expect((await cli('sync', 'status')).out).toMatch(/: on\n/);
+    expect(await cli('sync', 'on')).toMatchObject({ code: 0, told: 0 });
+    expect(await cli('sync', 'off')).toMatchObject({ code: 0, told: 0 });
+    expect(read()).toEqual({ logging: { previewChars: 5 }, cloud: { deviceSync: false } });
+  });
+  it('joined: on says that no restart is needed, off names the restart and what it removes', async () => {
+    fs.mkdirSync(FLEET_DIR, { recursive: true });
+    const file = path.join(FLEET_DIR, 'hub-credentials.json');
+    fs.writeFileSync(file, JSON.stringify({ server: 'https://cloud.invalid', workspaceId: 'w', deviceId: 'd', installId: 'i', credential: 'fake' }));
+    try {
+      expect((await cli('sync', 'on')).out).toContain('without a restart');
+      expect((await cli('sync', 'off')).out).toMatch(/apra-fleet restart[\s\S]*do not come back/);
+    } finally { fs.rmSync(file); }
+  });
+  it('a damaged file is not overwritten; wrong words change nothing', async () => {
+    write('{ "cloud": ');
+    expect((await cli('sync', 'on')).code).toBe(1);
+    expect((await cli('sync', 'status')).out).toContain('not readable');
+    expect(fs.readFileSync(CONFIG, 'utf-8')).toBe('{ "cloud": ');
+    fs.rmSync(CONFIG);
+    for (const a of [['sync'], ['sync', 'maybe'], ['sync', 'on', 'now']]) expect((await cli(...a)).code).toBe(1);
+    expect(fs.existsSync(CONFIG)).toBe(false);
+  });
+});
+
 describe('apra-fleet cloud allow-git', () => {
   it('adds, lists and removes, without case', async () => {
     expect(await cli('allow-git', 'GitHub.com/Acme')).toMatchObject({ code: 0, told: 0 });

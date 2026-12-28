@@ -50,6 +50,7 @@ Usage:
   apra-fleet kb-setup --remote <url> --token-ref <name> [--project-dir <path>] [--check]  Point this install's KB at a remote server, token from a secret, and check it for the project of --project-dir (default: current folder); --check only reports what the config is
   apra-fleet kb-server [--port <n>] [--generate-token] [--db <path>] [--token-file <path>]  Run the shared KB HTTP server (see 'kb-server --help')
   apra-fleet join --key <key> [--server <url>]  Join this device to a cloud workspace with a single-use key from the dashboard
+  apra-fleet cloud sync on|off|status            Switch the sync with the cloud workspace on or off, or show it
   apra-fleet cloud main-folder [<path> | --clear]  The folder in which the cloud console may create members on this computer (see 'cloud --help')
   apra-fleet cloud allow-git [<host>/<account> [--remove]]  Allow such members a git server and account
   apra-fleet spoke <origin-member-id>        Run as an outbound hub-connected spoke (needs hub credentials with hubUrl and jwt)
