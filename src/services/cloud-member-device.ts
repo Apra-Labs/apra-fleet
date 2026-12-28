@@ -388,7 +388,7 @@ export function createMemberDevice(deps: MemberDeviceDeps) {
     resolved,
     overlaps,
     moveFolder,
-    deleteFolder: (folder: string, id: FolderId | undefined) => deleteFolder(folder, id),
+    deleteFolder: (folder: string, id: FolderId | undefined, ownName?: boolean) => deleteFolder(folder, id, ownName),
     /** The full folder that a name leads to now; null without a main folder. */
     folderOf(name: string): string | null { const m = mainFolder(); return m.ok ? path.join(m.folder, name) : null; },
     clone: (args: AddMemberArgs, dir: string, secret: OrderSecret | undefined, signal: AbortSignal) => git.clone(args.repository.url, dir, signInOf(args, secret), signal),

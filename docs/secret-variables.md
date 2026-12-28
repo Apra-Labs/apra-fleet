@@ -699,7 +699,10 @@ cloud console, and remove one that was created so. It takes three things, all se
   choose another one.
 - **Remove.** Only a member that an order created during the present join. Its folder is deleted only
   when the order says so, and never when it is not directly below the main folder, another member
-  works in it, or a running sprint uses it. Links in it are deleted, not followed.
+  works in it, or a running sprint uses it. Links in it are deleted, not followed. A folder that was
+  made anew under the same name is kept, and so is every folder on a file system that does not tell when
+  a folder was made: delete it by hand. While a deletion still runs, no order for that folder, one in it
+  or one above it begins.
   While something works on the member the order is refused; when that starts, or a program holds the file
   of its git sign-in, after the removal has begun, the removal waits, says what to close, and goes on by itself.
   It is tried again at least a minute later, when the computer next asks for its orders. Meanwhile orders for

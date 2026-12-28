@@ -49,7 +49,7 @@ export type MemberOrderState =
   /** Ended by the cloud. What this order had made is undone, or stays with the member. */
   | 'over';
 
-/** A folder as the file system knows it: the same place with another one in it is seen. */
+/** A folder as the file system knows it (cloud-member-folder.ts, folderId): the same place with another one in it is seen. */
 export type FolderId = string;
 
 export interface MemberOrderEntry {

@@ -12,12 +12,30 @@ import path from 'node:path';
 import { isWithin, pathKey } from './cloud-member-settings.js';
 import type { FolderId } from './cloud-member-order-log.js';
 
-/** Which folder it is: device and inode. null: nothing is there, or no folder. */
+/**
+ * Which folder it is: device, inode and time of creation. null: nothing is
+ * there, or no folder. The inode alone does not tell: ext4 gives that of a
+ * deleted folder to the next one. A file system without a time of creation
+ * gives 0 or the time of the last change; then the id has no time.
+ */
 export function folderId(p: string): FolderId | null {
   try {
     const s = fs.lstatSync(p, { bigint: true });
-    return s.isDirectory() ? `${s.dev}:${s.ino}` : null;
+    if (!s.isDirectory()) return null;
+    const born = s.birthtimeNs;
+    return `${s.dev}:${s.ino}${born > 0n && born !== s.ctimeNs ? `:${born}` : ''}`;
   } catch { return null; }
+}
+
+/** Whether the id names one folder for good: it has the time of creation. Ids of older logs do not. */
+export const isCertain = (id: FolderId | null | undefined): boolean => typeof id === 'string' && id.split(':').length === 3;
+
+/** Whether two ids can be the same folder. Enough to go on in it, never to delete it: see isCertain(). */
+export function sameFolder(a: FolderId | null | undefined, b: FolderId | null | undefined): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  if (isCertain(a) && isCertain(b)) return a === b;
+  const place = (id: string): string => id.split(':').slice(0, 2).join(':');
+  return place(a) === place(b);
 }
 
 export type Place =
@@ -83,12 +101,14 @@ export function heldOpen(file: string): boolean {
 
 /**
  * Deletes a folder with everything in it. Links in it are deleted, never
- * followed. Only when it is the folder `id` names. True: it is gone.
+ * followed. Only when it is the folder `id` names for certain; without a time
+ * of creation it is kept. `ownName`: the name itself was made up for an order,
+ * so no certainty is needed. True: it is gone.
  */
-export async function deleteFolder(folder: string, id: FolderId | undefined): Promise<boolean> {
+export async function deleteFolder(folder: string, id: FolderId | undefined, ownName = false): Promise<boolean> {
   const there = folderId(folder);
   if (there === null) return !fs.existsSync(folder);
-  if (there !== id) return false;
+  if (ownName ? !sameFolder(there, id) : there !== id || !isCertain(id)) return false;
   try {
     // A program that was just stopped, or a virus scanner, can hold a file for a moment.
     await fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });

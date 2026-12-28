@@ -292,6 +292,22 @@ describe('whose turn it is while a removal waits', () => {
     expect([rig.state(p), rig.state(q), rig.state(o)]).toEqual(['applied', 'applied', 'begun']);
   }, 60_000);
 
+  it('an order that waited for something else hears that another one is done now', async () => {
+    const m = start();
+    rig.probeTrouble = 'unreachable';
+    const q = rig.give('addMember', plain('c'));
+    await rig.list(m);
+    expect(rig.last(q)).toMatchObject({ state: 'received', waiting: { code: 'server_unreachable' } });
+    rig.probeTrouble = null;
+    // Within the pause of the first one.
+    rig.mono -= 61_000;
+    const p = rig.give('addMember', plain('b'));
+    rig.fault = (_w, b) => { if (b?.state === 'begun' && b.workFolder) rig.probeTrouble = 'unreachable'; return undefined; };
+    await rig.list(m);
+    expect(rig.last(p)).toMatchObject({ state: 'begun', waiting: { code: 'server_unreachable' } });
+    expect(rig.last(q)).toMatchObject({ state: 'received', waiting: { code: 'other_order' } });
+  }, 60_000);
+
   it.runIf(process.platform === 'win32')('a sign-in file that a program holds open is member_busy', async () => {
     const m = rig.start();
     rig.give('addMember');
@@ -310,4 +326,109 @@ describe('whose turn it is while a removal waits', () => {
       expect(rig.last(o)).toEqual({ state: 'applied' });
     } finally { holder.kill(); }
   }, 90_000);
+});
+
+describe('the work of somebody else in the folder', () => {
+  const other = (n: string, over: Record<string, unknown> = {}) => ({ memberId: `mem-${n}`, name: n, folder: n, git: undefined, ...over });
+  /** What the file system says of the member's folder: the same number for each one made there. */
+  const numbered = (born: { at: bigint }) => {
+    const real = fs.lstatSync;
+    return vi.spyOn(fs, 'lstatSync').mockImplementation(((p: string, o: any) => { const s = real(p, o) as any; if (p === target() && o?.bigint && s) Object.assign(s, { ino: 7n, birthtimeNs: born.at }); return s; }) as any);
+  };
+
+  it('a folder made anew while the removal waits is kept, also when it has the number of the old one', async () => {
+    const m = rig.start();
+    rig.give('addMember');
+    await rig.list(m);
+    const born = { at: 100n };
+    const spy = numbered(born);
+    try {
+      const real = rig.device.signOut;
+      rig.device.signOut = async () => { throw new Error('x'); };
+      const o = rig.give('removeMember');
+      await rig.list(m);
+      expect(rig.last(o)).toMatchObject({ state: 'begun', waiting: { code: 'removal_blocked' } });
+      fs.rmSync(target(), { recursive: true, force: true });
+      fs.mkdirSync(target());
+      fs.writeFileSync(path.join(target(), 'work'), 'mine');
+      born.at = 200n;
+      rig.device.signOut = real;
+      await rig.list(m);
+      expect(rig.last(o)).toMatchObject({ state: 'refused', code: 'folder_not_deleted', onDevice: false, message: expect.stringContaining('another folder') });
+      expect(fs.readFileSync(path.join(target(), 'work'), 'utf-8')).toBe('mine');
+    } finally { spy.mockRestore(); }
+  }, 60_000);
+
+  it.each(['no time', 'older log'])('a folder that cannot be told for certain is kept, and the console hears it: %s', async (how) => {
+    const m = rig.start();
+    rig.give('addMember');
+    await rig.list(m);
+    const { folderId } = rig.device;
+    // An order log of before has no time; without one the file system never gives it.
+    if (how === 'older log') rig.device.folderId = (p) => { const id = folderId(p); return id && id.split(':').slice(0, 2).join(':'); };
+    const spy = how === 'no time' ? numbered({ at: 0n }) : undefined;
+    try {
+      const o = rig.give('removeMember');
+      await rig.list(m);
+      rig.device.folderId = folderId;
+      expect(rig.last(o)).toMatchObject({ state: 'refused', code: 'folder_not_deleted', onDevice: false, message: expect.stringContaining('cannot tell for certain') });
+      expect(fs.existsSync(path.join(target(), 'README.md'))).toBe(true);
+    } finally { spy?.mockRestore(); }
+  }, 60_000);
+
+  it('the undo of a creation keeps a checkout that it cannot tell for certain', async () => {
+    const m = rig.start();
+    const { folderId } = rig.device;
+    rig.device.folderId = (p) => { const id = folderId(p); return id && id.split(':').slice(0, 2).join(':'); };
+    rig.device.register = async () => { throw new Error('x'); };
+    const o = rig.give('addMember');
+    await rig.list(m);
+    expect(rig.last(o)).toMatchObject({ state: 'refused', code: 'register_failed' });
+    expect(fs.existsSync(path.join(target(), 'README.md'))).toBe(true);
+    expect([rig.leftovers(), m.open()]).toEqual([[], false]);
+    expect(rig.lines.some((l) => l.includes('is kept'))).toBe(true);
+  }, 60_000);
+
+  it.each([false, true])('a deletion over its limit holds up every order for that folder until it has ended; the server starts again: %s', async (again) => {
+    let m = rig.start({ limitMs: (w) => (w === 'deleteFolder' ? 50 : undefined) });
+    rig.give('addMember');
+    await rig.list(m);
+    const real = rig.device.deleteFolder;
+    let go = () => {};
+    let ended: Promise<unknown> = Promise.resolve();
+    rig.device.deleteFolder = (...a) => { const p = new Promise<void>((ok) => { go = ok; }).then(() => real(...a)); ended = p; return p; };
+    const o = rig.give('removeMember');
+    await rig.list(m);
+    expect(rig.last(o)).toMatchObject({ state: 'refused', code: 'folder_not_deleted' });
+    if (again) { m.stop(); await m.idle(); m = rig.start(); }
+    const same = rig.give('addMember', other('b', { folder: 'shop-builder' }));
+    const spelled = rig.give('addMember', other('c', { folder: 'Shop-Builder' }));
+    const far = rig.give('addMember', other('d'));
+    await rig.list(m);
+    await rig.list(m);
+    for (const x of [same, spelled]) expect(rig.last(x)).toMatchObject({ state: 'received', waiting: { code: 'other_order', message: expect.stringContaining('still deletes') } });
+    expect(rig.state(far)).toBe('applied');
+    rig.give('addMember', other('c', { folder: 'c', orderNo: 2 }));
+    rig.orders.delete(spelled.orderId);
+    go();
+    await ended;
+    await vi.waitFor(async () => { await rig.list(m); expect(rig.state(same)).toBe('applied'); }, { timeout: 30_000 });
+    expect(fs.existsSync(path.join(target(), 'README.md'))).toBe(true);
+    expect(fs.readdirSync(rig.data).filter((n) => n.includes('.folder-'))).toEqual([]);
+  }, 90_000);
+
+  it('a deletion of another process counts while that process lives', async () => {
+    const file = path.join(rig.data, 'cloud-member-orders.json.folder-x');
+    fs.writeFileSync(file, `${process.ppid} ${target()}`);
+    const o = rig.give('addMember');
+    const m = rig.start();
+    await rig.list(m);
+    expect(rig.last(o)).toMatchObject({ state: 'received', waiting: { code: 'other_order' } });
+    // Ended without a word: nothing was heard of it for long.
+    const old = new Date(Date.now() - 10 * 60_000);
+    fs.utimesSync(file, old, old);
+    await rig.list(m);
+    expect(rig.state(o)).toBe('applied');
+    expect(fs.existsSync(file)).toBe(false);
+  }, 60_000);
 });

@@ -20,6 +20,9 @@
  *  - One order at a time. A creation that has begun keeps its turn until it
  *    ends; a begun removal that has to wait gives it up, and is tried again after
  *    the others.
+ *  - A deletion or a move that takes too long goes on after its order: until it
+ *    ends, no order begins whose folder is the same, in it or above it
+ *    (`cloud-member-orders.json.folder-*`).
  *  - Only one process of this data dir works (`cloud-member-orders.json.run`).
  *  - Sprint orders never wait for any of this, and a failure here never
  *    reaches them.
@@ -31,6 +34,7 @@ import { captureCommandKeys, commandKeysPath, readCommandKeys } from './cloud-co
 import { canonicalJson, KEY_REFRESH_INTERVAL_MS, verifyMemberOrder, type MemberOrderBody } from './cloud-command-verify.js';
 import { isCredentialRefusal, logSafe, readJsonCapped } from './cloud-http.js';
 import { sameJoin, type DeviceCredentials } from './cloud-joined.js';
+import { isCertain, sameFolder } from './cloud-member-folder.js';
 import type { Checked, MemberDevice, MemberJoin, OrderSecret } from './cloud-member-device.js';
 import type { AddMemberArgs } from './cloud-member-order-args.js';
 import {
@@ -115,16 +119,47 @@ class WorkOver extends Error { constructor() { super('work over'); } }
 /** Something on this computer failed without a reason that the contract names, or did not end in time. `how`: for a person. */
 class StepFailed extends Error { constructor(readonly how: string) { super(how); } }
 
+/** Whether the process that wrote `text` ("pid ...") into `file` does not work any more. */
+function writerGone(file: string, text: string): boolean {
+  try { if (Date.now() - fs.statSync(file).mtimeMs > RUN_STALE_MS) return true; } catch { return true; }
+  const pid = Number(text.split(' ')[0]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return false; } catch (err: any) { return err?.code === 'ESRCH'; }
+}
+
+/** The folders that this process deletes or moves now, by their file; also for a server that starts again in it. */
+const heldHere = new Map<string, string>();
+/** Says in a file that `folder` is being deleted or moved. Returns what to call when that has really ended. */
+function holdFolder(prefix: string, folder: string): () => void {
+  const file = `${prefix}${crypto.randomUUID()}`;
+  try { fs.writeFileSync(file, `${process.pid} ${folder}`, { flag: 'wx', mode: 0o600 }); } catch (err) { fs.rmSync(file, { force: true }); throw err; }
+  heldHere.set(file, folder);
+  const timer = setInterval(() => { try { fs.utimesSync(file, new Date(), new Date()); } catch { /* the map has it */ } }, RUN_TOUCH_MS);
+  timer.unref?.();
+  return () => {
+    clearInterval(timer);
+    heldHere.delete(file);
+    try { fs.rmSync(file, { force: true }); } catch { /* its process id is not in the map any more */ }
+  };
+}
+/** The folders that are being deleted or moved, by any process; '' for one that cannot be told. What a dead process left is taken away. */
+function heldFolders(prefix: string): string[] {
+  const out = [...heldHere].filter(([file]) => file.startsWith(prefix)).map(([, folder]) => folder);
+  for (const name of fs.readdirSync(path.dirname(prefix))) {
+    const file = path.join(path.dirname(prefix), name);
+    if (!file.startsWith(prefix) || heldHere.has(file)) continue;
+    let text = '';
+    try { text = fs.readFileSync(file, 'utf-8'); } catch { /* unknown, unless it is gone */ }
+    if (text.startsWith(`${process.pid} `) || writerGone(file, text)) { try { fs.rmSync(file, { force: true }); } catch { /* next time */ } continue; }
+    out.push(text.includes(' ') ? text.slice(text.indexOf(' ') + 1) : '');
+  }
+  return out;
+}
+
 /** Who works, among the processes that share the data dir. */
 function runLock(file: string) {
   const mine = `${process.pid} ${crypto.randomUUID()}`;
   const read = (): string | null => { try { return fs.readFileSync(file, 'utf-8'); } catch { return null; } };
-  const gone = (text: string): boolean => {
-    try { if (Date.now() - fs.statSync(file).mtimeMs > RUN_STALE_MS) return true; } catch { return true; }
-    const pid = Number(text.split(' ')[0]);
-    if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-    try { process.kill(pid, 0); return false; } catch (err: any) { return err?.code === 'ESRCH'; }
-  };
   let timer: ReturnType<typeof setInterval> | undefined;
   const held = (): boolean => read() === mine;
   return {
@@ -138,7 +173,7 @@ function runLock(file: string) {
           return true;
         } catch { /* somebody has it */ }
         const text = read();
-        if (text === null || !gone(text)) return false;
+        if (text === null || !writerGone(file, text)) return false;
         // Moved away first, so that of two only one takes it.
         const aside = `${file}.${process.pid}`;
         try {
@@ -161,6 +196,7 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
   const mono = deps.monotonic ?? (() => performance.now());
   const { device } = deps;
   const logFile = deps.dir === undefined ? cloudMemberOrderLogPath() : path.join(deps.dir, CLOUD_MEMBER_ORDER_LOG_FILE);
+  const heldPrefix = path.normalize(`${logFile}.folder-`);
   const numbersFile = deps.dir === undefined ? cloudOrderNumbersPath() : path.join(deps.dir, CLOUD_ORDER_NUMBERS_FILE);
   const keysFile = commandKeysPath(...(deps.dir === undefined ? [] : [deps.dir]));
 
@@ -205,13 +241,20 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
   const nameOf = (e: Pick<MemberOrderEntry, 'orderId' | 'memberId' | 'cmd'>): string => `${logSafe(e.cmd ?? 'member')} order ${e.orderId} (member ${logSafe(e.memberId)})`;
   const openLog = (c: DeviceCredentials): MemberOrderLog => new MemberOrderLog(c, { file: logFile, now, log: deps.log, ...(deps.write ? { write: deps.write } : {}) });
 
-  /** Does one thing on this computer. Whatever goes wrong in it is a StepFailed, and it never takes longer than its limit. */
-  async function limited<T>(memberId: string, what: DeviceStep, fn: () => T | Promise<T>): Promise<T> {
+  /**
+   * Does one thing on this computer. Whatever goes wrong in it is a StepFailed, and it never takes longer than its limit.
+   * `folder`: what it deletes or moves; no order for it begins until that has really ended.
+   */
+  async function limited<T>(memberId: string, what: DeviceStep, fn: () => T | Promise<T>, folder?: string): Promise<T> {
     if (late.has(memberId)) throw new StepFailed('an earlier step for this member still runs; if that stays so, restart the fleet server');
     const ms = deps.limitMs?.(what) ?? STEP_LIMIT_MS[what];
     let timer: ReturnType<typeof setTimeout> | undefined;
     let tooLong = false;
-    const run = (async () => fn())();
+    const run = (async () => {
+      if (folder === undefined) return fn();
+      const ended = holdFolder(heldPrefix, folder);
+      try { return await fn(); } finally { ended(); }
+    })();
     try {
       return await Promise.race([run, new Promise<never>((_ok, no) => { timer = setTimeout(() => { tooLong = true; no(new Error('too long')); }, ms); })]);
     } catch (err: any) {
@@ -420,13 +463,16 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     if (!known?.told) await s.tell(orderId, { state: 'received', step: 'check', ...(holding ? { waiting: holding } : {}) });
   }
   const OTHER = reason('other_order', 'an order for another member is being done');
-  /** Why an order stays behind a removal that waits: it is for the same member or the same folder. */
+  /** Whether something of an order that is over still deletes or moves this folder, one in it or one above it. */
+  const stillChanged = (folder: string): boolean => heldFolders(heldPrefix).some((held) => held === '' || device.overlaps(folder, held));
+  /** Why an order stays behind: a removal that waits is for the same member or the same folder, or the folder is still being deleted. */
   function behind(log: MemberOrderLog, body: MemberOrderBody): Reason | undefined {
+    const here = body.cmd === 'removeMember' ? device.find(body.memberId, { workspaceId: st.c!.workspaceId, deviceId: st.c!.deviceId, joinedAt: st.joinedAt ?? NaN }) : null;
+    const folder = here && here.kind !== 'none' ? here.agent.workFolder : device.folderOf(body.args.folder);
+    if (folder !== null && stillChanged(folder)) return reason('other_order', `an earlier order still deletes or moves the folder ${folder}, or one in or above it; if that stays so, restart the fleet server on the device`);
     for (const e of log.all()) {
       if (e.state !== 'applying' || !e.waits) continue;
       if (e.memberId === body.memberId) return reason('other_order', 'an earlier removal of this member has begun on the device and is not done yet; see what it waits for');
-      const here = body.cmd === 'removeMember' ? device.find(body.memberId, { workspaceId: st.c!.workspaceId, deviceId: st.c!.deviceId, joinedAt: st.joinedAt ?? NaN }) : null;
-      const folder = here && here.kind !== 'none' ? here.agent.workFolder : device.folderOf(body.args.folder);
       if (folder !== null && e.workFolder && device.overlaps(folder, e.workFolder)) return reason('other_order', `the removal of another member from the folder ${e.workFolder} has begun on the device and is not done yet`);
     }
     return undefined;
@@ -583,11 +629,11 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     return true;
   }
 
-  /** The folder that orders for this member made or began to delete, while it still is that one. */
+  /** The folder that orders for this member made or began to delete, while it can still be that one. */
   function folderOfOrders(log: MemberOrderLog, memberId: string): { folder: string; id: string; removed: boolean } | null {
     for (const e of log.ofMember(memberId).reverse()) {
       const id = e.cmd === 'removeMember' ? e.folderId : e.placing;
-      if (id !== undefined && e.workFolder && device.folderId(e.workFolder) === id) return { folder: e.workFolder, id, removed: e.unregistered === true };
+      if (id !== undefined && e.workFolder && sameFolder(device.folderId(e.workFolder), id)) return { folder: e.workFolder, id, removed: e.unregistered === true };
     }
     return null;
   }
@@ -654,7 +700,7 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     const note = (n: string): void => { const { notes = [] } = s.get(orderId); if (!notes.includes(n) && notes.length < MAX_NOTES) s.change(orderId, { notes: [...notes, n] }); };
 
     // What a crash left between the two halves of the move.
-    const isPlaced = (): boolean => { const e = s.get(orderId); return e.placing !== undefined && device.folderId(folder) === e.placing; };
+    const isPlaced = (): boolean => { const e = s.get(orderId); return e.placing !== undefined && sameFolder(device.folderId(folder), e.placing); };
 
     if (await step('check')) return;
     const { secret, wait, refused, soon } = await secretFor(s, orderId, args);
@@ -736,8 +782,8 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     const failed = reason('checkout_failed', `the checkout to ${folder} failed`);
     let e = s.get(orderId);
     const { memberId } = e;
-    const drop = (dir: string, id: string): Promise<boolean> => limited(memberId, 'deleteFolder', () => device.deleteFolder(dir, id));
-    const complete = e.temp !== undefined && e.placing !== undefined && device.folderId(e.temp) === e.placing;
+    const drop = (dir: string, id: string): Promise<boolean> => limited(memberId, 'deleteFolder', () => device.deleteFolder(dir, id, true));
+    const complete = e.temp !== undefined && e.placing !== undefined && sameFolder(device.folderId(e.temp), e.placing);
     if (!complete) {
       // The name is in the log before the folder is there: whatever has it later is of this order.
       if (e.temp !== undefined) {
@@ -762,8 +808,8 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       e = s.change(orderId, { placing: id, ...(wasEmpty ? { emptyBefore: true as const } : {}) });
     }
     const from = e.temp!;
-    try { await limited(memberId, 'moveFolder', () => device.moveFolder(from, folder)); } catch { return failed; }
-    return device.folderId(folder) === e.placing ? null : failed;
+    try { await limited(memberId, 'moveFolder', () => device.moveFolder(from, folder), folder); } catch { return failed; }
+    return sameFolder(device.folderId(folder), e.placing) ? null : failed;
   }
 
   /**
@@ -783,10 +829,16 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     const { temp, placing, workFolder, memberId } = e;
     if (temp === undefined || !workFolder) return;
     // A late checkout or move can still make a folder: looked at when it has ended.
-    if (late.has(memberId)) throw new StepFailed('an earlier step still runs');
+    if (late.has(memberId) || stillChanged(workFolder)) throw new StepFailed('an earlier step still runs');
     let done = true;
     const newer = s.log.all().some((x) => x.orderId !== orderId && (x.nonceUsedAt ?? 0) > (e.nonceUsedAt ?? 0) && x.workFolder?.toLowerCase() === workFolder.toLowerCase());
-    if (placing !== undefined && device.folderId(workFolder) === placing && !newer) {
+    const there = device.folderId(workFolder);
+    if (placing !== undefined && sameFolder(there, placing) && !newer) {
+      if (!isCertain(there) || !isCertain(placing)) {
+        deps.log(`cloud member orders: ${nameOf(e)}: the checkout at ${workFolder} is kept: this file system does not tell when a folder was made, so it could be another one`);
+        s.change(orderId, { left: undefined });
+        return;
+      }
       const against = await limited(memberId, 'againstDeletion', () => device.againstDeletion(workFolder));
       mayGoOn();
       // Somebody works in it now: it is not only of this order any more.
@@ -795,15 +847,15 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       else {
         // Back to its first name: a crash while deleting never costs a folder that is put there later.
         try {
-          await limited(memberId, 'moveFolder', () => device.moveFolder(workFolder, temp));
+          await limited(memberId, 'moveFolder', () => device.moveFolder(workFolder, temp), workFolder);
           if (e.emptyBefore) fs.mkdirSync(workFolder);
         } catch { done = false; }
       }
     }
     const left = device.folderId(temp);
     // From here on it is no complete checkout: a crash must not put the rest of it in place.
-    if (left !== null && s.get(orderId).placing === left) s.change(orderId, { placing: undefined });
-    if (left !== null) done = await limited(memberId, 'deleteFolder', () => device.deleteFolder(temp, left)) && done;
+    if (left !== null && sameFolder(s.get(orderId).placing, left)) s.change(orderId, { placing: undefined });
+    if (left !== null) done = await limited(memberId, 'deleteFolder', () => device.deleteFolder(temp, left, true)) && done;
     if (!done) deps.log(`cloud member orders: ${nameOf(e)}: what it had made at ${workFolder} could not be deleted yet; tried again later`);
     if (!done || e.left) s.change(orderId, { left: done ? undefined : true });
   }
@@ -876,9 +928,13 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       const { workFolder, folderId } = e;
       const against = await limited(memberId, 'againstDeletion', () => device.againstDeletion(workFolder!));
       mayGoOn();
-      if (against || !await limited(memberId, 'deleteFolder', () => device.deleteFolder(workFolder!, folderId))) {
+      if (against || !await limited(memberId, 'deleteFolder', () => device.deleteFolder(workFolder!, folderId), workFolder)) {
         mayGoOn();
-        await s.refuse(orderId, [reason('folder_not_deleted', against ? `the folder was not deleted: ${against.message}` : `the folder ${e.workFolder} or a part of it could not be deleted; close the programs that use it, then try again`)], 'remove');
+        const there = device.folderId(workFolder!);
+        const how = there !== null && !sameFolder(there, folderId) ? `another folder is at ${workFolder} now, not that of the member; it was kept`
+          : there !== null && !(isCertain(there) && isCertain(folderId)) ? `the folder ${workFolder} was kept: the device cannot tell for certain that it still is that of the member; look at it, and delete it yourself`
+          : `the folder ${workFolder} or a part of it could not be deleted; close the programs that use it, then try again`;
+        await s.refuse(orderId, [reason('folder_not_deleted', against ? `the folder was not deleted: ${against.message}` : how)], 'remove');
         return;
       }
     }

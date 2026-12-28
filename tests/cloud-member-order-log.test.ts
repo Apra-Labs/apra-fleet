@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemberOrderLog, OrderNumbers, type MemberOrderEntry } from '../src/services/cloud-member-order-log.js';
 import { OrderLogUnavailableError } from '../src/services/cloud-order-log.js';
-import { deleteFolder, folderId, lookAt, moveFolder, overlaps, stillBelow } from '../src/services/cloud-member-folder.js';
+import { deleteFolder, folderId, isCertain, lookAt, moveFolder, overlaps, sameFolder, stillBelow } from '../src/services/cloud-member-folder.js';
 import { addMemberArgs } from './helpers/signed-orders.js';
 
 const JOIN = { deviceId: 'dev-1', workspaceId: 'ws1' };
@@ -115,6 +115,9 @@ describe('the folders', () => {
     fs.mkdirSync(deep, { recursive: true });
     fs.writeFileSync(path.join(deep, 'pack'), '');
     fs.chmodSync(path.join(deep, 'pack'), 0o444);
+    // Changed after it was made, as every checkout is: before that its two times are one.
+    await new Promise((ok) => setTimeout(ok, 50));
+    fs.writeFileSync(at('a', 'later'), '');
     const id = folderId(at('a'))!;
     fs.renameSync(at('a'), at('moved'));
     fs.mkdirSync(at('a'));
@@ -123,6 +126,33 @@ describe('the folders', () => {
     expect(fs.existsSync(at('a'))).toBe(true);
     expect(await deleteFolder(at('moved'), id)).toBe(true);
     expect(await deleteFolder(at('moved'), id)).toBe(true);
+  });
+  it('a folder made anew with the same number is another one, and without a time of creation none is deleted', async () => {
+    fs.mkdirSync(at('a'));
+    fs.writeFileSync(at('a', 'work'), '');
+    // As ext4 does it: the number of the deleted folder again.
+    let born = 100n;
+    const changed = 900n;
+    const real = fs.lstatSync;
+    const spy = vi.spyOn(fs, 'lstatSync').mockImplementation(((p: string, o: any) => { const s = real(p, o) as any; if (p === at('a') && o?.bigint) Object.assign(s, { dev: 1n, ino: 7n, birthtimeNs: born, ctimeNs: changed }); return s; }) as any);
+    try {
+      const id = folderId(at('a'))!;
+      expect(isCertain(id)).toBe(true);
+      born = 200n;
+      expect(sameFolder(folderId(at('a')), id)).toBe(false);
+      expect(await deleteFolder(at('a'), id)).toBe(false);
+      // No time, or that of the last change; and an id of an older log.
+      for (born of [0n, changed]) {
+        const none = folderId(at('a'))!;
+        expect([none, isCertain(none), sameFolder(none, id)]).toEqual(['1:7', false, true]);
+        expect(await deleteFolder(at('a'), none)).toBe(false);
+        expect(await deleteFolder(at('a'), id)).toBe(false);
+      }
+      born = 100n;
+      expect(await deleteFolder(at('a'), '1:7')).toBe(false);
+      expect(fs.existsSync(at('a', 'work'))).toBe(true);
+      expect(await deleteFolder(at('a'), id)).toBe(true);
+    } finally { spy.mockRestore(); }
   });
   it('a checkout never replaces a folder that is not empty', async () => {
     fs.mkdirSync(at('from'));
