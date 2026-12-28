@@ -11,7 +11,8 @@
 // It prints nothing in a non-interactive session (claude -p, the Agent SDK),
 // which is how apra-fleet dispatches work, unless FLEET_KB_HEADLESS=on.
 // The copy apra-fleet installs prints nothing on an install with no KB config.
-// Run with --format=agy (Antigravity CLI) it prints the scope and the rules.
+// Run with --format=agy (Antigravity CLI) it prints the scope and the rules, and
+// nothing in a session apra-fleet dispatched (DISPATCH_ENV below).
 //
 // The same files ship in the Apra Labs marketplace and in apra-fleet builds that
 // install this plugin themselves; the hook tells the copies apart by where it
@@ -344,6 +345,7 @@ export function hookMode(env) {
 }
 
 const ON = ['on', '1', 'true', 'yes'];
+const forcedHeadless = (env) => ON.includes(String(env.FLEET_KB_HEADLESS || '').trim().toLowerCase());
 
 /**
  * True in a non-interactive session: claude -p and the Agent SDK set
@@ -352,8 +354,16 @@ const ON = ['on', '1', 'true', 'yes'];
  * FLEET_KB_HEADLESS=on keeps the note in such sessions.
  */
 export function skipHeadless(env) {
-  if (ON.includes(String(env.FLEET_KB_HEADLESS || '').trim().toLowerCase())) return false;
+  if (forcedHeadless(env)) return false;
   return /^sdk-/i.test(String(env.CLAUDE_CODE_ENTRYPOINT || '').trim());
+}
+
+/** apra-fleet sets this to 1 for every agy process it starts; agy itself does not mark a non-interactive session. */
+export const DISPATCH_ENV = 'APRA_FLEET_DISPATCHED';
+
+/** True in an agy session that apra-fleet dispatched. FLEET_KB_HEADLESS=on keeps the note there too. */
+export function skipDispatched(env) {
+  return !forcedHeadless(env) && ON.includes(String(env[DISPATCH_ENV] || '').trim().toLowerCase());
 }
 
 function fleetDataDir(env) {
@@ -511,7 +521,8 @@ const OWN_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
  * `format` 'agy': run by apra-fleet as an Antigravity CLI SessionStart hook
  * (input `cwd`, output `injectSteps`). agy does not show MCP server instructions
  * to the model (it writes them to a file and gives a pointer), so there the hook
- * gives the rules too, unless they are turned off. It skips the headless check (CLAUDE_CODE_ENTRYPOINT is Claude Code's) and the
+ * gives the rules too, unless they are turned off. A session apra-fleet dispatched gets nothing
+ * (DISPATCH_ENV; CLAUDE_CODE_ENTRYPOINT is Claude Code's, so it is not read here). It skips the
  * version gate (such a build is past 0.4.6).
  */
 export function buildOutput(input, env = process.env, deps = {}, format = 'claude') {
@@ -527,6 +538,7 @@ export function buildOutput(input, env = process.env, deps = {}, format = 'claud
   const installedByFleet = format === 'agy' || isBuiltinCopy(pluginRoot, home);
   if (installedByFleet && mode !== 'scope-only' && !kbConfigured(dataDir)) return '';
   if (format === 'agy') {
+    if (skipDispatched(env)) return '';
     const dir = (typeof input?.cwd === 'string' && input.cwd) ||
       (Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === 'string' && input.workspacePaths[0]) || process.cwd();
     const gitPath = deps.gitPath !== undefined ? deps.gitPath : findGit(env);

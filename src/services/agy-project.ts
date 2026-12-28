@@ -16,7 +16,7 @@ import os from 'node:os';
 import type { Agent, SSHExecResult } from '../types.js';
 import { getStrategy } from './strategy.js';
 import { updateAgent } from './registry.js';
-import { buildAgyNodeCommand, AGY_MODEL_FOR_TIER } from '../providers/agy.js';
+import { buildAgyNodeCommand, AGY_DISPATCH_ENV, AGY_MODEL_FOR_TIER } from '../providers/agy.js';
 import { getModelOverride } from './user-config.js';
 import { stageAuthEnv, removeMemberSecretFile } from './member-secret-env.js';
 import { logLine, logWarn } from '../utils/log-helpers.js';
@@ -165,7 +165,7 @@ function list() {
 }
 const before = new Set(list());
 const logFile = path.join(os.tmpdir(), 'fleet-agy-new-project-' + process.pid + '-' + Date.now() + '.log');
-const env = Object.assign({}, process.env, ${JSON.stringify(opts.env ?? {})});
+const env = Object.assign({}, process.env, ${JSON.stringify({ [AGY_DISPATCH_ENV]: '1', ...opts.env })});
 ['ANTIGRAVITY_SOURCE_METADATA', 'CLAUDE_SOURCE_METADATA', 'COPILOT_SOURCE_METADATA', 'CODEX_SOURCE_METADATA'].forEach(function (k) { delete env[k]; });
 const pathKey = Object.keys(env).find(function (k) { return k.toUpperCase() === 'PATH'; }) || 'PATH';
 const extra = [path.join(home, '.local', 'bin')];

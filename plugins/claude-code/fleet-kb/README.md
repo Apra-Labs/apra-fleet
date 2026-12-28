@@ -55,7 +55,8 @@ also offer the rules to every client, not only Claude Code:
    installed.
 4. For the Antigravity CLI, `apra-fleet install --llm agy` runs this hook as a SessionStart hook
    (its script with `--format=agy`, run by the full path of node), which prints the scope line and the
-   rules, as an `injectSteps` system message, and nothing without a KB config. The hook gives the
+   rules, as an `injectSteps` system message, and nothing without a KB config or in a
+   session apra-fleet dispatched (it starts agy with `APRA_FLEET_DISPATCHED=1`). The hook gives the
    rules there because that CLI does not show MCP server instructions to the model: it writes them
    to a file and gives a pointer. For Codex, Copilot and OpenCode, whether the model sees the server
    instructions depends on the client.
@@ -115,8 +116,8 @@ settings):
 |---|---|---|
 | 1 | `FLEET_KB_HOOK=off` (also `0`, `false`, `no`) | the hook prints nothing |
 | 2 | `FLEET_KB_HOOK=scope-only` | only the scope line, no rules; for people who keep their own KB rules in `CLAUDE.md` |
-| 3 | `APRA_FLEET_KB_RULES=off` | same as `off`. apra-fleet does not set it today; it is reserved for a fleet build that wants the note off in sessions it starts |
-| 4 | `FLEET_KB_HEADLESS=on` (also `1`, `true`, `yes`) | keep the note in non-interactive sessions (`claude -p`, the Agent SDK), where it is otherwise left out. The hook tells them apart by `CLAUDE_CODE_ENTRYPOINT` (`sdk-cli`, `sdk-ts`, `sdk-py`), which Claude Code sets but does not document |
+| 3 | `APRA_FLEET_KB_RULES=off` | same as `off`. apra-fleet never sets it |
+| 4 | `FLEET_KB_HEADLESS=on` (also `1`, `true`, `yes`) | keep the note in non-interactive sessions (`claude -p`, the Agent SDK) and in Antigravity CLI sessions apra-fleet dispatched, where it is otherwise left out. The hook tells them apart by `CLAUDE_CODE_ENTRYPOINT` (`sdk-cli`, `sdk-ts`, `sdk-py`), which Claude Code sets but does not document, and by `APRA_FLEET_DISPATCHED`, which apra-fleet sets for the agy processes it starts |
 
 Or disable the plugin: `/plugin disable fleet-kb@apra`.
 

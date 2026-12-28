@@ -56,7 +56,7 @@ const realGit = (folder, args, opts) => runGit(GIT, folder, args, opts);
 function cleanEnv(extra = {}) {
   const env = { ...process.env, APRA_FLEET_DATA_DIR: dataDir, HOME: fakeHome, USERPROFILE: fakeHome, ...extra };
   for (const k of ['CLAUDE_PROJECT_DIR', 'FLEET_KB_HOOK', 'APRA_FLEET_KB_RULES', 'CLAUDE_CODE_ENTRYPOINT', 'FLEET_KB_HEADLESS',
-    'CLAUDE_CONFIG_DIR', 'CLAUDE_PLUGIN_ROOT']) {
+    'APRA_FLEET_DISPATCHED', 'CLAUDE_CONFIG_DIR', 'CLAUDE_PLUGIN_ROOT']) {
     if (!(k in extra)) delete env[k];
   }
   return env;
@@ -623,6 +623,17 @@ describe('Antigravity CLI format (installed by apra-fleet as an agy SessionStart
     for (const cwd of [dirs.repo, dirs.plain, dirs.noOrigin]) assert.equal(build({ cwd }, env, {}, 'agy'), '', cwd);
     const asked = steps(build({ cwd: dirs.repo }, { ...env, FLEET_KB_HOOK: 'scope-only' }, {}, 'agy'));
     assert.match(asked[0].systemMessage.systemMessage, /^KB scope for this session: /m);
+  });
+
+  test('says nothing in a session apra-fleet dispatched, unless FLEET_KB_HEADLESS=on', () => {
+    const marked = { APRA_FLEET_DISPATCHED: '1' };
+    assert.equal(build({ cwd: dirs.repo }, cleanEnv(marked), {}, 'agy'), '');
+    assert.equal(build({ cwd: dirs.plain }, cleanEnv(marked), {}, 'agy'), ''); // no warning either
+    assert.equal(build({ cwd: dirs.repo }, cleanEnv({ ...marked, FLEET_KB_HOOK: 'scope-only' }), {}, 'agy'), '');
+    const forced = steps(build({ cwd: dirs.repo }, cleanEnv({ ...marked, FLEET_KB_HEADLESS: 'on' }), {}, 'agy'));
+    assert.match(forced[0].systemMessage.systemMessage, /^2\. Recall/m);
+    const r = spawnSync(process.execPath, [HOOK, '--format=agy'], { input: JSON.stringify({ cwd: dirs.repo }), env: cleanEnv(marked), cwd: tmp, encoding: 'utf8', timeout: 20000, windowsHide: true });
+    assert.deepEqual([r.status, r.stdout], [0, '']);
   });
 
   test('skips the Claude Code headless check and the version gate (installed only on builds past 0.4.6)', () => {

@@ -1512,7 +1512,8 @@ so a hook gives them there (item 4); for Codex, Copilot and OpenCode it is not v
    `apra-fleet-kb` there that runs `~/.apra-fleet/hooks/fleet-kb-session-start.mjs --format=agy`
    (the plugin's hook script) with the same node path as the Claude hook. It gives each agy
    session its KB scope and the rules (the scope only while `usage-rules-off` exists), and nothing on
-   an install with no KB config. agy writes the server instructions to a file and shows the model
+   an install with no KB config or in a session fleet dispatched: fleet starts agy with
+   `APRA_FLEET_DISPATCHED=1`, which the hook reads. agy writes the server instructions to a file and shows the model
    only a pointer to it, so the hook is what brings the rules to the model. A single-executable build skips it when Node.js is not on PATH, and
    `apra-fleet uninstall` removes it. Codex, Copilot and OpenCode
    get no session-start hook.
