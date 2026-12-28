@@ -632,7 +632,7 @@ describe('Antigravity CLI format (installed by apra-fleet as an agy SessionStart
     const say = (folder, extra = {}) => build({ cwd: folder }, cleanEnv({ APRA_FLEET_DATA_DIR: data, ...extra }), {}, 'agy');
     const textOf = (out) => steps(out)[0].systemMessage.systemMessage;
     const text = textOf(say(cwd));
-    assert.match(text, /pass repo_folder with the repository's folder[^\n]*\n1\. /);
+    assert.match(text, /pass repo_folder \(its folder\)[^\n]*\n1\. /);
     for (let n = 1; n <= 6; n++) assert.equal(text.match(new RegExp(`^${n}\\. `, 'gm'))?.length, 1);
     assert.doesNotMatch(text, /shortened/);
     assert.ok(text.length <= MAX_CHARS, `${text.length} chars`);
@@ -690,7 +690,7 @@ describe('repo_folder: a session opened in a parent folder of repositories', () 
     return contextOf(build({ cwd }, cleanEnv({ APRA_FLEET_DATA_DIR: data, ...env })));
   };
   const takesIt = { kb_repo_folder: true };
-  const HINT = /pass repo_folder with the repository's folder/;
+  const HINT = /To use a repository below it, pass repo_folder \(its folder\)/;
 
   test('says to pass repo_folder, in one short line, also when scope-only', () => {
     for (const [cwd, env] of [[parentOfRepos('rf-one')], [parentOfRepos('rf-two', 2)], [parentOfRepos('rf-scope'), { FLEET_KB_HOOK: 'scope-only' }]]) {
@@ -727,6 +727,31 @@ describe('repo_folder: a session opened in a parent folder of repositories', () 
     assert.equal(mayHoldRepository(wide, { maxFolders: 3, maxMs: 5000 }), true);
     assert.equal(mayHoldRepository(wide, { maxFolders: 300, maxMs: -1 }), true);
     assert.equal(mayHoldRepository(path.join(tmp, 'absent')), false);
+  });
+
+  test('slow reads of folders that hold only files stop at the time limit too', () => {
+    const slow = mkdir('rf-slow');
+    for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(mkdir('rf-slow', `d${i}`), 'file.txt'), '');
+    const real = fs.readdirSync;
+    const reads = [];
+    let took;
+    let text;
+    fs.readdirSync = (...args) => {
+      reads.push(Date.now());
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      return real(...args);
+    };
+    try {
+      const start = Date.now();
+      assert.equal(mayHoldRepository(slow), true); // 61 reads would take 3 s and find none
+      took = Date.now() - start;
+      assert.ok(reads.at(-1) - start <= 400, `last read began after ${reads.at(-1) - start} ms`);
+      text = line(slow, takesIt);
+    } finally {
+      fs.readdirSync = real;
+    }
+    assert.ok(took < 1500, `${took} ms`);
+    assert.match(text, HINT); // conditional wording: true with or without a repository below
   });
 });
 

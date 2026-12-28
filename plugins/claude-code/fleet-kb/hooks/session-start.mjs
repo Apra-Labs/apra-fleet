@@ -34,9 +34,11 @@
 // and never prints a raw remote URL (only the normalised `host/path`, which
 // carries no credentials). It always exits 0 and prints nothing on any failure.
 // In a folder that is no repository it may look for one, one or two folders below,
-// at most 300 folders or 0.3 s.
+// at most 300 folders, and starts no further read after 0.3 s. A single read that
+// hangs (a dead network drive) cannot be cut short: the client's hook timeout then
+// ends the hook, which has printed nothing (10 s in Claude Code, from hooks.json).
 // It waits at most 2 s for stdin and runs at most two git calls of 1.5 s each,
-// under the 10 s hook timeout.
+// under that timeout.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -227,6 +229,7 @@ export const REPO_SEARCH = { maxFolders: 300, maxMs: 300 };
 /**
  * False only when no repository was found one or two folders below `dir`. True
  * when one was, and also when the search hit a limit: then it is not known.
+ * The clock is checked before every read, so only one read can overrun it.
  * Links are not followed (fleet refuses one that leaves the opened folder).
  */
 export function mayHoldRepository(dir, { maxFolders, maxMs } = REPO_SEARCH) {
@@ -234,6 +237,7 @@ export function mayHoldRepository(dir, { maxFolders, maxMs } = REPO_SEARCH) {
   const queue = [{ folder: dir, depth: 0 }];
   let seen = 0;
   for (let at = 0; at < queue.length; at++) {
+    if (Date.now() > deadline) return true;
     const { folder, depth } = queue[at];
     let entries;
     try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { continue; }
@@ -331,7 +335,7 @@ export function scopeLines(scope, client = CLIENTS.claude) {
         ? `KB scope for this session: ${scope.repository} (repository folder ${where(scope.folder)}). It is fixed for the session: cd does not change it.`
         : `KB scope for this session: the repository at ${where(scope.folder)}. Its origin is not a network remote, so a remote HTTP KB provider gets no repository identity for it; a local KB works. It is fixed for the session: cd does not change it.`];
     case 'not-a-repo':
-      if (scope.repoFolder) return ["[fleet-kb] KB scope: none, not a git repository: on kb_* and code_* calls pass repo_folder with the repository's folder; without it they fail (E-SELF-NOT-A-REPO). Never git init."];
+      if (scope.repoFolder) return ["[fleet-kb] KB scope: none, not a git repository. To use a repository below it, pass repo_folder (its folder) on the calls that take it; otherwise kb_* calls fail (E-SELF-NOT-A-REPO). Never git init."];
       return [`[fleet-kb] KB scope: none, not a git repository: kb_* calls fail (E-SELF-NOT-A-REPO); skip them, never git init. For the KB, open ${client.opener} in a repository.`];
     case 'no-remote':
       return [`KB scope: none. The repository at ${where(scope.folder)} has no origin remote, so every kb_* call in this session will fail with E-SELF-NO-REMOTE. Do not call kb_* tools, and do not add a remote to get past it. Code tools still work. If the user asks about the knowledge bank, tell them to open ${client.opener} inside a repository that has an origin remote.`];
