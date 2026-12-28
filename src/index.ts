@@ -55,6 +55,11 @@ if (arg === 'install') {
   import('./cli/join.js')
     .then(m => m.runJoin(process.argv.slice(3)))
     .catch(err => { logError('cli', `Join failed: ${err.message}`); process.exit(1); });
+} else if (arg === 'cloud') {
+  import('./cli/cloud.js')
+    .then(m => m.runCloud(process.argv.slice(3)))
+    .then(code => { process.exitCode = code; })
+    .catch(err => { logError('cli', `Cloud settings failed: ${err.message}`); process.exit(1); });
 } else if (arg === 'spoke') {
   import('./cli/spoke.js')
     .then(m => m.runSpokeCli(process.argv.slice(3)))
