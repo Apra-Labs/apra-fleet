@@ -40,6 +40,7 @@ import { cloudSidePolicy } from './credential-store.js';
 import { deleteSecretFile, sweepSecretTemp } from './cloud-secret-file.js';
 import { cloudSecretsPath } from './cloud-secret-gate.js';
 import { getAgent, getAllAgents } from './registry.js';
+import { isGitProvider, writeLocalSignIn } from './vcs-local-sign-in.js';
 import { getStrategy } from './strategy.js';
 import { UNRESTRICTED_SIGN_IN_TEXT, changeVcsRecord, cloudSignInEndText, updateCloudSignIn } from './vcs-credential-record.js';
 import { removeCloudSignInFile, vcsProviderServices } from './vcs-credential-revoke.js';
@@ -251,7 +252,8 @@ export function createCloudSignIns(deps: CloudSignInDeps): CloudSignIns {
     }
     const next = renewal(agent, label, rec.cloudSecret);
     if (!next) return true;
-    const deployed = await vcsProviderServices[rec.provider].deploy(agent, cmds, exec, {
+    // A member that an order of the console made: its token is on no command line, at a renewal either.
+    const deployed = agent.cloudOrder && agent.agentType === 'local' && isGitProvider(rec.provider) ? { success: await writeLocalSignIn(agent, rec.provider, label, next.value) } : await vcsProviderServices[rec.provider].deploy(agent, cmds, exec, {
       // One field per provider; the others only end up in the metadata, which is dropped here.
       type: 'pat', token: next.value, api_token: next.value, pat: next.value, workspace: '', org_url: rec.scopeUrl, ghLogin: 'cloud-secret',
     }, label, rec.scopeUrl);

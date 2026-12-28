@@ -99,6 +99,8 @@ export interface MemberOrderEntry {
   folderId?: FolderId;
   /** The cloud ended the creation (its code): undone, or stopped at a safe point. */
   cloudEnded?: string;
+  /** What it made could not be deleted yet; tried again. */
+  left?: true;
   /** Why it was refused. */
   error?: { code: string; message: string };
 }
@@ -126,7 +128,8 @@ const MEMBER_ORDERS: OrderLogKind<MemberOrderEntry> = {
     if (v.state === 'applying' && !(typeof v.workFolder === 'string' && typeof v.hash === 'string' && (v.cmd === 'removeMember' || (v.cmd === 'addMember' && isObj(v.add))))) return null;
     return v as unknown as MemberOrderEntry;
   },
-  old: orderPast,
+  // Something of it is still on the computer.
+  old: (e, now) => !e.left && orderPast(e, now),
   damaged: (file) => `cloud member orders: the order log ${file} was damaged; a copy is kept beside it. An order that had begun and is not in it any more is only reported, never carried out again.`,
 };
 
@@ -145,7 +148,7 @@ export class MemberOrderLog extends SignedOrderLog<MemberOrderEntry> {
 }
 
 /** Whether an order began here: its content is that of its own record from then on. */
-export const hasBegunRecord = (e: MemberOrderEntry | undefined): e is MemberOrderEntry => e !== undefined && e.nonceUsedAt !== undefined;
+export const hasBegunRecord = (e: MemberOrderEntry | undefined): boolean => e?.nonceUsedAt !== undefined;
 
 /** The highest order number begun for each member of one workspace. */
 export class OrderNumbers {

@@ -1330,6 +1330,57 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     });
   });
 
+  describe('members that a member order made', () => {
+    const row = (over: Record<string, unknown> = {}) => cloud.members.set('mo-1', { id: 'mo-1', friendlyName: 'ordered-one', deviceId: FAKE_DEVICE, workFolder: path.join(tmp, 'alice'), version: 1, llmProvider: 'claude', ordered: true, ...over } as any);
+    const mark = { memberId: 'mo-1', workspaceId: FAKE_WS, deviceId: FAKE_DEVICE, joinedAt: 1, folder: 'alice' };
+    const start = async (up = uploader()) => { handle = startSync(deps(up, { openSocket: realOpenSocket })); await handle.firstPull; };
+    /** The workspace changed: the member rows are read again. */
+    const next = async () => { const n = cloud.hits.bootstrap; await until(() => cloud.openSockets() > 0); cloud.signal(); await until(() => cloud.hits.bootstrap > n); await handle!.pull(); };
+
+    it('a local member is never linked to such a row by its folder; it is sent again once the row is gone', async () => {
+      row();
+      agents = [localAgent('alice')];
+      await start();
+      await next();
+      expect(agents[0].cloudMember).toBeUndefined();
+      expect(cloud.writes.filter((w) => w.route === 'members')).toHaveLength(1);
+      cloud.members.delete('mo-1');
+      cloud.signal();
+      await until(() => cloud.writes.filter((w) => w.route === 'members').length === 2);
+      await until(() => agents[0].cloudMember !== undefined);
+      expect(agents[0].cloudMember?.id).toBeDefined();
+    });
+
+    it('the link and the mark come off when the row is gone, but not while an order is carried out', async () => {
+      row({ friendlyName: 'alice' });
+      agents = [localAgent('alice', { cloudMember: { id: 'mo-1', deviceId: FAKE_DEVICE }, cloudOrder: mark })];
+      let runs = true;
+      await start(uploader({ orderRuns: () => runs, releaseMember: () => {} }));
+      expect(agents[0].cloudOrder).toBeDefined();
+      cloud.members.delete('mo-1');
+      await next();
+      expect(agents[0].cloudOrder).toBeDefined();
+      runs = false;
+      await next();
+      expect(agents[0].cloudOrder).toBeUndefined();
+      expect(agents[0].cloudMember?.id).not.toBe('mo-1');
+      expect(cloud.members.size).toBe(1);
+    });
+
+    it('a rename waits while an order for the member is open', async () => {
+      row({ friendlyName: 'alice' });
+      agents = [localAgent('alice', { cloudMember: { id: 'mo-1', deviceId: FAKE_DEVICE }, cloudOrder: mark })];
+      await start();
+      agents[0].friendlyName = 'alice-2';
+      cloud.faults.push({ route: 'memberPatch', mode: 'status', status: 409, code: 'member.order-open' });
+      await handle!.pull();
+      expect(cloud.faults).toEqual([]);
+      expect(cloud.members.get('mo-1')!.friendlyName).toBe('alice');
+      await handle!.pull();
+      expect(cloud.members.get('mo-1')!.friendlyName).toBe('alice-2');
+    });
+  });
+
   it('folder_taken matches by folder on this device', async () => {
     agents = [localAgent('alice')];
     cloud.members.set('m-f', { id: 'm-f', friendlyName: 'other-name', deviceId: FAKE_DEVICE, workFolder: agents[0].workFolder, llmProvider: 'claude' });

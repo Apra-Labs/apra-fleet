@@ -15,8 +15,8 @@ const rel = (f: string) => path.relative(SRC, f).split(path.sep).join('/');
 const CLOUD_FREE = new Set(['services/cloud-joined.ts', 'services/cloud-secret-gate.ts', 'services/cloud-startup.ts']);
 /** The only non-cloud files that may load cloud code, each lazily and inside try/catch. */
 const LAZY_LOADERS = ['services/cloud-startup.ts', 'services/tool-registry.ts', 'tools/list-members.ts'];
-/** Cloud commands: `apra-fleet join` is only loaded to join. */
-const CLOUD_COMMANDS = new Set(['cli/join.ts']);
+/** Cloud commands: each is only loaded to run it. */
+const CLOUD_COMMANDS = new Set(['cli/join.ts', 'cli/cloud.ts', 'cli/git-credential-ask.ts']);
 
 const isCloud = (f: string) => (/^services\/cloud-[^/]+\.ts$/.test(f) || f === 'tools/cloud-control.ts') && !CLOUD_FREE.has(f);
 
@@ -81,12 +81,12 @@ describe('static imports of cloud modules', () => {
     expect(graph.get('tools/list-members.ts')!.dynamics.filter((d) => isCloud(d.target)).every((d) => d.guarded)).toBe(true);
   });
 
-  it('the secret sync does not need the backlog snapshots, the cloud outbox, the sprint views or the sprint orders: it loads them lazily only', () => {
-    const optional = (f: string) => /^services\/cloud-((beads|sprint|order)-|orders\.ts|outbox\.ts)/.test(f);
+  it('the secret sync does not need the backlog snapshots, the cloud outbox, the sprint views, the sprint orders or the member orders: it loads them lazily only', () => {
+    const optional = (f: string) => /^services\/cloud-((beads|sprint|order)-|orders\.ts|outbox\.ts|member-(orders|device|folder|git|order-log)\.ts)/.test(f);
     const seen = new Set<string>(['services/cloud-secret-sync.ts']);
     for (const f of seen) for (const t of graph.get(f)?.statics ?? []) seen.add(t);
     expect([...seen].filter(optional)).toEqual([]);
-    expect(graph.get('services/cloud-secret-sync.ts')!.dynamics.map((d) => d.target).filter(isCloud)).toEqual(['services/cloud-orders.ts', 'services/cloud-order-device.ts', 'services/cloud-outbox.ts', 'services/cloud-beads-sync.ts', 'services/cloud-clone-use.ts', 'services/cloud-outbox.ts', 'services/cloud-texts-secrets.ts', 'services/cloud-sprint-sync.ts', 'services/cloud-sprint-texts.ts']);
+    expect(graph.get('services/cloud-secret-sync.ts')!.dynamics.map((d) => d.target).filter(isCloud)).toEqual(['services/cloud-orders.ts', 'services/cloud-order-device.ts', 'services/cloud-member-orders.ts', 'services/cloud-member-device.ts', 'services/cloud-device.ts', 'services/cloud-outbox.ts', 'services/cloud-beads-sync.ts', 'services/cloud-clone-use.ts', 'services/cloud-outbox.ts', 'services/cloud-texts-secrets.ts', 'services/cloud-sprint-sync.ts', 'services/cloud-sprint-texts.ts']);
     // Nothing else loads the orders, and they need neither the snapshots nor the views.
     const loads = (f: string) => [...graph.get(f)!.statics, ...graph.get(f)!.dynamics.map((d) => d.target)];
     expect(files.filter((f) => loads(f).includes('services/cloud-orders.ts'))).toEqual(['services/cloud-secret-sync.ts']);

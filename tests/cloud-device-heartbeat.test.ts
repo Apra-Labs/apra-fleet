@@ -4,6 +4,7 @@ import {
   HEARTBEAT_INTERVAL_MS,
   LEGACY_RETRY_MS,
   collectDeviceFacts,
+  collectHeartbeatFacts,
   createHealthSampler,
   installedLlmProviders,
   sendHeartbeatOnce,
@@ -741,3 +742,33 @@ function ORDERS_DEPS() {
   };
   return { deps, calls };
 }
+
+describe('facts.memberOrders (where this device makes members)', () => {
+  const WITH = { ...FACTS, memberOrders: { orders: ['addMember', 'removeMember'], mainFolder: '/m' } };
+  const reply = (ignored?: string[]) => ({ ok: true, status: 200, json: async () => ({ serverTime: 1, ...(ignored ? { ignored } : {}) }) });
+
+  it('is in every heartbeat with facts, and never in the join', () => {
+    expect(collectHeartbeatFacts().memberOrders).toEqual({ orders: [] });
+    expect('memberOrders' in collectDeviceFacts()).toBe(false);
+  });
+
+  it('a cloud that ignores it gets the facts with every beat, one log line; once it takes them they count as sent', async () => {
+    const many = Array.from({ length: 12 }, (_, i) => `x.${i}`);
+    const fetchMock = vi.fn().mockResolvedValueOnce(reply([...many, 'facts.memberOrders'])).mockResolvedValueOnce(reply([...many, 'facts.memberOrders'])).mockResolvedValue(reply());
+    const { deps, log } = makeDeps(fetchMock, () => CREDS, () => WITH);
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS * 3);
+    expect([0, 1, 2, 3].map((i) => 'facts' in bodyOf(fetchMock, i))).toEqual([true, true, true, false]);
+    expect(log).toHaveBeenCalledTimes(1);
+    hb.stop();
+  });
+
+  it('a strict older cloud gets the basic body without it', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: false, status: 400 }).mockResolvedValue({ ok: true, status: 200 });
+    const { deps } = makeDeps(fetchMock, () => CREDS, () => WITH);
+    const hb = startDeviceHeartbeat(deps);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bodyOf(fetchMock, 1)).toEqual({ facts: FACTS });
+    hb.stop();
+  });
+});
