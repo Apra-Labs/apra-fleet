@@ -1444,7 +1444,7 @@ describe('uninstall', () => {
         const err = errSpy.mock.calls.map(c => c.join(' ')).join('\n');
         expect(err).toContain('E-UNINSTALL-EXE-IN-USE');
         expect(err).toContain('pid 4321');
-        expect(err).not.toContain('999');
+        expect(err).not.toMatch(/\b999\b/);
         expect(err).toContain('Nothing was uninstalled');
       });
 

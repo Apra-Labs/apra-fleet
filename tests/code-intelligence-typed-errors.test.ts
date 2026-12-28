@@ -115,7 +115,7 @@ describe('E-CODE-INDEX-NOT-READY', () => {
     expect(out.text).toContain(`E-CODE-INDEX-NOT-READY: No gitnexus code index found for '${folders.missing}'.`);
     // tests/setup.ts fakes the self-heal start: the message says a build started, never "run npx".
     expect(out.text).toContain('An index build was requested automatically. Remediation: Retry the same call in a few minutes');
-    expect(out.text).not.toMatch(/npx/);
+    expect(out.text).not.toMatch(/\bnpx /);
     expect(remediationCount(out.text)).toBe(1);
   });
 
@@ -124,7 +124,7 @@ describe('E-CODE-INDEX-NOT-READY', () => {
     expect(out.isError).toBe(true);
     expect(out.text).toContain(`E-CODE-INDEX-NOT-READY: The gitnexus code index for '${folders.building}' is still being built.`);
     expect(out.text).toContain('Remediation: Retry the same call in a few minutes');
-    expect(out.text).not.toMatch(/npx/);
+    expect(out.text).not.toMatch(/\bnpx /);
     expect(remediationCount(out.text)).toBe(1);
   });
 

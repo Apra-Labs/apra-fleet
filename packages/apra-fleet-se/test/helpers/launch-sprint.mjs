@@ -69,8 +69,9 @@ export async function launchSprint(name, { expired = [], refusal = REFUSED, cred
     const fleet = await startFakeFleetServer({
         dataDir, members: [...new Set([...members, ...Object.values(roleMap ?? {}).flat()])],
         // The run itself is not under test: its first command stays open.
+        // An open port alone proves nothing: a test beside this one may have taken it.
         hold: async (tool) => {
-            if (tool !== 'execute_command' || !(await portOpen(viewerPort))) return false;
+            if (tool !== 'execute_command' || !output.includes('Starting fleet-sprint') || !(await portOpen(viewerPort))) return false;
             if (goOn) return false;
             began('begun');
             if (!whileHeld) return true;
