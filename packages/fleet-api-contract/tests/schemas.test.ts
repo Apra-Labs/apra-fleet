@@ -10,6 +10,7 @@ import {
   ActivityEventSchema,
   InstallerSchema,
   AdminUserSchema,
+  UpdateProjectRequestSchema,
   Endpoints,
 } from '../src/index.js';
 
@@ -136,5 +137,21 @@ describe('Endpoints map covers the README API sketch', () => {
         expect(request!.shape).toHaveProperty('auth');
       }
     }
+  });
+});
+
+describe('UpdateProjectRequest', () => {
+  it('leaves omitted fields out instead of filling in the create defaults', () => {
+    expect(UpdateProjectRequestSchema.parse({ name: 'x' })).toEqual({ name: 'x' });
+    expect(UpdateProjectRequestSchema.parse({})).toEqual({});
+  });
+});
+
+describe('OpenAPI document', () => {
+  it('builds when the schemas were loaded before the generator', async () => {
+    const { buildOpenApiDocument } = await import('../src/openapi.js');
+    const schemas = buildOpenApiDocument().components?.schemas ?? {};
+    expect(Object.keys(schemas)).toContain('JWTClaims');
+    expect(schemas.JWTClaims).toMatchObject({ type: 'object', required: ['iss', 'ws', 'sub', 'exp', 'role'] });
   });
 });

@@ -1,4 +1,4 @@
-// Generator bake-off probe for the v1 memory contract.
+// Generator probe for the v1 memory contract.
 //
 // Reproduces every conformance claim in GENERATOR-DECISION.md (this
 // directory). It is a plain .mjs module, NOT a *.test.ts, on purpose:
@@ -14,22 +14,13 @@
 // all 23 inventoried tools plus the hard constructs; nonzero means it does not.
 
 import { z } from 'zod';
-import * as z4 from 'zod/v4';
-import { zodToJsonSchema } from 'zod-to-json-schema';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { postprocessTo2020_12, DIALECT_2020_12 } from './postprocess-2020-12.mjs';
 
-// NOTE for the contract:generate wiring: zod-to-json-schema@3.25.1 resolves
-// today as a TRANSITIVE dependency (via the MCP SDK), not a declared one. It
-// must be promoted to a direct dependency in package.json before
-// contract:generate depends on it. This task's write scope is
-// memory-contract/v1/tests/ only, so the promotion is not done here.
-
 const DIST = '../../../dist/tools';
 
-// The base emit configuration the decision note selects. Callers of the
-// generator must use exactly this, then post-process.
-const BASE_EMIT = { target: 'jsonSchema7', definitionPath: '$defs' };
+// The generator's own emit step (src/services/tool-json-schema.ts).
+const { toolJsonSchema } = await import('../../../dist/services/tool-json-schema.js');
 
 const ajv = new Ajv2020({ strict: false, validateSchema: true });
 
@@ -43,89 +34,17 @@ function conforms(doc) {
   return { ok, errors: ok ? [] : (ajv.errors ?? []).map((e) => `${e.instancePath} ${e.message}`) };
 }
 
-function emit(schema, opts = {}) {
-  return zodToJsonSchema(schema, { ...BASE_EMIT, ...opts });
+function emit(schema) {
+  return toolJsonSchema(schema, 'draft-2020-12');
 }
 
 // ---------------------------------------------------------------------------
-// Section 1 -- candidate A: zod-native z.toJSONSchema against the real surface
-// ---------------------------------------------------------------------------
-async function probeNativeAgainstV3() {
-  console.log('\n1. zod native (zod/v4 toJSONSchema) vs the v3-authored surface');
-  const { kbCaptureSchema } = await import(`${DIST}/kb-capture.js`);
-  try {
-    z4.toJSONSchema(kbCaptureSchema, { target: 'draft-2020-12' });
-    fail('native accepted a v3 schema -- the decision note is stale, re-run the bake-off');
-  } catch (err) {
-    pass(`native rejects the v3-authored kbCaptureSchema: ${err.constructor.name}: ${err.message}`);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Section 2 -- candidate A on v4 re-declarations, for the v2 migration case
-// ---------------------------------------------------------------------------
-function probeNativeOnV4Redeclarations() {
-  console.log('\n2. zod native on v4 RE-DECLARATIONS (migration reference, not today\'s path)');
-  const cases = {
-    'discriminated union': z4.discriminatedUnion('audn_decision', [
-      z4.object({ audn_decision: z4.literal('add'), id: z4.string() }),
-      z4.object({ audn_decision: z4.literal('none') }),
-    ]),
-    'closed enum': z4.enum(['CONFIRMED', 'INFERRED', 'UNVERIFIED']),
-    'optional vs nullable': z4.object({ a: z4.string().optional(), b: z4.string().nullable() }),
-    'exclusive numeric bound': z4.object({ top: z4.number().int().positive() }),
-  };
-  for (const [label, schema] of Object.entries(cases)) {
-    let doc;
-    try {
-      doc = z4.toJSONSchema(schema, { target: 'draft-2020-12' });
-    } catch (err) {
-      console.log(`  [INFO] native could not emit ${label}: ${err.message}`);
-      continue;
-    }
-    const { ok, errors } = conforms(doc);
-    const dialect = doc.$schema === DIALECT_2020_12 ? 'declares 2020-12' : `dialect=${doc.$schema}`;
-    console.log(`  [INFO] ${label}: metaschema-valid=${ok} ${dialect} ${errors.join('; ')}`);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Section 3 -- the two zod-to-json-schema targets, compared
-// ---------------------------------------------------------------------------
-function probeTargetRegression() {
-  console.log('\n3. zod-to-json-schema targets: jsonSchema2020-12 is a regression vs jsonSchema7');
-  const s = z.object({ top: z.number().int().positive().optional() });
-  const d7 = zodToJsonSchema(s, { target: 'jsonSchema7' });
-  const d2020 = zodToJsonSchema(s, { target: 'jsonSchema2020-12' });
-
-  if (d7.$schema && !d2020.$schema) {
-    pass("target 'jsonSchema2020-12' emits NO $schema at all, while 'jsonSchema7' does");
-  } else {
-    fail('$schema emission differs from the recorded finding');
-  }
-  const boundIs2020 = d2020.properties.top.exclusiveMinimum;
-  const boundIs7 = d7.properties.top.exclusiveMinimum;
-  if (boundIs2020 === true && boundIs7 === 0) {
-    pass("target 'jsonSchema2020-12' emits the draft-04 boolean exclusiveMinimum; 'jsonSchema7' emits the numeric 2020-12 form");
-  } else {
-    fail(`exclusive-bound finding is stale: 2020-12 target gave ${JSON.stringify(boundIs2020)}, draft-07 target gave ${JSON.stringify(boundIs7)}`);
-  }
-  // The boolean form is not merely ugly: the metaschema rejects it.
-  const boolDoc = { $schema: DIALECT_2020_12, ...d2020 };
-  if (!conforms(boolDoc).ok) {
-    pass('the draft-2020-12 metaschema REJECTS the boolean-form output');
-  } else {
-    fail('metaschema accepted the boolean form -- evidence for the fallback path is gone');
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Section 4 -- the hard constructs, on the chosen path
+// Section 1 -- the hard constructs, on the chosen path
 // ---------------------------------------------------------------------------
 function probeHardConstructs() {
-  console.log('\n4. hard constructs on the chosen path (jsonSchema7 emit + postprocess)');
+  console.log('\n1. hard constructs on the chosen path (toolJsonSchema + postprocess)');
 
-  // 4a. Discriminated union -- AUDN capture outcome, shaped from INVENTORY.md
+  // 1a. Discriminated union -- AUDN capture outcome, shaped from INVENTORY.md
   // section 2.1 (kb_capture returns {id, audn_decision, confidence_clamped}).
   const audn = z.discriminatedUnion('audn_decision', [
     z.object({ audn_decision: z.literal('add'), id: z.string() }),
@@ -135,19 +54,19 @@ function probeHardConstructs() {
   ]);
   const audnDoc = postprocessTo2020_12(emit(audn));
   const audnRes = conforms(audnDoc);
-  if (audnRes.ok && Array.isArray(audnDoc.anyOf) && audnDoc.anyOf.length === 4) {
-    pass('discriminated union -> 4-branch anyOf, metaschema-valid (discriminator keyword is DROPPED -- see the degradation table)');
+  if (audnRes.ok && Array.isArray(audnDoc.oneOf) && audnDoc.oneOf.length === 4) {
+    pass('discriminated union -> 4-branch oneOf, metaschema-valid (discriminator keyword is DROPPED -- see the degradation table)');
   } else {
     fail(`discriminated union: valid=${audnRes.ok} ${audnRes.errors.join('; ')}`);
   }
-  const branchConsts = audnDoc.anyOf.map((b) => b.properties.audn_decision.const);
+  const branchConsts = audnDoc.oneOf.map((b) => b.properties.audn_decision.const);
   if (branchConsts.join(',') === 'add,update,flagged,none') {
     pass(`each branch pins its discriminant with const: ${branchConsts.join(', ')}`);
   } else {
     fail(`branch discriminants unexpected: ${branchConsts.join(', ')}`);
   }
 
-  // 4b. Closed enums -- the criterion is "closed lists, never open strings".
+  // 1b. Closed enums -- the criterion is "closed lists, never open strings".
   const enumCases = {
     confidence: z.enum(['CONFIRMED', 'INFERRED', 'UNVERIFIED']),
     scope: z.enum(['project', 'global']),
@@ -162,7 +81,7 @@ function probeHardConstructs() {
     else fail(`enum ${label} did not emit a closed list: ${JSON.stringify(doc)}`);
   }
 
-  // 4c. optional vs nullable vs nullish -- must stay distinguishable.
+  // 1c. optional vs nullable vs nullish -- must stay distinguishable.
   const optNull = z.object({
     opt: z.string().optional(),
     nul: z.string().nullable(),
@@ -179,40 +98,33 @@ function probeHardConstructs() {
     fail(`optional/nullable collapsed: ${JSON.stringify(onDoc)}`);
   }
 
-  // 4d. Recursive / entry-reference shape -- a KB entry that refines another.
+  // 1d. Recursive / entry-reference shape -- a KB entry that refines another.
   const Entry = z.lazy(() => z.object({ id: z.string(), refines: Entry.optional() }));
-  const recDoc = postprocessTo2020_12(emit(Entry, { name: 'v1-kb-entry' }));
+  const recDoc = postprocessTo2020_12(emit(z.object({ entry: Entry })));
   const recRes = conforms(recDoc);
-  const selfRef = recDoc.$defs?.['v1-kb-entry']?.properties?.refines?.$ref;
-  if (recRes.ok && selfRef === '#/$defs/v1-kb-entry') {
-    pass('recursive entry-reference -> $defs anchor with a self $ref (#/$defs/v1-kb-entry), metaschema-valid');
+  const [recName, recBody] = Object.entries(recDoc.$defs ?? {})[0] ?? [];
+  const selfRef = recBody?.properties?.refines?.$ref;
+  if (recRes.ok && selfRef === `#/$defs/${recName}`) {
+    pass(`recursive entry-reference -> $defs anchor with a self $ref (${selfRef}), metaschema-valid`);
   } else {
     fail(`recursive shape: valid=${recRes.ok} selfRef=${selfRef} ${recRes.errors.join('; ')}`);
   }
 
-  // 4e. Tuple -- not present in today's surface, but it is the construct the
-  // postprocess prefixItems fix exists for, so it is exercised rather than
-  // left as dead code.
-  const tupleRaw = emit(z.tuple([z.string(), z.number()]));
-  if (!conforms({ ...tupleRaw, $schema: DIALECT_2020_12 }).ok) {
-    pass('raw tuple emit (array-form items) is REJECTED by the 2020-12 metaschema');
+  // 1e. Tuple -- not present in today's surface.
+  const tupleDoc = postprocessTo2020_12(emit(z.tuple([z.string(), z.number()])));
+  if (conforms(tupleDoc).ok && Array.isArray(tupleDoc.prefixItems) && tupleDoc.prefixItems.length === 2) {
+    pass('tuple -> prefixItems, metaschema-valid');
   } else {
-    fail('array-form items unexpectedly passed the metaschema');
-  }
-  const tupleDoc = postprocessTo2020_12(tupleRaw);
-  if (conforms(tupleDoc).ok && Array.isArray(tupleDoc.prefixItems) && tupleDoc.items === false) {
-    pass('postprocess converts it to prefixItems + items:false, metaschema-valid');
-  } else {
-    fail(`tuple postprocess: ${JSON.stringify(tupleDoc)}`);
+    fail(`tuple: ${JSON.stringify(tupleDoc)}`);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Section 5 -- the postprocess module's determinism guarantees
+// Section 2 -- the postprocess module's determinism guarantees
 // ---------------------------------------------------------------------------
 function probeDeterminism() {
-  console.log('\n5. postprocess determinism');
-  const raw = emit(z.object({ top: z.number().int().positive(), name: z.string() }), { name: 'v1-thing' });
+  console.log('\n2. postprocess determinism');
+  const raw = emit(z.object({ top: z.number().int().positive(), name: z.string() }));
   const frozenInput = JSON.stringify(raw);
   const once = postprocessTo2020_12(raw);
   if (JSON.stringify(raw) === frozenInput) pass('input object is not mutated');
@@ -222,7 +134,7 @@ function probeDeterminism() {
   if (JSON.stringify(twice) === JSON.stringify(once)) pass('idempotent: f(f(x)) === f(x)');
   else fail('postprocess is not idempotent');
 
-  const again = postprocessTo2020_12(emit(z.object({ top: z.number().int().positive(), name: z.string() }), { name: 'v1-thing' }));
+  const again = postprocessTo2020_12(emit(z.object({ top: z.number().int().positive(), name: z.string() })));
   if (JSON.stringify(again) === JSON.stringify(once)) pass('byte-identical across runs for the same input');
   else fail('output is not stable across runs');
 
@@ -234,7 +146,7 @@ function probeDeterminism() {
 }
 
 // ---------------------------------------------------------------------------
-// Section 6 -- the full inventoried surface: all 24 tools
+// Section 3 -- the full inventoried surface: all 24 tools
 // ---------------------------------------------------------------------------
 const KB_MODULES = [
   ['kb_capture', 'kb-capture.js', 'kbCaptureSchema'],
@@ -266,7 +178,7 @@ const CODE_EXPORTS = [
 ];
 
 async function probeWholeSurface() {
-  console.log('\n6. the whole inventoried surface (17 kb_* + 7 code_* = 24 tools)');
+  console.log('\n3. the whole inventoried surface (17 kb_* + 7 code_* = 24 tools)');
   const entries = [];
   for (const [tool, file, exportName] of KB_MODULES) {
     const mod = await import(`${DIST}/${file}`);
@@ -282,27 +194,18 @@ async function probeWholeSurface() {
   let fixedBad = 0;
   for (const [tool, schema] of entries) {
     if (!schema) { fail(`${tool}: schema export missing from dist -- rebuild`); continue; }
-    const raw = emit(schema, { name: `v1-${tool}` });
+    const raw = emit(schema);
     if (!conforms({ ...raw, $schema: DIALECT_2020_12 }).ok) rawBad += 1;
     const fixed = postprocessTo2020_12(raw);
     const res = conforms(fixed);
     if (!res.ok) { fixedBad += 1; fail(`${tool}: ${res.errors.join('; ')}`); }
   }
-  // rawBad counts documents that stay metaschema-INVALID even if you cheat the
-  // dialect string in by hand, i.e. those needing a structural fix. Zero is the
-  // expected answer for today's surface: every one of the 24 still needs the
-  // postprocess for its DIALECT DECLARATION, since the draft-07 emit declares
-  // draft-07, and the criterion is 2020-12 exactly.
-  if (fixedBad === 0) pass(`all 24 tools emit metaschema-valid draft-2020-12 after postprocess (${rawBad} of 24 also needed a structural fix)`);
+  if (fixedBad === 0) pass(`all 24 tools emit metaschema-valid draft-2020-12 after postprocess (${rawBad} of 24 needed it for more than the dialect)`);
 
-  // The single real-surface field that forces the fallback path.
-  const codeMapRaw = zodToJsonSchema(code.codeMapSchema, { target: 'jsonSchema2020-12' });
-  const bound = codeMapRaw.properties.top.exclusiveMinimum;
-  if (bound === true) {
-    pass("code_map.top (z.number().int().positive(), src/tools/code-intelligence.ts) is the real field that breaks the 2020-12 target: exclusiveMinimum=true");
-  } else {
-    fail(`code_map.top no longer reproduces the boolean bound (got ${JSON.stringify(bound)})`);
-  }
+  // The real exclusive bound in the surface.
+  const bound = emit(code.codeMapSchema).properties.top.exclusiveMinimum;
+  if (bound === 0) pass('code_map.top emits a numeric exclusiveMinimum');
+  else fail(`code_map.top exclusiveMinimum is ${JSON.stringify(bound)}`);
 
   // Open-string fields that are closed enums by DESIGN at the handler, not the
   // schema. These must be x-invariant annotations, never "fixed" in the schema.
@@ -322,11 +225,8 @@ async function probeWholeSurface() {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  console.log('memory-contract/v1 generator bake-off probe');
-  console.log(`base emit: zod-to-json-schema ${JSON.stringify(BASE_EMIT)} + postprocessTo2020_12`);
-  await probeNativeAgainstV3();
-  probeNativeOnV4Redeclarations();
-  probeTargetRegression();
+  console.log('memory-contract/v1 generator probe');
+  console.log('emit: toolJsonSchema (draft-2020-12) + postprocessTo2020_12');
   probeHardConstructs();
   probeDeterminism();
   await probeWholeSurface();

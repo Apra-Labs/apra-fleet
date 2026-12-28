@@ -381,18 +381,19 @@ const KB_RESPONSE_BODIES = {
   // only present for a provider that cannot compute stats at all) and adds
   // bible ({present, entries, drift, not_exportable:{count, reasons}, hash_drifted:{count, ids, unhashed}}
   // or {computable:false, reason}; drift counts only export-qualifying entries). Nested aggregates have no zod shape anywhere to cite, so they stay
-  // z.unknown() rather than a guessed structure.
+  // z.unknown() rather than a guessed structure. They are optional() because a
+  // plain z.unknown() key is required, which the contract does not say of them.
   kb_stats: z.object({
     supported: z.boolean().optional(),
     reason: z.string().optional(),
-    totals: z.unknown(),
-    stale: z.unknown(),
-    flagged: z.unknown(),
-    superseded: z.unknown(),
-    retrieval: z.unknown(),
+    totals: z.unknown().optional(),
+    stale: z.unknown().optional(),
+    flagged: z.unknown().optional(),
+    superseded: z.unknown().optional(),
+    retrieval: z.unknown().optional(),
     promote_ratio: z.number(),
     coverage: z.unknown().optional(),
-    bible: z.unknown(),
+    bible: z.unknown().optional(),
   }),
   // The entry's resulting state (sqlite, or the remote HTTP KB server's
   // answer, returned as is). A remote HTTP KB that cannot be reached is a

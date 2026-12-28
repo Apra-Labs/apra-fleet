@@ -117,6 +117,8 @@
                 },
                 "server_invalidated": {
                   "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991,
                   "description": "The invalidated count the KB server reported (http KB only; present with unconfirmed)."
                 }
               },

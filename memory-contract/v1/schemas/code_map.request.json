@@ -9,6 +9,7 @@
         "top": {
           "type": "integer",
           "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
           "description": "Maximum number of communities to return (default 20)."
         }
       },
