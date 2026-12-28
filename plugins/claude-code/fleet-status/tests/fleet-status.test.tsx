@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { McpToolResult, On } from 'claude-code'
 
 import {
-  callErrorText, cells, classifyError, clock, entryLinkWarning, expiresSoon, expiryLabel, FOOTER, GUTTER, memberExtras, nameCap, noTtlLabel,
+  callErrorText, cells, classifyError, clock, deleteQuestion, entryLinkWarning, expiresSoon, expiryLabel, FOOTER, GUTTER, memberExtras, nameCap, noTtlLabel,
   paneColumns, paneRows, parseEntryLink, parseSecrets, parseSnapshot, DEFAULT_LAYOUT, removeNote, secretToken, secretsStatus, secretsRows, statusLine, summaryText, withSecrets,
 } from '../hooks/register'
 import type { FleetView } from '../types'
@@ -432,6 +432,29 @@ describe('fleet-status secrets pane', () => {
     expect(seen.calls.find(c => c.tool === 'credential_store_delete')?.args).toEqual({ name: 'aws_key' })
     expect(await ui.find({ type: 'Text', text: 'Deleted aws_key.' })).toBeDefined()
     expect(seen.status.at(-1)?.includes('expiring')).toBe(false)
+    await ui.unmount()
+  })
+})
+
+describe('fleet-status cloud secrets', () => {
+  test('one name here and in the cloud: the question says what a delete does to both', () => {
+    const row = (scope: string) => ({ name: 'KEY', scope, members: '*', expiry: 'none' })
+    expect(deleteQuestion([row('persistent')], 'KEY')).toBe('Delete secret KEY?')
+    expect(deleteQuestion([row('persistent'), row('cloud')], 'KEY')).toBe('Delete KEY here and stop using the cloud secret KEY? It stays in the cloud.')
+    expect(deleteQuestion([row('cloud')], 'KEY')).toBe('Stop using the cloud secret KEY here? It stays in the cloud.')
+  })
+})
+
+describe('fleet-status two cloud secrets of one name', () => {
+  test('each has its own row; the button says what is done', async ($, on) => {
+    const cloudRow = { name: 'KEY', scope: 'cloud', network_policy: 'allow', created_at: '2026-10-16', members: '*', expiry: 'none' }
+    serveSnapshot(on, OK, { credential_store_list: () => text(JSON.stringify([cloudRow, cloudRow])) })
+    await $.command.run(RUN)
+    const ui = await $.ui.mount(MOUNT)
+    await ui.press({ key: 'fold-secrets' })
+    await ui.press({ key: 'secret-delete:cloud:1:KEY' })
+    expect(await ui.find({ type: 'Button', text: 'Stop using' })).toBeDefined()
+    expect(await ui.find({ key: 'secret-replace:cloud:1:KEY' })).toBeUndefined()
     await ui.unmount()
   })
 })

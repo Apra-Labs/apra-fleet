@@ -28,6 +28,7 @@ import {
   getLiveToken,
   getLiveTokenStatus,
   liveRefreshAt,
+  liveTokensForRedaction,
   mintLiveSecret,
   resetLiveTokenCache,
 } from '../src/services/live-secret-cache.js';
@@ -36,6 +37,7 @@ import { _resetCache, getLiveSecretRefreshConfig } from '../src/services/user-co
 import { credentialStoreDelete } from '../src/tools/credential-store-delete.js';
 import { credentialStoreSet } from '../src/tools/credential-store-set.js';
 import { credentialStoreUpdate } from '../src/tools/credential-store-update.js';
+import { setSecretStoredListener } from '../src/utils/secret-stored.js';
 import { closeLogFile, getActiveLogFile } from '../src/utils/log-helpers.js';
 
 const RUN = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -109,6 +111,18 @@ afterEach(() => {
   _resetCache();
   vi.restoreAllMocks();
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+describe('tokens for redaction', () => {
+  it('a new token is told at once and is listed with a mark that does not hold it', async () => {
+    const n = name('redact');
+    const record = register(n, liveScript('redact'));
+    const seen: string[][] = [];
+    setSecretStoredListener(() => { seen.push(liveTokensForRedaction().map((t) => t.value)); });
+    try { await getLiveToken(n, record); } finally { setSecretStoredListener(null); }
+    expect(seen).toEqual([['tok-1']]);
+    expect(liveTokensForRedaction()).toEqual([{ value: 'tok-1', mark: expect.not.stringContaining('tok-1') }]);
+  });
 });
 
 describe('T from config.json', () => {

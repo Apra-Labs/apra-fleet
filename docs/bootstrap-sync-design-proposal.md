@@ -245,7 +245,9 @@ the first heartbeat at once; the running server heartbeats on start and every
 2 minutes (`src/services/cloud-device.ts`). A beat carries `facts` (with
 `llmProviders`, the providers apra-fleet is installed for) when they change,
 plus `health` (`cpuLoad`, `memUsedBytes`, `memTotalBytes`, `diskFreeBytes`,
-`sampledAt`) on every beat. A failed probe omits its field. Reply fields other than `ignored`
+`sampledAt`) on every beat, and `memberStatus` (busy, idle or unknown per
+linked cloud member id, `src/services/cloud-member-status.ts`) on every beat of
+the running server. A failed probe omits its field. Reply fields other than `ignored`
 are not read. A cloud that refuses the body with a 400 gets the basic body
 (facts without providers) in the same beat, and the full body again an hour
 later; other non-2xx replies are logged once and retried on the next

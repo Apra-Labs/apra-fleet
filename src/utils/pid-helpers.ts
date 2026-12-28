@@ -27,8 +27,8 @@ export function isPidAlive(pid: number): boolean {
 }
 
 /**
- * Kill the stored PID for an agent, then clear it.
- * Swallows errors — the process may already be dead.
+ * Kill the stored PID for an agent (its execute_prompt run), then clear it.
+ * Swallows errors -- the process may already be dead.
  */
 export async function tryKillPid(
   agent: { id: string; friendlyName: string },
@@ -38,6 +38,19 @@ export async function tryKillPid(
   const pid = getStoredPid(agent.id);
   if (pid === undefined) return;
   clearStoredPid(agent.id);
+  await killMemberPid(agent, strategy, cmds, pid);
+}
+
+/**
+ * Kill one given PID on the member, whatever is stored for it.
+ * Swallows errors -- the process may already be dead.
+ */
+export async function killMemberPid(
+  agent: { id: string; friendlyName: string },
+  strategy: AgentStrategy,
+  cmds: OsCommands,
+  pid: number,
+): Promise<void> {
   logLine('pid_kill', `killing pid=${pid}`, agent);
   try {
     await strategy.execCommand(cmds.killPid(pid), 5000);

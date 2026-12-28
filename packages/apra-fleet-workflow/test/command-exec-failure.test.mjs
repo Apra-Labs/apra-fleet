@@ -94,3 +94,10 @@ describe('command(): exec timeout / transport failure is a typed failure', () =>
         assert.deepStrictEqual(ends.map((e) => e.success), [true, true]);
     });
 });
+
+test('command() substitutions: a value with dollar signs is put in unchanged', async () => {
+    let sent;
+    const wf = new FleetWorkflow({ async executeCommand(o) { sent = o.command; return { content: [{ type: 'text', text: 'Exit code: 0' }], structuredContent: { exitCode: 0, stdout: '', stderr: '' } }; } });
+    await wf.command("echo '{{v}}' end", { member_name: MEMBER, substitutions: { v: 'a$$b$&c$' } });
+    assert.equal(sent, "echo 'a$$b$&c$' end");
+});

@@ -1,6 +1,7 @@
 import type { ProviderAdapter, PromptOptions, ParsedResponse, UsageLimitSignal, WorkspaceTrustExecFn, EnsureWorkspaceTrustedResult, SessionIdStrategy, ExecTimeoutSource, TargetOS } from './provider.js';
 import { defaultUsageLimitSignal } from './provider.js';
 import type { LlmProvider, SSHExecResult } from '../types.js';
+import { taskInstruction } from '../utils/task-instruction.js';
 import type { PromptErrorCategory } from '../utils/prompt-errors.js';
 import { escapeDoubleQuoted } from '../os/os-commands.js';
 import type { MemberShell } from '../os/os-commands.js';
@@ -46,9 +47,9 @@ export class CopilotProvider implements ProviderAdapter {
   }
 
   buildPromptCommand(opts: PromptOptions): string {
-    const { folder, promptFile, sessionId, unattended, model, inv } = opts;
+    const { folder, promptFile, sessionId, resuming, unattended, model, inv } = opts;
     const escapedFolder = escapeDoubleQuoted(folder);
-    let instruction = `Your task is described in ${promptFile} in the current directory. Read that file first, then execute the task.`;
+    let instruction = taskInstruction(`${promptFile} in the current directory`, !!(resuming && sessionId));
     if (inv) {
       instruction = `[${inv}] ${instruction}`;
     }

@@ -1,0 +1,5 @@
+{
+  "name": "pr-reviewer",
+  "entry": "main.mjs",
+  "description": "Reviews one pull request by reading only: checks its tools, explores the project, tries to disprove every finding. Posts nothing itself."
+}

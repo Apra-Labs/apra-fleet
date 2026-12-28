@@ -81,7 +81,12 @@ const MAX_LOG_TEXT = 128;
  * line; longer than MAX_LOG_TEXT is cut and marked.
  */
 export function logSafe(v: unknown): string {
+  return logLine(v, MAX_LOG_TEXT);
+}
+
+/** The same with another limit. */
+export function logLine(v: unknown, max: number): string {
   const s = typeof v === 'string' ? v : String(v);
   const clean = s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '?');
-  return clean.length > MAX_LOG_TEXT ? `${clean.slice(0, MAX_LOG_TEXT)}...` : clean;
+  return clean.length > max ? `${clean.slice(0, max)}...` : clean;
 }

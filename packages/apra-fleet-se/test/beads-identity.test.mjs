@@ -136,6 +136,14 @@ describe('parseBeadsIdentity', () => {
         assert.equal(id.repoRemote, 'https://github.com/org/repo');
     });
 
+    test('repoRemote with text of a shell profile: the one address, the first line when none looks like one, nothing when two do', () => {
+        const of = (repoRemote) => parseBeadsIdentity({ where: '', syncRemote: '', repoRemote }).repoRemote;
+        assert.equal(of('Welcome\nhttps://github.com/org/repo\n'), 'https://github.com/org/repo');
+        assert.equal(of('gh-work:org/repo.git\nbye\n'), 'gh-work:org/repo.git');
+        assert.equal(of('/srv/git/repo.git\nbye\n'), '/srv/git/repo.git');
+        assert.equal(of('https://example.com/news\nhttps://github.com/org/repo\n'), '');
+    });
+
     test('unparseable where leaves beadsDir/prefix/databasePath empty', () => {
         const id = parseBeadsIdentity({ where: '', syncRemote: '', repoRemote: '' });
         assert.deepEqual(id, {

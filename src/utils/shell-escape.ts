@@ -83,11 +83,22 @@ export function escapePowerShellArg(s: string): string {
 }
 
 /**
- * Escape batch (cmd.exe) metacharacters for safe use in .bat file content.
- * Escapes: & | > < ^ % by prefixing each with ^.
+ * Escape a value for an unquoted `echo` line of a .bat file: cmd.exe then prints
+ * it as it is. & | > < ^ " get a ^ in front (an escaped " opens no quoted part);
+ * % is doubled, because cmd.exe expands it before it looks at ^. A ! is only
+ * literal while delayed expansion is off. Line breaks cannot be escaped.
  */
 export function escapeBatchMetachars(s: string): string {
-  return s.replace(/([&|><^%])/g, '^$1');
+  return s.replace(/%/g, '%%').replace(/([&|><^"])/g, '^$1');
+}
+
+/**
+ * A value for the `%b` of a printf in Git Bash, inside single quotes. Each
+ * backslash goes as its octal code: Git for Windows makes one of two that
+ * follow each other when it reads its command line.
+ */
+export function escapePrintfBArgInner(s: string): string {
+  return escapeShellArgInner(s.replace(/\\/g, '\\0134'));
 }
 
 /**

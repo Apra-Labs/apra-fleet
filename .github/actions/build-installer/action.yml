@@ -2,7 +2,7 @@ name: Build and smoke-test one installer
 description: >
   setup-node, install, SEA build and package, then the smoke tests of the
   packaged installer (version, help, workflow and install checks), left in
-  dist/<binary>. Shared by ci.yml (build-binary, build-binary-macos-arm) and
+  dist/<binary>. Shared by ci.yml (build-binary, build-binary-macos) and
   macos-arm-nightly.yml. Uploads and publishes nothing. Requires checkout
   (fetch-depth 0) first.
 

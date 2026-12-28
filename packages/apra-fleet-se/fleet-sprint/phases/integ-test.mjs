@@ -155,6 +155,9 @@ export async function runIntegTestPhase({
     // Verify-routed ids carried over as needs-external-evidence
     // (../verify-carry-over.mjs): never dispatched to verify again this run.
     excludedVerifyIds = null,
+    // True when the engine runs deploy.md's Teardown itself after this phase
+    // (../teardown.mjs): the runner is then not asked to tear the instance down.
+    engineTeardown = false,
     // Reassigned, so passed in and returned (see header).
     verifySetForIntegTest,
     integTestRunnerDispatchCount,
@@ -269,10 +272,16 @@ export async function runIntegTestPhase({
         // Generic hand-off to a target that deploys an isolated test
         // instance per sprint (see sprintSelfIdLine above): the
         // playbook, not this engine, says how to locate it from the
-        // id and what tearing it down means.
+        // id. When deploy.md's Teardown is runnable the engine tears the
+        // instance down after this phase, so the runner must leave it up.
         `\n${sprintSelfIdLine}\n` +
-        `If this cycle's deploy stood up an isolated test instance for this sprint, the playbook ` +
-        `says how to locate it from that id; tear it down before you return, pass or fail.`;
+        (engineTeardown
+            ? `If this cycle's deploy stood up an isolated test instance for this sprint, the playbook ` +
+              `says how to locate it from that id. Leave it running when you return: after this test the ` +
+              `sprint engine itself runs deploy.md's Teardown.`
+            : `If this cycle's deploy stood up an isolated test instance for this sprint, the playbook ` +
+              `says how to locate it from that id; tear it down before you return, pass or fail.`) +
+        `\n"This run" in your rules means this sprint (the sprintId above).`;
     // integ-test-runner does NOT touch code (pushCode: false, no git
     // push) but it DOES mutate beads -- it closes passing features
     // and files bug beads -- so it must D-push those mutations

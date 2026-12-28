@@ -34,7 +34,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Test lane (scripts/test-lanes.mjs): core for pull requests and the merge
-# queue; full (every test file, every OS; macOS on Intel) for pushes to main,
+# queue (Linux and Windows); full (every test file, every OS; macOS on Intel)
+# for pushes to main,
 # stabilize_* and tags; the chosen input for workflow_dispatch. The full lane
 # and the installer build on Apple silicon run nightly in macos-arm-nightly.yml.
 env:
@@ -173,13 +174,16 @@ jobs:
             exit 1
           fi
 
-  # macOS runs on Intel for every event (pull requests, the merge queue,
-  # pushes to main): Apple silicon hosted runners are scarce, and a job
-  # cancelled for want of one ejects a PR from the merge queue. The full lane
-  # runs on Apple silicon nightly (macos-arm-nightly.yml). The required check
-  # is named build-and-test (macos-latest), below.
+  # macOS runs on Intel here; the full lane runs on Apple silicon nightly
+  # (macos-arm-nightly.yml). The required check is named
+  # build-and-test (macos-latest), below.
   test-macos:
     name: test (macos-15-intel, shard ${{ matrix.shard }}/2)
+    # Not on pull requests or in the merge queue: hosted Intel Macs are scarce,
+    # and a job that gets none within 15 minutes is cancelled, which fails the
+    # run. Every push to main runs them (macos-capacity-retry.yml re-runs one
+    # that got no machine), and so does a workflow_dispatch on a branch.
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: macos-15-intel
     timeout-minutes: 90
     strategy:
@@ -231,6 +235,8 @@ jobs:
   # The required checks (branch ruleset, pull requests and the merge queue)
   # are named exactly "build-and-test (<os>)". Each is green only when every
   # shard of its OS succeeded: a failed, cancelled or skipped shard fails it.
+  # One exception: the macOS check accepts skipped shards on pull requests and
+  # in the merge queue, where test-macos does not run.
   # if: always() keeps it from being skipped itself, since a skipped required
   # check would count as passing.
   build-and-test-ubuntu:
@@ -255,8 +261,12 @@ jobs:
       - name: Every macOS shard passed
         env:
           RESULT: ${{ needs.test-macos.result }}
+          EVENT: ${{ github.event_name }}
         run: |
-          echo "test-macos: $RESULT"
+          echo "test-macos: $RESULT ($EVENT)"
+          case "$EVENT:$RESULT" in
+            pull_request:skipped|merge_group:skipped) echo "macOS tests run on main after the merge"; exit 0 ;;
+          esac
           [ "$RESULT" = success ] || { echo "::error::a test-macos shard did not succeed ($RESULT)"; exit 1; }
 
   build-and-test-windows:
@@ -275,7 +285,13 @@ jobs:
   package:
     needs: [build-and-test-ubuntu, build-and-test-macos, build-and-test-windows]
     # Already ran on the PR; the merge queue gates only on the build-and-test checks.
-    if: github.event_name != 'merge_group'
+    # !cancelled() replaces the implied success(), which is false when any job up
+    # the chain was skipped, as test-macos is on pull requests.
+    if: >-
+      ${{ !cancelled() && github.event_name != 'merge_group'
+      && needs.build-and-test-ubuntu.result == 'success'
+      && needs.build-and-test-macos.result == 'success'
+      && needs.build-and-test-windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -356,11 +372,17 @@ jobs:
       - name: Pack + install into a clean temp prefix (stripped tarball smoke test)
         run: node scripts/ci/pack-install-smoke.mjs --tarball "$(ls "$RUNNER_TEMP"/stripped-pack/*.tgz)"
 
-  # Every installer but Apple silicon's, which is build-binary-macos-arm below.
+  # The Linux and Windows installers; the macOS ones are build-binary-macos below.
   build-binary:
     needs: [build-and-test-ubuntu, build-and-test-macos, build-and-test-windows]
-    # Already ran on the PR; skipping it in the merge queue saves macOS runners.
-    if: github.event_name != 'merge_group'
+    # Already ran on the PR.
+    # !cancelled() replaces the implied success(), which is false when any job up
+    # the chain was skipped, as test-macos is on pull requests.
+    if: >-
+      ${{ !cancelled() && github.event_name != 'merge_group'
+      && needs.build-and-test-ubuntu.result == 'success'
+      && needs.build-and-test-macos.result == 'success'
+      && needs.build-and-test-windows.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -371,12 +393,6 @@ jobs:
           # an arm64 node, so package-sea.mjs names the output linux-arm64.
           - os: ubuntu-24.04-arm
             binary: apra-fleet-installer-linux-arm64
-          # Intel macOS: macos-15-intel is GitHub's Intel runner label (macos-13
-          # is retired). The runner's own setup-node installs an x64 node, which
-          # carries the SEA fuse package-sea.mjs injects into. Without this asset
-          # an Intel Mac member can never be upgraded from a non-Mac orchestrator.
-          - os: macos-15-intel
-            binary: apra-fleet-installer-darwin-x64
           # windows-2022 (VS 17), not windows-latest (VS 18): node-gyp can't
           # detect VS 18. See the test-windows job above.
           - os: windows-2022
@@ -389,7 +405,7 @@ jobs:
           fetch-depth: 0
 
       # Build and smoke steps live in the action, shared with
-      # build-binary-macos-arm and the nightly (macos-arm-nightly.yml).
+      # build-binary-macos and the nightly (macos-arm-nightly.yml).
       # Shipped binaries come from a clean npm ci (no cache restore or save):
       # every push build (v* tag releases, main / stabilize_*
       # prereleases) and ANY build of a tag ref, including a workflow_dispatch
@@ -411,16 +427,28 @@ jobs:
           path: dist/${{ matrix.binary }}
           retention-days: 30
 
-  # The Apple silicon installer, only where a job below publishes it: pushes
-  # (main, stabilize_* and v* tags) and a dispatch on a v* tag. Apple silicon
-  # hosted runners are scarce, so pull requests and dispatches on a branch skip
-  # it; macos-arm-nightly.yml builds and smoke-tests it every night. Pinned to
-  # macos-15 rather than the moving macos-latest.
-  build-binary-macos-arm:
-    name: build-binary (macos-15, apra-fleet-installer-darwin-arm64)
+  # The macOS installers, only where a job below publishes them: pushes (main,
+  # stabilize_* and v* tags) and a dispatch on a v* tag. Hosted macOS runners
+  # are scarce, so pull requests and dispatches on a branch skip them;
+  # macos-arm-nightly.yml builds and smoke-tests the Apple silicon one every
+  # night. Pinned to macos-15 rather than the moving macos-latest.
+  build-binary-macos:
+    name: build-binary (${{ matrix.os }}, ${{ matrix.binary }})
     needs: [build-and-test-ubuntu, build-and-test-macos, build-and-test-windows]
     if: github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            binary: apra-fleet-installer-darwin-arm64
+          # Intel macOS: macos-15-intel is GitHub's Intel runner label (macos-13
+          # is retired). The runner's own setup-node installs an x64 node, which
+          # carries the SEA fuse package-sea.mjs injects into. Without this asset
+          # an Intel Mac member can never be upgraded from a non-Mac orchestrator.
+          - os: macos-15-intel
+            binary: apra-fleet-installer-darwin-x64
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -431,15 +459,15 @@ jobs:
       - name: Build and smoke-test the installer
         uses: ./.github/actions/build-installer
         with:
-          runner-label: macos-15
-          binary: apra-fleet-installer-darwin-arm64
+          runner-label: ${{ matrix.os }}
+          binary: ${{ matrix.binary }}
           cache: 'false'
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v7
         with:
-          name: apra-fleet-installer-darwin-arm64
-          path: dist/apra-fleet-installer-darwin-arm64
+          name: ${{ matrix.binary }}
+          path: dist/${{ matrix.binary }}
           retention-days: 30
 
   sign-windows:
@@ -485,7 +513,7 @@ jobs:
           overwrite: true
 
   release:
-    needs: [package, build-binary, build-binary-macos-arm, sign-windows]
+    needs: [package, build-binary, build-binary-macos, sign-windows]
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '_')
     runs-on: ubuntu-latest
     permissions:
@@ -615,7 +643,7 @@ jobs:
   # published prerelease is never re-uploaded (no non-atomic --clobber on a
   # release members may be downloading from).
   prerelease:
-    needs: [package, build-binary, build-binary-macos-arm]
+    needs: [package, build-binary, build-binary-macos]
     # push only: push builds use a clean npm ci (no node_modules cache, see
     # build-binary), dispatch/PR builds may use the cache and never publish.
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stabilize_'))

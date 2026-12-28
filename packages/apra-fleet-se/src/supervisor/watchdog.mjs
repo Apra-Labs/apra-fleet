@@ -62,6 +62,7 @@ import { getTerminalRunStatePath, getRunningRunStatePath } from '@apralabs/apra-
 import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 import { withTimestamps } from './log-timestamp.mjs';
 import { HISTORY_EVENTS } from './history.mjs';
+import { stopResultFromState } from './stop-child.mjs';
 
 /** The six statuses the classifier may return. */
 export const WATCHDOG_STATUS = Object.freeze({
@@ -452,6 +453,8 @@ export function formatFinishedDetail(state) {
     const rs = state.result && typeof state.result === 'object' ? state.result : null;
     if (rs && rs.status === 'success-with-warnings') parts.push('status=success-with-warnings');
     if (rs && Array.isArray(rs.warnings) && rs.warnings.length > 0) parts.push(`warnings=${rs.warnings.join('; ')}`);
+    const notEnded = stopResultFromState(state)?.notEnded ?? [];
+    if (notEnded.length > 0) parts.push(`WARNING: after the stop a prompt may still be running on: ${notEnded.join(', ')}`);
     return parts.length > 0 ? parts.join(' ') : 'finished';
 }
 

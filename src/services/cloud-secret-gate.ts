@@ -2,14 +2,15 @@
  * What credential-store.ts needs of the cloud device sync, without loading
  * any cloud module: the slot the running sync puts its secret store in, the
  * block that replaces it when the sync could not start, the manifest policy
- * reading, and the list of detached secrets. Keep cloud imports out of this
- * file (types only).
+ * reading, the list of detached secrets, and the notes of what was made from a
+ * cloud secret. Keep cloud imports out of this file (types only).
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { FLEET_DIR } from '../paths.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
-import { cloudDeviceSyncEnabled, deviceHasJoined } from './cloud-joined.js';
+import { cloudDeviceSyncEnabled, deviceCredentialsUnusable, deviceHasJoined } from './cloud-joined.js';
+import { cloudDeviceSyncSwitchOn } from './user-config.js';
 import type { CloudSecretEntry, CloudSecretStore } from './cloud-secret-store.js';
 
 export type ManifestPolicy = 'allow' | 'confirm' | 'deny';
@@ -25,6 +26,13 @@ export interface DetachRecord {
   id?: string;
   name: string;
   at: number;
+}
+
+export const CLOUD_SECRETS_FILE = 'cloud-secrets.json';
+
+/** The stored cloud secrets (cloud-secret-file.ts), in the folder of credentials.json. */
+export function cloudSecretsPath(): string {
+  return path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, CLOUD_SECRETS_FILE);
 }
 
 export const CLOUD_DETACHED_FILE = 'cloud-detached-secrets.json';
@@ -69,13 +77,21 @@ export function activeCloudSecretStore(): CloudSecretStore | null {
 
 export function setActiveCloudSecretStore(store: CloudSecretStore | null): void {
   active = store;
+  // A sync that started after all replaces the block of an earlier try, also once it stops.
+  if (store) blocked = false;
 }
 
 let blocked = false;
 
+/** Whether the sync applies to this device, also when its credential file cannot be read. */
+function cloudSyncApplies(): boolean {
+  return cloudDeviceSyncEnabled() || (cloudDeviceSyncSwitchOn() && deviceCredentialsUnusable());
+}
+
 /**
  * Called when the cloud secret sync could not load or start, so no sync runs. If the sync
- * applies to this device (joined, cloud.deviceSync on), the cloud may hold a
+ * applies to this device (joined, also when its credential file cannot be
+ * read, and cloud.deviceSync on), the cloud may hold a
  * stricter policy, or a detach, for any secret name, and it cannot be read:
  * until the next server start no secret resolves here (fail closed). Two uses
  * of a live secret are the exceptions, and a running sync does not override
@@ -83,7 +99,7 @@ let blocked = false;
  * (provision_kb_auth, provision-auth-kinds.ts). On any other device this does nothing. Returns
  * whether secrets are now blocked.
  */
-export function blockSecretsWithoutCloudStore(enabled: () => boolean = () => cloudDeviceSyncEnabled()): boolean {
+export function blockSecretsWithoutCloudStore(enabled: () => boolean = cloudSyncApplies): boolean {
   // Whether the sync applies is unknown: a joined device is blocked, any other is not.
   try { blocked = enabled(); } catch { blocked = deviceHasJoined(); }
   // A start that threw half way may have left its empty store here.
@@ -91,9 +107,51 @@ export function blockSecretsWithoutCloudStore(enabled: () => boolean = () => clo
   return blocked;
 }
 
-/** True while secrets are refused because the cloud secret store could not start. */
+/**
+ * Why every secret is refused now, or null: the cloud secret store could not
+ * start, or its file is damaged and the cloud has not sent its list yet. In
+ * both cases a stricter cloud rule for any name cannot be ruled out.
+ */
+export function cloudSecretsBlockedWhy(): 'not-started' | 'damaged' | null {
+  if (active) return active.rulesUnknown() ? 'damaged' : null;
+  return blocked ? 'not-started' : null;
+}
+
+/** True while every secret is refused (cloudSecretsBlockedWhy). */
 export function cloudSecretsBlocked(): boolean {
-  return blocked && active === null;
+  return cloudSecretsBlockedWhy() !== null;
+}
+
+let signInsChanged: (() => void) | null = null;
+
+/** Set by the running sync: looks at the git sign-ins made from cloud secrets again. */
+export function setCloudSignInsListener(fn: (() => void) | null): void {
+  signInsChanged = fn;
+}
+
+/** A git sign-in was made from a cloud secret (provision_vcs_auth). Never throws. */
+/** True while cloud secrets are in use on this computer. */
+export function cloudSecretsInUse(): boolean {
+  return activeCloudSecretStore() !== null;
+}
+
+export function cloudSignInsChanged(): void {
+  try { signInsChanged?.(); } catch { /* looked at again after the next pull */ }
+}
+
+/**
+ * A secret was copied to a place where a new value does not reach it (the SSH
+ * password of a member, an AI sign-in, a KB token, the GitHub App key), so that
+ * the log can name that place when the cloud secret changes. `cloud`: the
+ * secret it came from, absent for a local one. Does nothing without a running
+ * sync. Never throws.
+ */
+export function noteCloudSecretCopy(
+  cloud: { id: string; name: string; valueVersion: number } | undefined,
+  use: Parameters<CloudSecretStore['noteCopy']>[2],
+  memberId?: string,
+): void {
+  try { active?.noteCopy(cloud, cloud?.name ?? '', use, memberId); } catch { /* only a log line depends on it */ }
 }
 
 /** Test helper: lifts the block. */
@@ -113,7 +171,7 @@ export function resetCloudSecretsBlock(): void {
 export function cloudDetachOnLocalDelete(
   name: string,
   deletedLocally: boolean,
-  enabled: () => boolean = () => cloudDeviceSyncEnabled(),
+  enabled: () => boolean = cloudSyncApplies,
 ): boolean {
   const store = activeCloudSecretStore();
   if (store) return store.detachName(name);

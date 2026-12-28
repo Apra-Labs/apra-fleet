@@ -88,6 +88,9 @@ const MOVED_PRIVATE_SYMBOLS = [
     'PR_AUTH_404_TEXT_RE',
     'isPrAuthFailure',
     'raiseVcsPrForMember',
+    // Its body, split off so the exported function can turn any failure on a
+    // member's own credential into a skipped pull request.
+    'attemptVcsPr',
     'VCS_AUTH_EXPIRY_PREFLIGHT_MS',
     // apra-fleet-2wdc.6: the Sync-step workflows-permission preflight, added
     // long after the move-only extraction -- like 'provisionOutcome' above,

@@ -26,6 +26,7 @@ import {
 } from '../src/services/cloud-secret-sync.js';
 import { CloudSecretStore, activeCloudSecretStore, cloudDetachOnLocalDelete, cloudDetachedPath, cloudDeviceSyncEnabled, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { realHeartbeatDeps, type DeviceCredentials } from '../src/services/cloud-device.js';
+import { MAX_FRAME_BYTES } from '../src/services/cloud-change-channel-ws.js';
 import { MIN_PING_GAP_MS, PING_INTERVAL_MS } from '../src/services/cloud-change-tracker.js';
 import { cloudBeadsStatePath } from '../src/services/cloud-beads-sync.js';
 import { startFakeCloud, FAKE_CREDENTIAL, FAKE_WS, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
@@ -184,7 +185,7 @@ describe('a 403 on the manifest or a value', () => {
   ];
   const refusals: Array<[string, () => Response]> = [
     ['"forbidden" 403', () => new Response('{"error":{"code":"forbidden","message":"x"}}', { status: 403 })],
-    ['401', () => new Response(null, { status: 401 })],
+    ['401', () => new Response('{"error":{"code":"revoked"}}', { status: 401 })],
   ];
 
   it.each(temporary)('manifest, %s: temporary; held values stay, logged once, the next pull works', async (_n, reply) => {
@@ -196,7 +197,7 @@ describe('a 403 on the manifest or a value', () => {
     await handle.pull();
     await handle.pull();
     expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
-    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: manifest pull failed (HTTP 403); tried again at the next change hint or periodic pull']);
+    expect(logs.filter((l) => l.includes('HTTP 403'))).toEqual(['cloud secret sync: manifest pull failed (HTTP 403); tried again at the next change hint or periodic pull']);
     expect(logs.join('\n')).not.toContain('RAW-BODY');
     down = false;
     addSecret('s1', 'DB_PASS', `v2-${MARK}`, { valueVersion: 2 });
@@ -215,7 +216,7 @@ describe('a 403 on the manifest or a value', () => {
     expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
     expect(store.missingValues().map((e) => e.id)).toEqual(['s2']);
     expect(complete).not.toContain(true);
-    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: 1 secret value could not be fetched (HTTP 403): API_KEY; tried again at the next change hint or periodic pull']);
+    expect(logs.filter((l) => l.includes('HTTP 403'))).toEqual(['cloud secret sync: 1 secret value could not be fetched (HTTP 403): API_KEY; tried again at the next change hint or periodic pull']);
     expect(logs.join('\n')).not.toContain('RAW-BODY');
     down = false;
     await handle.pull();
@@ -232,7 +233,7 @@ describe('a 403 on the manifest or a value', () => {
     handle = startCloudSecretSync(deps({ fetch: (async (u: string, i?: RequestInit) => (down(String(u)) ? new Response(null, { status: 403 }) : globalThis.fetch(u, i))) as typeof fetch }));
     await handle.firstPull;
     await handle.pull();
-    expect(logs.filter((l) => l.includes('403'))).toEqual([`cloud secret sync: ${text}; tried again at the next change hint or periodic pull`]);
+    expect(logs.filter((l) => l.includes('HTTP 403'))).toEqual([`cloud secret sync: ${text}; tried again at the next change hint or periodic pull`]);
     expect(logs.join('\n')).not.toContain(MARK);
   });
 
@@ -254,23 +255,28 @@ describe('a 403 on the manifest or a value', () => {
     expect(logs).toContain('cloud secret DB_PASS: value refused (expired)');
   });
 
-  it.each(refusals)('manifest, %s: the credential is refused and everything held is dropped', async (_n, reply) => {
+  it.each(refusals)('manifest, %s: the credential is refused and nothing held can be used, but nothing is deleted', async (_n, reply) => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
     let down = false;
     handle = startCloudSecretSync(deps({ fetch: failing('manifest', () => (down ? reply() : null)) }));
     await handle.firstPull;
     down = true;
     await handle.pull();
-    expect(store.heldValueCount()).toBe(0);
+    expect(store.lookup('DB_PASS')).toMatchObject({ missing: 'refused' });
+    expect(valueOf('DB_PASS')).toBeUndefined();
+    expect(store.heldValueCount()).toBe(1);
     expect(logs.some((l) => l.includes('the device credential was refused'))).toBe(true);
+    down = false;
+    await handle.pull();
+    expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
   });
 
-  it.each(refusals)('value, %s: the credential is refused and everything held is dropped', async (_n, reply) => {
+  it.each(refusals)('value, %s: the credential is refused and nothing held can be used, but nothing is deleted', async (_n, reply) => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
     addSecret('s2', 'API_KEY', `k-${MARK}`);
     handle = startCloudSecretSync(deps({ fetch: failing('value', reply) }));
     await handle.firstPull;
-    expect(store.heldValueCount()).toBe(0);
+    expect(valueOf('DB_PASS')).toBeUndefined();
     expect(logs.some((l) => l.includes('the device credential was refused'))).toBe(true);
   });
 });
@@ -351,6 +357,22 @@ describe('socket', () => {
     await until(() => cloud.openSockets() === 1);
     expect(cloud.upgradeAuth).toEqual([`Bearer ${FAKE_CREDENTIAL}`]);
     expect(cloud.hits.manifest).toBe(1);
+  });
+
+  it('a 401 on the upgrade alone deletes and holds back nothing: the cloud is asked over HTTP, not again and again', async () => {
+    addSecret('s1', 'DB_PASS', `v1-${MARK}`);
+    cloud.rejectUpgrade(401);
+    handle = startCloudSecretSync(deps());
+    await until(() => valueOf('DB_PASS') !== undefined);
+    handle.applyAdvert({ wsUrl: cloud.wsUrl });
+    await until(() => logs.some((l) => l.includes('the websocket was refused (401); the cloud is asked over HTTP')));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
+    expect(logs.some((l) => l.includes('credential was refused'))).toBe(false);
+    const { manifest, upgrades } = cloud.hits;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(cloud.hits.manifest - manifest).toBeLessThanOrEqual(3);
+    expect(cloud.hits.upgrades - upgrades).toBeLessThanOrEqual(20);
   });
 
   it('stop() closes the socket and forgets every value', async () => {
@@ -538,7 +560,7 @@ describe('change detection: jitter and re-join', () => {
     await until(() => cloud.hits.upgrades === 2);
     await until(() => valueOf('DB_PASS') === undefined);
     expect(store.heldValueCount()).toBe(0);
-    expect(logs).toContain('cloud secret sync: the device credential changed; cloud secrets pulled with the old one were dropped and are pulled again');
+    expect(logs).toContain('cloud secret sync: this computer was joined as another device or to another workspace; the cloud secrets of the old one were deleted');
     await new Promise((r) => setTimeout(r, 100));
     expect(cloud.hits.manifest).toBe(m);
     expect(logs.join('\n')).not.toContain('rejoined-credential');
@@ -734,7 +756,7 @@ describe('transport hardening', () => {
     addSecret('s1', 'DB_PASS', `v1-${MARK}`);
     handle = startSync(deps());
     await until(() => valueOf('DB_PASS') !== undefined && cloud.openSockets() === 1);
-    cloud.sendRaw('x'.repeat(70 * 1024));
+    cloud.sendRaw('x'.repeat(MAX_FRAME_BYTES + 1));
     await until(() => cloud.hits.upgrades === 2);
   });
 });

@@ -34,10 +34,10 @@
     "gen:openapi": "npm run build && node dist/scripts/gen-openapi.js"
   },
   "dependencies": {
-    "zod": "^3.25.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@asteasolutions/zod-to-openapi": "^7.3.0",
+    "@asteasolutions/zod-to-openapi": "^9.3.0",
     "typescript": "^5.6.0"
   }
 }

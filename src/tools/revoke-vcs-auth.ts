@@ -6,8 +6,11 @@ import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { PROVIDER_HOSTS } from '../services/vcs/constants.js';
 import { logLine } from '../utils/log-helpers.js';
 import { cancelCredentialCleanup } from '../services/credential-cleanup.js';
-import { listVcsCredentials, forgetVcsCredential, type VcsCredentialEntry } from '../services/vcs-credential-record.js';
-import { revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
+import { getAgent } from '../services/registry.js';
+import { listVcsCredentials, forgetVcsCredential, forgetExpiredAppSignIns, type VcsCredentialEntry } from '../services/vcs-credential-record.js';
+import { removeCloudSignInFile, revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
+import type { VcsCredentialRevokeResult } from '../services/vcs-credential-revoke.js';
+import { asPersonsVcsChange } from '../services/vcs-sign-in-guard.js';
 import type { Agent } from '../types.js';
 
 
@@ -69,13 +72,23 @@ export async function revokeVcsAuth(input: RevokeVcsAuthInput): Promise<string> 
   for (const target of targets) {
     let result;
     try {
-      result = await revokeVcsCredential(agent, target, cmds, exec);
+      result = await asPersonsVcsChange(agent.id, target.label, async (): Promise<VcsCredentialRevokeResult> => {
+        const r = await revokeVcsCredential(agent, target, cmds, exec);
+        // The record of a sign-in from a cloud secret is all that knows of its file: it goes only when the file is gone.
+        const rec = target.label === undefined ? undefined : getAgent(agent.id)?.vcsCredentials?.[target.label];
+        if (r.success && (rec?.cloudSecret || rec?.unsettled)
+          && !await removeCloudSignInFile(agent, { provider: rec.provider, label: target.label!, scopeUrl: rec.scopeUrl, memberScoped: true }, cmds, exec)) {
+          return { success: false, message: `The file of the git sign-in "${target.label}" on "${agent.friendlyName}", made from a cloud secret, could not be removed (another program may hold it). The sign-in stays recorded. Try again.` };
+        }
+        // Within the guard: no new value is written between the removal and this.
+        if (r.success && recorded.some(e => e.label === target.label)) forgetVcsCredential(agent.id, target.label);
+        return r;
+      });
     } catch (err: any) {
       return `[FAIL] Failed to revoke ${input.provider} credentials${target.label ? ` (label ${target.label})` : ''} on "${agent.friendlyName}": ${err.message}`;
     }
     if (!result.success) return `[FAIL] ${result.message}`;
     cancelCredentialCleanup(agent.id, target.label);
-    if (recorded.some(e => e.label === target.label)) forgetVcsCredential(agent.id, target.label);
     const left = result.legacyLeftForSharer
       ? `; the shared legacy helper file and global git config key were left in place because member "${result.legacyLeftForSharer.friendlyName}" runs as the same user on the same host`
       : '';
@@ -85,6 +98,8 @@ export async function revokeVcsAuth(input: RevokeVcsAuthInput): Promise<string> 
     }
     messages.push(`${result.message}${target.label ? ` (label ${target.label})` : ''}${left}`);
   }
+
+  forgetExpiredAppSignIns(agent.id, input.provider);
 
   touchAgent(agent.id);
   logLine('revoke_vcs_auth', `provider=${input.provider}`, agent);

@@ -6,6 +6,7 @@ import { respondToMessage } from '../src/tools/respond-to-message.js';
 import { stopPrompt } from '../src/tools/stop-prompt.js';
 import { sessionRegistry } from '../src/services/session-registry.js';
 import { getTokenIssuer } from '../src/services/token-issuer.js';
+import { setDispatchPidListener } from '../src/utils/dispatch-pid-hook.js';
 import { writeStatusline } from '../src/services/statusline.js';
 
 vi.mock('../src/services/statusline.js', () => ({
@@ -757,4 +758,37 @@ describe('self-heal: evict a pid-less interactive session on interactive-route t
     expect(killSpy).toHaveBeenCalledWith(4242, 0);
     expect(inFlightAgents.has(memberId)).toBe(false);
   }, 10000);
+
+  it.each<[string, object, number | null]>([
+    ['with a process', { pid: 4242 }, 4242], ['connected by hand', {}, null],
+  ])('a sprint prompt to a session %s is told to the listener, and so is every reply, in time or not', async (_n, extra, pid) => {
+    const member = makeTestAgent({ friendlyName: 'interactive-order-member' });
+    memberId = member.id;
+    addAgent(member);
+    const notification = vi.fn().mockResolvedValue(undefined);
+    sessionRegistry.register({
+      member_id: memberId,
+      workspace_id: getTokenIssuer().workspaceId(),
+      role: 'doer',
+      work_folder: member.workFolder,
+      server: { server: { notification } } as any,
+      status: 'online',
+      channelCapable: true,
+      ...extra,
+    });
+    const heard: unknown[] = [];
+    // A throw in the listener changes nothing for the prompt.
+    setDispatchPidListener((d) => { heard.push(d); throw new Error('listener'); }, (m) => { heard.push(m); throw new Error('listener'); });
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      const promptPromise = executePrompt({ member_id: memberId, prompt: 'x', resume: false, timeout_s: 5, sprint_id: 'cloud-x' });
+      await vi.waitFor(() => expect(notification).toHaveBeenCalledTimes(1));
+      const message = notification.mock.calls[0][0].params.meta.msgid;
+      await vi.waitFor(() => expect(heard).toEqual([{ memberId, sprintId: 'cloud-x', pid, message }]));
+      await respondToMessage({ reply_to: message, content: 'fine' });
+      expect(resultText(await promptPromise)).toContain('fine');
+      await respondToMessage({ reply_to: 'from-before-the-restart', content: 'late' });
+      expect(heard.slice(1)).toEqual([message, 'from-before-the-restart']);
+    } finally { setDispatchPidListener(null); killSpy.mockRestore(); }
+  });
 });

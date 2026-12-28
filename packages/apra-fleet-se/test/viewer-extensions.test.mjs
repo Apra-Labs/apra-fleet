@@ -1094,6 +1094,14 @@ describe('renderResultExtrasHtml: fleet-sprint verdict badge + PR link', () => {
         assert.ok(html.includes('#a1a1aa'));
     });
 
+    test('a long warning is cut in the badge and whole in its title', () => {
+        const long = 'Teardown FAILED ' + 'x'.repeat(600);
+        const html = renderResultExtrasHtml({ verdict: 'PASS', warnings: [long] });
+        assert.ok(html.includes('title="' + long + '"'));
+        assert.ok(html.replace(/title="[^"]*"/, '').length < 700);
+        assert.match(html, /x\.\.\.<\/span>/);
+    });
+
     test('a malicious verdict/prUrl is escaped, never a live tag/attribute break-out', () => {
         const html = renderResultExtrasHtml({
             verdict: '<script>alert(1)</script>',

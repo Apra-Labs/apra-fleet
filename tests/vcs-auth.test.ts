@@ -131,6 +131,23 @@ describe('GitHub provider', () => {
     expect(result.success).toBe(false);
   });
 
+  it.each(['Org/Repo', 'Org/Repo.git', 'https://github.com/Org/Repo', 'https://github.com/Org/Repo.git', 'https://github.com/Org/Repo/', 'https://user:pw@github.com/Org/Repo', 'git@github.com:Org/Repo.git', 'ssh://git@github.com/Org/Repo.git'])('testConnectivity: the entry %s is that repository', async (entry) => {
+    const cmdsSent: string[] = [];
+    const result = await githubProvider.testConnectivity(makeAgent({ gitRepos: ['*', entry] }), async (cmd) => { cmdsSent.push(cmd); return ''; });
+    expect(cmdsSent).toEqual(['git ls-remote https://github.com/Org/Repo.git HEAD']);
+    expect(result).toMatchObject({ success: true, message: expect.stringContaining('if it is public, that says nothing about the token') });
+  });
+
+  it('testConnectivity: an entry of another host, or one that is no repository, is not tested against github.com', async () => {
+    const cmdsSent: string[] = [];
+    const exec = async (cmd: string) => { cmdsSent.push(cmd); return ''; };
+    const others = ['https://bitbucket.org/w/r', 'git@git.example.com:o/r.git', 'https://git.example.com/o/r', 'https://github.com/Org', 'o/r; echo x'];
+    expect(await githubProvider.testConnectivity(makeAgent({ gitRepos: others }), exec)).toMatchObject({ success: true, skipped: true });
+    expect(cmdsSent).toEqual([]);
+    await githubProvider.testConnectivity(makeAgent({ gitRepos: [...others, 'Org/Repo'] }), exec);
+    expect(cmdsSent).toEqual(['git ls-remote https://github.com/Org/Repo.git HEAD']);
+  });
+
   it('testConnectivity: skips when no specific repo', async () => {
     const exec = async () => '';
     const result = await githubProvider.testConnectivity(makeAgent({ gitRepos: ['*'] }), exec);
@@ -229,7 +246,7 @@ describe('Multi-label credential isolation', () => {
       { email: 'dev@test.com', api_token: 'tok', workspace: 'ws' },
     );
 
-    expect(execCalls[0]).toContain('.fleet-git-credential.test-id" &&');
+    expect(execCalls[0]).toContain('.fleet-git-credential.test-id"; ');
     expect(execCalls[0]).not.toContain('.fleet-git-credential-');
   });
 
@@ -317,13 +334,13 @@ describe('Azure DevOps provider', () => {
     const script = execCalls.find((c) => c.includes('.fleet-git-credential-'));
     expect(script, 'expected a credential-helper write command').toBeDefined();
     // Two rendering styles exist: the value inline (`echo username=pat` /
-    // `echo "username=pat"`), or a printf template whose `username=%s` slot
+    // `echo "username=pat"`), or a printf template whose `username=%b` slot
     // is filled by a positional argument that follows the host's. Either
     // way the field must carry `pat`; an EMPTY field would show up as
     // `username=` followed directly by a terminator (line end, quote,
     // escaped newline) or as an empty positional argument right after the
     // host argument in the printf form.
-    if (/username=%s/.test(script!)) {
+    if (/username=%b/.test(script!)) {
       expect(script!).toMatch(/dev\.azure\.com'? +'?pat'?(\s|$)/);
       expect(script!).not.toMatch(/dev\.azure\.com'? +(?:''|"")(\s|$)/);
     } else {

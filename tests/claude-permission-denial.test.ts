@@ -157,7 +157,7 @@ describe('Claude permission mode is model-aware (auto falls back to acceptEdits)
 
 // --- execute_prompt: structured permission_denied result ---------------------
 
-const mockExecCommand = vi.fn<(cmd: string, timeout?: number) => Promise<SSHExecResult>>();
+const mockExecCommand = vi.fn<(cmd: string, timeout?: number, maxTotalMs?: number, onPid?: (pid: number) => void) => Promise<SSHExecResult>>();
 vi.mock('../src/services/strategy.js', () => ({
   getStrategy: () => ({ execCommand: mockExecCommand, testConnection: vi.fn(), transferFiles: vi.fn(), close: vi.fn() }),
 }));
@@ -275,10 +275,11 @@ describe('execute_prompt -- Claude permission_denied', () => {
     // The CLI honors the minted --session-id (a differing id is a mismatch,
     // which is not persisted -- see the mismatch tests below).
     let minted = '';
-    mockExecCommand.mockImplementation(async (cmd: string) => {
+    mockExecCommand.mockImplementation(async (cmd: string, _t?: number, _m?: number, onPid?: (pid: number) => void) => {
       const m = cmd.match(/--session-id "?([0-9a-f-]{36})"?/);
       if (!m) return run('');
       minted = m[1];
+      onPid?.(4242);
       return run(RESULT.replaceAll(SESSION, minted));
     });
     const result: any = await executePrompt({ member_id: member.id, prompt: 'review the plan', resume: false, timeout_s: 5, fail_on_permission_denial: true });

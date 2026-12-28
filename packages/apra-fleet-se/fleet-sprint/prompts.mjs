@@ -741,7 +741,7 @@ export function buildReviewerPrompt({ beadIds, acceptanceCriteriaJson, baseBranc
  * }} opts
  * @returns {string}
  */
-export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, mergeBaseSha, goal, cyclesRun, closedCount, openAtGoalCount, deployFailures, integFailures, rejectedNewTasks = [], unclosedVerifyIds = [], deferredAtGoalIds = [], kbCandidates, kbDemoteCandidates, kbKnowledge, kbBlock, requirementsFile, requirementsContent }) {
+export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, mergeBaseSha, goal, cyclesRun, closedCount, openAtGoalCount, deployFailures, integFailures, rejectedNewTasks = [], unclosedVerifyIds = [], deferredAtGoalIds = [], kbCandidates, kbDemoteCandidates, kbKnowledge, kbBlock, requirementsFile, requirementsContent, cycleLedger = '' }) {
     const range = reviewDiffRange(mergeBaseSha, branch);
     const lines = [
         `Final review for sprint scope issue id(s): ${targetIssues.join(', ')}.`,
@@ -751,7 +751,7 @@ export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, merg
     ];
     if (deployFailures.length > 0) {
         lines.push(
-            `Deploy phase FAILED in ${deployFailures.length} cycle(s): ` +
+            `Deploy phase FAILED in ${new Set(deployFailures.map((d) => d.cycle)).size} cycle(s) (${deployFailures.length} attempt(s)): ` +
             deployFailures.map((d) => `C${d.cycle}: ${d.notes}`).join(' | ')
         );
     }
@@ -760,6 +760,12 @@ export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, merg
             `Integration tests FAILED in ${integFailures.length} cycle(s): ` +
             integFailures.map((d) => `C${d.cycle} (bugsFiled: ${d.bugsFiled.join(', ') || 'none'}): ${d.notes}`).join(' | ')
         );
+    }
+    if (typeof cycleLedger === 'string' && cycleLedger.trim()) {
+        // Engine facts per cycle (./cycle-ledger.mjs): which cycle deployed,
+        // tested and tore down what, and which instance an earlier sprint
+        // left -- so a role's claim is not taken for a fact.
+        lines.push(cycleLedger);
     }
     if (rejectedNewTasks.length > 0) {
         // newTasks rejected by validateNewTask are non-fatal to the sprint but

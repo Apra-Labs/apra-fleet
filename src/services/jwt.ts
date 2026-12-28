@@ -3,7 +3,8 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 
-const KEY_PATH = path.join(os.homedir(), '.apra-fleet', 'fleet.key');
+export const FLEET_KEY_PATH = path.join(os.homedir(), '.apra-fleet', 'fleet.key');
+const KEY_PATH = FLEET_KEY_PATH;
 
 export function getOrCreateKey(): string {
   try {

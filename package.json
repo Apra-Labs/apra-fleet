@@ -40,6 +40,8 @@
     "packages/apra-fleet-se/fleet-sprint/",
     "!packages/apra-fleet-se/fleet-sprint/docs/",
     "packages/apra-fleet-se/fleet-sprint/docs/dolt-manual-recovery-verified.md",
+    "packages/apra-fleet-se/pr-reviewer/",
+    "packages/apra-fleet-se/workflows/",
     "packages/apra-fleet-se/bin/",
     "packages/apra-fleet-se/docs/beads-maintenance-playbook.md",
     "packages/apra-fleet-se/src/",
@@ -129,7 +131,7 @@
     "undici": "^7.30.1",
     "uuid": "^14.0.0",
     "ws": "^8.18.0",
-    "zod": "^3.25.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@apralabs/fleet-api-contract": "^0.1.0",
@@ -144,7 +146,6 @@
     "typescript": "^5.5.0",
     "vite": "^7.3.8",
     "vitest": "^4.1.12",
-    "yaml": "^2.9.0",
-    "zod-to-json-schema": "^3.25.1"
+    "yaml": "^2.9.0"
   }
 }

@@ -22,7 +22,7 @@
  *    when the cloud offers no websocket. One socket at most.
  *  - GET {server}/v1/ws/{id}/device/secrets with If-None-Match -> 304, or 200
  *    {changeSeq, manifestVersion, secrets:[{id,name,kind,networkPolicy,deviceLinked,members,
- *    valueVersion,expiresAt,updatedAt}]}
+ *    valueVersion,expiresAt,updatedAt,transient?}]}
  *    with an ETag; changeSeq also in the X-Change-Seq header (200 and 304).
  *    When it is pulled is cloud-change-tracker.ts: at start, on a changeSeq
  *    difference (after a random wait), every 25 to 35 minutes, with a 429
@@ -30,10 +30,18 @@
  *  - POST {server}/v1/ws/{id}/device/secrets/{sid}/value -> {kind, value,
  *    valueVersion, ...} for a static secret. 404 and 403 not_linked/expired
  *    drop the value.
- *  - A 401, or a 403 "forbidden", refuses the credential (readRefusal): what is
- *    held is dropped. Any other 403 is temporary, like a network failure.
+ *  - A 401 that the cloud itself sent (its error code is in the reply) refuses
+ *    the credential: the secrets are held back, and only when a second one
+ *    follows, at least CONFIRM_REFUSAL_MS later and with no good answer in
+ *    between, everything is deleted. A 403 "forbidden" and a 401 on the
+ *    websocket only hold back or ask again. After the deletion nothing is asked
+ *    until a heartbeat is accepted (heartbeatAccepted) or the computer joins
+ *    again. Anything else (another 403 or 401,
+ *    429, 5xx, a proxy page, no connection) is temporary.
  *
- * Values stay in memory (cloud-secret-store.ts). Responses are never logged:
+ * What is held is stored for the next start (cloud-secret-store.ts), and the
+ * git sign-ins made from cloud secrets follow each list (cloud-secret-signins.ts).
+ * Responses are never logged:
  * log lines carry a status code, a changeSeq, a secret's name and id (with
  * control characters replaced, logSafe) or nothing.
  *
@@ -48,6 +56,12 @@
  *    goes there.
  *  - pooled and live kinds are listed but not resolved (RESOLVABLE_KINDS).
  */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { FLEET_DIR } from '../paths.js';
 import type { DeviceCredentials } from './cloud-device.js';
 import { readDeviceCredentials } from './cloud-device.js';
 import {
@@ -58,19 +72,26 @@ import {
   setActiveCloudSecretStore,
   type CloudSecretEntry,
 } from './cloud-secret-store.js';
+import { isCloudSecretEntry } from './cloud-secret-file.js';
+import { cloudSecretsPath, setCloudSignInsListener } from './cloud-secret-gate.js';
+import { createCloudSignIns, signInTimers, type CloudSignIns } from './cloud-secret-signins.js';
 import { logSafe, readJsonCapped, readRefusal } from './cloud-http.js';
 import { createDeviceUploader, type DeviceUploadContext, type UploadOutcome } from './cloud-device-upload.js';
 import { captureCommandKeys } from './cloud-command-state.js';
 import { cloudSidePolicy, deleteLocalAfterCloudReceipt, localSecretsForCloudUpload } from './credential-store.js';
 import { PING_INTERVAL_MS, createChangeTracker, readChangeSeq, resolvePingIntervalMs, type PullReason, type PullResult } from './cloud-change-tracker.js';
-import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate } from './cloud-change-channel.js';
+import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate, type HintListener } from './cloud-change-channel.js';
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
 import { loadUserConfig } from './user-config.js';
 import { getAllAgents } from './registry.js';
+import { setSecretStoredListener } from '../utils/secret-stored.js';
 import type { CloudBeadsSync } from './cloud-beads-sync.js';
+import type { CloudSprintSync } from './cloud-sprint-sync.js';
+import type { CloudOrders } from './cloud-orders.js';
 import { getStrategy } from './strategy.js';
-import { sameJoin } from './cloud-joined.js';
+import { cloudSyncEnded, sameJoin } from './cloud-joined.js';
 import { localSecretValuesForRedaction } from './credential-store.js';
+import { createTextsSwitch, type TextsSwitch } from './cloud-texts-switch.js';
 
 export { readJsonCapped };
 export {
@@ -110,9 +131,26 @@ function versionText(etag: string | null): string {
 }
 /** Largest manifest or value reply read; a bigger one is refused unread. */
 export const MAX_REPLY_BYTES = 1024 * 1024;
+/** The error codes with which the cloud itself refuses a device credential (401). */
+const CREDENTIAL_401 = new Set(['unauthorized', 'invalid_token', 'revoked']);
+/** A second 401 counts from here on after the first. */
+export const CONFIRM_REFUSAL_MS = 4 * 60 * 1000;
+/** After a refusal the cloud is asked again this soon, then at growing intervals up to the second. */
+export const REFUSAL_RECHECK_MS = 5 * 60 * 1000;
+const REFUSAL_RECHECK_MAX_MS = 30 * 60 * 1000;
+const MAX_ERROR_REPLY_BYTES = 16 * 1024;
+/** After a failed write or removal of the file it is tried again this soon, then at growing intervals up to the second. */
+export const STORE_RETRY_MS = 60 * 1000;
+const STORE_RETRY_MAX_MS = 30 * 60 * 1000;
+const MAX_EXPIRY_TIMER_MS = 6 * 60 * 60 * 1000;
+
+/** Tells one credential from another without keeping it. */
+const fingerprint = (credential: string): string => crypto.createHash('sha256').update(credential).digest('hex').slice(0, 16);
 const REQUEST_TIMEOUT_MS = 30 * 1000;
 
 export interface CloudSecretSyncDeps {
+  /** The sprint texts switch (cloud-texts-switch.ts): the heartbeat's `sprintTexts` goes to it. */
+  sprintTexts?: TextsSwitch;
   fetch: typeof fetch;
   openSocket(url: string, headers: Record<string, string>, handlers: SocketHandlers): SocketHandle;
   readCredentials(): DeviceCredentials | null;
@@ -148,6 +186,11 @@ export interface CloudSecretSyncDeps {
    */
   beads?: CloudBeadsSync;
   /**
+   * The sprint orders (cloud-orders.ts): gets every ordersSeq a channel
+   * delivers, changed or not. Absent: ordersSeq is ignored.
+   */
+  orders?: Pick<CloudOrders, 'marker' | 'stop' | 'heartbeat' | 'runsHint'>;
+  /**
    * Told whether the cloud secret values are complete in this process: true
    * after a manifest pull that was applied (every listed value in memory or
    * definitively refused), false after a failed pull, a refusal or a
@@ -155,6 +198,12 @@ export interface CloudSecretSyncDeps {
    * pass until they are complete.
    */
   onSecretsComplete?(complete: boolean): void;
+  /** The upkeep of the git sign-ins made from cloud secrets. Absent: none (tests). */
+  signIns?: CloudSignIns;
+  /** True when this computer left the workspace for certain (the credential file is gone). */
+  hasLeft?(): boolean;
+  /** Told once when this computer left the workspace (after the secrets were deleted). */
+  onLeft?(): void;
 }
 
 export interface CloudSecretSyncHandle {
@@ -166,33 +215,36 @@ export interface CloudSecretSyncHandle {
   /** A changeSeq hint from any source, as a channel would deliver it (tests). */
   announce(changeSeq: unknown, source: string): void;
   /** Where the HTTP heartbeat hands its changeSeq; absent when the heartbeat channel is not selected. */
-  heartbeatFeed?(changeSeq: unknown, beadsSeq?: unknown): void;
+  heartbeatFeed?(changeSeq: unknown, beadsSeq?: unknown, ordersSeq?: unknown): void;
+  /** Set by the server: told each time the cloud accepted this credential (a list pull, an open socket), so that a heartbeat it had refused is tried at once. */
+  onAccepted?: (credential: string) => void;
+  /** Told by the server at each heartbeat the cloud accepted: after the secrets were deleted for a refusal of this credential, the list is asked for again. */
+  heartbeatAccepted(credential: string): void;
+  /** What the sprint orders say in a heartbeat, and the `runs` of its answer. */
+  orders?: Pick<CloudOrders, 'heartbeat' | 'runsHint'>;
   /**
    * The authenticated heartbeat reply's channel fields, raw (channels, wsUrl,
    * pingIntervalSec): which channels run, the socket URL and the ping period.
    */
   applyAdvert(reply: { channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown } | null | undefined): void;
-}
-
-function isEntry(e: unknown): e is CloudSecretEntry {
-  if (!e || typeof e !== 'object') return false;
-  const x = e as Record<string, unknown>;
-  return typeof x.id === 'string' && x.id.length > 0
-    && typeof x.name === 'string'
-    && typeof x.kind === 'string'
-    && typeof x.valueVersion === 'number'
-    && (x.expiresAt === null || typeof x.expiresAt === 'number')
-    && typeof x.updatedAt === 'number';
+  /** The authenticated heartbeat reply's `sprintTexts`, raw (null: the reply has none, which is off). */
+  sprintTexts?(raw: unknown): void;
 }
 
 /** Starts the sync. Never throws; see the module comment for the contract. */
 export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSyncHandle {
   const store = deps.store;
+  const handle = {} as CloudSecretSyncHandle;
   setActiveCloudSecretStore(store);
   const random = deps.random ?? Math.random;
 
   let stopped = false;
   let refusedCredential: string | null = null;
+  /** After the secrets were deleted for a refusal: a pull is wanted because a heartbeat was accepted, it runs, how many there were, and when the next one may be. */
+  let retryWanted = false;
+  let retrying = false;
+  let retries = 0;
+  let retryAt = 0;
   let etag: string | null = null;
   let failingLogged = false;
   /** Set at start and by each changeSeq-triggered or periodic pull; handed to the upload once. */
@@ -210,6 +262,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     failingLogged = true;
   }
 
+  const nowMs = () => (deps.now ?? Date.now)();
   /** The credential the held manifest and values were pulled with. */
   let heldFor: string | null = null;
   let secretsComplete = false;
@@ -226,30 +279,144 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   }
 
   /**
-   * Values pulled with another credential (a re-join, possibly to another
-   * device or workspace) are dropped before the pull with the new one, and
-   * the handled changeSeq with them, so nothing from before resolves while
-   * the new pull runs and the new device's marker is compared from scratch.
+   * A new credential: the handled changeSeq and the etag are the old one's.
+   * Of another device or workspace, the secrets are too: they are deleted
+   * before the pull with the new one, and the git sign-ins made from them are
+   * removed. For the same device (joined again) they stay.
    */
   function forgetIfCredentialChanged(c: DeviceCredentials): void {
+    const other = store.bindJoin(c);
     if (heldFor !== null && heldFor !== c.credential) {
-      deps.log('cloud secret sync: the device credential changed; cloud secrets pulled with the old one were dropped and are pulled again');
+      deps.log(other
+        ? 'cloud secret sync: this computer was joined as another device or to another workspace; the cloud secrets of the old one were deleted'
+        : 'cloud secret sync: the device credential changed; the cloud secrets are pulled again');
       tracker.reset();
       etag = null;
-      store.clear();
       setComplete(false);
     }
+    if (other) signInsNow();
+    const held = store.suspension();
+    if (held && held.credential !== fingerprint(c.credential)) store.resume();
     heldFor = c.credential;
   }
 
-  function refused(c: DeviceCredentials, status: number): void {
+  function signInsNow(): void {
+    try { deps.signIns?.reconcile(); } catch { /* looked at again after the next pull */ }
+  }
+
+  let recheckTimer: unknown = null;
+  let rechecks = 0;
+  function armRecheck(): void {
+    if (stopped || recheckTimer !== null) return;
+    const ms = Math.min(REFUSAL_RECHECK_MAX_MS, REFUSAL_RECHECK_MS * 2 ** Math.min(rechecks, 5));
+    rechecks++;
+    recheckTimer = deps.setTimeout(() => { recheckTimer = null; void tracker.pullNow('recheck'); }, ms);
+  }
+
+  function credentialAccepted(credential: string): void {
+    try { handle.onAccepted?.(credential); } catch { /* never fails a pull or a channel */ }
+  }
+
+  /** The cloud accepted the credential: a refusal before was a hiccup. */
+  function accepted(c: DeviceCredentials): void {
+    credentialAccepted(c.credential);
+    rechecks = 0;
+    if (recheckTimer !== null) { deps.clearTimeout(recheckTimer); recheckTimer = null; }
+    if (!store.suspension()) return;
+    store.resume();
+    deps.log('cloud secret sync: the cloud accepts the device credential again; the cloud secrets can be used again');
+  }
+
+  /**
+   * The cloud refused the credential. `counts`: its own 401. The secrets are
+   * held back at once; they are deleted only at a second 401 that counts, some
+   * minutes after the first.
+   */
+  function refused(c: DeviceCredentials, status: number, counts: boolean): void {
+    // A late answer: the sync stopped, or the computer joined again meanwhile.
+    if (stopped || creds()?.credential !== c.credential) return;
+    // Still refused although a heartbeat was accepted: all is as it was, and nothing new is said.
+    if (retrying) {
+      retrying = false;
+      etag = null;
+      if (listArrived) store.wipe();
+      return;
+    }
+    const held = store.suspension();
+    const t = nowMs();
+    const first = held?.at401;
+    if (counts && first !== undefined && t - first >= CONFIRM_REFUSAL_MS) { refusedForGood(c, status); return; }
+    // A clock that was set back starts the wait again.
+    const at401 = counts ? (first !== undefined && first <= t ? first : t) : first;
+    store.suspend({ credential: fingerprint(c.credential), ...(at401 !== undefined ? { at401 } : {}) });
+    setComplete(false);
+    if (!held) deps.log(`cloud secret sync: the device credential was refused (${status}); the cloud secrets are held back and the cloud is asked again in ${REFUSAL_RECHECK_MS / 60000} minutes; nothing is deleted yet`);
+    armRecheck();
+    for (const ch of channels) ch.refresh?.();
+  }
+
+  function refusedForGood(c: DeviceCredentials, status: number): void {
     refusedCredential = c.credential;
+    retries = 0;
+    retryAt = 0;
     etag = null;
     tracker.reset();
-    store.clear();
+    store.wipe();
     setComplete(false);
-    deps.log(`cloud secret sync stopped: the device credential was refused (${status}); cloud secrets are not available until apra-fleet join stores a new credential`);
+    deps.log(`cloud secret sync stopped: the device credential was refused again (${status}); the cloud secrets on this computer are deleted and the git sign-ins made from them are removed. They come back when the cloud accepts this computer again; if it was revoked or deleted, join again with a new key (apra-fleet join)`);
+    try { deps.signIns?.endAll('refused'); } catch { /* the records are looked at again at the next start */ }
+    // Nothing more is recorded; the word of an accepted heartbeat turns it on again.
+    try { deps.sprintTexts?.learn(false); } catch { /* the next word */ }
     for (const ch of channels) ch.refresh?.();
+  }
+
+  /**
+   * A heartbeat with this credential was accepted. When the secrets were deleted
+   * for a refusal of it, one pull finds out whether it holds for them too; while
+   * those pulls are refused, the next one waits at growing intervals.
+   */
+  function heartbeatAccepted(credential: string): void {
+    if (stopped || credential !== refusedCredential) return;
+    const wait = retryAt - nowMs();
+    // More than the longest wait: the clock was set back.
+    if (wait > 0 && wait <= REFUSAL_RECHECK_MAX_MS) return;
+    retryWanted = true;
+    void tracker.pullNow('recheck');
+  }
+
+  /** The cloud answered the pull after an accepted heartbeat with its list: the refusal is over. */
+  function refusalOver(): void {
+    refusedCredential = null;
+    deps.log('cloud secret sync: the cloud accepts this computer again; its cloud secrets are pulled again. Git sign-ins that were removed stay removed until they are set up again (provision_vcs_auth)');
+  }
+
+  /** Whether a 401 is the cloud's own answer about the credential, not one of something in between. */
+  async function isCloud401(res: Response): Promise<boolean> {
+    const body = await readJsonCapped(res, MAX_ERROR_REPLY_BYTES) as { error?: { code?: unknown } | null } | null;
+    const code = body?.error?.code;
+    return typeof code === 'string' && CREDENTIAL_401.has(code);
+  }
+
+  let storeTimer: unknown = null;
+  let storeTries = 0;
+  /** What could not be stored or deleted is tried again after a minute, then at growing intervals. */
+  function armStore(): void {
+    if (stopped || storeTimer !== null) return;
+    if (!store.storePending()) { storeTries = 0; return; }
+    const ms = Math.min(STORE_RETRY_MAX_MS, STORE_RETRY_MS * 2 ** Math.min(storeTries, 10));
+    storeTries++;
+    storeTimer = deps.setTimeout(() => { storeTimer = null; store.flush(); armStore(); }, ms);
+  }
+
+  let expiryTimer: unknown = null;
+  /** Deletes expired values, and comes back when the next one expires. */
+  function expire(): void {
+    if (expiryTimer !== null) { deps.clearTimeout(expiryTimer); expiryTimer = null; }
+    if (stopped) return;
+    store.dropExpired();
+    armStore();
+    const next = store.nextExpiry();
+    if (next !== null) expiryTimer = deps.setTimeout(() => { expiryTimer = null; expire(); }, Math.min(MAX_EXPIRY_TIMER_MS, Math.max(0, next - nowMs())));
   }
 
   function announce(v: unknown, source: string): void {
@@ -278,9 +445,14 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       deps.log(`cloud secret ${name}: value fetch failed (network); retried at the next pull`);
       return 'retry';
     }
-    if (res.status === 401 || res.status === 403 || res.status === 404) {
+    if (res.status === 401) {
+      if (await isCloud401(res)) { refused(c, 401, true); return 'refused'; }
+      deps.log(`cloud secret ${name}: value fetch failed (HTTP 401, not from the cloud); retried at the next pull`);
+      return 'retry';
+    }
+    if (res.status === 403 || res.status === 404) {
       const why = await readRefusal(res);
-      if (why.credentialRefused) { refused(c, res.status); return 'refused'; }
+      if (why.credentialRefused) { refused(c, res.status, false); return 'refused'; }
       // 403 not_linked/expired and 404 are about this secret; any other 403 is temporary.
       if (res.status === 403 && why.code !== 'not_linked' && why.code !== 'expired') return 'http-403';
       store.dropValue(entry.id);
@@ -357,9 +529,14 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     let toFetch: CloudSecretEntry[];
     if (res.status === 304) {
       if (report) deps.log('cloud secret sync: manifest unchanged (304)');
+      accepted(c);
       toFetch = store.missingValues();
-    } else if (res.status === 401 || res.status === 403) {
-      if ((await readRefusal(res)).credentialRefused) refused(c, res.status);
+    } else if (res.status === 401) {
+      if (await isCloud401(res)) refused(c, 401, true);
+      else failOnce('manifest pull failed (HTTP 401, not from the cloud)');
+      return { kind: 'failed' };
+    } else if (res.status === 403) {
+      if ((await readRefusal(res)).credentialRefused) refused(c, res.status, false);
       else failOnce(`manifest pull failed (HTTP ${res.status})`);
       return { kind: 'failed' };
     } else if (res.status === 429) {
@@ -373,7 +550,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       const body = await readJsonCapped(res, MAX_REPLY_BYTES) as { changeSeq?: unknown; manifestVersion?: unknown; secrets?: unknown } | null;
       if (!body || !Array.isArray(body.secrets)) { failOnce('manifest reply was not understood'); return { kind: 'failed' }; }
       seq = readChangeSeq(body.changeSeq) ?? headerSeq;
-      const entries = body.secrets.filter(isEntry);
+      const entries = body.secrets.filter(isCloudSecretEntry);
       for (const e of entries) {
         // Logged once per secret; the unknown value itself is not printed.
         if (manifestPolicyUnknown(e) && !policyWarned.has(e.id)) {
@@ -385,8 +562,11 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
           deps.log(`cloud secret ${logSafe(e.name)}: the cloud sent ${e.deviceLinked === undefined && e.members === undefined ? 'no member scope' : 'a member scope this device cannot read'}; no member may use it`);
         }
       }
+      accepted(c);
       const before = cloudView();
-      toFetch = store.applyManifest(entries);
+      // Ids of entries that were not understood count as listed: they are not withdrawn.
+      const ids = body.secrets.map((e) => (e as { id?: unknown } | null)?.id).filter((id): id is string => typeof id === 'string');
+      toFetch = store.applyManifest(entries, ids);
       const tag = res.headers?.get?.('etag');
       const newEtag = tag ?? (typeof body.manifestVersion === 'string' ? `"${body.manifestVersion}"` : null);
       if (newEtag !== etag) deps.log(`cloud secret sync: new manifest ${versionText(newEtag)} (${entries.length} secrets)`);
@@ -401,17 +581,18 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
         deps.log(`cloud secret ${logSafe(name)}: the manifest lists more than one secret of that name for this device (cloud ids ${logSafe(ids)}); the name is refused and resolves to none of them until only one is left`);
       }
     }
+    listArrived = true;
     let complete = true;
     const forbidden: string[] = [];
-    for (const entry of toFetch) {
-      if (stopped || c.credential === refusedCredential || !sameJoin(creds(), c)) return { kind: 'failed' };
+    try { for (const entry of toFetch) {
+      if (stopped || (c.credential === refusedCredential && !retrying) || !sameJoin(creds(), c)) return { kind: 'failed' };
       const r = await fetchValue(c, entry);
       if (r === 'refused') return { kind: 'failed' };
       // A 429 ends the pass: the next pull waits for the backoff (rule 7).
       if (r === 'throttled') return { kind: 'throttled' };
       if (r === 'http-403') forbidden.push(entry.name);
       if (r === 'retry' || r === 'http-403') complete = false;
-    }
+    } } finally { store.flush(); }
     if (forbidden.length > 0) failOnce(value403Text(forbidden));
     // A value still missing leaves the old changeSeq, so the next announcement pulls again.
     if (!complete) return { kind: 'failed' };
@@ -420,15 +601,55 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     return { kind: 'applied', seq };
   }
 
+  /** The cloud answered this pull with its list (or that it did not change). */
+  let listArrived = false;
   let stateErrorLogged: string | null = null;
+
+  /** After a list: what was made from the secrets follows it. */
+  function followUp(): void {
+    expire();
+    signInsNow();
+    for (const ch of store.takeCopyChanges()) {
+      const where = ch.note.use === 'github-app-key' ? 'the GitHub App key of this server (set it up again with setup_git_app)'
+        : ch.note.use === 'ssh-password' ? `the SSH password of member ${logSafe(ch.member)} (update_member with the password)`
+        : ch.note.use === 'llm-auth' ? `the AI sign-in of member ${logSafe(ch.member)} (provision_llm_auth)`
+        : `the KB token on member ${logSafe(ch.member)} (provision_kb_auth)`;
+      deps.log(`cloud secret ${logSafe(ch.note.name)} ${ch.gone ? 'was withdrawn' : 'has a new value'}, but a copy of the old value is still used as ${where}; that copy is not changed by itself`);
+    }
+  }
+
+  /** The computer left the workspace while the server runs. */
+  function leftWorkspace(): void {
+    deps.log('cloud secret sync: this computer left the cloud workspace; its cloud secrets are deleted and the git sign-ins made from them are removed');
+    heldFor = null;
+    etag = null;
+    tracker.reset();
+    store.wipe();
+    setComplete(false);
+    try { deps.signIns?.endAll('left'); } catch { /* the records are looked at again at the next start */ }
+    // Nothing more is recorded for a workspace this computer left.
+    try { deps.sprintTexts?.learn(false); } catch { /* the server start removes it */ }
+    try { deps.onLeft?.(); } catch { /* removed at the next start */ }
+  }
 
   async function pullOnce(reason: PullReason): Promise<PullResult> {
     if (stopped) return { kind: 'failed' };
     // A channel bound to a credential (the socket) reconnects when it changed.
     for (const ch of channels) ch.refresh?.();
     const c = creds();
-    if (!c || c.credential === refusedCredential) return { kind: 'failed' };
+    if (!c && heldFor !== null && deps.hasLeft?.()) leftWorkspace();
+    // What could not be stored or deleted last time.
+    store.flush();
+    if (!c) return { kind: 'failed' };
+    if (c.credential === refusedCredential) {
+      if (!retryWanted) return { kind: 'failed' };
+      retrying = true;
+      retryAt = nowMs() + Math.min(REFUSAL_RECHECK_MAX_MS, REFUSAL_RECHECK_MS * 2 ** Math.min(retries, 5));
+      retries++;
+    }
+    retryWanted = false;
     forgetIfCredentialChanged(c);
+    listArrived = false;
     // Anything a changeSeq or the periodic pull reports may include a member change.
     if (reason === 'change' || reason === 'follow-up' || reason === 'periodic' || reason === 'credential') membersStale = true;
     // An unreadable upload state file blocks cloud values (fail closed); it is
@@ -442,7 +663,10 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       deps.log('cloud secret sync: the upload state file reads again; cloud secrets resolve');
     }
     let result: PullResult;
-    try { result = await pullManifest(c, true); } catch { failOnce('manifest pull failed'); setComplete(heldStillComplete()); return { kind: 'failed' }; }
+    try { result = await pullManifest(c, true); } catch { retrying = false; failOnce('manifest pull failed'); setComplete(heldStillComplete()); return { kind: 'failed' }; }
+    // Not over at a refusal (refused() ended the try) nor without an answer.
+    if (retrying && listArrived && !stopped && sameJoin(creds(), c)) refusalOver();
+    retrying = false;
     // The beads detection rides on the start and periodic pulls (no poller of
     // its own), and only once the secret values it strips are complete.
     const wasComplete = secretsComplete;
@@ -454,7 +678,11 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     // The upload runs inside the serialized pull, so it always sees a fresh
     // manifest, and only when the cloud answered: a lock or a failure ends
     // the pass and the next pull tries again.
-    if (result.kind !== 'applied' || !deps.upload || stopped || !sameJoin(creds(), c)) return result;
+    if (store.suspension()) armRecheck();
+    if (result.kind !== 'applied' || !deps.upload || stopped || !sameJoin(creds(), c)) {
+      if (listArrived && !stopped && sameJoin(creds(), c)) followUp();
+      return result;
+    }
     const stale = membersStale;
     membersStale = false;
     let outcome: UploadOutcome = 'done';
@@ -473,12 +701,14 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
         throttled: () => refreshThrottled,
       });
     } catch { /* the uploader never throws; a throw ends its pass only */ }
+    // After the upload: it learns which workspace member is which member here.
+    if (!stopped && isCurrent()) followUp();
     return outcome === 'throttled' || refreshThrottled ? { ...result, throttled: true } : result;
   }
 
   const tracker = createChangeTracker({
     pull: async (reason) => {
-      const result = await pullOnce(reason);
+      const result = await pullOnce(reason).finally(armStore);
       // Joined again during the pull: pull with the new credential right after, whether or not a hint says so.
       const c = creds();
       if (!stopped && c && heldFor !== null && c.credential !== heldFor && c.credential !== refusedCredential) void tracker.pullNow('credential');
@@ -493,11 +723,17 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   // The change channels: hints in, nothing else. The refusal state stays here.
   const gate: ChannelGate = {
     creds,
-    isRefused: (credential) => credential === refusedCredential,
-    refuse: (c, status) => refused(c, status),
+    // While the secrets are held back too: no socket is opened with that credential.
+    isRefused: (credential) => credential === refusedCredential || store.suspension()?.credential === fingerprint(credential),
+    // A socket answers with a status only: the pull finds out what the cloud says.
+    refuse: (_c, status) => {
+      deps.log(`cloud secret sync: the websocket was refused (${status}); the cloud is asked over HTTP`);
+      void tracker.pullNow('recheck');
+    },
     credentialChanged: () => { void tracker.pullNow('credential'); },
+    accepted: credentialAccepted,
   };
-  let heartbeatFeed: ((changeSeq: unknown, beadsSeq?: unknown) => void) | undefined;
+  let heartbeatFeed: HintListener | undefined;
   let channels: ChangeChannel[];
   if (deps.channels) {
     channels = deps.channels;
@@ -511,10 +747,12 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
       heartbeatFeed = hb.feed;
     }
   }
-  // beadsSeq is a separate marker: it goes to the beads sync only and never
-  // moves the manifest pull.
+  // beadsSeq and ordersSeq are separate markers: each goes to its own part
+  // only and never moves the manifest pull.
   for (const ch of channels) {
-    ch.onHint((seq, beadsSeq) => {
+    ch.onPace?.((raw) => { if (!stopped && deps.pingIntervalMs === undefined) setPingInterval(raw); });
+    ch.onHint((seq, beadsSeq, ordersSeq) => {
+      if (ordersSeq !== undefined && !stopped) { try { deps.orders?.marker(ordersSeq, seq); } catch { /* never blocks the hint */ } }
       if (beadsSeq !== undefined && !stopped) { try { deps.beads?.hint(beadsSeq); } catch { /* never blocks the hint */ } }
       announce(seq, ch.name);
     });
@@ -567,15 +805,26 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   function stop(): void {
     stopped = true;
     tracker.stop();
+    for (const t of [recheckTimer, expiryTimer, storeTimer]) if (t !== null) deps.clearTimeout(t);
+    setCloudSignInsListener(null);
+    store.onLocalChange = null;
+    try { deps.signIns?.stop(); } catch { /* never blocks the stop */ }
+    try { deps.sprintTexts?.stop(); } catch { /* never blocks the stop */ }
     try { deps.beads?.stop(); } catch { /* never blocks the stop */ }
+    try { deps.orders?.stop(); } catch { /* never blocks the stop */ }
     for (const ch of channels) { try { ch.stop(); } catch { /* a channel never blocks the stop */ } }
     store.clear();
     setActiveCloudSecretStore(null);
   }
 
+  setCloudSignInsListener(signInsNow);
+  store.onLocalChange = signInsNow;
+  // What the stored secrets already tell without the cloud: expired, deleted here, another join.
+  expire();
+  signInsNow();
   const firstPull = tracker.start();
   for (const ch of channels) ch.start();
-  return { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, ...(heartbeatFeed ? { heartbeatFeed } : {}) };
+  return Object.assign(handle, { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, heartbeatAccepted, ...(heartbeatFeed ? { heartbeatFeed } : {}), ...(deps.orders ? { orders: deps.orders } : {}), ...(deps.sprintTexts ? { sprintTexts: (raw: unknown) => deps.sprintTexts!.fromHeartbeat(raw) } : {}) });
 }
 
 export interface MaybeStartDeps {
@@ -624,24 +873,212 @@ export function lazyBeadsSync(load: () => Promise<CloudBeadsSync>, log: (msg: st
   return {
     hint(seq) { if (real) real.hint(seq); else hintsWaiting.push(seq); },
     detect() { if (real) real.detect(); else detectWaiting = true; },
+    exportFile: async () => { await real?.exportFile(); },
     stop() { stopped = true; real?.stop(); },
     async idle() { await loaded; await real?.idle(); },
   };
 }
 
-/** What a beads snapshot is stripped of, best effort: the local static secrets that read, the cloud values held, and the device credential. */
-export function beadsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => string[]): string[] {
+/**
+ * The backlog snapshots with the sprint views beside them. The views are
+ * optional: when their module does not load or throws, one line is logged and
+ * the snapshots go on.
+ */
+export async function withSprintViews(
+  views: (refreshProjects: () => void) => Promise<CloudSprintSync>,
+  beads: (onProjects: CloudSprintSync['projects']) => CloudBeadsSync,
+  log: (msg: string) => void,
+): Promise<CloudBeadsSync> {
+  let sprints: CloudSprintSync | null = null;
+  let sync: CloudBeadsSync | null = null;
+  try { sprints = await views(() => sync?.detect()); } catch (err: any) {
+    log(`cloud sprints: the sprint views could not load (${err?.message ?? String(err)}); no sprint is shown in the cloud until the server restarts with them working. Secrets and backlog snapshots are not affected.`);
+  }
+  const real = sync = beads((list, seq) => sprints?.projects(list, seq));
+  return {
+    hint: (seq) => real.hint(seq),
+    detect: () => real.detect(),
+    exportFile: () => real.exportFile(),
+    stop: () => { try { sprints?.stop(); } catch { /* the snapshots stop either way */ } real.stop(); },
+    idle: () => real.idle(),
+  };
+}
+
+/**
+ * The backlog snapshots with the cloud outbox beside them (cloud-outbox.ts):
+ * a new backlog export file there starts a pass for the projects it serves;
+ * each periodic detection also looks at the outbox, in case the watch missed
+ * a file.
+ */
+export function withOutbox(sync: CloudBeadsSync, watcher: (handlers: { backlog: () => Promise<void> }) => { check(): Promise<void>; stop(): void; idle(): Promise<void> }, ensureOn: () => void = () => {}): CloudBeadsSync {
+  const w = watcher({ backlog: () => sync.exportFile() });
+  // A join after a leave, while the server ran: the switch comes back.
+  const on = () => { try { ensureOn(); } catch { /* the next hint or pass tries again */ } };
+  return {
+    hint: (seq) => { on(); sync.hint(seq); },
+    detect: () => { on(); sync.detect(); void w.check(); },
+    exportFile: () => sync.exportFile(),
+    stop: () => { try { w.stop(); } catch { /* the snapshots stop either way */ } sync.stop(); },
+    idle: async () => { await w.idle(); await sync.idle(); },
+  };
+}
+
+/**
+ * The sprint orders, loaded at the first ordersSeq the cloud sends (an older
+ * cloud sends none). A module that does not load costs the orders only, one
+ * log line, and is not tried again until a restart. `atOnce`: load them without
+ * waiting for that, because a sprint of an order may be running.
+ */
+export function lazyOrders(load: () => Promise<CloudOrders>, log: (msg: string) => void, atOnce = false): CloudOrders {
+  let real: CloudOrders | null = null;
+  let stopped = false;
+  let loading: Promise<void> | null = null;
+  let waiting: [unknown, unknown] | null = null;
+  let tell: (() => void) | null = null;
+  const begin = (): void => {
+    loading ??= (async () => {
+      try {
+        const orders = await load();
+        if (stopped) { orders.stop(); return; }
+        real = orders;
+        if (tell) real.subscribe?.(tell);
+        if (waiting) real.marker(...waiting);
+      } catch (err: any) {
+        log(`cloud orders: sprint orders could not load (${logSafe(err?.message ?? err)}); none is taken until the server restarts with them working. Secrets, backlog snapshots and sprint views are not affected.`);
+      }
+    })();
+  };
+  if (atOnce) begin();
+  return {
+    marker(seq, changeSeq) {
+      if (stopped) return;
+      if (real) { real.marker(seq, changeSeq); return; }
+      waiting = [seq, changeSeq];
+      begin();
+    },
+    heartbeat: () => real?.heartbeat() ?? {},
+    runOf: (id) => real?.runOf(id) ?? null,
+    runsHint(runs) { real?.runsHint(runs); },
+    subscribe(fn) { tell = fn; real?.subscribe?.(fn); },
+    stop() { stopped = true; real?.stop(); },
+    async idle() { await loading; await real?.idle(); },
+  };
+}
+
+/**
+ * What a beads snapshot and a sprint view are stripped of, best effort: the local static secrets that
+ * read, the cloud values held, the device credential, and `more` (deviceSecrets) where all of it can be read.
+ */
+export function beadsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => string[], more?: () => { value: string }[]): string[] {
   let values: string[] = [];
   try { values = local(); } catch { /* the token shapes still apply */ }
   const device = readCreds()?.credential;
-  return [...values, ...store.heldValues(), ...(device ? [device] : [])];
+  const all = new Set([...values, ...store.heldValues(), ...(device ? [device] : [])]);
+  // A short password would take ordinary words out of every title.
+  try { for (const { value } of more?.() ?? []) if (value.length >= 8) all.add(value); } catch { /* as without them */ }
+  return [...all];
 }
 
-export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore(), secrets = { complete: false }): CloudSecretSyncDeps => ({
+/** The sprint orders of this device. Loaded at once only when it took one before. */
+const deviceOrders = (log: (msg: string) => void): CloudOrders => lazyOrders(async () => {
+  const [{ createCloudOrders }, { createDeviceOrderRunner }] = await Promise.all([import('./cloud-orders.js'), import('./cloud-order-device.js')]);
+  return createCloudOrders({ fetch: (...a) => globalThis.fetch(...a), readCredentials: readDeviceCredentials, log, runner: createDeviceOrderRunner(log) });
+}, log, fs.existsSync(path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, 'cloud-orders.json')));
+
+export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore({ secretsFile: cloudSecretsPath(), log }), secrets = { complete: false }, orders = deviceOrders(log), textsSwitch: TextsSwitch = createTextsSwitch({ log, binding: () => { const c = readDeviceCredentials(); return c ? { deviceId: c.deviceId, workspaceId: c.workspaceId } : null; } })): CloudSecretSyncDeps => ({
+  sprintTexts: textsSwitch,
+  signIns: createCloudSignIns({ store, join: readDeviceCredentials, log, ...signInTimers }),
+  hasLeft: () => cloudSyncEnded(() => false) === 'left',
+  // The supervisor stops handing files over: the switch, then the outbox.
+  onLeft: () => { void import('./cloud-outbox.js').then((m) => m.turnOutboxOff()).catch(() => { /* removed at the next start */ }); },
   onSecretsComplete: (v) => { secrets.complete = v; },
   beads: lazyBeadsSync(async () => {
-    const { beadsMemberRunner, createCloudBeadsSync } = await import('./cloud-beads-sync.js');
-    return createCloudBeadsSync({
+    const [{ beadsMemberRunner, createCloudBeadsSync }, { createCloneUseCheck }, outbox, { deviceSecrets }] = await Promise.all([import('./cloud-beads-sync.js'), import('./cloud-clone-use.js'), import('./cloud-outbox.js'), import('./cloud-texts-secrets.js')]);
+    const secretValues = () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction, () => deviceSecrets({ store, readCredentials: readDeviceCredentials }));
+    // Cloud device sync runs: the supervisor of this user may hand its backlog export over.
+    outbox.turnOutboxOn(log);
+    const timers = { setTimeout: (fn: () => void, ms: number) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }, clearTimeout: (h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>) };
+    return withOutbox(await withSprintViews(async (refreshProjects) => {
+      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, createRoleTextResolver, memberInstruction }, { loadCanonicalAgentSet, probeRemoteAgentHashes, remoteAgentsDir }, { installedAgentRelPath }, { getOsCommands }, { getAgentOS, getAgentShell }] = await Promise.all([
+        import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js'), import('./cloud-sprint-texts.js'),
+        import('./agent-provisioner.js'), import('../cli/agent-transform.js'), import('../os/index.js'), import('../utils/agent-helpers.js'),
+      ]);
+      type Provider = Parameters<typeof loadCanonicalAgentSet>[0];
+      const agentById = (id: string) => getAllAgents().find((a) => a.id === id) ?? null;
+      const canonicalSets = new Map<string, ReturnType<typeof loadCanonicalAgentSet>>();
+      // The role a member really used: its installed file, compared with the canonical one by hash.
+      const roleText = createRoleTextResolver({
+        member: (name) => { const a = getAllAgents().find((x) => x.friendlyName === name); return a ? { id: a.id, provider: a.llmProvider ?? 'claude' } : null; },
+        canonical: (provider, role) => {
+          if (!canonicalSets.has(provider)) canonicalSets.set(provider, loadCanonicalAgentSet(provider as Provider));
+          const rel = installedAgentRelPath(provider as Provider, `${role}.md`);
+          return canonicalSets.get(provider)!.find((f) => f.relPath === rel) ?? null;
+        },
+        agentsDir: (provider) => remoteAgentsDir(provider as Provider),
+        probe: async (id, dir) => {
+          const a = agentById(id);
+          if (!a) return null;
+          if (a.agentType === 'local') {
+            // A local member uses this user's own home.
+            const root = path.join(os.homedir(), dir);
+            const out = new Map<string, string>();
+            let names: string[] = [];
+            try { names = fs.readdirSync(root, { recursive: true }) as string[]; } catch { return out; }
+            for (const n of names) {
+              try {
+                const f = path.join(root, n);
+                if (fs.statSync(f).isFile()) out.set(n.replace(/\\/g, '/'), createHash('sha256').update(fs.readFileSync(f)).digest('hex'));
+              } catch { /* left out */ }
+            }
+            return out;
+          }
+          const { hashes } = await probeRemoteAgentHashes(a, dir);
+          return hashes;
+        },
+        read: async (id, dir, relPath) => {
+          const a = agentById(id);
+          if (!a) return null;
+          if (a.agentType === 'local') { try { return fs.readFileSync(path.join(os.homedir(), dir, relPath), 'utf-8'); } catch { return null; } }
+          const r = await getStrategy(a).execCommand(getOsCommands(getAgentOS(a), getAgentShell(a)).readTextFile(`${dir}/${relPath}`), 15000);
+          return r.code === 0 ? r.stdout : null;
+        },
+        now: () => Date.now(),
+      });
+      const texts = createCloudSprintTexts({
+        fetch: (...a) => globalThis.fetch(...a),
+        readCredentials: readDeviceCredentials,
+        log,
+        setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+        clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+        switch: textsSwitch,
+        secretValues: () => deviceSecrets({ store, readCredentials: readDeviceCredentials }),
+        secretsLost: () => store.unreadLost,
+        secretsReady: () => secrets.complete,
+        memberProvider: (name) => { const a = getAllAgents().find((x) => x.friendlyName === name); return a ? a.llmProvider ?? 'claude' : null; },
+        roleText,
+        instruction: memberInstruction,
+        endRecord: (id) => readEndRecord(id),
+        refreshProjects,
+      });
+      // A value that is soon replaced or deleted again is seen while it is there.
+      setSecretStoredListener(() => texts.secretsChanged());
+      store.onValue = () => texts.secretsChanged();
+      return createCloudSprintSync({
+        texts,
+        fetch: (...a) => globalThis.fetch(...a),
+        readCredentials: readDeviceCredentials,
+        log,
+        setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+        clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+        supervisorPort: () => { const l = readSupervisorLiveness(); return l.state === 'up' ? l.port ?? null : null; },
+        secretValues,
+        secretsReady: () => secrets.complete,
+        userName: () => { try { return os.userInfo().username; } catch { return null; } },
+        refreshProjects,
+        cloudRunOf: orders.runOf,
+      });
+    }, (onProjects) => createCloudBeadsSync({
+      onProjects,
       fetch: (...a) => globalThis.fetch(...a),
       readCredentials: readDeviceCredentials,
       log,
@@ -651,11 +1088,15 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
       // bd runs in the member's work folder through the member's own shell
       // (POSIX or PowerShell, local or remote), with fixed arguments only.
       runOnMember: beadsMemberRunner((agent) => getStrategy(agent).execCommand.bind(getStrategy(agent))),
-      secretValues: () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction),
+      cloneUse: createCloneUseCheck(),
+      supervisedBacklog: outbox.createSupervisedBacklog({ fetch: (...a) => globalThis.fetch(...a), log }),
+      secretValues,
       secretsReady: () => secrets.complete,
       minUploadIntervalSec: loadUserConfig().cloud?.beadsMinUploadIntervalSec,
-    });
+    }), log), (handlers) => outbox.createOutboxWatcher({ handlers, log, ...timers }),
+    () => { if (!outbox.outboxSwitchOn() && readDeviceCredentials() && cloudSyncEnded() === null) outbox.turnOutboxOn(log); });
   }, log),
+  orders,
   upload: createDeviceUploader({
     fetch: (...a) => globalThis.fetch(...a),
     log,

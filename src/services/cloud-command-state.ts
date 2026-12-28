@@ -75,12 +75,16 @@ function renameWithRetry(from: string, to: string): void {
   }
 }
 
-/** Atomic owner-only write (tmp + rename). Throws when the file cannot be written. */
-function writeAtomic(file: string, data: unknown): void {
+/**
+ * Atomic owner-only write (tmp + rename). Throws when the file cannot be
+ * written. flush: the bytes are on the disk before the rename, so a power
+ * loss leaves the old file or the new one, never an empty one.
+ */
+export function writeAtomic(file: string, data: unknown, opts: { flush?: boolean } = {}): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, ...(opts.flush ? { flush: true } : {}) });
     renameWithRetry(tmp, file);
     enforceOwnerOnly(file);
   } finally {

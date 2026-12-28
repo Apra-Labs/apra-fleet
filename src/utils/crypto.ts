@@ -78,6 +78,11 @@ function createKey(): Buffer | null {
   return key;
 }
 
+/** SHA-256 of a text, in hex: to compare a value without showing it. */
+export function sha256Hex(text: string): string {
+  return crypto.createHash('sha256').update(text, 'utf-8').digest('hex');
+}
+
 export function encryptPassword(plaintext: string): string {
   const key = getOrCreateKey();
   const iv = crypto.randomBytes(IV_LENGTH);
@@ -91,11 +96,44 @@ export function encryptPassword(plaintext: string): string {
 }
 
 export function decryptPassword(ciphertext: string): string {
+  return decryptWith(getOrCreateKey, ciphertext);
+}
+
+/**
+ * Decrypts stored values with the key read once, now. Throws at once when the
+ * key file is missing or cannot be read, and never makes one: a caller that
+ * must not miss a value can tell that from a single damaged value.
+ */
+export function storedValueReader(): (ciphertext: string) => string {
+  const hex = fs.readFileSync(SALT_PATH, 'utf-8').trim();
+  if (!KEY_RE.test(hex)) throw keyUnusable();
+  const key = Buffer.from(hex, 'hex');
+  return (ciphertext) => decryptWith(() => key, ciphertext);
+}
+
+/**
+ * A one-way fingerprint of texts, 128 bits, to tell later whether they are the
+ * same: HMAC-SHA256 with a key derived from the encryption key for `label`, so
+ * nobody without that key can try values. Null when there is no key yet; throws
+ * when it cannot be read. For local state only, never for an upload or a log.
+ */
+export function fingerprinter(label: string): ((...texts: string[]) => string) | null {
+  let hex: string;
+  try { hex = fs.readFileSync(SALT_PATH, 'utf-8').trim(); } catch (err: any) { if (err?.code === 'ENOENT') return null; throw err; }
+  if (!KEY_RE.test(hex)) throw keyUnusable();
+  const key = Buffer.from(crypto.hkdfSync('sha256', Buffer.from(hex, 'hex'), '', `apra-fleet fingerprint: ${label}`, 32));
+  return (...texts) => crypto.createHmac('sha256', key).update(JSON.stringify(texts)).digest('hex').slice(0, 32);
+}
+
+const KEY_RE = /^[0-9a-f]{64}$/i;
+const keyUnusable = (): Error => Object.assign(new Error('the encryption key file cannot be used'), { code: 'key_unreadable' });
+
+function decryptWith(keyOf: () => Buffer, ciphertext: string): string {
   const [ivHex, authTagHex, encrypted] = ciphertext.split(':');
   const iv = Buffer.from(ivHex, 'hex');
   const authTag = Buffer.from(authTagHex, 'hex');
 
-  const key = getOrCreateKey();
+  const key = keyOf();
   const decipher = crypto.createDecipheriv(ALGORITHM, key, iv);
   decipher.setAuthTag(authTag);
   let decrypted = decipher.update(encrypted, 'hex', 'utf8');

@@ -24,6 +24,7 @@ import { buildGitBashDiscoveryCommand } from '../src/services/shell-probe.js';
 import { decodePowerShellEncodedCommand } from './test-helpers.js';
 import { wrapPowerShellEncoded } from '../src/os/windows.js';
 import { getOsCommands } from '../src/os/index.js';
+import { waitUntil } from './helpers/wait-until.js';
 // @ts-expect-error -- plain .mjs helper shared with the test runners
 import { listProcesses } from '../scripts/msys-leak-guard.mjs';
 
@@ -107,8 +108,18 @@ describe.skipIf(process.platform !== 'win32')('LocalStrategy + gitbash shell (ap
     );
     for (const how of ['timeout', 'abort', 'timeout']) {
       const ac = new AbortController();
-      const run = getStrategy(member).execCommand(cmd, how === 'timeout' ? 800 : 30_000, undefined, undefined, ac.signal);
-      if (how === 'abort') setTimeout(() => ac.abort(), 800);
+      const run = getStrategy(member).execCommand(cmd, how === 'timeout' ? 800 : 60_000, undefined, undefined, ac.signal);
+      run.catch(() => {}); // asserted below; a timeout can end it during the wait
+      if (how === 'abort') {
+        // Only a command that is running can leave something behind. The two
+        // timeout rounds may end before a slow bash has started; this one waits.
+        try {
+          await waitUntil(() => fs.existsSync(heartbeatPath), 'the first heartbeat of the command');
+          await new Promise(r => setTimeout(r, 800));
+        } finally {
+          ac.abort();
+        }
+      }
       await expect(run).rejects.toThrow(how === 'timeout' ? /timed out/ : /aborted/);
     }
     // The command really ran, so there was something to kill.

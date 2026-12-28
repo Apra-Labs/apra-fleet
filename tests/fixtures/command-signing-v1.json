@@ -5,6 +5,7 @@
     "alg": "ES256",
     "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENW70UCKCovQ0+AyLHxKiqbxJEiullJos2O5t652+X4EvaoqFV39ivG2jYoJaBiZSs6EN3yKd9NY7gdQYkCCiNA=="
   },
+  "commandId": "7PA49J5DKCVRJ4S9059Y2JMYSX",
   "payload": {
     "body": {
       "cmd": "generateSprintName",

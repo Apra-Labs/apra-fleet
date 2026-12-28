@@ -36,7 +36,7 @@ function stubRelease(): void {
   // This host's OS and CPU arch (an Intel Mac gets darwin-x64, not darwin-arm64).
   const assetName = installerAssetName(process.platform, process.arch);
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url.includes('api.github.com')) {
+    if (new URL(url).hostname === 'api.github.com') {
       return { ok: true, json: async () => ({ tag_name: 'v99.0.0', assets: [{ name: assetName, browser_download_url: 'https://example.test/installer' }] }) };
     }
     return { body: new Blob(['x']).stream() };

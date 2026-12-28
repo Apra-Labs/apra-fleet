@@ -5,7 +5,7 @@ import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell, isPosixShell, touchAgent } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { stageAuthEnv, removeMemberSecretFile, SecretDeliveryError, type StagedAuthEnv } from '../services/member-secret-env.js';
-import { markBusy } from '../services/member-busy.js';
+import { markBusy, noteDetachedTask } from '../services/member-busy.js';
 import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { generateTaskWrapper, generateTaskWrapperWindows } from '../services/cloud/task-wrapper.js';
 import { escapeShellArg, escapePowerShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
@@ -14,7 +14,7 @@ import { liveDenyByBoundText, lookupLiveSecret, lookupServerSecretMeta, register
 import { liveSecretAllowsMember, resolveCommandSecret } from '../services/live-secret-cache.js';
 import { LogScope, maskSecrets, truncateForLog, logLine, logWarn } from '../utils/log-helpers.js';
 import { getLogPreviewChars } from '../services/user-config.js';
-import { tryKillPid } from '../utils/pid-helpers.js';
+import { killMemberPid } from '../utils/pid-helpers.js';
 import { watchCaller } from '../services/mcp-client-cancel.js';
 import { markDetached, finishDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
 import { preflightCheck } from '../services/preflight-check.js';
@@ -159,7 +159,7 @@ async function resolveSecretTokens(
     if (!entry) {
       return { code: 'E-SECRET-NOT-FOUND', error: `Credential "${name}" not found. Run credential_store_set first.` };
     }
-    if ('denied' in entry) return { code: 'E-SECRET-MEMBER-NOT-ALLOWED', error: entry.denied };
+    if ('denied' in entry) return { code: 'unavailable' in entry && entry.unavailable ? 'E-SECRET-UNAVAILABLE' : 'E-SECRET-MEMBER-NOT-ALLOWED', error: entry.denied };
     if ('expired' in entry) return { code: 'E-SECRET-EXPIRED', error: entry.expired };
     if ('failed' in entry) return { code: 'E-LIVE-SECRET', error: entry.failed };
     credentials.push({
@@ -182,8 +182,9 @@ async function resolveSecretTokens(
     const escaped = isPosixShell(agentOs, agentShell)
       ? escapeShellArg(cred.plaintext)
       : escapePowerShellArg(cred.plaintext);
-    resolved = resolved.replaceAll(`{{secret.${cred.name}}}`, escaped);
-    resolved = resolved.replaceAll(`{{secure.${cred.name}}}`, escaped); // legacy spelling
+    // A function: in a replacement text, $$, $& and the like in the value would be patterns.
+    resolved = resolved.replaceAll(`{{secret.${cred.name}}}`, () => escaped);
+    resolved = resolved.replaceAll(`{{secure.${cred.name}}}`, () => escaped); // legacy spelling
   }
 
   const legacyWarning = legacyNames.length > 0 ? legacyTokenWarning(legacyNames) : undefined;
@@ -210,6 +211,7 @@ export type SecretRefusalCode =
   | 'E-SECRET-NOT-FOUND'
   | 'E-SECRET-EXPIRED'
   | 'E-SECRET-MEMBER-NOT-ALLOWED'
+  | 'E-SECRET-UNAVAILABLE'
   | 'E-SECRET-POLICY-DENY'
   | 'E-SECRET-RAW-HANDLE'
   | 'E-LIVE-SECRET';
@@ -383,7 +385,13 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
 
   const strategy = getStrategy(agent);
     const scope = new LogScope('execute_command', truncateForLog(maskSecrets(input.command), getLogPreviewChars()), agent);
-    const onPidCaptured = (pid: number) => scope.info(`pid=${pid}`);
+    // This command's own process while it runs: a cancel must never act on the
+    // stored pid, which is the member's execute_prompt run.
+    let commandPid: number | undefined;
+    const onPidCaptured = (pid: number) => {
+      commandPid = pid;
+      scope.info(`pid=${pid}`);
+    };
 
   const memberShell = resolveCommandShell(agent);
   const { cmds, os: agentOs, shell: agentShell } = memberShell;
@@ -394,7 +402,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     const caller = watchCaller(extra, {
       onCancel: (reason) => {
         scope.warn(`cancelled (${reason}) -- stopping the command`);
-        tryKillPid(agent, strategy, cmds).catch(() => {});
+        if (commandPid !== undefined) killMemberPid(agent, strategy, cmds, commandPid).catch(() => {});
       },
       onDisconnect: () => {
         scope.warn('MCP client disconnected -- the command continues on the member');
@@ -616,6 +624,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
 
     // Busy only while launching: the detached task's own progress is
     // monitor_task's to report, not the statusline's.
+    noteDetachedTask(agent.id);
     const releaseBusy = markBusy(agent.id);
     try {
       const timeoutMs = (input.timeout_s ?? 120) * 1000;
@@ -746,6 +755,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     return execFailureResult(`Failed to execute command on "${agent.friendlyName}": ${message}`, classifyExecFailure(err), message);
   } finally {
     releaseBusy();
+    commandPid = undefined; // ended: the member may reuse the pid
     // The prefix deletes the file once loaded; a failed/aborted run may not
     // have reached it.
     if (stagedEnvPath && !stagedEnvConsumed) await removeMemberSecretFile(agent, stagedEnvPath);

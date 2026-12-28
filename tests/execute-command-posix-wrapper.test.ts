@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { createPidMarkerFilter } from '../src/services/fleet-pid-marker.js';
 import { makeTestAgent, backupAndResetRegistry, restoreRegistry } from './test-helpers.js';
 import { addAgent } from '../src/services/registry.js';
 import { executeCommand } from '../src/tools/execute-command.js';
@@ -71,13 +72,12 @@ function run(shell: string, script: string, timeoutMs = 20000): RunResult {
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
-const PID_LINE = /^FLEET_PID:\d+\r?\n/m;
 
 /**
- * Assert the FLEET_PID marker is present on a line of its own ANYWHERE in
- * stdout (the user command is backgrounded before the printf, so its output
- * may come first -- production parsers match /^FLEET_PID/m the same way),
- * then return stdout without it and without CRs.
+ * Assert the FLEET_PID marker is present ANYWHERE in stdout (the user command
+ * is backgrounded before the printf, so its output may come first, even in the
+ * middle of a line), then return stdout without it, as the product's own
+ * parser leaves it, and without CRs.
  */
 function body(r: RunResult, kind?: MemberKind): string {
   // Git Bash reports the Windows pid read from /proc/<msys-pid>/winpid, which
@@ -86,8 +86,11 @@ function body(r: RunResult, kind?: MemberKind): string {
     expect(r.stdout).not.toMatch(/FLEET_PID:/);
     return r.stdout.replace(/\r/g, '');
   }
-  expect(r.stdout).toMatch(PID_LINE);
-  return r.stdout.replace(PID_LINE, '').replace(/\r/g, '');
+  const pids: number[] = [];
+  const filter = createPidMarkerFilter("printf 'FLEET_PID:%s'", (pid) => pids.push(pid));
+  const out = filter.push(r.stdout) + filter.flush();
+  expect(pids).toHaveLength(1);
+  return out.replace(/\r/g, '');
 }
 
 interface Case {

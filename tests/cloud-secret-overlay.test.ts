@@ -13,7 +13,8 @@ import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { SSHExecResult } from '../src/types.js';
 import { makeTestAgent, backupAndResetRegistry, restoreRegistry, resultText } from './test-helpers.js';
-import { addAgent } from '../src/services/registry.js';
+import { addAgent, getAllAgents } from '../src/services/registry.js';
+import { decryptPassword } from '../src/utils/crypto.js';
 
 const { mockExecCommand } = vi.hoisted(() => ({
   mockExecCommand: vi.fn<(cmd: string, timeout?: number) => Promise<SSHExecResult>>(),
@@ -30,6 +31,7 @@ vi.mock('../src/services/cloud/lifecycle.js', () => ({
 }));
 
 import { executeCommand } from '../src/tools/execute-command.js';
+import { credentialStoreList } from '../src/tools/credential-store-list.js';
 import { monitorTask } from '../src/tools/monitor-task.js';
 import {
   credentialDelete,
@@ -49,6 +51,7 @@ import {
   setActiveCloudSecretStore,
   type CloudSecretEntry,
 } from '../src/services/cloud-secret-store.js';
+import { blockSecretsWithoutCloudStore, resetCloudSecretsBlock } from '../src/services/cloud-secret-gate.js';
 import { getActiveLogFile } from '../src/utils/log-helpers.js';
 
 const MARK = crypto.randomBytes(16).toString('hex');
@@ -146,18 +149,15 @@ describe('cloud and local: the newer wins', () => {
     expect(await plain(name)).toBe(CLOUD_VALUE);
   });
 
-  it('callers that may keep a value in a file are refused a winning cloud secret, never given the older local one', () => {
+  it('member registration, provisioning and e-mail use a winning cloud secret like a local one, never the older local one', () => {
     cloudHas(entry());
-    const r = credentialResolve(name, 'm1') as { denied: string };
-    expect(r.denied).toContain('cloud secret on this device');
-    expect(JSON.stringify(r)).not.toContain(MARK);
+    expect(credentialResolve(name, 'm1')).toMatchObject({ plaintext: CLOUD_VALUE, meta: { source: 'cloud', cloud: { id: `sid-${name}`, name, valueVersion: 1 } } });
     credentialSet(name, LOCAL_VALUE, true, 'allow');
-    const localAt = new Date(Date.now()).getTime();
-    cloudHas(entry({ updatedAt: localAt + 60_000, valueVersion: 2 }));
-    expect(credentialResolve(name)).toHaveProperty('denied');
+    cloudHas(entry({ updatedAt: Date.now() + 60_000, valueVersion: 2 }));
+    expect(credentialResolve(name)).toMatchObject({ plaintext: CLOUD_VALUE });
     // Local newer: the local path, as before.
     cloudHas(entry({ updatedAt: 1, valueVersion: 3 }));
-    expect((credentialResolve(name) as { plaintext: string }).plaintext).toBe(LOCAL_VALUE);
+    expect(credentialResolve(name)).toMatchObject({ plaintext: LOCAL_VALUE });
   });
 
   it('a newer cloud value keeps the local record policy: deny and member restriction stay', async () => {
@@ -187,20 +187,26 @@ describe('cloud and local: the newer wins', () => {
   });
 });
 
-describe('persisting callers never write a cloud value', () => {
+describe('a cloud value as the SSH password of a member', () => {
   beforeEach(() => setActiveCloudSecretStore(store));
 
-  it('register_member with a cloud-only secret as its password is refused; registry and data dir hold no value', async () => {
+  it('register_member takes it; no answer, log or file holds it in plain text', async () => {
     const startedAt = Date.now() - 1000;
     cloudHas(entry());
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
     const { registerMember } = await import('../src/tools/register-member.js');
     const res = JSON.stringify(await registerMember({
-      friendly_name: `cm-${name}`, member_type: 'remote', host: '127.0.0.1', port: 22, username: 'u',
+      friendly_name: `cm-${name}`, member_type: 'remote', host: '127.0.0.1', port: 22, username: 'u', llm_provider: 'none',
       auth_type: 'password', password: `{{secret.${name}}}`, work_folder: '/tmp/x',
     } as any));
     expect(res).not.toContain(MARK);
-    expect(res).toContain('cloud secret on this device');
+    const agent = getAllAgents().find((a) => a.friendlyName === `cm-${name}`)!;
+    expect(decryptPassword(agent.encryptedPassword!)).toBe(CLOUD_VALUE);
     expect(filesHolding(MARK, startedAt)).toEqual([]);
+    // The copy is not renewed; the log can name it.
+    store.applyManifest([entry({ valueVersion: 2 })]);
+    expect(store.takeCopyChanges()).toEqual([{ note: { id: `sid-${name}`, name, valueVersion: 1, use: 'ssh-password', memberId: agent.id }, member: `cm-${name}`, gone: false }]);
+    expect(store.takeCopyChanges()).toEqual([]);
   });
 });
 
@@ -396,5 +402,60 @@ describe('a newer cloud value: stricter policy of local and cloud, intersection 
     cloudHas(entry({ updatedAt: Date.now() + 60_000 }));
     setActiveCloudSecretStore(store);
     expect(await resolveCommandSecret(name, 'm1')).toMatchObject({ meta: { network_policy: 'deny', allowedMembers: ['m1'] } });
+  });
+});
+
+describe('credential_store_list', () => {
+  const list = async (): Promise<any[]> => { const text = await credentialStoreList(); expect(text).not.toContain(MARK); return JSON.parse(text).filter((e: any) => e.name === name); };
+  const later = () => Date.now() + 60_000;
+
+  it('no cloud store, or one without a secret: the text is the same byte for byte, also for a local secret', async () => {
+    credentialSet(name, LOCAL_VALUE, true, 'allow', ['a', 'b']);
+    const before = await credentialStoreList();
+    expect((await list())[0]).toEqual({ name, scope: 'persistent', network_policy: 'allow', created_at: expect.any(String), members: 'a, b', expiry: 'none' });
+    cloudHas(entry());
+    expect(await credentialStoreList()).toBe(before);
+    setActiveCloudSecretStore(new CloudSecretStore());
+    expect(await credentialStoreList()).toBe(before);
+  });
+
+  it('a cloud secret: name, policy, members, expiry and that it is of the cloud', async () => {
+    const e = entry({ networkPolicy: 'deny', expiresAt: Date.now() + 90 * 60_000, updatedAt: 1_700_000_000_000 });
+    cloudHas(e);
+    store.rememberUploaded(e.id, { name, networkPolicy: 'allow', members: ['b'] });
+    setActiveCloudSecretStore(store);
+    expect(await list()).toEqual([{ name, scope: 'cloud', network_policy: 'deny', created_at: new Date(e.updatedAt).toISOString(), members: 'b', expiry: expect.stringMatching(/^1h (29|30)m remaining$/) }]);
+  });
+
+  it.each([['cloud', 60_000, CLOUD_VALUE], ['local', -60_000, LOCAL_VALUE]])('a local secret of the same name: both are listed, and %s wins, as in a command', async (wins, ms, value) => {
+    credentialSet(name, LOCAL_VALUE, true, 'deny', ['a']);
+    cloudHas(entry({ networkPolicy: 'allow', updatedAt: Date.now() + ms }));
+    setActiveCloudSecretStore(store);
+    const got = await list();
+    expect(got.map((e) => [e.scope, e.wins])).toEqual([['persistent', wins], ['cloud', wins]]);
+    expect(await resolveCommandSecret(name, 'a')).toMatchObject({ plaintext: value });
+    // What is enforced: a cloud value that wins keeps the limits of the local record.
+    expect([got[1].network_policy, got[1].members]).toEqual(wins === 'cloud' ? ['deny', 'a'] : ['allow', '*']);
+  });
+
+  it('the sync could not start: every secret is refused, and the list says so', async () => {
+    credentialSet(name, LOCAL_VALUE, true, 'allow');
+    try {
+      blockSecretsWithoutCloudStore(() => true);
+      expect((await list())[0].unavailable).toContain('could not start');
+    } finally { resetCloudSecretsBlock(); }
+    expect((await list())[0]).not.toHaveProperty('unavailable');
+  });
+
+  it('one without a value here, two of one name, a detached one', async () => {
+    store.applyManifest([entry({ updatedAt: later() })]);
+    setActiveCloudSecretStore(store);
+    expect(await list()).toEqual([expect.objectContaining({ scope: 'cloud', unavailable: expect.stringContaining('its value has not been fetched yet') })]);
+    store.applyManifest([entry(), entry({ id: 'second' })]);
+    store.setValue('second', 1, CLOUD_VALUE);
+    expect((await list()).map((e) => e.unavailable)).toEqual([expect.stringContaining('two cloud secrets'), expect.stringContaining('two cloud secrets')]);
+    cloudHas(entry());
+    credentialDelete(name);
+    expect(await list()).toEqual([]);
   });
 });

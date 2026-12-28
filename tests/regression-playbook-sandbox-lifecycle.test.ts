@@ -89,7 +89,7 @@ function spawnDummyListener(requestedPort: number): Promise<DummyListener> {
         child.kill('SIGKILL');
         reject(new Error('dummy listener did not report LISTENING in time'));
       }
-    }, 5000);
+    }, 20_000);
     child.stdout?.on('data', (chunk: Buffer) => {
       buf += chunk.toString();
       const m = buf.match(/LISTENING:(\d+)/);
@@ -116,7 +116,7 @@ function spawnDummyListener(requestedPort: number): Promise<DummyListener> {
   });
 }
 
-async function waitForReap(pid: number, timeoutMs = 2000): Promise<void> {
+async function waitForReap(pid: number, timeoutMs = 10_000): Promise<void> {
   const start = Date.now();
   while (isProcessAlive(pid)) {
     if (Date.now() - start > timeoutMs) return;

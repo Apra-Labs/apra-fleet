@@ -6,12 +6,13 @@
  */
 import fs from 'node:fs';
 import http from 'node:http';
+import { WebSocketServer } from 'ws';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { startCloudSecretSync, realOpenSocket, type CloudSecretSyncDeps, type CloudSecretSyncHandle, type SocketHandlers } from '../src/services/cloud-secret-sync.js';
 import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate, type ChannelHealth } from '../src/services/cloud-change-channel.js';
-import { createWsChannel } from '../src/services/cloud-change-channel-ws.js';
+import { createWsChannel, MAX_COMMAND_BYTES, MAX_FRAME_BYTES } from '../src/services/cloud-change-channel-ws.js';
 import { PING_INTERVAL_MS, resolvePingIntervalMs } from '../src/services/cloud-change-tracker.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
 import { startDeviceHeartbeat, type DeviceCredentials, type DeviceFacts } from '../src/services/cloud-device.js';
@@ -300,13 +301,14 @@ describe('channel health', () => {
 });
 
 describe('ping interval from the heartbeat reply', () => {
-  it('resolves: in range kept, clamped to 60..540 s, absent or non-numeric gives 300 s', () => {
+  it('resolves: in range kept, clamped to 15..540 s, absent or non-numeric gives 300 s', () => {
     expect(PING_INTERVAL_MS).toBe(300_000);
     expect(resolvePingIntervalMs(120)).toBe(120_000);
     expect(resolvePingIntervalMs(60)).toBe(60_000);
     expect(resolvePingIntervalMs(540)).toBe(540_000);
-    expect(resolvePingIntervalMs(5)).toBe(60_000);
-    expect(resolvePingIntervalMs(-1)).toBe(60_000);
+    expect(resolvePingIntervalMs(15)).toBe(15_000);
+    expect(resolvePingIntervalMs(5)).toBe(15_000);
+    expect(resolvePingIntervalMs(-1)).toBe(15_000);
     expect(resolvePingIntervalMs(9999)).toBe(540_000);
     expect(resolvePingIntervalMs(undefined)).toBe(300_000);
     expect(resolvePingIntervalMs(null)).toBe(300_000);
@@ -322,10 +324,10 @@ describe('ping interval from the heartbeat reply', () => {
     handle = startCloudSecretSync(deps({ channels: [f.channel] }));
     await handle.firstPull;
     for (const v of [undefined, 120, 120, 10, 9999, 'fast']) handle.applyAdvert({ pingIntervalSec: v });
-    expect(got).toEqual([120_000, 60_000, 540_000, 300_000]);
+    expect(got).toEqual([120_000, 15_000, 540_000, 300_000]);
     expect(logs.filter((l) => l.includes('ping interval'))).toEqual([
       'cloud secret sync: ping interval is now 120s',
-      'cloud secret sync: ping interval is now 60s',
+      'cloud secret sync: ping interval is now 15s',
       'cloud secret sync: ping interval is now 540s',
       'cloud secret sync: ping interval is now 300s',
     ]);
@@ -359,6 +361,51 @@ describe('ping interval from the heartbeat reply', () => {
     expect(sent).toBe(3);
     expect(handlers).toHaveLength(1);
     ws.stop();
+  });
+
+  it('ws: a pong hands on ordersSeq and its own period; an older pong changes neither', () => {
+    let h: SocketHandlers | null = null;
+    const ws = createWsChannel({
+      gate: { creds: () => creds, isRefused: () => false, refuse: () => {}, credentialChanged: () => {} },
+      log: () => {}, setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+      openSocket: (_u, _hd, handlers) => { h = handlers; return { send: () => {}, close: () => {} }; },
+    });
+    const hints: unknown[][] = [];
+    const paces: unknown[] = [];
+    ws.onHint((...a) => hints.push(a));
+    ws.onPace!((v) => paces.push(v));
+    ws.configure!({ kind: 'ws', url: 'wss://ws.example.test/' });
+    ws.start();
+    h!.onOpen();
+    for (const m of [{ changeSeq: 1 }, { changeSeq: 1, beadsSeq: 2 }, { changeSeq: 1, beadsSeq: 2, ordersSeq: 3, pingIntervalSec: 15 }, { changeSeq: 1, ordersSeq: 0 }]) h!.onMessage(JSON.stringify({ type: 'pong', ...m }));
+    h!.onMessage(JSON.stringify({ type: 'cmd', ordersSeq: 9, pingIntervalSec: 20 }));
+    expect(hints).toEqual([[1], [1, 2], [1, 2, 3], [1, undefined, 0]]);
+    expect(paces).toEqual([15]);
+    ws.stop();
+  });
+
+  it('the period of a pong counts from then on (clamped); ordersSeq goes to the orders only, every time, and never pulls', async () => {
+    const f = fakeChannel();
+    const got: number[] = [];
+    let pace: (v: unknown) => void = () => {};
+    let hint: (...a: unknown[]) => void = () => {};
+    const markers: unknown[] = [];
+    f.channel.setPingIntervalMs = (ms) => { got.push(ms); return true; };
+    f.channel.onPace = (cb) => { pace = cb; };
+    f.channel.onHint = (cb) => { hint = cb as never; };
+    let ended = 0;
+    handle = startCloudSecretSync(deps({ channels: [f.channel], orders: { marker: (v) => { markers.push(v); }, stop: () => { ended++; } } }));
+    await handle.firstPull;
+    const pulls = cloud.hits.manifest;
+    pace(15); pace(3); pace(60); pace(60);
+    expect(got).toEqual([15_000, 60_000]);
+    hint(cloud.changeSeq(), undefined, 5); hint(cloud.changeSeq(), 1, 5); hint(cloud.changeSeq(), 1); hint(cloud.changeSeq());
+    expect(markers).toEqual([5, 5]);
+    await settle();
+    expect(cloud.hits.manifest).toBe(pulls);
+    handle.stop();
+    pace(120); hint(1, 1, 6);
+    expect([got.length, markers.length, ended]).toEqual([2, 2, 1]);
   });
 
   it('ws: a period that changes at every heartbeat (2 min) still pings', async () => {
@@ -593,5 +640,37 @@ describe('the cloud channel advertisement', () => {
     hb.channel.configure!({ kind: 'heartbeat' });
     hb.feed(2);
     expect(got).toEqual([2]);
+  });
+});
+
+describe('websocket frame size', () => {
+  async function receive(frame: string): Promise<{ got: string[]; ended: boolean }> {
+    const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise((r) => wss.once('listening', r));
+    wss.on('connection', (s) => { s.on('error', () => {}); s.send(frame, () => s.send('last')); });
+    const got: string[] = [];
+    let ended = false;
+    await new Promise<void>((done) => {
+      const sock = realOpenSocket(`ws://127.0.0.1:${(wss.address() as { port: number }).port}`, {}, {
+        onOpen: () => {},
+        onMessage: (m) => { got.push(m); if (m === 'last') { sock.close(); done(); } },
+        onEnd: () => { ended = true; done(); },
+      } as SocketHandlers);
+    });
+    for (const s of wss.clients) s.terminate();
+    await new Promise((r) => wss.close(r));
+    return { got, ended };
+  }
+
+  it('a command of the largest size in its envelope is received', async () => {
+    const payload = 'x'.repeat(MAX_COMMAND_BYTES);
+    const frame = JSON.stringify({ type: 'message', envelope: { v: 1, msg_id: '7PA49J5DKCVRJ4S9059Y2JMYSX', ct: 'cmd', to: { member: 'm'.repeat(64) }, from: { kind: 'cloud' }, ws: 'ws-1', hub_ts: 1766016000000, exp: 1766016090000, payload } });
+    expect(MAX_COMMAND_BYTES).toBe(131_072);
+    expect((await receive(frame)).got).toEqual([frame, 'last']);
+  });
+
+  it('a frame at the cap is received, one byte more ends the socket', async () => {
+    expect((await receive('x'.repeat(MAX_FRAME_BYTES))).got).toHaveLength(2);
+    expect(await receive('x'.repeat(MAX_FRAME_BYTES + 1))).toEqual({ got: [], ended: true });
   });
 });

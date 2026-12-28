@@ -184,6 +184,8 @@ export async function runJoin(args: string[], deps: JoinDeps = realDeps): Promis
     // The device is online either way; the basic-body fallback is not a problem to show.
     logInfo: () => {},
     timeoutMs: 10_000,
+    // Busy or idle is known by the running server only, not by this command.
+    collectMemberStatus: undefined,
   });
   console.log('A running apra-fleet server keeps this device connected (heartbeat every 2 minutes).');
 }

@@ -5,7 +5,8 @@
 // Wires the generation path decided and proven in
 // memory-contract/v1/tests/GENERATOR-DECISION.md:
 //
-//   zod-to-json-schema@3.25.1 { target: 'jsonSchema7', definitionPath: '$defs' }
+//   toolJsonSchema(schema, 'draft-2020-12') (src/services/tool-json-schema.ts,
+//   zod's own emitter; tools/list uses the same function)
 //   -> postprocessTo2020_12 (memory-contract/v1/tests/postprocess-2020-12.mjs)
 //
 // This script does not edit postprocess-2020-12.mjs or GENERATOR-DECISION.md
@@ -51,10 +52,10 @@
 import { mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
-import { zodToJsonSchema } from 'zod-to-json-schema';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { postprocessTo2020_12 } from './tests/postprocess-2020-12.mjs';
 import { responseSchema } from './response-schemas.mjs';
+import { toolJsonSchema } from '../../dist/services/tool-json-schema.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -262,30 +263,19 @@ function validateOrThrow(tool, kind, doc) {
 }
 
 /**
- * Emit one schema document: zod -> jsonSchema7+$defs -> postprocess to
- * 2020-12 -> stamp $id and x-invariant -> validate -> stringify.
+ * Emit one schema document: zod -> 2020-12 body under $defs/<name> -> stamp
+ * $id and x-invariant -> validate -> stringify.
  *
- * $defs dedupe, stated explicitly rather than left implicit: zod-to-json-
- * schema's `definitionPath: '$defs'` factors a sub-schema into `$defs` when
- * the SAME zod object (by reference) is visited more than once within one
- * `zodToJsonSchema()` call -- e.g. the recursive-entry case proved in
- * GENERATOR-DECISION.md section 2. `kbScopeFields` (repo_path/repo_remote_url,
- * INVENTORY.md 2.1's scope-field note), the one shape genuinely shared across
- * 15 of the 16 kb_* request schemas, is mixed in via OBJECT SPREAD at each
- * call site in src/tools/*.ts, not by re-using one shared zod object
- * reference. Spread produces 15 structurally-identical but reference-distinct
- * sub-schemas, so there is no single shared sub-schema for the dedupe
- * mechanism to find -- each tool's request document legitimately inlines its
- * own copy. This is a property of how the source schemas are authored, not a
- * gap in this generator: any tool whose zod schema DOES reference the same
- * sub-schema object more than once (recursive shapes, or a future refactor
- * that shares an object reference instead of spreading) is deduped into
- * $defs automatically, with no change needed here.
+ * A sub-schema used in several places is inlined at each of them; only a
+ * recursive one gets its own $defs entry. No schema here is recursive. If one
+ * becomes so, its refs must be moved with the body, and the guard below throws.
  */
 function buildDoc(tool, kind, zodSchema) {
   const name = `v1-${tool}-${kind}`;
-  const raw = zodToJsonSchema(zodSchema, { target: 'jsonSchema7', definitionPath: '$defs', name });
-  const normalised = postprocessTo2020_12(raw);
+  // The body goes under $defs by name, so the document's $ref target is stable.
+  const { $schema: dialect, ...body } = toolJsonSchema(zodSchema, 'draft-2020-12');
+  if (body.$defs) throw new Error(`${tool}.${kind}: a recursive schema needs its $defs hoisted to the document root`);
+  const normalised = postprocessTo2020_12({ $schema: dialect, $ref: `#/$defs/${name}`, $defs: { [name]: body } });
   const { $schema, ...rest } = normalised;
 
   const invariants =

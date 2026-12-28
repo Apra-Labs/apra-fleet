@@ -20,6 +20,11 @@ export class SendGridProvider implements EmailProvider {
   constructor(private readonly config: SendgridConfig) {}
 
   async send(msg: EmailMessage): Promise<EmailSendResult> {
+    // Checked here: fetch refuses such a header with a text that quotes the key.
+    // It cuts white space at the end itself.
+    if (/[\r\n\0]/.test(this.config.apiKey.replace(/[\t\r\n ]+$/, ''))) {
+      throw new Error('The SendGrid API key has a line break or a NUL character in it; nothing was sent. Store the secret again: only the key itself, in one line.');
+    }
     const content: { type: string; value: string }[] = [{ type: 'text/plain', value: msg.body }];
     if (msg.html) content.push({ type: 'text/html', value: msg.html });
 

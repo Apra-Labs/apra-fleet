@@ -1,6 +1,7 @@
 import type { ProviderAdapter, PromptOptions, ParsedResponse, ParseResponseContext, ComposePermissionOptions, PermissionDenial, PermissionDenialItem, UsageLimitSignal, MemberMcpSyncContext, MemberMcpSyncResult, WorkspaceTrustExecFn, EnsureWorkspaceTrustedResult, SessionIdStrategy, ExecTimeoutSource, TargetOS, ModelCatalogEntry, InvalidModelRejection } from './provider.js';
 import { joinForOS, resolveHomeDir, defaultUsageLimitSignal, suggestedGrantsForDenial } from './provider.js';
 import type { LlmProvider, SSHExecResult, Agent } from '../types.js';
+import { taskInstruction } from '../utils/task-instruction.js';
 import type { PromptErrorCategory } from '../utils/prompt-errors.js';
 import { classifyPromptError } from '../utils/prompt-errors.js';
 import { escapeDoubleQuoted } from '../os/os-commands.js';
@@ -187,7 +188,7 @@ export class AgyProvider implements ProviderAdapter {
     const escapedFolder = escapeDoubleQuoted(folder);
     const normalizedFolder = folder.replace(/\\/g, '/');
     const fullPromptPath = path.posix.join(normalizedFolder, promptFile);
-    let instruction = `Your task is described in ${fullPromptPath}. Read that file first, then execute the task.`;
+    let instruction = taskInstruction(fullPromptPath, !!resuming);
     if (inv) {
       instruction = `[${inv}] ${instruction}`;
     }

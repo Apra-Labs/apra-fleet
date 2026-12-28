@@ -10,7 +10,7 @@ wire-level detail architecture.md deliberately leaves loose.
 
 Source files: `src/supervisor/api.mjs`, `server.mjs`, `dashboard.mjs`,
 `backlog.mjs`, `history.mjs`, `ledger.mjs`, `fleet-members.mjs`,
-`dolt-mutex.mjs`, `id-allocator.mjs`, `proxy.mjs`, `reconcile.mjs`,
+`dolt-mutex.mjs`, `id-allocator.mjs`, `cloud-orders.mjs`, `proxy.mjs`, `reconcile.mjs`,
 `history-view.mjs`, `log-view.mjs`, `self-log.mjs`, wired together in
 `bin/serve.mjs`.
 
@@ -19,7 +19,8 @@ Source files: `src/supervisor/api.mjs`, `server.mjs`, `dashboard.mjs`,
 Every non-GET/HEAD/OPTIONS supervisor route -- `POST /api/sprints`,
 `/api/sprints/:id/decisions/:decisionId`, `/api/sprints/:id/stop`,
 `/api/shutdown`, `/api/reservations/:sprintId/force-release`, the
-`/api/dolt-push-mutex/*` and `/api/child-id-allocator/*` routes, and the
+`/api/dolt-push-mutex/*`, `/api/child-id-allocator/*`, `/api/cloud-orders/*` and
+`/api/cloud-runs/*` routes, and the
 `/sprints/:id/live/{stop,pause,resume,save_logs}` and
 `/sprints/:id/live/extensions/:extId/actions/:actionId` proxy actions -- is
 checked by the single dispatcher in `server.mjs` (helper:
@@ -105,8 +106,10 @@ one with no role. Unsigned loopback callers get the local operator as above.
 
 ## POST /api/sprints: the full precondition order
 
-`launch()` in `api.mjs` runs these checks strictly in order; any failure
-short-circuits before anything downstream runs:
+`launch()` in `api.mjs` runs these checks strictly in order. The first failure
+decides the status, the `error` text and the `field`. The launch then changes
+nothing more; it only goes on to list what else is wrong in `findings` (see
+"Set-up check" below):
 
 1. **Request-shape validation** (`validateLaunchRequest`) -- first, the body's
    top-level keys are checked against one explicit allowlist (`issue`,
@@ -247,6 +250,10 @@ short-circuits before anything downstream runs:
    which is why a large epic could stall this endpoint for minutes before it
    answered. The `--all` is required for correctness, not speed: without it a
    closed intermediate parent hides its open subtree from the overlap check.
+4b. **Set-up check** -- an `error` finding of the member probes that none of
+   the steps above refused -> `409` without a `field`, `error` = `the sprint
+   set-up check found <n> problem(s) ...`. The probes run before step 3, so
+   nothing slow sits between the overlap guards and the claim.
 5. **`ledger.claim()`** -- atomically reserves both axes (member set AND
    issue-scope root) in one disk write, so they always claim/release
    together. The generated `sprintId` (`<issue>-<uuid>`) is minted BEFORE
@@ -258,6 +265,70 @@ short-circuits before anything downstream runs:
 
 Both overlap guards (steps 3 and 4) run strictly before `ledger.claim()`, so
 a launch rejected on either axis leaves the ledger completely untouched.
+
+## Set-up check: POST /api/sprints/check
+
+Takes the body of `POST /api/sprints` and answers `200` with every problem at
+once. It reserves, releases, pulls and starts nothing
+(`src/supervisor/sprint-check.mjs`). Role in `trusted-front` mode: `operator`,
+as for the launch.
+
+```json
+{ "ok": false,
+  "findings": [
+    { "code": "member_not_registered", "member": "m2", "level": "error", "sentence": "..." }
+  ],
+  "notes": ["..."] }
+```
+
+- `code` is stable; `sentence` says what is wrong and what to do. `member` is
+  only there when the finding is about one member; `members` lists them for
+  `origin_differs`, `base_branch_missing` and `base_branch_unverified`.
+- `error`: the sprint would stop on it. `warning`: it may matter, it could not
+  be checked, or the launch repairs it. `ok` is false when there is an `error`.
+- `notes`: what a clean result does not prove. A credential that is present is
+  no proof that the provider accepts it.
+
+`POST /api/sprints` uses the same check: `findings` is in the `201` answer
+and in a refusal, and warnings of the member probes are also in `warnings`
+(except `deploy_file_missing` and `playbook_missing`). A
+wrong request and a backlog member that is not ready are refused at once,
+without probes.
+
+All members are read in parallel, over one connection to the fleet server,
+within 8 seconds for a launch and 30 seconds for the check route. What has not
+answered by then is a `check_not_finished` warning, which is normal on a slow
+connection. A member that is offline
+gets no command, so a stopped cloud machine is not started. The beads database
+of a member that another sprint holds is not opened.
+
+A `roleMap` entry names a member as the fleet server accepts it: by id, or by
+name in any letter case. `members` needs the exact names.
+
+With `allowMissingMembers`, a `backlog`, `deployer`, `integ-test-runner` or
+`regression-test-runner` entry whose members are all unregistered is an error;
+any other role goes to the default members, with a warning.
+
+| Subject | Codes |
+|---|---|
+| Request | `request_invalid`, `branch_same_as_base`, `role_map_invalid`, `tier_not_served`, `relaunch_gate` |
+| Backlog member | `backlog_member_not_ready`, `backlog_member_unverified`, `backlog_member_mismatch` |
+| Fleet server | `fleet_server_stopped`, `member_list_unavailable` |
+| Registration and roles | `member_not_registered`, `role_without_member`, `kb_maintainer_not_in_members` |
+| Member state | `member_offline`, `member_busy`, `member_in_use`, `stale_reservation`, `llm_credential_missing` |
+| Repository | `origin_unreadable`, `origin_differs`, `base_branch_missing`, `base_not_a_branch`, `base_branch_unverified`, `git_provider_mismatch` |
+| Files on the base branch | `deploy_file_missing`, `playbook_missing`, `base_files_unverified`, `teardown_missing`, `teardown_not_runnable`, `teardown_unchecked` (warnings only: deploy.md's Teardown) |
+| Tools and beads | `tool_missing`, `tool_version`, `beads_other_project`, `beads_setup_needed`, `beads_not_pushed`, `beads_push_unverified`, `beads_size` |
+| Items | `item_not_found`, `item_in_use`, `item_closed`, `items_all_closed`, `items_unverified` |
+| The check itself | `check_failed`, `check_not_finished` |
+
+The check route judges items on the supervisor's last copy of the tracker,
+because it does not pull: a missing or closed item is a warning there. The
+launch reads the tracker again and refuses.
+
+Not checked: whether the provider accepts the LLM credential, usage limits,
+the right to push, a sprint branch that has diverged, and whether an item is
+ready to be worked on.
 
 ## "Deterministic terminal reason" (the relaunch gate's trigger)
 
@@ -333,14 +404,22 @@ presenting overlap checks as ground truth. See `docs/architecture.md`
 These are two different operator actions, easy to confuse:
 
 - **`POST /api/sprints/:id/stop`** is COOPERATIVE: it proxies to the still-
-  live child's own `/stop` endpoint and asks it to wind down gracefully. It
+  live child's own `/stop` endpoint and asks it to wind down. The child ends
+  the prompts of this sprint on its members (never a manual prompt or another
+  sprint's), runs `deploy.md`'s Teardown for a deploy whose teardown has not
+  run yet (up to 30 s), gives its other open fleet calls 10 s to finish and
+  cancels the rest, releases its members and exits, without the failure grace. It
   requires the reservation to still resolve to a reachable port (`409` if
   not); it does NOT release the ledger reservation itself -- that happens
   later, normally, once the child actually exits and the watchdog/spawner
   observe it.
-- **`POST /api/reservations/:sprintId/force-release`** is UNCONDITIONAL: it
-  releases both ledger axes immediately regardless of whether the child is
-  still alive, and best-effort SIGKILLs the child if a pid was recorded. Use
+- **`POST /api/reservations/:sprintId/force-release`** is UNCONDITIONAL, and
+  is what the dashboard's Stop and Restart buttons call. It first asks the
+  child to stop as above and waits up to 90 s for it to exit. If the child does
+  not answer or exit, it is SIGKILLed (best effort) and the supervisor ends the
+  sprint's prompts itself. Then it releases both ledger axes. The answer
+  therefore can take over a minute; a second request for the same sprint
+  meanwhile joins the first. Use
   this to recover a wedged reservation whose child is
   unresponsive to the cooperative stop, or already gone but never observed
   as released. It records a `force-released` history event and echoes back
@@ -361,6 +440,77 @@ These are two different operator actions, easy to confuse:
   fleet server refused). This is how an older-version holder written as a
   branch name, or a dead sprint launched directly from the CLI, is cleared.
   It is still `404` when neither the ledger nor any member holds the id.
+
+**When a prompt cannot be shown to have ended**, the stop finishes anyway and
+names the member: in the run log, in the `stop` field of `GET
+/api/sprints/:id`, of the `force-released` event and of the force-release
+`audit`, and in a red notice on the dashboard. `stop` is `{ endedAt, members:
+[{ member, outcome, detail }], notEnded: [<member>] }`. Two outcomes count as
+not ended:
+
+- `not_confirmed`: a prompt of this sprint was found and could not be ended
+  (member unreachable, relay member, interactive session). The member may still
+  be working; the fleet server keeps it busy until the prompt ends. Restart asks
+  before it starts the new sprint; on Cancel the notice keeps a button that
+  starts it later with the same values.
+- `unknown`: the fleet server could not tell (it is gone, or older and without
+  this check), so perhaps no prompt was running. Restart goes on.
+
+Nothing new holds the member: a launch is not refused for it.
+
+The `force-released` event also carries `launch` (`branch`, `base`, `goal`,
+`maxCycles`, `dispatchTimeoutS`, `tierPolicy`, `tierOverrides`). When the answer
+of a force-release gets lost, for example to a gateway that gives up before the
+stop is done, the dashboard reads the outcome and these values from `GET
+/api/sprints/:id` and goes on.
+
+## Sprint orders of the cloud
+
+The fleet server of a computer that is joined to a cloud workspace verifies the
+signed orders and brings them here. These routes are for it only: an identity
+that a front asserts is refused, whatever its role. Without an order nothing
+here is used, and no file is written.
+
+- `GET /api/cloud-orders`: `{ version, storeId, supervisor, reserved, strays,
+  damaged?, noBacklog? }`. `damaged` is the path of a `cloud-orders.json` that cannot be used.
+  `supervisor` is the backlog member, `null` while it is not ready (`noBacklog`:
+  there is no beads database, so it never will be); `reserved`
+  the sprints with their members; `strays` sprints with the id of an order that
+  this supervisor has no record of.
+- `POST /api/cloud-orders/:orderId/check`, body `{ runId, supervisor, launch,
+  retryFailed? }`: whether a start would go through. `launch` takes a part of the
+  fields of `POST /api/sprints`; none that switches a check off.
+- `POST /api/cloud-orders/:orderId/start`, the same body and the `storeId` of the
+  check. **One order starts at most one process.** The sprint id is
+  `cloud-<orderId>`, and it is written to `cloud-orders.json` in the data dir
+  before the process is created. The same request again, also after a restart or
+  a kill of the supervisor, answers what became of the sprint.
+- `GET /api/cloud-orders/:orderId`: `phase` is `none` (no process was created),
+  `starting`, `not_started`, `running`, `ended` (with `end`) or `unknown` (it
+  cannot be told now, for example because the processes cannot be listed).
+- `POST /api/cloud-runs/:runId/stop`, body `{ orderIds? }` (the start orders of
+  the run that the caller knows): remembers the run as stopped, so that a
+  start of it that comes later is refused, and force-releases its sprint.
+  An order id without a trace here is looked for among the processes.
+  `ended: false` means that its process may still run. Asking again is harmless.
+
+A refusal has a `code`: `stopped`, `already_started`, `last_start_failed` (with
+`failedItems`), `requirements_file_refused`, `supervisor_other`,
+`supervisor_starting`, `orders_damaged`, `orders_unavailable` (the file is not the
+one of the check) or `request_invalid`; a refusal of the launch itself has its
+`findings`. A sprint that is started here while the order is written down keeps its
+members: the order is refused with the finding `member_in_use` and may be asked again.
+
+`last_start_failed` is the relaunch gate for an order: the last start of an item,
+by an order or here, ended in a way that another start would repeat, or an order
+started and no process was created. `retryFailed:
+true` passes the gate for that order. A failed start by an order never makes a
+start here ask for `overrideRelaunchGate`.
+
+A damaged `cloud-orders.json` is never replaced: the orders wait, and sprints
+started here are not affected. The log of the supervisor names the file. Make sure
+that no sprint whose id begins with `cloud-` runs, delete the file, and restart the
+supervisor.
 
 ## Stale server-side reservations
 
@@ -610,9 +760,19 @@ of the response, on both read paths: while the ledger reservation is still
 held (from the persisted terminal state's `result`), and after the watchdog
 has released it (from the durable `finished` history event, which carries
 `resultStatus` and `warnings`). `resultStatus` is `success` or
-`success-with-warnings`; the latter is returned when the branch was pushed but
-the PR was not opened for a VCS auth failure, and `warnings` then holds the
-reason (e.g. `PR not opened: VCS auth failure ... auth-failure`). The verdict
+`success-with-warnings`; the latter is returned for a PASS when
+1. the branch was pushed but the PR was skipped (reason `auth-failure`,
+   `pr-response-unmapped` or `create-failed`),
+2. the last beads changes did not reach the shared remote, or
+3. an instance may still be up (the PR was opened as usual): a `deploy.md`
+   Teardown failed, or was not run although `deploy.md` has a `Check:` line or
+   could not be read, or an instance an earlier sprint left could
+   not be torn down, or only the current Teardown passed for it, which may have
+   stopped something else.
+
+`warnings` holds each reason (e.g. `PR not opened: VCS auth failure ...
+auth-failure`, or `Teardown FAILED on <member> ...`); read it
+before reporting a missing PR. The verdict
 is unchanged (a PASS stays PASS) and `success-with-warnings` is a success, not
 a failure. `warnings` is omitted when empty. Terminal sprints are not listed
 by `GET /api/sprints` (live only); read them by id.

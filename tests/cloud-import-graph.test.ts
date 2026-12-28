@@ -81,12 +81,20 @@ describe('static imports of cloud modules', () => {
     expect(graph.get('tools/list-members.ts')!.dynamics.filter((d) => isCloud(d.target)).every((d) => d.guarded)).toBe(true);
   });
 
-  it('the secret sync does not need the backlog snapshots: it loads them lazily only', () => {
-    const optional = (f: string) => f.startsWith('services/cloud-beads-');
+  it('the secret sync does not need the backlog snapshots, the cloud outbox, the sprint views or the sprint orders: it loads them lazily only', () => {
+    const optional = (f: string) => /^services\/cloud-((beads|sprint|order)-|orders\.ts|outbox\.ts)/.test(f);
     const seen = new Set<string>(['services/cloud-secret-sync.ts']);
     for (const f of seen) for (const t of graph.get(f)?.statics ?? []) seen.add(t);
     expect([...seen].filter(optional)).toEqual([]);
-    expect(graph.get('services/cloud-secret-sync.ts')!.dynamics.map((d) => d.target)).toEqual(['services/cloud-beads-sync.ts']);
+    expect(graph.get('services/cloud-secret-sync.ts')!.dynamics.map((d) => d.target).filter(isCloud)).toEqual(['services/cloud-orders.ts', 'services/cloud-order-device.ts', 'services/cloud-outbox.ts', 'services/cloud-beads-sync.ts', 'services/cloud-clone-use.ts', 'services/cloud-outbox.ts', 'services/cloud-texts-secrets.ts', 'services/cloud-sprint-sync.ts', 'services/cloud-sprint-texts.ts']);
+    // Nothing else loads the orders, and they need neither the snapshots nor the views.
+    const loads = (f: string) => [...graph.get(f)!.statics, ...graph.get(f)!.dynamics.map((d) => d.target)];
+    expect(files.filter((f) => loads(f).includes('services/cloud-orders.ts'))).toEqual(['services/cloud-secret-sync.ts']);
+    const byOrders = new Set<string>(['services/cloud-orders.ts']);
+    for (const f of byOrders) for (const t of graph.get(f)!.statics) byOrders.add(t);
+    expect([...byOrders].filter((f) => /^services\/cloud-(beads|sprint)-/.test(f))).toEqual([]);
+    // The snapshots do not need the views either.
+    expect(graph.get('services/cloud-beads-sync.ts')!.statics.filter((t) => t.startsWith('services/cloud-sprint-'))).toEqual([]);
   });
 
   it('join loads what runs after the credential is stored lazily, inside try/catch', () => {

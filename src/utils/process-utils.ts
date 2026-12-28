@@ -23,7 +23,7 @@ export function isApraFleetCommandLine(cmd: string): boolean {
 // processes without admin and avoids a PEB walk and the WOW64 bitness
 // problem. WMI (Get-CimInstance Win32_Process) is Access denied for a key-auth
 // SSH user, which is why this runs first. Prints the command line, or nothing.
-const NATIVE_CMDLINE_CS = [
+export const NATIVE_CMDLINE_CS = [
   'using System; using System.Runtime.InteropServices;',
   'public static class FleetCmd {',
   '  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);',

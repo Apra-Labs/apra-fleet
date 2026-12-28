@@ -58,6 +58,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
  */
 export const GUARDED_MODULES = [
     'runner.js',
+    // deploy.md Teardown (the engine runs it), the per-cycle record of the
+    // Final Review and the Plan skip test. teardown.mjs holds the exec
+    // adapter's one command() call site.
+    'teardown.mjs',
+    'cycle-ledger.mjs',
+    'plan-skip.mjs',
     'vcs-auth.mjs',
     'mcp-result.mjs',
     'member-target.mjs',
@@ -70,6 +76,7 @@ export const GUARDED_MODULES = [
     // vcs_credential_exec selected by repository URL (older-server fallback
     // to the label) and the log-safe "credential used" line.
     'vcs-credential-use.mjs',
+    'app-sign-in-renewal.mjs',
     'abort.mjs',
     'branch-ensure.mjs',
     'prompts.mjs',
@@ -78,6 +85,9 @@ export const GUARDED_MODULES = [
     'backlog-role.mjs',
     'git-sync.mjs',
     'coordination.mjs',
+    // Ends a stopped sprint's prompts through the fleet's stop_prompt tool; no
+    // command() or agent() site.
+    'sprint-stop.mjs',
     'kb.mjs',
     // Per-repository kb_maintainer selection. Issues no fleet call itself
     // (every member access is injected by runner.js), registered so a future

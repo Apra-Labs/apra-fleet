@@ -162,7 +162,7 @@ describe('confirmed stall kills the wedged remote process (apra-fleet-6z8.2)', (
     const entry = getStallDetector().getEntry(member.id);
     expect(entry).toBeDefined();
 
-    // The pid the FLEET_PID marker records (ssh.ts/strategy.ts setStoredPid).
+    // The pid the FLEET_PID marker records (execute-prompt.ts onPidCaptured).
     setStoredPid(member.id, 4242);
     entry!.onStall!();
     await new Promise(r => setTimeout(r, 20));

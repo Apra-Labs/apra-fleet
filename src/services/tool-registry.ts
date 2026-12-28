@@ -13,6 +13,7 @@ import { readKbToolProfileFromDisk } from './knowledge/kb-config.js';
 import { FULL_KB_TOOL_PROFILE, kbToolAllowedByProfile, type KbToolProfile } from './kb-tool-profile.js';
 import { logWarn } from '../utils/log-helpers.js';
 import { createToolLoader } from './tool-loader.js';
+import { advertiseToolSchema } from './tool-json-schema.js';
 import { deviceUsesCloud } from './cloud-joined.js';
 import { getAllAgents } from './registry.js';
 import { recordToolError } from './error-registry.js';
@@ -81,6 +82,25 @@ function scopeGatedServer(base: McpServer, scope: ToolScope): McpServer {
 }
 
 /**
+ * Wrap the server so tools/list shows every tool registered below with this
+ * repo's JSON Schema rules (src/services/tool-json-schema.ts). Registration
+ * itself is forwarded unchanged; test doubles that return nothing are left alone.
+ */
+function schemaAdvertisingServer(base: McpServer): McpServer {
+  return new Proxy(base, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if ((prop !== 'tool' && prop !== 'registerTool') || typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        const registered = value.apply(target, args) as { inputSchema?: unknown } | undefined;
+        advertiseToolSchema(registered?.inputSchema);
+        return registered;
+      };
+    },
+  });
+}
+
+/**
  * The KB tool profile a FULL session registers under, read when the session
  * registers its tools (so a change takes effect on reconnect). An unreadable
  * or invalid profile setting falls back to full with a logged warning rather
@@ -126,7 +146,7 @@ function createRootsCache(baseServer: McpServer): SessionRootsCache {
  * FULL (every tool), which is also what the stdio path uses.
  */
 export async function registerAllTools(baseServer: McpServer, scope: ToolScope = FULL_TOOL_SCOPE): Promise<void> {
-  const server = scopeGatedServer(baseServer, scope);
+  const server = schemaAdvertisingServer(scopeGatedServer(baseServer, scope));
   const sessionMemberId = scopeMemberId(scope);
   const engineOrigin = scopeIsEngineOrigin(scope);
   // Recorded on each error-registry entry, so execute_prompt's toolErrors can
@@ -191,6 +211,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   const { respondToMessageSchema, respondToMessage } = await tools.load('respond_to_message', () => import('../tools/respond-to-message.js'));
   const { sessionStatsSchema, sessionStats } = await tools.load('session_stats', () => import('../tools/session-stats.js'));
   const { queryErrorsSchema, queryErrors } = await tools.load('query_errors', () => import('../tools/query-errors.js'));
+  const { sessionRecordSchema, sessionRecord } = await tools.load('session_record', () => import('../tools/session-record.js'));
   const { handleCodeGraph, handleCodeImpact, handleCodeQuery, handleCodeContext, handleCodeMap, handleCodeFlow, handleCodeTests, handleCodeReindex, handleCodeStatus, codeReindexSchema, codeStatusSchema, codeGraphSchema, codeImpactSchema, codeQuerySchema, codeContextSchema, codeMapSchema, codeFlowSchema, codeTestsSchema, resolveCodeSelf, CODE_SELF_NOTE } = await tools.load('code_*', () => import('../tools/code-intelligence.js'));
   const { enrichContextWithKb } = await tools.load('code_context', () => import('../tools/code-intelligence-kb-enrich.js'));
   const { recordUsage } = await tools.load('code_*', () => import('../tools/code-intelligence-telemetry.js'));
@@ -457,6 +478,7 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   if (tools.has('version')) server.tool('version', 'Returns the installed apra-fleet server version', versionSchema.shape, wrapTool('version', () => version()));
   if (tools.has('session_stats')) server.tool('session_stats', "Return a member's kb_* and code_* tool call counts on this server (aggregated across the member's sessions, engine-origin sessions excluded) plus the time counting started. On a member session it reports the calling member.", sessionStatsSchema.shape, wrapTool('session_stats', (input) => sessionStats(input as any)));
   if (tools.has('query_errors')) server.tool('query_errors', "Return this server's recorded tool-call errors for one member in the last since_seconds seconds, as JSON {member, since_seconds, total, entries}. Each entry is {at, member, source, origin, tool, code, reason}: a typed E-* code (E-UNTYPED for any other thrown error), never the call's arguments or message text. origin is engine for a session the engine opened as the member (e.g. apra-fleet call) and session for any other; filter by origin, code or tool. The registry is in memory (about 1000 entries or 24 hours) and reads never clear it. On a member session only the calling member may be read.", queryErrorsSchema.shape, wrapTool('query_errors', (input) => queryErrors(input as any)));
+  if (tools.has('session_record')) server.tool('session_record', "Return what one LLM session on a member really did, as JSON {session_id, started_at, tool_calls}, read from the log its CLI keeps: when the session began, and each tool call as {tool, ok, refused, answer}. refused: the CLI did not let it run. Use it to prove that a session was new or that tools worked, instead of asking the model. answer is present only with include_answers. Built-in tools have one name for every provider: read_file, search_text, find_files, run_command, write_file, start_agent, use_web. Only claude members for now.", sessionRecordSchema.shape, wrapTool('session_record', (input) => sessionRecord(input as any)));
 
   // Permissions
   if (tools.has('compose_permissions')) server.tool('compose_permissions', 'Set up and deliver the right permissions to a member for their role or tags. Automatically tailors permissions to the project type. Pass tags (e.g. ["doer","gpu"]) to layer custom tag profiles additively on top of the base role; a doer/reviewer tag sets the primary mode and wins over role. A compose under the same role keeps the member\'s existing allow rules; reset:true or a role/tag change replaces them, naming each removed rule. Use grant to add specific permissions (recorded in the ledger). Use stacks to declare stacks detection misses. Use dry_run to read the composed and current allow lists without writing anything.', composePermissionsSchema.shape, wrapTool('compose_permissions', (input) => composePermissions(input as any)));
@@ -466,11 +488,11 @@ export async function registerAllTools(baseServer: McpServer, scope: ToolScope =
   if (tools.has('monitor_task')) server.tool('monitor_task', 'Check status of a long-running background task on a cloud member. Optionally stop the cloud instance automatically when the task completes.', monitorTaskSchema.shape, wrapTool('monitor_task', (input) => monitorTask(input as any)));
 
   // Agent Lifecycle
-  if (tools.has('stop_prompt')) server.tool('stop_prompt', 'Kill the active LLM process on a member. Always call TaskStop on the dispatching background agent after calling this.', stopPromptSchema.shape, wrapTool('stop_prompt', (input) => stopPrompt(input as any)));
+  if (tools.has('stop_prompt')) server.tool('stop_prompt', 'Kill the active LLM process on a member. With sprint_id, only a prompt of that sprint. Always call TaskStop on the dispatching background agent after calling this.', stopPromptSchema.shape, wrapTool('stop_prompt', (input) => stopPrompt(input as any)));
 
   // Credential Store
   if (tools.has('credential_store_set')) server.tool('credential_store_set', 'Collect a secret from the user out-of-band and store it. A new name is stored persistently with network policy allow for all members, like apra-fleet secret --set NAME. On an existing secret only the value changes, plus any field passed explicitly. Returns the name and tier it was stored in. Use {{secret.NAME}} tokens in execute_command to inject the value.', credentialStoreSetSchema.shape, wrapTool('credential_store_set', (input) => credentialStoreSet(input as any)));
-  if (tools.has('credential_store_list')) server.tool('credential_store_list', 'List all stored credentials (names and metadata only, no values). An entry stored with the removed confirm policy reads as allow and carries migrated_from: confirm until its policy is set explicitly.', credentialStoreListSchema.shape, wrapTool('credential_store_list', () => credentialStoreList()));
+  if (tools.has('credential_store_list')) server.tool('credential_store_list', 'List all stored credentials (names and metadata only, no values). An entry stored with the removed confirm policy reads as allow and carries migrated_from: confirm until its policy is set explicitly. A secret of the joined cloud workspace has scope cloud; wins (cloud or local) says which one is used when a local secret has the same name, and unavailable why a secret cannot be used now.', credentialStoreListSchema.shape, wrapTool('credential_store_list', () => credentialStoreList()));
   if (tools.has('credential_store_delete')) server.tool('credential_store_delete', 'Delete a named credential from the store (both session and persistent tiers).', credentialStoreDeleteSchema.shape, wrapTool('credential_store_delete', (input) => credentialStoreDelete(input as any)));
   if (tools.has('credential_store_update')) server.tool('credential_store_update', 'Update metadata (members, TTL, network policy) on an existing credential without re-entering the secret.', credentialStoreUpdateSchema.shape, wrapTool('credential_store_update', (input) => credentialStoreUpdate(input as any)));
 

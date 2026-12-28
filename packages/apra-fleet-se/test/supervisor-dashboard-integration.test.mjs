@@ -182,6 +182,7 @@ describe('dashboard integration (apra-fleet-eft.6.6) -- stack, backlog, launch, 
         // place of bin/cli.mjs -- a genuine detached OS process, not an in-test
         // http.createServer, satisfies case (e)'s "real child process".
         spawner = createSpawner({
+            basePort: 19581, // not the default: other test files probe it at the same time
             command: process.execPath,
             cliPath: VIEWER_FIXTURE,
             env: { ...process.env, APRA_FLEET_DATA_DIR: dataDir },

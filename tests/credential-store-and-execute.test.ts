@@ -163,6 +163,18 @@ describe('execute_command: {{secret.NAME}} token resolution', () => {
     expect(mockExecCommand).not.toHaveBeenCalled();
   });
 
+  it.each(['secret', 'secure'])('a value with dollar signs reaches the command unchanged ({{%s.NAME}})', async (kind) => {
+    const value = 'a$$b$&c$`d$1e$';
+    credentialSet('dollarTok', value, false, 'allow');
+    const member = makeTestAgent({ os: 'linux' });
+    addAgent(member);
+    mockExecCommand.mockResolvedValue({ stdout: 'ok', stderr: '', code: 0 });
+    // Quoted, the value ends in $' -- which would be a pattern too.
+    await executeCommand({ member_id: member.id, command: `echo {{${kind}.dollarTok}} end`, timeout_s: 5 });
+    expect(mockExecCommand.mock.calls[0][0]).toContain(`eval 'echo '\\''${value}'\\'' end'`);
+    credentialDelete('dollarTok');
+  });
+
   it('resolves tokens in restart_command as well (H1)', async () => {
     const name = `restartTok${Date.now()}`;
     credentialSet(name, 'restart-secret', false, 'allow');

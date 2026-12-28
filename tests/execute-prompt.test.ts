@@ -1834,7 +1834,7 @@ describe('dispatch-exception retry -- process-tree termination on kill (apra-fle
       .mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 })  // writePromptFile
       .mockImplementationOnce((_cmd: string, _timeout?: number, _maxTotal?: number, onPidCaptured?: (pid: number) => void) => {
         // Simulate the prior CLI invocation's PID being captured mid-flight
-        // (as the real ssh strategy does via setStoredPid + onPidCaptured,
+        // (as the real strategies do via onPidCaptured,
         // src/services/strategy.ts), then the call times out before the
         // process exits -- mirroring a backgrounded server left running as
         // an orphan across the retry (the apra-fleet-eft.13 cascade).
@@ -2870,15 +2870,15 @@ describe('context-headroom admission gate at the execute_prompt boundary (apra-f
           total_tokens: 150,
         },
       });
-      mockExecCommand.mockResolvedValue({
-        stdout: agyOutput,
-        stderr: '',
-        code: 0,
-      });
+      mockExecCommand.mockImplementation((async (_cmd: string, _t?: number, _m?: number, onPid?: (pid: number) => void) => {
+        onPid?.(4343);
+        return { stdout: agyOutput, stderr: '', code: 0 };
+      }) as any);
 
       const result = await executePrompt({ member_id: agyMember.id, prompt: 'task', session_id: 'agy-expected-id', timeout_s: 5 });
       expect(result.structuredContent?.reason).toBe('session_not_found');
       expect(result.structuredContent?.isError).toBe(true);
+      expect(getStoredPid(agyMember.id)).toBeUndefined();
       expect((result.structuredContent as any)?.returnedSessionId).toBe('agy-different-id');
       expect(isKnownSession(agyMember.id, 'agy-different-id')).toBe(true);
       expect((result.structuredContent as any)?.usage).toEqual({ input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, total_tokens: 150 });
