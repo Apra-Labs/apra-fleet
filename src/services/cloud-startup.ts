@@ -27,7 +27,7 @@
 import fs from 'node:fs';
 import { cloudSyncEnded, deviceCredentialsUnusable, deviceUsesCloud, readDeviceCredentials } from './cloud-joined.js';
 import { readDeviceSyncSwitch, refreshCloudConfig } from './user-config.js';
-import { blockSecretsWithoutCloudStore, cloudSecretsPath } from './cloud-secret-gate.js';
+import { blockSecretsWithoutCloudStore, cloudSecretsBlocked, cloudSecretsPath } from './cloud-secret-gate.js';
 import { anyCloudSignIn } from './vcs-credential-record.js';
 import { removeAllSprintTexts } from './sprint-texts-files.js';
 
@@ -123,7 +123,7 @@ export async function startCloudServices(
   let failedFor: string | null = null;
   if (!sync && blockSecretsWithoutCloudStore()) {
     try { failedFor = readDeviceCredentials()?.credential ?? null; } catch { /* not readable */ }
-    try { log(`cloud secret sync is on but did not start${deviceCredentialsUnusable() ? ' (hub-credentials.json, the cloud credential of this computer, cannot be read; if a restart does not help, run apra-fleet join with a new key)' : ''}: every secret is refused until the server restarts with it working, or with cloud.deviceSync off`); } catch { /* never stops the server */ }
+    try { log(`cloud secret sync is on but did not start${deviceCredentialsUnusable() ? ' (hub-credentials.json, the cloud credential of this computer, cannot be read; if it stays so, run apra-fleet join with a new key, and the sync starts without a restart)' : ''}: every secret is refused until ${deviceCredentialsUnusable() ? 'the sync works' : 'the server restarts with it working'}, or restarts with cloud.deviceSync off`); } catch { /* never stops the server */ }
   }
 
   // Keeps a joined device marked Connected in the cloud (apra-fleet join).
@@ -156,10 +156,13 @@ export async function startCloudServices(
   let liveProblem: string | null = null;
   let liveTries = 0;
   let nextTry = -Infinity;
+  let triedFor: string | null = null;
   /** The heartbeat was accepted while no sync runs: starts it when it was switched on since. Never throws. */
   async function startLive(credential: string): Promise<void> {
     if (stopped || starting || sync || credential === failedFor) return;
-    if (readDeviceSyncSwitch() !== 'on') { liveProblem = null; return; }
+    if (readDeviceSyncSwitch() !== 'on') { liveProblem = null; triedFor = null; return; }
+    // Another join, or switched off and on: not held up by what failed before.
+    if (triedFor !== credential) { triedFor = credential; liveTries = 0; nextTry = -Infinity; }
     if (performance.now() < nextTry || readDeviceCredentials()?.credential !== credential) return;
     starting = true;
     let undoConfig: (() => void) | null = null;
@@ -192,8 +195,9 @@ export async function startCloudServices(
       try { (await (deps.importOutbox ?? (() => import('./cloud-outbox.js')))()).turnOutboxOff(); } catch { /* the next try, or start, sets it */ }
       const wait = Math.min(LIVE_RETRY_MAX_MS, LIVE_RETRY_MS * 2 ** Math.min(liveTries++, 10));
       nextTry = performance.now() + wait - 1000;
-      const text = `The sync is switched on, but could not start: ${why}. Everything there goes on as without it, and it is tried again by itself.`;
-      if (liveProblem !== text) log(`cloud secret sync is switched on but could not start: ${why.split(';')[0]}. Secrets and running sprints go on as before; it is tried again at growing intervals, and when the server restarts`);
+      const blocked = cloudSecretsBlocked();
+      const text = `The sync is switched on, but could not start: ${why}. ${blocked ? 'No secret can be used there until it starts' : 'Everything there goes on as without it'}. It is tried again by itself.`;
+      if (liveProblem !== text) log(`cloud secret sync is switched on but could not start: ${why.split(';')[0]}. ${blocked ? 'Every secret stays refused until it does' : 'Secrets and running sprints go on as before'}; it is tried again at growing intervals, and when the server restarts`);
       liveProblem = text;
     } catch (err) {
       try { log(`cloud heartbeat: could not start again (${reason(err)})`); } catch { /* never stops the server */ }

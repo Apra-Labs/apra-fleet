@@ -20,6 +20,7 @@ import { addAgent, getAllAgents, removeAgent } from '../src/services/registry.js
 import { _resetCache, cloudDeviceSyncSwitchOn } from '../src/services/user-config.js';
 import { CloudSecretStore } from '../src/services/cloud-secret-store.js';
 import type { ChangeChannel } from '../src/services/cloud-change-channel.js';
+import { outboxSwitchOn, turnOutboxOff } from '../src/services/cloud-outbox.js';
 import type { Agent } from '../src/types.js';
 import { FAKE_CREDENTIAL, FAKE_DEVICE, FAKE_WS, startFakeCloud, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
 
@@ -72,6 +73,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   setActiveCloudSecretStore(null);
   resetCloudSecretsBlock();
+  turnOutboxOff();
   await cloud.close();
   for (const a of getAllAgents()) removeAgent(a.id);
   for (const c of credentialList()) credentialDelete(c.name);
@@ -194,6 +196,8 @@ describe('the start while the server runs fails', () => {
     expect(running()).toBe(false);
     // The rest of the server sees the sync as off, as before.
     expect(cloudDeviceSyncSwitchOn()).toBe(false);
+    // Nobody would read what the supervisor puts there.
+    expect(outboxSwitchOn()).toBe(false);
     expect(cloud.writes.filter((w) => w.route === 'secrets')).toEqual([]);
     expect(intervals.map((i) => i.ms)).toEqual([HEARTBEAT_INTERVAL_MS]);
     const n = [cloud.hits.manifest, cloud.hits.bootstrap];
@@ -211,6 +215,56 @@ describe('the start while the server runs fails', () => {
     await until(started);
     expect(running()).toBe(true);
     await until(() => !lastBeat().problems);
+    await until(() => outboxSwitchOn());
+  });
+
+  it('its late parts turn the outbox on only while its store is in use', async () => {
+    join();
+    for (const inUse of [false, true]) {
+      const store = new CloudSecretStore();
+      if (inUse) setActiveCloudSecretStore(store);
+      const { beads, orders } = realCloudSecretSyncDeps((m) => logs.push(m), store);
+      await beads!.idle();
+      expect(outboxSwitchOn()).toBe(inUse);
+      beads!.stop();
+      orders!.stop();
+    }
+  });
+
+  it('a new join is not held up by the waits of the earlier one', async () => {
+    broken = true;
+    await start(failsWhile(async () => ({ startCloudSecretSyncIfEnabled: () => null })));
+    join();
+    switchOnInFile();
+    for (let i = 1; i <= 4; i++) { await beat(); await until(() => imports === i + 1); await new Promise((r) => setTimeout(r, 50)); clock += LIVE_RETRY_MS * 2 ** (i - 1); }
+    await beat();
+    await until(() => imports === 6);
+    await new Promise((r) => setTimeout(r, 50));
+    broken = false;
+    await beat();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(imports).toBe(6);
+    cloud.setAcceptedCredentials(['second']);
+    join('second');
+    await beat();
+    await until(started);
+  });
+
+  it('what still removes the earlier cloud secrets is stopped before the sync starts, and the outbox is off after a failure', async () => {
+    const order: string[] = [];
+    join();
+    fs.writeFileSync(CONFIG, '{"cloud":{"deviceSync":false}}');
+    fs.writeFileSync(cloudSecretsPath(), 'left');
+    await start({
+      importSignIns: async () => ({ endCloudSecrets: () => ({ stop: () => { order.push('stopped'); } }) }) as never,
+      importOutbox: async () => ({ turnOutboxOff: () => { order.push('outbox off'); } }),
+      importSync: (async () => ({ startCloudSecretSyncIfEnabled: (_l: unknown, live?: boolean) => { if (live) order.push('start'); return null; } })) as unknown as CloudStartupDeps['importSync'],
+    });
+    order.length = 0;
+    switchOnInFile();
+    await beat();
+    await until(() => logs.some((l) => l.includes('could not start')));
+    expect(order).toEqual(['stopped', 'start', 'outbox off']);
   });
 
   it.each([[true], [false]])('it throws after its first pull began (live %s): that pull goes no further', async (live) => {
@@ -238,6 +292,12 @@ describe('the start while the server runs fails', () => {
     expect(cloudSecretsBlocked()).toBe(true);
     cloud.setAcceptedCredentials(['second']);
     join('second');
+    // The first try fails: still refused, and nobody is told otherwise.
+    cloud.faults.push({ route: 'manifest', mode: 'status', status: 500, code: 'internal' });
+    await beat();
+    await until(() => logs.some((l) => l.includes('Every secret stays refused')));
+    expect(cloudSecretsBlocked()).toBe(true);
+    clock += LIVE_RETRY_MS;
     await beat();
     await until(started);
     expect(cloudSecretsBlocked()).toBe(false);

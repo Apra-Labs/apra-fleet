@@ -75,7 +75,7 @@ import {
   type CloudSecretEntry,
 } from './cloud-secret-store.js';
 import { isCloudSecretEntry } from './cloud-secret-file.js';
-import { cloudSecretsPath, setCloudSignInsListener } from './cloud-secret-gate.js';
+import { activeCloudSecretStore, cloudSecretsPath, setCloudSignInsListener } from './cloud-secret-gate.js';
 import { createCloudSignIns, signInTimers, type CloudSignIns } from './cloud-secret-signins.js';
 import { logSafe, readJsonCapped, readRefusal } from './cloud-http.js';
 import { createDeviceUploader, type DeviceUploadContext, type UploadOutcome } from './cloud-device-upload.js';
@@ -1068,7 +1068,8 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
     const [{ beadsMemberRunner, createCloudBeadsSync }, { createCloneUseCheck }, outbox, { deviceSecrets }] = await Promise.all([import('./cloud-beads-sync.js'), import('./cloud-clone-use.js'), import('./cloud-outbox.js'), import('./cloud-texts-secrets.js')]);
     const secretValues = () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction, () => deviceSecrets({ store, readCredentials: readDeviceCredentials }));
     // Cloud device sync runs: the supervisor of this user may hand its backlog export over.
-    outbox.turnOutboxOn(log);
+    // Not before a sync that starts while the server runs has all it needs: then its first detection does it.
+    if (activeCloudSecretStore() === store) outbox.turnOutboxOn(log);
     const timers = { setTimeout: (fn: () => void, ms: number) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }, clearTimeout: (h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>) };
     return withOutbox(await withSprintViews(async (refreshProjects) => {
       const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, createRoleTextResolver, memberInstruction }, { loadCanonicalAgentSet, probeRemoteAgentHashes, remoteAgentsDir }, { installedAgentRelPath }, { getOsCommands }, { getAgentOS, getAgentShell }] = await Promise.all([
