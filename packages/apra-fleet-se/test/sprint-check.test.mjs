@@ -424,13 +424,20 @@ describe('set-up check: time', () => {
     });
 
     test('members are read side by side', async () => {
-        const slow = Object.fromEntries(Object.entries(HEALTHY).map(([k, v]) => [k, async () => { await new Promise((r) => setTimeout(r, 50)); return v; }]));
-        const many = Object.fromEntries(['alice', 'bob', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8'].map((m) => [m, { answers: slow }]));
-        const t0 = Date.now();
+        const busy = new Map();
+        let most = 0;
+        const slowFor = (m) => Object.fromEntries(Object.entries(HEALTHY).map(([k, v]) => [k, async () => {
+            busy.set(m, (busy.get(m) ?? 0) + 1);
+            most = Math.max(most, [...busy.values()].filter((n) => n > 0).length);
+            await new Promise((r) => setTimeout(r, 50));
+            busy.set(m, busy.get(m) - 1);
+            return v;
+        }]));
+        const many = Object.fromEntries(['alice', 'bob', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8'].map((m) => [m, { answers: slowFor(m) }]));
         const r = await setup({ members: many }).check({ members: Object.keys(many) });
-        const ms = Date.now() - t0;
         assert.deepEqual(r.findings, []);
-        assert.ok(ms < 1500, `${ms} ms for 8 members with 7 commands of 50 ms each (2800 ms one after the other)`);
+        // Counted, not timed: a busy machine can take any time.
+        assert.equal(most, 8, 'all 8 members are read at the same time');
     });
 });
 

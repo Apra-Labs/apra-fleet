@@ -280,7 +280,6 @@ export function createBacklogExport(deps = {}) {
 
     async function writeExport(snap) {
         if (bdVersion === null) bdVersion = await runners.readVersion(repoRoot);
-        writtenVersion = bdVersion;
         if (prefix === null || force) prefix = (await runners.readPrefix(repoRoot)) ?? prefix;
         const remoteTip = await runners.readTip(repoRoot);
         const member = deps.backlogMember?.get?.()?.member?.name ?? null;
@@ -356,6 +355,7 @@ export function createBacklogExport(deps = {}) {
         if (!switchOn()) return { written: false, reason: 'off' };
         const out = await writeExport(snap);
         if (out.ok) {
+            writtenVersion = out.header.bdVersion;
             lastHash = hash;
             writtenSeq = startSeq;
             if (forceSeq <= startSeq) force = false;
