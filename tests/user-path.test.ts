@@ -421,12 +421,13 @@ describe.runIf(usable)('Linux and macOS', () => {
   it.runIf(!WIN_HOST)('a new interactive bash finds the bare name; one that is not interactive is unchanged', () => {
     fs.writeFileSync(at('.bashrc'), '# mine');
     step();
+    // BASH_ENV: a bash started by sshd reads .bashrc although it is not interactive.
     const bash = (...args: string[]) => execFileSync('/bin/bash', [...args, 'command -v apra-fleet && apra-fleet; echo "[$PATH]"'],
-      { env: { HOME: home, PATH: '/usr/bin:/bin' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      { env: { HOME: home, PATH: '/usr/bin:/bin', BASH_ENV: at('.bashrc') }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
     const found = bash('--rcfile', at('.bashrc'), '-i', '-c');
     expect(found).toContain('the-installed-one');
     expect(found).toContain(`[/usr/bin:/bin:${home}/.local/bin]`);
-    expect(bash('--rcfile', at('.bashrc'), '-c')).toContain('[/usr/bin:/bin]');
+    expect(bash('-c')).toContain('[/usr/bin:/bin]');
   });
 
   it('a damaged record is ignored, not trusted', () => {

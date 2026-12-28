@@ -128,6 +128,39 @@ function UpdateArgv {
   } catch { Log "install-config.json unreadable: $_" }
   return @('install', '--force', '--llm', $llm, '--skill', $skill, '--workflows', $wf)
 }
+# --- apra-fleet on the user's PATH ---
+# The user Path as stored: %VAR% not expanded, with its kind. Only compared, never recorded.
+function RawUserPath {
+  $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+  $v = if ($k) { $k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } else { $null }
+  $kind = if ($null -ne $v) { $k.GetValueKind('Path').ToString() } else { 'none' }
+  return @{ value = $v; kind = $kind }
+}
+# A new process with the Path that is stored, as a terminal opened after the install gets it.
+function PathSteps($before, $idCmd, $idPs, $idBash, $idReg, $idUninstall) {
+  RefreshPath
+  Run $idCmd 'new-cmd' 'cmd.exe' @('/d', '/c', 'where apra-fleet && apra-fleet --version')
+  Rec $idCmd 'new cmd: apra-fleet --version' $script:RC (Key $script:LOG @('\\apra-fleet\.exe$')) (VerOf $script:LOG)
+  Run $idPs 'new-powershell' 'powershell.exe' @('-NoProfile', '-Command', '(Get-Command apra-fleet).Source; apra-fleet --version; exit $LASTEXITCODE')
+  Rec $idPs 'new PowerShell: apra-fleet --version' $script:RC (Key $script:LOG @('\\apra-fleet\.exe$')) (VerOf $script:LOG)
+  $bash = Join-Path $env:ProgramFiles 'Git\bin\bash.exe'
+  if (Test-Path $bash) {
+    Run $idBash 'new-git-bash' $bash @('-lc', 'command -v apra-fleet && apra-fleet --version')
+    Rec $idBash 'new Git Bash: apra-fleet --version' $script:RC (Key $script:LOG @('/apra-fleet(\.exe)?$')) (VerOf $script:LOG)
+  } else { Rec $idBash 'new Git Bash: apra-fleet --version' '' '' '' 'Git Bash is not on this machine' }
+
+  $bin = Join-Path $FleetHome 'bin'; $now = RawUserPath; $wrong = @()
+  if (-not "$($now.value)".StartsWith("$($before.value)", [StringComparison]::Ordinal)) { $wrong += 'earlier entries changed' }
+  if ($now.kind -ne $(if ($before.kind -eq 'none') { 'ExpandString' } else { $before.kind })) { $wrong += "kind $($before.kind) became $($now.kind)" }
+  $count = @("$($now.value)".Split(';') | Where-Object { $_ -eq $bin }).Count
+  if ($count -ne 1) { $wrong += "$count entries for the bin folder" }
+  Rec $idReg 'user Path in the registry: before + one entry, same kind' $wrong.Count $(if ($wrong) { $wrong -join '; ' } else { "one entry added, kind $($now.kind)" })
+
+  Run $idUninstall 'uninstall' $AF @('uninstall', '--yes', '--force'); $rc = $script:RC
+  $now = RawUserPath
+  $same = [object]::Equals($now.value, $before.value) -and $now.kind -eq $before.kind
+  Rec $idUninstall 'apra-fleet uninstall --yes --force; compare the user Path' ([int](-not $same)) "left behind: $(if ($same) { 'nothing' } else { 'the user Path differs from before the install' })" "uninstall exit $rc"
+}
 function Ok($rc) { return "$rc" -eq '0' }
 
 try {
@@ -142,6 +175,7 @@ try {
       $w = (& where.exe node 2>$null | Out-String).Trim(); $rc = $LASTEXITCODE; if (-not $w) { $w = 'node not on PATH' }; Rec A02 'where node' $rc $w
       Run A03 install-default $CandExe @('install'); Rec A03 'cand install' $RC (Key $LOG @('fleet-se requires', '^Error'))
       if (Test-Path $FleetHome) { Rec A04 'Test-Path ~\.apra-fleet' 1 ("present: " + ((Get-ChildItem $FleetHome -Force | ForEach-Object Name) -join ' ')) } else { Rec A04 'Test-Path ~\.apra-fleet' 0 '~\.apra-fleet absent' }
+      $pathBefore = RawUserPath
       Run A05 install-none $CandExe @('install', '--workflows', 'none'); Rec A05 'cand install --workflows none' $RC (Key $LOG @('installed successfully', '^Error'))
       TaskStep A06 ApraFleet
       HealthStep A07
@@ -149,6 +183,7 @@ try {
       if ($CODE -eq '200') { Shot 'A08-ui' "$BaseUrl/ui" }
       Http GET /api/fleet/members; Rec A09 'GET /api/fleet/members (no credential)' $CODE (Head $BODY 160)
       Run A10 status $AF @('status'); Rec A10 'apra-fleet status' $RC (Key $LOG @('State:'))
+      PathSteps $pathBefore A15 A16 A17 A18 A14
     }
     'B' {
       Run B01 version $CandExe @('--version'); Rec B01 'cand --version' $RC (Key $LOG @('apra-fleet v')) (VerOf $LOG)
@@ -187,6 +222,7 @@ try {
     'U' {
       InstallNode U01
       Run U02 base-version $BaseExe @('--version'); Rec U02 'base --version' $RC (Key $LOG @('apra-fleet v')) (VerOf $LOG)
+      $pathBefore = RawUserPath
       Run U03 base-install $BaseExe @('install'); Rec U03 'base install' $RC (Key $LOG @('installed successfully', '^Error'))
       RefreshPath
       HealthStep U04
@@ -206,10 +242,12 @@ try {
       TaskStep U15 ApraFleet
       Run U16 status $AF @('status'); Rec U16 'apra-fleet status' $RC (Key $LOG @('State:'))
       Run U17 update-check $AF @('update', '--check'); Rec U17 'apra-fleet update --check' $RC (Key $LOG @('up to date', 'Update', 'Error'))
+      PathSteps $pathBefore U22 U23 U24 U25 U21
     }
     'U2' {
       Run V01 base-version $BaseExe @('--version'); Rec V01 'base --version' $RC (Key $LOG @('apra-fleet v')) (VerOf $LOG)
       # Since v0.4.3 a no-Node user holds a core-only install (--workflows none).
+      $pathBefore = RawUserPath
       Run V02 base-install $BaseExe @('install', '--workflows', 'none'); Rec V02 'base install --workflows none (no node)' $RC (Key $LOG @('installed successfully', '^Error'))
       HealthStep V03
       Seed V04
@@ -227,6 +265,7 @@ try {
       Rec V10 'registry.json fi-dummy + secret --list fi_dummy_secret' ([int](-not $m) + [int](-not $s)) "member=$(YesNo $m) secret=$(YesNo $s)"
       TaskStep V11 ApraFleet
       Run V12 status $AF @('status'); Rec V12 'apra-fleet status' $RC (Key $LOG @('State:'))
+      PathSteps $pathBefore V17 V18 V19 V20 V16
     }
     default { Log "unknown pass $Pass" }
   }
