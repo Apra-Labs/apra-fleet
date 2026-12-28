@@ -3,7 +3,8 @@
  *
  * Windows: the fleet bin folder is appended to the user Path in the registry.
  * Linux and macOS: a link in ~/.local/bin and, only when that folder is not on
- * the installer's PATH, a marked block in one start-up file of the user's shell.
+ * the installer's PATH, a marked block in the start-up file of the user's shell
+ * (bash on Linux: also in the login file, when that one does not lead to .bashrc).
  *
  * Rules:
  * - Everything added is recorded in install-config.json. Only what is recorded
@@ -263,24 +264,45 @@ function findBlock(text: string, file: string): { start: number; end: number } |
   return { start, end: endMark + BLOCK_END.length };
 }
 
-interface StartupFile { file: string; block: string; line: string }
+interface StartupFiles {
+  /** The file every interactive shell reads, or on macOS every login bash; made when missing. Null for a shell we do not know. */
+  main: string | null;
+  /**
+   * bash on Linux: a login shell (what SSH gives) does not read .bashrc, but the
+   * first of three other files. 'none' when there is none of them: we never make
+   * one, a new .bash_profile would hide a later .profile. Undefined: `main` is enough.
+   */
+  login?: string | 'none';
+  block: string;
+  line: string;
+}
 
-/** The start-up file for the user's shell; `file` is null for a shell we do not know. */
-function startupFile(d: UserPathDeps): StartupFile | { file: null; line: string } {
+function startupFiles(d: UserPathDeps): StartupFiles {
   const shell = path.posix.basename(d.env.SHELL || d.accountShell() || '');
   const at = (...p: string[]) => path.posix.join(...p);
-  if (shell === 'zsh') return { file: at(d.env.ZDOTDIR || d.home, '.zshrc'), block: SH_BLOCK, line: EXPORT_LINE };
+  if (shell === 'zsh') return { main: at(d.env.ZDOTDIR || d.home, '.zshrc'), block: SH_BLOCK, line: EXPORT_LINE };
   if (shell === 'fish') {
-    return { file: at(d.env.XDG_CONFIG_HOME || at(d.home, '.config'), 'fish', 'conf.d', 'apra-fleet.fish'), block: FISH_BLOCK, line: FISH_LINE };
+    return { main: at(d.env.XDG_CONFIG_HOME || at(d.home, '.config'), 'fish', 'conf.d', 'apra-fleet.fish'), block: FISH_BLOCK, line: FISH_LINE };
   }
   if (shell === 'bash') {
-    if (d.platform !== 'darwin') return { file: at(d.home, '.bashrc'), block: SH_BLOCK, line: EXPORT_LINE };
-    // A login bash reads the first of these that exists: a new .bash_profile would hide the others.
-    const names = ['.bash_profile', '.bash_login', '.profile'];
-    const name = names.find(n => lstat(d, at(d.home, n)) !== null) ?? names[0];
-    return { file: at(d.home, name), block: SH_BLOCK, line: EXPORT_LINE };
+    const login = ['.bash_profile', '.bash_login', '.profile'].map(n => at(d.home, n)).find(f => lstat(d, f) !== null);
+    // Terminals on macOS open login shells.
+    if (d.platform === 'darwin') return { main: login ?? at(d.home, '.bash_profile'), block: SH_BLOCK, line: EXPORT_LINE };
+    return { main: at(d.home, '.bashrc'), login: login ?? 'none', block: SH_BLOCK, line: EXPORT_LINE };
   }
-  return { file: null, line: EXPORT_LINE };
+  return { main: null, block: SH_BLOCK, line: EXPORT_LINE };
+}
+
+/**
+ * What a bash login file does already. Only plain forms are known; anything else
+ * is "nothing", and the block goes in: twice is harmless, it adds the folder only when missing.
+ */
+function loginFileDoes(text: string, home: string): 'path' | 'bashrc' | null {
+  const lines = text.split(/\r?\n/).filter(l => !/^\s*#/.test(l)).join('\n');
+  const dir = `(?:\\$HOME|\\$\\{HOME\\}|${home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`;
+  if (new RegExp(`\\bPATH=[^#\\n]*${dir}/\\.local/bin(?![\\w/.-])`).test(lines)) return 'path';
+  if (new RegExp(`(?:^|[\\s;&|({])(?:\\.|source)[ \\t]+["']?(?:~|${dir})["']?/\\.bashrc(?![\\w/.-])`, 'm').test(lines)) return 'bashrc';
+  return null;
 }
 
 /** lstat, or null when there is nothing at `p`. */
@@ -332,8 +354,8 @@ interface AddOutcome {
   changed: boolean;
   /** Things the user should know, one line each. */
   notes: string[];
-  /** False when the user still has to add a line by hand: a new terminal does not find the bare name yet. */
-  reachable: boolean;
+  /** The new shells that find the bare name. The others need a line that the user adds by hand. */
+  shells: 'all' | 'not-login' | 'login' | 'none';
   /** A start-up file could not be read or written. */
   failed?: boolean;
   /** Another apra-fleet that a bare name runs. */
@@ -349,7 +371,7 @@ const goneNote = (d: UserPathDeps, what: string) =>
 
 function addOnWindows(d: UserPathDeps, record: UserPathRecord): AddOutcome {
   const deadline = Date.now() + REGISTRY_TIME_LIMIT_MS;
-  const out: AddOutcome = { record, changed: false, notes: [], reachable: true, shadow: null };
+  const out: AddOutcome = { record, changed: false, notes: [], shells: 'all', shadow: null };
   const now = d.registry.read(REGISTRY_TIME_LIMIT_MS - RECHECK_TIME_LIMIT_MS);
   const entries = (now.value ?? '').split(';');
   let userPath = now.value ?? '';
@@ -380,7 +402,7 @@ function addOnWindows(d: UserPathDeps, record: UserPathRecord): AddOutcome {
 }
 
 function addOnPosix(d: UserPathDeps, record: UserPathRecord): AddOutcome {
-  const out: AddOutcome = { record: { ...record }, changed: false, notes: [], reachable: true, shadow: null };
+  const out: AddOutcome = { record: { ...record }, changed: false, notes: [], shells: 'all', shadow: null };
   const localBin = path.posix.join(d.home, '.local', 'bin');
   const link = path.posix.join(localBin, 'apra-fleet');
   const removed = (what: string) => out.record.removedByUser?.includes(what) === true;
@@ -409,10 +431,10 @@ function addOnPosix(d: UserPathDeps, record: UserPathRecord): AddOutcome {
   const onPath = pathDirs.includes(localBin);
   try {
     // The bin folder itself on PATH (put there by hand) serves a bare name just as well.
-    addBlock(d, out, onPath || pathDirs.includes(d.binDir), removed, markRemoved);
+    addBlocks(d, out, onPath || pathDirs.includes(d.binDir), removed, markRemoved);
   } catch (err) {
-    // The link stands, and must be recorded, whatever happens to the start-up file.
-    out.reachable = onPath;
+    // The link stands, and must be recorded, whatever happens to the start-up files.
+    out.shells = onPath ? 'all' : 'none';
     out.failed = true;
     out.notes.push(`${localBin} could not be put on your PATH (${message(err)}). Add this line to your shell's start-up file: ${EXPORT_LINE}`);
   }
@@ -423,62 +445,99 @@ function addOnPosix(d: UserPathDeps, record: UserPathRecord): AddOutcome {
   return out;
 }
 
-function addBlock(d: UserPathDeps, out: AddOutcome, found: boolean, removed: (w: string) => boolean, markRemoved: (w: string) => void): void {
-  const target = startupFile(d);
-  const recorded = out.record.blocks ?? [];
+/** Which new shells find the folder afterwards. A problem with one file never stops the work on another. */
+function addBlocks(d: UserPathDeps, out: AddOutcome, found: boolean, removed: (w: string) => boolean, markRemoved: (w: string) => void): void {
+  const want = startupFiles(d);
+  const broken = new Set<string>();
+  const attempt = (file: string, line: string, work: () => boolean): boolean => {
+    try { return work(); } catch (err) {
+      broken.add(file);
+      out.failed = true;
+      out.notes.push(`${file} was not changed (${message(err)}).${found ? '' : ` Add this line to it yourself: ${line}`}`);
+      return false;
+    }
+  };
 
-  // A block of an earlier install: brought up to date, or noticed as gone.
-  for (const b of recorded) {
-    const st = lstat(d, b.file);
-    // Read through a link too: a file moved into a dotfile folder still has our block.
-    const text = st ? readText(d, b.file) : '';
-    const at = findBlock(text, b.file);
-    if (!at) {
-      out.record.blocks = (out.record.blocks ?? []).filter(x => x.file !== b.file);
-      markRemoved(b.file);
-      out.notes.push(goneNote(d, `The apra-fleet block in ${b.file}`));
-      continue;
-    }
-    const want = b.file.endsWith('.fish') ? FISH_BLOCK : SH_BLOCK;
-    if (text.slice(at.start, at.end) !== want && !untouchable(d, st!, b.file)) {
-      replaceText(d, b.file, text.slice(0, at.start) + want + text.slice(at.end), st);
-      out.changed = true;
-    }
+  // The blocks of an earlier install: brought up to date, or noticed as gone.
+  for (const b of out.record.blocks ?? []) {
+    const fish = b.file.endsWith('.fish');
+    attempt(b.file, fish ? FISH_LINE : EXPORT_LINE, () => {
+      const st = lstat(d, b.file);
+      // Read through a link too: a file moved into a dotfile folder still has our block.
+      const text = st ? readText(d, b.file) : '';
+      const at = findBlock(text, b.file);
+      if (!at) {
+        out.record.blocks = (out.record.blocks ?? []).filter(x => x.file !== b.file);
+        markRemoved(b.file);
+        out.notes.push(goneNote(d, `The apra-fleet block in ${b.file}`));
+        return false;
+      }
+      const block = fish ? FISH_BLOCK : SH_BLOCK;
+      if (text.slice(at.start, at.end) !== block && !untouchable(d, st!, b.file)) {
+        replaceText(d, b.file, text.slice(0, at.start) + block + text.slice(at.end), st);
+        out.changed = true;
+      }
+      return true;
+    });
   }
 
   if (found) return;
-  if (target.file === null) {
-    out.reachable = false;
-    out.notes.push(`${path.posix.join(d.home, '.local', 'bin')} is not on your PATH. Add this line to your shell's start-up file: ${target.line}`);
+  if (want.main === null) {
+    out.shells = 'none';
+    out.notes.push(`${path.posix.join(d.home, '.local', 'bin')} is not on your PATH. Add this line to your shell's start-up file: ${want.line}`);
     return;
   }
-  if (removed(target.file)) {
-    out.reachable = false;
-    return;
-  }
-  if (out.record.blocks?.some(b => b.file === target.file)) return;
 
-  const st = lstat(d, target.file);
-  const why = st && untouchable(d, st, target.file);
-  if (why) {
-    out.reachable = false;
-    out.notes.push(`${why}, so it was not changed. Add this line to it yourself: ${target.line}`);
-    return;
-  }
-  let newline = false;
-  if (st) {
-    const text = readText(d, target.file);
-    // Ours by its marks, only the record was lost: take it up again.
-    if (!findBlock(text, target.file)) {
-      newline = text !== '' && !text.endsWith('\n');
-      replaceText(d, target.file, `${text}${newline ? '\n' : ''}${target.block}\n`, st);
+  /** True when `file` has our block afterwards. */
+  const put = (file: string): boolean => {
+    if (broken.has(file) || removed(file)) return false;
+    if (out.record.blocks?.some(b => b.file === file)) return true;
+    return attempt(file, want.line, () => {
+      const st = lstat(d, file);
+      const why = st && untouchable(d, st, file);
+      if (why) {
+        out.notes.push(`${why}, so it was not changed. Add this line to it yourself: ${want.line}`);
+        return false;
+      }
+      let newline = false;
+      if (st) {
+        const text = readText(d, file);
+        // Ours by its marks, only the record was lost: take it up again.
+        if (!findBlock(text, file)) {
+          newline = text !== '' && !text.endsWith('\n');
+          replaceText(d, file, `${text}${newline ? '\n' : ''}${want.block}\n`, st);
+        }
+      } else {
+        d.fs.mkdirSync(path.posix.dirname(file), { recursive: true });
+        replaceText(d, file, `${want.block}\n`, null);
+      }
+      out.record.blocks = [...(out.record.blocks ?? []), { file, ...(newline ? { newline } : {}) }];
+      out.changed = true;
+      return true;
+    });
+  };
+
+  const main = put(want.main);
+  let login = main;
+  const file = want.login;
+  if (file === 'none') {
+    login = false;
+    // Said with the change that makes it matter, not again at every update.
+    if (main && out.changed) {
+      out.notes.push(`A bash login shell, for example over SSH, does not read ${want.main}, and you have no .bash_profile, .bash_login or .profile. To find apra-fleet there too, put this line in ${path.posix.join(d.home, '.profile')}: ${want.line}`);
     }
-  } else {
-    d.fs.mkdirSync(path.posix.dirname(target.file), { recursive: true });
-    replaceText(d, target.file, `${target.block}\n`, null);
+  } else if (file !== undefined) {
+    let does: ReturnType<typeof loginFileDoes> = null;
+    // What cannot be read is left to put(), which says so.
+    try {
+      const text = readText(d, file);
+      if (!text.includes(BLOCK_BEGIN)) does = loginFileDoes(text, d.home);
+    } catch { /* see above */ }
+    if (does === 'path') login = true;
+    // The user took our block out of .bashrc: do not come back through another file.
+    else if (does !== 'bashrc') login = removed(want.main) ? out.record.blocks?.some(b => b.file === file) === true : put(file);
   }
-  out.record.blocks = [...(out.record.blocks ?? []), { file: target.file, ...(newline ? { newline } : {}) }];
-  out.changed = true;
+  out.shells = main && login ? 'all' : main ? 'not-login' : login ? 'login' : 'none';
 }
 
 // --- taking off -------------------------------------------------------------
@@ -572,6 +631,8 @@ export interface UserPathStepOptions {
 export interface UserPathStepResult {
   /** Something was added now, so a new terminal finds the bare name. */
   added: boolean;
+  /** With `added`: the only kind of new shell that finds it; undefined when every one does. */
+  only?: 'login' | 'not-login';
   /** What was asked for could not be done; `notes` say why. */
   failed?: boolean;
   /** Lines to print, and to keep for the next service command after a detached update. */
@@ -618,7 +679,8 @@ export function runUserPathStep(opts: UserPathStepOptions): UserPathStepResult {
     if (r.shadow) {
       notes.push(`Another apra-fleet comes first on PATH: ${r.shadow}. A bare 'apra-fleet' runs that one. If it is an old npm install: npm uninstall -g @apralabs/apra-fleet`);
     }
-    return { added: r.changed && r.reachable && !r.shadow, ...(r.failed ? { failed: true } : {}), notes };
+    const added = r.changed && r.shells !== 'none' && !r.shadow;
+    return { added, ...(added && r.shells !== 'all' ? { only: r.shells as 'login' | 'not-login' } : {}), ...(r.failed ? { failed: true } : {}), notes };
   } catch (err) {
     return { added: false, failed: true, notes: [`apra-fleet could not be put on PATH (${message(err)}). Use the full path: ${binaryPath(d)}`] };
   }

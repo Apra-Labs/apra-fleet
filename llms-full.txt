@@ -1388,12 +1388,16 @@ bare `apra-fleet` work in every new terminal:
 | OS | What is added |
 |----|---------------|
 | Windows | `<home>\.apra-fleet\bin` at the end of your user Path. The other entries and the type of the value stay as they are. |
-| Linux, macOS | The link `~/.local/bin/apra-fleet`. Only when `~/.local/bin` is not on your PATH: also a marked block in one start-up file, which appends that folder in interactive shells. |
+| Linux, macOS | The link `~/.local/bin/apra-fleet`. Only when `~/.local/bin` is not on your PATH: also a marked block in your start-up file, which appends that folder in interactive shells. |
 
 The start-up file depends on your login shell: `.zshrc` for zsh (in `$ZDOTDIR`
 when that is exported), `.bashrc` for bash on Linux, the first of
 `.bash_profile`, `.bash_login` and `.profile` that exists for bash on macOS, and
-`~/.config/fish/conf.d/apra-fleet.fish` for fish. For another shell, and when
+`~/.config/fish/conf.d/apra-fleet.fish` for fish. A bash login shell on Linux,
+for example over SSH, does not read `.bashrc` by itself: when the first of
+`.bash_profile`, `.bash_login` and `.profile` that exists neither runs `.bashrc`
+nor puts `~/.local/bin` on PATH, the block goes into that file too. When none of
+them exists, install makes none and says which line to add. For another shell, and when
 the file is a link, belongs to another user or cannot be written, install does
 not touch it and prints the line to add.
 

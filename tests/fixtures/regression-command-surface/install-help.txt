@@ -47,7 +47,7 @@ Options:
                           part of that install. Without it the standalone installer appends its
                           bin folder to your user Path (Windows), or puts a link in ~/.local/bin
                           and, when that folder is not on PATH, a marked block in your shell's
-                          start-up file (Linux, macOS). A --member install does this only with --path.
+                          start-up files (Linux, macOS). A --member install does this only with --path.
   --path                  Put apra-fleet on PATH again after --no-path or after you took it off.
                           Given alone, it changes only PATH, like --no-path.
   --force                 Stop a running apra-fleet server before installing (SEA mode only).

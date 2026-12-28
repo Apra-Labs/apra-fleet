@@ -33,7 +33,7 @@ import { downloadAndExtractDolt, verifyDolt, probePathDolt } from './dolt-instal
 import { installBeads, beadsMismatchLines, beadsLinkLossWarning, type BeadsInstallDeps, type BeadsInstallResult } from './beads-install.js';
 import { DOLT_VERSION } from './dolt-install.js';
 import { checkPinnedVersion } from './version-pin.js';
-import { runUserPathStep, type UserPathStepOptions } from './user-path.js';
+import { runUserPathStep, type UserPathStepOptions, type UserPathStepResult } from './user-path.js';
 import {
   classifyRunningServer, relevantServerPids, getInstallDataDir, getProcessApraFleet, liveInstancePidForDataDir, memberForceMayStop, fullInstallRefusalText, selfInvocationLines,
   writeMemberInstallMarker, clearMemberInstallMarker, recordFullInstallPort, FORCE_STOP_FULL_INSTALL_FLAG,
@@ -1559,12 +1559,15 @@ export function parseInstallLlms(args: string[]): string[] {
 }
 
 /** How to run the installed binary: the bare name works in new terminals only, and only when PATH was changed. */
-function pathHint(added: boolean, binaryPath: string): string[] {
+function pathHint({ added, only }: Pick<UserPathStepResult, 'added' | 'only'>, binaryPath: string): string[] {
   const full = selfInvocationLines({ platform: process.platform, execPath: binaryPath, sea: true, args: ['status'] });
   if (!added) return full.length === 1 ? [`To check it, run: ${full[0]}`] : ['To check it, run:', ...full.map(l => `  ${l}`)];
+  const open = only === 'login' ? 'Open a new login shell (for example over SSH; other terminals do not find it yet)'
+    : only === 'not-login' ? 'Open a new terminal (a login shell, for example over SSH, does not find it yet)'
+      : 'Open a new terminal';
   return full.length === 1
-    ? [`Open a new terminal, then run: apra-fleet status   (in this one: ${full[0]})`]
-    : ['Open a new terminal, then run: apra-fleet status', 'In this one:', ...full.map(l => `  ${l}`)];
+    ? [`${open}, then run: apra-fleet status   (in this one: ${full[0]})`]
+    : [`${open}, then run: apra-fleet status`, 'In this one:', ...full.map(l => `  ${l}`)];
 }
 
 /**
@@ -1584,7 +1587,7 @@ function runPathOnly(flag: NonNullable<UserPathStepOptions['flag']>): number {
   const step = runUserPathStep({ flag, packaged: true, member: false, nonDefaultInstance: isNonDefaultInstance() });
   for (const note of step.notes) (step.failed ? console.error : console.log)(note);
   if (flag === 'path' && !step.added && step.notes.length === 0) console.log('apra-fleet is on your PATH already.');
-  console.log(pathHint(step.added, installed).join('\n'));
+  console.log(pathHint(step, installed).join('\n'));
   return step.failed ? 1 : 0;
 }
 
@@ -1640,7 +1643,7 @@ Options:
                           part of that install. Without it the standalone installer appends its
                           bin folder to your user Path (Windows), or puts a link in ~/.local/bin
                           and, when that folder is not on PATH, a marked block in your shell's
-                          start-up file (Linux, macOS). A --member install does this only with --path.
+                          start-up files (Linux, macOS). A --member install does this only with --path.
   --path                  Put apra-fleet on PATH again after --no-path or after you took it off.
                           Given alone, it changes only PATH, like --no-path.
   --force                 Stop a running apra-fleet server before installing (SEA mode only).
@@ -2683,7 +2686,7 @@ ${manualStopHint(pidsAfterStop)}
   // Before the service step, whose failure can end the install although the binary is in place.
   const pathStep = runUserPathStep({ flag: pathFlag, packaged: isSea(), member: memberMode, nonDefaultInstance: isNonDefaultInstance() });
   for (const note of pathStep.notes) console.warn(`  [PATH] ${note}`);
-  const runLines = isSea() && (!memberMode || pathFlag) ? pathHint(pathStep.added, binaryPath) : [];
+  const runLines = isSea() && (!memberMode || pathFlag) ? pathHint(pathStep, binaryPath) : [];
   // apra-fleet update runs install with no console: keep the news for the next
   // status/start/stop. Called after the service step, which can clear notices.
   const recordPathNotice = () => {

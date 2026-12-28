@@ -143,6 +143,7 @@ path_before() {
   local f; mkdir -p "$HOME/fi-path-before"
   for f in $STARTUP_FILES; do [ -e "$HOME/$f" ] && cp "$HOME/$f" "$HOME/fi-path-before/$f"; done
   PLAIN_BEFORE=$(plain_path)
+  log "start-up files before: $(ls -A "$HOME/fi-path-before" | tr '\n' ' ')"
 }
 # path_steps <id interactive> <id login> <id not interactive> <id uninstall>
 path_steps() {

@@ -157,6 +157,19 @@ describe('install and uninstall change PATH', () => {
 });
 
 describe('install --path / --no-path alone', () => {
+  it('the last line says for which kind of shell the bare name does not work yet', async () => {
+    await install('--no-path');
+    const home = fs.mkdtempSync(path.join(HOME, 'h-'));
+    const posix = home.replace(/^[A-Za-z]:/, '').replace(/\\/g, '/');
+    _setUserPathDeps({
+      platform: 'linux', env: { SHELL: '/bin/bash', PATH: '/usr/bin' }, home: posix, accountHome: () => posix, accountShell: () => null, binDir: `${posix}/bin`,
+      registry: { read: () => { throw new Error('no registry'); }, write: () => { throw new Error('no registry'); } },
+      fs: { ...fs, symlinkSync: (() => {}) as any },
+    });
+    await runInstall(['--path']);
+    expect(out[out.length - 1]).toContain('Open a new terminal (a login shell, for example over SSH, does not find it yet), then run: apra-fleet status');
+  });
+
   /** Every file of the home with its content and time, without install-config.json. */
   const snapshot = () => Object.fromEntries((fs.readdirSync(HOME, { recursive: true, withFileTypes: true }))
     .filter(e => e.isFile())

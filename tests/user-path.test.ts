@@ -242,6 +242,25 @@ function fsWithFakeLinks(): UserPathDeps['fs'] {
 const posixTmp = os.tmpdir().replace(/^[A-Za-z]:/, '').replace(/\\/g, '/');
 const usable = !WIN_HOST || path.parse(os.tmpdir()).root.toLowerCase() === path.parse(process.cwd()).root.toLowerCase();
 
+/** What Ubuntu puts in a new home. */
+const UBUNTU_PROFILE = `# ~/.profile: executed by the command interpreter for login shells.
+# This file is not read by bash(1), if ~/.bash_profile or ~/.bash_login
+# exists.
+
+# if running bash
+if [ -n "$BASH_VERSION" ]; then
+    # include .bashrc if it exists
+    if [ -f "$HOME/.bashrc" ]; then
+\t. "$HOME/.bashrc"
+    fi
+fi
+
+# set PATH so it includes user's private bin if it exists
+if [ -d "$HOME/.local/bin" ] ; then
+    PATH="$HOME/.local/bin:$PATH"
+fi
+`;
+
 describe.runIf(usable)('Linux and macOS', () => {
   let home: string;
   let d: UserPathDeps;
@@ -263,6 +282,7 @@ describe.runIf(usable)('Linux and macOS', () => {
       registry: { read: () => { throw new Error('no registry here'); }, write: () => { throw new Error('no registry here'); } },
       fs: WIN_HOST ? fsWithFakeLinks() : fs,
     };
+    fs.writeFileSync(at('.profile'), UBUNTU_PROFILE);
     shell('bash');
   });
 
@@ -334,6 +354,7 @@ describe.runIf(usable)('Linux and macOS', () => {
   });
 
   it('macOS bash without any of the three files: .bash_profile', () => {
+    fs.rmSync(at('.profile'));
     shell('bash', 'darwin');
     step();
     expect(read('.bash_profile')).toContain('.local/bin');
@@ -401,7 +422,7 @@ describe.runIf(usable)('Linux and macOS', () => {
     expect(read('.bashrc')).toMatch(/^mine\n# >>> apra-fleet/);
   });
 
-  it.each(['mine\n', null])('a disk that is full half way through the write (start-up file before: %j): it stays as it was, the link is recorded, no new terminal is promised', before => {
+  it.each(['mine\n', null])('a disk that is full half way through the write (start-up file before: %j): it stays as it was, the link is recorded, only the login shell (Ubuntu .profile) is promised', before => {
     if (before !== null) fs.writeFileSync(at('.bashrc'), before);
     const half = (write: (f: any, t: any, o: any) => void) => ((f: any, t: any, o: any) => {
       write(f, String(t).slice(0, String(t).length / 2), o);
@@ -409,8 +430,8 @@ describe.runIf(usable)('Linux and macOS', () => {
     }) as any;
     use({ fs: { ...d.fs, writeFileSync: half(fs.writeFileSync), appendFileSync: half(fs.appendFileSync) } as UserPathDeps['fs'] });
     const r = step();
-    expect(r).toMatchObject({ added: false, failed: true });
-    expect(r.notes.join()).toContain('could not be put on your PATH (ENOSPC)');
+    expect(r).toMatchObject({ added: true, only: 'login', failed: true });
+    expect(r.notes.join()).toContain('.bashrc was not changed (ENOSPC). Add this line to it yourself: export PATH=');
     expect(record()).toEqual({ link: LINK() });
     expect(fs.existsSync(at('.bashrc')) ? read('.bashrc') : null).toBe(before);
     expect(fs.readdirSync(home).filter(f => f.includes('tmp'))).toEqual([]);
@@ -488,6 +509,107 @@ describe.runIf(usable)('Linux and macOS', () => {
     use({ fs: { ...d.fs, symlinkSync: () => { throw new Error('EROFS: read-only file system'); } } });
     expect(step()).toEqual({ added: false, failed: true, notes: [`apra-fleet could not be put on PATH (EROFS: read-only file system). Use the full path: ${BINARY()}`] });
     expect(record()).toBeUndefined();
+  });
+
+  describe('bash on Linux, login shells', () => {
+    const BLOCK = /# >>> apra-fleet PATH >>>\n[\s\S]*# <<< apra-fleet PATH <<<\n$/;
+    const files = ['.bashrc', '.bash_profile', '.bash_login', '.profile'];
+    const state = () => Object.fromEntries(files.map(f => [f, fs.existsSync(at(f)) ? read(f) : null]));
+    const NVM = 'export NVM_DIR="$HOME/.nvm"\n[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"';
+
+    it.each<[string, Record<string, string>, string[]]>([
+      ['.bash_profile without .bashrc, next to .profile', { '.bash_profile': NVM, '.profile': UBUNTU_PROFILE }, ['.bashrc', '.bash_profile']],
+      ['.bash_profile that runs .bashrc', { '.bash_profile': 'if [ -f ~/.bashrc ]; then . ~/.bashrc; fi\n' }, ['.bashrc']],
+      ['.bash_profile that runs it with source and quotes', { '.bash_profile': '[[ -r "${HOME}/.bashrc" ]] && source "${HOME}/.bashrc"\n' }, ['.bashrc']],
+      ['.bash_profile that puts the folder on PATH', { '.bash_profile': 'export PATH="$HOME/.local/bin:$PATH"\n' }, ['.bashrc']],
+      ['.bash_profile that has both only in comments', { '.bash_profile': '# . ~/.bashrc\n  # PATH="$HOME/.local/bin:$PATH"\n' }, ['.bashrc', '.bash_profile']],
+      ['.bash_profile that runs other files with such names', { '.bash_profile': '. /etc/bash.bashrc\n. ~/.bashrc.local\nMANPATH=$HOME/.local/bin\nPATH=$HOME/.local/bin2:$PATH\n' }, ['.bashrc', '.bash_profile']],
+      ['.bash_login without .bashrc', { '.bash_login': 'umask 022\n', '.profile': UBUNTU_PROFILE }, ['.bashrc', '.bash_login']],
+      ['only the .profile of Ubuntu', { '.profile': UBUNTU_PROFILE }, ['.bashrc']],
+      ['a .profile without .bashrc', { '.profile': 'umask 022\n' }, ['.bashrc', '.profile']],
+    ])('%s', (_name, given, blocks) => {
+      fs.rmSync(at('.profile'));
+      for (const [f, text] of Object.entries({ '.bashrc': 'alias a=b\n', ...given })) fs.writeFileSync(at(f), text);
+      const before = state();
+      expect(step()).toEqual({ added: true, notes: [] });
+      const after = state();
+      expect(files.filter(f => BLOCK.test(after[f] ?? ''))).toEqual(blocks);
+      for (const f of files) {
+        if (blocks.includes(f)) expect(after[f]!.startsWith(before[f]!)).toBe(true);
+        else expect(after[f]).toBe(before[f]);
+      }
+      expect(step()).toEqual({ added: false, notes: [] });
+      expect(state()).toEqual(after);
+      expect(removeRecordedUserPath(false).failed).toEqual([]);
+      expect(state()).toEqual(before);
+    });
+
+    it('--no-path takes the block out of both files', () => {
+      fs.writeFileSync(at('.bash_profile'), NVM);
+      step();
+      expect(step({ flag: 'no-path' }).notes.filter(n => n.startsWith('Taken off'))).toHaveLength(3);
+      expect(read('.bash_profile')).toBe(NVM);
+      expect(read('.bashrc')).toBe('');
+    });
+
+    it('none of the three files: none is made, and the note and the result name the login shell', () => {
+      fs.rmSync(at('.profile'));
+      const r = step();
+      expect(r).toMatchObject({ added: true, only: 'not-login' });
+      expect(r.notes.join()).toContain(`put this line in ${at('.profile')}: export PATH=`);
+      expect(files.filter(f => fs.existsSync(at(f)))).toEqual(['.bashrc']);
+      expect(step()).toEqual({ added: false, notes: [] });
+    });
+
+    it('a login file that is a link: the line is named for it, .bashrc still gets the block', () => {
+      fs.writeFileSync(at('dotfile'), NVM);
+      d.fs.symlinkSync(at('dotfile'), at('.bash_profile'));
+      const r = step();
+      expect(r).toMatchObject({ added: true, only: 'not-login' });
+      expect(r.notes.join()).toContain(`${at('.bash_profile')} is a link, so it was not changed. Add this line`);
+      expect(read('.bashrc')).toMatch(BLOCK);
+      expect(read('dotfile')).toBe(NVM);
+    });
+
+    it('a .bashrc with half a block: it stays, the login file still gets the block', () => {
+      const half = '# >>> apra-fleet PATH >>>\nmine\n';
+      fs.writeFileSync(at('.bashrc'), half);
+      fs.writeFileSync(at('.bash_profile'), 'umask 022\n');
+      const r = step();
+      expect(r).toMatchObject({ added: true, only: 'login', failed: true });
+      expect(r.notes.join()).toContain('.bashrc was not changed (the apra-fleet block in');
+      expect(read('.bashrc')).toBe(half);
+      expect(read('.bash_profile')).toMatch(BLOCK);
+    });
+
+    it('one recorded block that was damaged does not stop the update of the other', () => {
+      fs.writeFileSync(at('.bash_profile'), 'umask 022\n');
+      step();
+      const good = read('.bash_profile');
+      fs.writeFileSync(at('.bashrc'), read('.bashrc').replace('# <<< apra-fleet PATH <<<\n', ''));
+      fs.writeFileSync(at('.bash_profile'), good.replace('case $-', 'old case $-'));
+      expect(step().notes.join()).toContain('incomplete');
+      expect(read('.bash_profile')).toBe(good);
+    });
+
+    it('a block taken out of .bashrc by the user does not come back through a login file made later', () => {
+      step();
+      fs.writeFileSync(at('.bashrc'), '');
+      fs.writeFileSync(at('.bash_profile'), NVM);
+      step();
+      expect(step()).toEqual({ added: false, notes: [] });
+      expect(read('.bash_profile')).toBe(NVM);
+    });
+
+    it.runIf(!WIN_HOST)('a real login bash finds the bare name; one that is not interactive keeps its PATH', () => {
+      fs.writeFileSync(at('.bash_profile'), 'umask 022\n');
+      const bash = (...args: string[]) => execFileSync('/bin/bash', [...args, 'command -v apra-fleet; echo "[$PATH]"'],
+        { env: { HOME: home }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const plain = bash('-l', '-c');
+      step();
+      expect(bash('-l', '-i', '-c')).toContain(`${LINK()}\n`);
+      expect(bash('-l', '-c')).toBe(plain);
+    });
   });
 
   it.runIf(!WIN_HOST)('a new interactive bash finds the bare name; one that is not interactive is unchanged', () => {
