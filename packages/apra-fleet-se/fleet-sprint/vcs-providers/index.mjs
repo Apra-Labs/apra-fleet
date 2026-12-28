@@ -92,7 +92,10 @@
  *                                          // (`repoRef`) and the credential-
  *                                          // store entry names the caller
  *                                          // observed (`availableSecrets`,
- *                                          // null when unreadable). Omit it
+ *                                          // null when unreadable; one that
+ *                                          // cannot be used now is in
+ *                                          // `unavailableSecrets` by name,
+ *                                          // with the reason). Omit it
  *                                          // and the caller sends its shared
  *                                          // GitHub-App-shaped arguments
  *                                          // unchanged. MUST return a typed
@@ -223,7 +226,10 @@
  *                                         //   builder captured with curl
  *                                         //   `-D -`; availableSecrets is
  *                                         //   the credential-store name list
- *                                         //   (null when unreadable). The
+ *                                         //   (null when unreadable), and
+ *                                         //   unavailableSecrets has the
+ *                                         //   reason per name that cannot
+ *                                         //   be used now. The
  *                                         //   ctx form returns { hint,
  *                                         //   remedy }: `hint` diagnoses the
  *                                         //   failure from the response, and
@@ -315,6 +321,12 @@
  *                                          //   re-mintable" -- the
  *                                          //   pre-existing GitHub/generic
  *                                          //   behavior, unchanged.
+ *     existingCredentialRemedy: {         // OPTIONAL; texts for a server with
+ *       setup: string,                     //   no provider app, where a member's
+ *       explain: (answer) =>               //   own deployed credential is used:
+ *         { text, rateLimited? }|null      //   how to set one up, and why the
+ *     }                                    //   provider refused a call, from
+ *                                          //   { status, headers, body }.
  *     permissionScope: {                  // OPTIONAL; permission-scope axis.
  *       rules: RegExp[],                  //   Patterns whose match means "the
  *       describe?: (raw) => string        //   identity was understood and the

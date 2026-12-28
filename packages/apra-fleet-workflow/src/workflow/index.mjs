@@ -1775,7 +1775,7 @@ export class FleetWorkflow extends EventEmitter {
         let finalCmd = cmd;
         if (opts.substitutions) {
             for (const [key, value] of Object.entries(opts.substitutions)) {
-                finalCmd = finalCmd.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), value);
+                finalCmd = finalCmd.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), () => value);
             }
         }
 

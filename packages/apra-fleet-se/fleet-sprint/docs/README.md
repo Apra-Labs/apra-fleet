@@ -91,7 +91,7 @@ Watch progress there rather than tailing raw stdout.
 | `--base <name>` | `-B` | yes | -- | Base branch the sprint branch is created from, and the branch the eventual PR targets. |
 | `--goal <goal>` | `-g` | no | `P1/P2` | Sprint goal constraint. One of `P1`, `P1/P2`, `P1/P2/P3`. |
 | `--max-cycles <n>` | `-c` | no | `5` | Max plan/develop/review cycles. |
-| `--allow-missing-members` | | no | off | Warn and continue if some `--members` are not registered with the fleet. Without it, any missing member aborts the sprint. |
+| `--allow-missing-members` | | no | off | Warn and continue if some `--members` are not registered with the fleet. Without it, any missing member aborts the sprint. A missing member is also taken out of `--role-map`; a role that loses its last member goes to the default members, with a warning, except `backlog`, `deployer`, `integ-test-runner` and `regression-test-runner`: there the sprint stops. |
 | `--requirements-file <path>` | | no | -- | Path to a requirements file threaded into the planner's prompt. |
 | `--role-map <json\|@file>` | | no | -- | JSON object mapping role -> member[], e.g. `'{"doer":["m1","m2"]}'`. Inline JSON or `@path/to/file.json`. The `backlog` key names the member whose beads clone the engine runs its own `bd`/`git` commands against (`orchestrator` is its deprecated alias: accepted with a warning in 0.4.4, removed in v0.5). Without `backlog` the engine picks one and logs `backlog: <member> (auto-selected: <reason>)`. |
 | `--viewer-port <port>` | | no | `8080` | Port for the local dashboard viewer. |
@@ -139,13 +139,16 @@ resumed sprint's resync step still runs real git commands against every
   per member is logged before the same-HEAD check (`checkMemberTopology`)
   runs. The launch refuses -- before moving any member -- only for what
   cannot be reconciled: an unreachable member, differing origin URLs, a base
-  missing on origin, a fetch auth failure, or a diverged sprint branch. See
+  missing on origin, a fetch auth failure that one renewal of the member's
+  credential did not repair, or a diverged sprint branch. See
   `fleet-sprint-diagram.md` for the supported-topology notes.
 - A GitHub target needs a GitHub App configured on the fleet
-  (`setup_git_app`; see `docs/github-app-setup.md` in the apra-fleet repo):
-  the publish step mints its own `push+pr` credential through it. With only
-  a PAT the sprint still pushes the branch, but logs `[Publish PR Skipped]
-  ... GitHub App not configured` and opens no PR.
+  (`setup_git_app`; see `docs/github-app-setup.md` in the apra-fleet repo),
+  through which the publish step mints its own `push+pr` credential, or,
+  with no App configured, a personal access token deployed on the member
+  (`provision_vcs_auth`, `github_mode: pat`) that may open pull requests (the
+  permissions it needs are in the same document, "Personal access token
+  instead of an App").
 - If a member's LLM session is stale or unauthenticated (dispatch fails with
   `empty_response`, or "member CLI likely died"), re-run `provision_llm_auth`
   for that member before retrying.

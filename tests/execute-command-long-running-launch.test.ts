@@ -22,6 +22,7 @@ import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { makeTestAgent, backupAndResetRegistry, restoreRegistry, resultText } from './test-helpers.js';
 import { addAgent } from '../src/services/registry.js';
+import { ownWork } from '../src/services/member-busy.js';
 import { executeCommand, TASK_READY_MARKER } from '../src/tools/execute-command.js';
 import { monitorTask } from '../src/tools/monitor-task.js';
 import { credentialSet, credentialDelete } from '../src/services/credential-store.js';
@@ -118,12 +119,15 @@ describe('execute_command long_running: a launch that did not start is a typed f
 
   it.each(MEMBER_ROWS)('$label: exit 0 plus the readiness marker is the only success shape', async (row) => {
     const member = makeTestAgent({ os: row.os, shell: row.shell } as any);
+    expect(ownWork(member.id)).toBe('unsure');
     addAgent(member);
     mockExecCommand.mockResolvedValue({ stdout: `TASK_PID:77\r\n${TASK_READY_MARKER}\r\n`, stderr: '', code: 0 });
 
     const r = await executeCommand({ member_id: member.id, command: 'python train.py', long_running: true, timeout_s: 5 } as any);
 
     expect(resultText(r)).toMatch(/Task launched: task_id=task-[a-z0-9]+/);
+    // The launch is over, the task is not: the cloud is not told idle.
+    expect(ownWork(member.id)).toBe('unsure');
   });
 
   it.each(['powershell5', 'pwsh7', 'gitbash', undefined])('windows (shell=%s): the launch script waits for task.pid before printing the readiness marker, and fails when it never appears', async (shell) => {

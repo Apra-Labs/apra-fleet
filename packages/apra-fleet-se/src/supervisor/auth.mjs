@@ -91,6 +91,7 @@ export const ROUTE_POLICY = Object.freeze([
     // Launch, stop, pause, resume, answer decisions, save logs, read raw logs,
     // backlog, and the member list the launch form needs.
     { method: 'POST', path: '/api/sprints', min: 'operator' },
+    { method: 'POST', path: '/api/sprints/check', min: 'operator' },
     { method: 'POST', path: '/api/sprints/:id/stop', min: 'operator' },
     { method: 'POST', path: '/api/sprints/:id/decisions/:decisionId', min: 'operator' },
     { method: 'POST', path: '/sprints/:id/live/stop', min: 'operator' },
@@ -103,6 +104,8 @@ export const ROUTE_POLICY = Object.freeze([
     { method: 'GET', path: '/api/backlog', min: 'operator' },
     { method: 'GET', path: '/api/backlog/tasks', min: 'operator' },
     { method: 'GET', path: '/api/members', min: 'operator' },
+    // Supervisor commands (commands/index.mjs), e.g. generateSprintName.
+    { method: 'POST', path: '/api/commands/:cmd', min: 'operator' },
     // Shutdown and force-release of member reservations.
     { method: 'POST', path: '/api/shutdown', min: 'admin' },
     { method: 'POST', path: '/api/reservations/:sprintId/force-release', min: 'admin' },
@@ -115,6 +118,15 @@ export const ROUTE_POLICY = Object.freeze([
     { method: 'POST', path: '/api/child-id-allocator/confirm', min: POLICY_LOCAL_ONLY },
     { method: 'POST', path: '/api/child-id-allocator/release', min: POLICY_LOCAL_ONLY },
     { method: 'GET', path: '/api/child-id-allocator', min: POLICY_LOCAL_ONLY },
+    // Sprint orders of the cloud, from the fleet server of this computer only.
+    { method: 'GET', path: '/api/cloud-orders', min: POLICY_LOCAL_ONLY },
+    { method: 'GET', path: '/api/cloud-orders/:orderId', min: POLICY_LOCAL_ONLY },
+    { method: 'POST', path: '/api/cloud-orders/:orderId/check', min: POLICY_LOCAL_ONLY },
+    { method: 'POST', path: '/api/cloud-orders/:orderId/start', min: POLICY_LOCAL_ONLY },
+    { method: 'POST', path: '/api/cloud-runs/:runId/stop', min: POLICY_LOCAL_ONLY },
+    // The backlog export for the cloud device sync, asked for by the fleet server of this computer.
+    { method: 'POST', path: '/api/cloud-backlog-export/refresh', min: POLICY_LOCAL_ONLY },
+    { method: 'GET', path: '/api/cloud-backlog-export/status', min: POLICY_LOCAL_ONLY },
 ]);
 
 function compilePolicyPattern(path) {

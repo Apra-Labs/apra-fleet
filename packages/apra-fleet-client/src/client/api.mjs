@@ -20,7 +20,8 @@
  * @property {string} prompt - The prompt to send to the LLM on the remote member
  * @property {string} [agent] - Optional agent name to activate
  * @property {number} [max_total_s] - Hard ceiling in seconds, measured from when the server
- *   receives the call (setup counts); exceeding it returns reason 'max_total_time'
+ *   receives the call (setup counts); exceeding it returns reason 'max_total_time', with the
+ *   sessionId to resume by when the session is known
  * @property {number} [max_turns] - Max turns for claude -p (default: 50)
  * @property {boolean} [fail_on_permission_denial] - Strict permission handling (default false).
  *   true: a refused tool call fails with reason 'permission_denied' (except a healable:false
@@ -190,10 +191,11 @@
  *   paths. Read `usageLimit.resumeAt`/`resumeAtSource` to schedule a resume rather than
  *   re-parsing the failure text; `packages/apra-fleet-workflow` forwards this unchanged onto
  *   `AgentDispatchError.details.usageLimit`.
- * @property {false} [dispatched] - false when nothing was sent to the member: a
- *   'max_total_time' failure whose budget ran out during setup (cloud start, before the first
- *   attempt). No agent ran, so there is no partial work to publish. Absent on every other
- *   result (including a 'max_total_time' that stopped a running dispatch);
+ * @property {false} [dispatched] - false on a failure where no prompt reached the member: an
+ *   early rejection (see `reason`), a 'max_total_time' whose budget ran out during setup, or a
+ *   stop_prompt, cancel ('dispatch_failed') or stall ('stalled') before the first launch. No
+ *   agent ran, so there is no partial work to publish. Absent on every result of a launched
+ *   dispatch (including a 'max_total_time' that stopped it); not every rejection sets it;
  *   `packages/apra-fleet-workflow` forwards it onto `AgentDispatchError.details.dispatched`.
  * @property {Object} [detachedDispatch] - Present on a 'busy' rejection when the member is held by
  *   an execute_prompt whose MCP caller disconnected and that is still running:
@@ -202,11 +204,13 @@
  *   `packages/apra-fleet-workflow` forwards it onto `AgentDispatchError.details.detachedDispatch`.
  * @property {string} [response] - The LLM's actual reply text on success.
  * @property {string} [sessionId] - The session id this dispatch landed on, when known --
- *   present on success AND on a 'usage_limit' or typed-failure result ('max_turns_exhausted',
- *   'empty_response', 'dispatch_failed', 'nonzero_exit', 'auth', 'server', 'overloaded') whenever
- *   the provider parsed one, so the SAME session can be resumed by explicit id later instead of
- *   losing context to a fresh one. The server also records it as a known session. Absent when
- *   the provider supplied none.
+ *   present on success AND on every failure of a dispatch that was launched ('max_total_time',
+ *   'stalled', 'max_turns_exhausted', 'dispatch_failed', 'nonzero_exit', 'empty_response', ...),
+ *   so the SAME session can be continued with resume: "<sessionId>" instead of losing its context
+ *   (prefer that over resume: true, which continues whatever the member stored last). After an
+ *   internal retry it is the last attempt's id. Absent when nothing was launched, on
+ *   'agent_never_started', and when a provider that creates its own id (AGY, OpenCode, Codex,
+ *   Copilot) had not reported it yet. On 'session_not_found' it is the id that was asked for.
  * @property {string} [model] - The model id the dispatch ran on: the id the provider reported when it
  *   named one (Claude: the model keys of the result's per-model usage), else the id handed to the
  *   provider CLI after tier mapping (see `modelSource`). Present on success and on typed failures ('usage_limit',
@@ -317,6 +321,22 @@
  */
 
 /**
+ * @typedef {Object} SessionRecordOptions
+ * @property {string} [member_id] - UUID of the member. Takes precedence over member_name
+ * @property {string} [member_name] - Friendly name of the member
+ * @property {string} session_id - The session, as execute_prompt returned it in structuredContent.sessionId
+ * @property {boolean} [include_answers] - Also return what each tool call answered (default false)
+ */
+
+/**
+ * What a session really did, read from the log its CLI keeps.
+ * @typedef {Object} SessionRecordResult
+ * @property {string} session_id - The session that was asked for
+ * @property {string} started_at - ISO time of its first entry
+ * @property {Array<{ tool: string, ok: boolean, refused: boolean, answer?: string }>} tool_calls - Every tool call, in order. refused: the CLI did not let it run
+ */
+
+/**
  * One recorded tool-call error. Never carries the call's arguments or message text.
  * @typedef {Object} ErrorEntry
  * @property {string} at - ISO time it was recorded (that server's clock)
@@ -373,9 +393,10 @@
  *   'preflight_auth_expired' | 'preflight_auth_missing' | 'secret_refused' (a
  *   {{secret.NAME}} was refused and nothing ran; see `code`). A secret refusal is also an
  *   MCP error result (result.isError) whose text starts with "[FAIL] <code>: ".
- * @property {'E-SECRET-NOT-FOUND' | 'E-SECRET-EXPIRED' | 'E-SECRET-MEMBER-NOT-ALLOWED' | 'E-SECRET-POLICY-DENY' | 'E-SECRET-RAW-HANDLE' | 'E-LIVE-SECRET'} [code] -
+ * @property {'E-SECRET-NOT-FOUND' | 'E-SECRET-EXPIRED' | 'E-SECRET-MEMBER-NOT-ALLOWED' | 'E-SECRET-UNAVAILABLE' | 'E-SECRET-POLICY-DENY' | 'E-SECRET-RAW-HANDLE' | 'E-LIVE-SECRET'} [code] -
  *   Present with reason 'secret_refused': the secret is missing, expired (persistent or
- *   session), not shared with this member, its deny policy met a network tool, a raw
+ *   session), not shared with this member, a cloud secret that cannot be used now (the message says
+ *   what fixes it), its deny policy met a network tool, a raw
  *   sec:// handle was passed, or a live secret's helper failed.
  * @property {'secret_delivery_unavailable'} [storedEnvNotDelivered] - Present when the
  *   command ran WITHOUT the member's stored credential env vars because no
@@ -624,9 +645,15 @@
  * @property {string} [repo_remote_url] - Origin URL of the git repo in `folder`, when known
  * @property {string} [vcsProvider] - VCS provider configured for this member
  * @property {Array<{label: string, provider: string, scopeUrl: string|null, expiresAt: string|null,
- *   memberScoped: boolean}>} [vcsCredentials] - Every VCS credential label the member holds (never
+ *   memberScoped: boolean, cloudSecret?: string, removalPending?: {reason: string, since: string}}>} [vcsCredentials] - Every VCS credential label the member holds (never
  *   the token). memberScoped: the helper is the member's own per-member file
  *   (`.fleet-git-credential-<label>.<member id>` in the member home), not the shared legacy one.
+ *   cloudSecret: the name of the cloud secret it was made from. removalPending: it is no longer used
+ *   and its file is still to be removed from the member.
+ * @property {Array<{provider: "github", label: string, scopeUrl: string, expiredAt: string,
+ *   madeBy: "github-app"}>} [expiredAppSignIns] - GitHub App sign-ins the server removed when they
+ *   expired. NOT credentials: nothing is left on the member. A new sign-in for the same provider and
+ *   scope or label, or revoke_vcs_auth, removes the entry. Absent on older servers.
  * @property {"read" | "push" | "push+pr" | "admin" | "issues" | "security" | "full"} [gitAccess] - Git access level
  *   this member's VCS credentials are minted at (register_member/update_member's git_access). Absent
  *   when the member was registered without an explicit level. Consumers that need to know whether a
@@ -680,6 +707,25 @@
  * @property {string} [member_id] - UUID of the member
  * @property {string} [member_name] - Friendly name of the member
  * @property {boolean} [force] - Remove even if the member is currently busy
+ */
+
+/**
+ * @typedef {Object} StopPromptOptions
+ * @property {string} [member_id] - UUID of the member
+ * @property {string} [member_name] - Friendly name of the member
+ * @property {string} [sprint_id] - Stop the running prompt only if its execute_prompt carried this
+ *   sprint_id. A server that does not know the parameter ignores it and stops ANY prompt: check its
+ *   tools/list entry first.
+ */
+
+/**
+ * @typedef {Object} StopPromptStructured
+ * Present only when sprint_id was given.
+ * @property {'stopped'|'not_running'|'not_confirmed'|'member_not_found'} outcome - "stopped": the
+ *   prompt was shown to have ended; "not_running": no prompt of this sprint runs on the member (another
+ *   one is left alone); "not_confirmed": it may still be running and the member stays busy until it ends
+ * @property {string} [detail] - One sentence saying why
+ * @property {number} [pid] - The process that was killed, when known
  */
 
 /**
@@ -854,10 +900,14 @@
  *   "member_not_found" | "member_offline" | "secret_variable_not_found" |
  *   "secret_variable_denied" | "secret_variable_expired" | "oob_cancelled" |
  *   "credential_missing" | "credential_assembly_unsupported" | "credential_assembly_failed" |
- *   "deploy_threw" | "deploy_failed" | "scope_url_invalid"} reason - Machine-readable outcome
+ *   "deploy_threw" | "deploy_failed" | "app_not_configured" | "scope_url_invalid"} reason - Machine-readable outcome
  *   code. Branch on this, never on the text. "credential_missing": non_interactive was set and
  *   the secret field is absent (message names it; nothing was prompted). "scope_url_invalid":
  *   scope_url is not a plain scheme://host[:port][/path] URL; nothing was deployed.
+ *   "credential_assembly_failed": a required field is absent, or the token cannot be written on
+ *   the member (a line break or control character in it; message names the field and the secret).
+ *   "app_not_configured": github-app mode was asked for but this server has no GitHub App;
+ *   nothing on the member was touched.
  * @property {string} provider - The VCS provider requested.
  * @property {string} credentialLabel - Credential label the helper was deployed under
  *   (defaults to the provider name).
@@ -876,6 +926,8 @@
  *   key is dropped, never passed through). Providers additionally mask the token value here to
  *   its first four characters plus asterisks, so this never carries the plaintext token.
  * @property {string|null} expiryWarning - Near-expiry warning text when one applies, else null.
+ * @property {string|null} fileWarning - Set when the sign-in file was written on the member but
+ *   could not be restricted to its user (other accounts there may read the token), else null.
  * @property {LegacyGlobalHelperOutcome|null} legacyGlobalHelper - Upgrade migration of a legacy
  *   helper this label held (an older release registered it in the per-OS-user global git
  *   config), or null when there was none. See LegacyGlobalHelperOutcome.
@@ -1191,6 +1243,9 @@
  *   uncommitted_edit (the work tree differs from HEAD).
  * @property {string} [basis_stamp_unsupported] - Remote (http) KB only: an
  *   E-KB-HTTP-UNSUPPORTED message when the KB server's reply carries no basis_stamped.
+ * @property {boolean} [deferred] - Remote (http) KB only: true when the KB server accepted
+ *   the promote but deferred the tier change (previous_confidence equals new_confidence).
+ * @property {string} [deferred_reason] - Remote (http) KB only: why the server deferred it.
  */
 
 /**
@@ -1653,6 +1708,16 @@ export class ApraFleet {
     }
 
     /**
+     * End the LLM prompt running on a member; with sprint_id, only a prompt of that sprint.
+     * @param {StopPromptOptions & { timeoutMs?: number, signal?: AbortSignal }} options
+     * @returns {Promise<{ content: Array<{type: string, text: string}>, structuredContent?: StopPromptStructured }>}
+     */
+    async stopPrompt(options) {
+        const { timeoutMs, signal, ...payload } = options;
+        return this.mcpClient.callTool('stop_prompt', payload, { timeoutMs, signal });
+    }
+
+    /**
      * List all fleet members and their current status. Each member's llm_auth is "N/A" (local and
      * relay members), "offline", or the credential label member_detail reports as llm_cli.auth
      * ("none", or "+"-joined "api-key" / "oauth-token" / "oauth-login"). With format "json" each
@@ -2063,6 +2128,9 @@ export class ApraFleet {
      * nothing is stored. A value the user enters with
      * `apra-fleet secret --set` is stored with the fields passed here; flags
      * typed on that command do not change them (docs/secret-variables.md).
+     * With cloud device sync on, a persistent value set here is later
+     * uploaded to the unlocked workspace (or updates the cloud copy this
+     * device uploaded) and then removed locally.
      * @param {{ name: string, prompt: string, persist?: boolean,
      *           network_policy?: 'allow'|'deny', members?: string,
      *           ttl_seconds?: number }} options
@@ -2155,6 +2223,18 @@ export class ApraFleet {
     }
 
     /**
+     * session_record -- when a session on a member began and which tools it used,
+     * read from the log its CLI keeps. Claude members only for now; an error
+     * result when there is no record. Extract the JSON with parseToolJson():
+     * a SessionRecordResult.
+     *
+     * @param {SessionRecordOptions} options
+     */
+    async sessionRecord(options) {
+        return this.mcpClient.callTool('session_record', options);
+    }
+
+    /**
      * List stored credentials (names and metadata only -- no values).
      * The result payload is a JSON array of { name, scope, ... } entries;
      * extract it with parseToolJson(). An entry stored with the removed network
@@ -2162,6 +2242,13 @@ export class ApraFleet {
      * policy is set explicitly.
      * A live secret (kind: 'live') has expiry 'per token: <remaining>' from its cached
      * token, or 'per token (none cached)' before one is minted; never 'none'.
+     * On a device with cloud device sync on (joined, cloud.deviceSync=true),
+     * a persistent secret uploaded to the unlocked workspace is removed
+     * locally once its cloud copy was read back and matched. The secrets the
+     * cloud gives this device follow the local ones, with scope 'cloud'. When a
+     * local secret has the same name, both entries carry wins: 'cloud' | 'local';
+     * unavailable (a text) says why a secret cannot be used now, and
+     * temporary: true marks a cloud secret that is kept in memory only.
      */
     async credentialStoreList() {
         return this.mcpClient.callTool('credential_store_list', {});

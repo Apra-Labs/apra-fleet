@@ -49,7 +49,8 @@ if [ -z "$EXISTING" ]; then
   say "  none found (new namespace, or not visible yet)"
 else
   printf '%s\n' "$EXISTING" | sed 's/^/  - /'
-  if printf '%s\n' "$EXISTING" | grep -qx -- "$HYCO_NAME"; then
+  # No pipe into grep -q: under pipefail an early match would read as "not found" (SIGPIPE).
+  if grep -qx -- "$HYCO_NAME" <<<"$EXISTING"; then
     say "  '$HYCO_NAME' exists: re-running is safe (no change expected)."
   else
     say "  '$HYCO_NAME' is new: it is ADDED; the hybrid connections listed above are left exactly as they are."

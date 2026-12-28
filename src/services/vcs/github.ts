@@ -8,9 +8,12 @@ import type { VcsProviderService, VcsDeployResult, GitHubCredentials, GitHubAppC
 import { getGitHubApp } from '../git-config.js';
 import { loadPrivateKey, mapAccessLevel, mintGitToken } from '../github-app.js';
 import { memberSharingHostUser } from '../member-host-user.js';
+import { normaliseRepositoryRemote } from '../knowledge/repository-header.js';
+import { detectVcsProviderFromRemoteUrl } from '../../utils/vcs-provider-detect.js';
 
 const HOST = 'github.com';
 const USERNAME = 'x-access-token';
+const APP_NOT_CONFIGURED = 'GitHub App not configured. Run setup_git_app first.';
 
 /**
  * Whether this deploy also logs the gh CLI in with the new token.
@@ -32,6 +35,9 @@ export function ghLoginDecision(
   label: string | undefined,
   requested: GitHubGhLogin,
 ): { login: boolean; skipped?: string } {
+  if (requested === 'cloud-secret') {
+    return { login: false, skipped: 'the token comes from a cloud secret; the gh login is shared by the whole user account, so it could not be taken back for one member' };
+  }
   if (requested === true) return { login: true };
   if (requested === false) return { login: false, skipped: 'gh_login was false' };
   if (label !== undefined && label !== 'github') {
@@ -47,6 +53,14 @@ export function ghLoginDecision(
   return { login: true };
 }
 
+/** owner/name of a gitRepos entry ("owner/name" or a full github.com address), or undefined for any other one. */
+function githubRepoOf(entry: string): string | undefined {
+  const path = detectVcsProviderFromRemoteUrl(entry) === 'github'
+    ? normaliseRepositoryRemote(entry)?.replace(/^[^/]*\//, '')
+    : entry;
+  return /^([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(path ?? '')?.[1];
+}
+
 /** The gh login step of a deploy; returns the ghCliAuth metadata value. */
 async function maybeGhLogin(
   agent: Agent,
@@ -58,6 +72,7 @@ async function maybeGhLogin(
 ): Promise<string> {
   const decision = ghLoginDecision(agent, label, requested);
   if (!decision.login) {
+    if (requested === 'cloud-secret') return `skipped (${decision.skipped})`;
     return `skipped (${decision.skipped}; the host gh login was left unchanged -- pass gh_login: true to log gh in with this token)`;
   }
   // Best-effort: never fail the whole deploy over this -- git credential
@@ -81,7 +96,7 @@ async function deployAppToken(
   scopeUrl?: string,
 ): Promise<VcsDeployResult> {
   const ghApp = getGitHubApp();
-  if (!ghApp) return { success: false, message: 'GitHub App not configured. Run setup_git_app first.' };
+  if (!ghApp) return { success: false, message: APP_NOT_CONFIGURED };
 
   const accessLevel = creds.git_access ?? agent.gitAccess;
   if (!accessLevel) return { success: false, message: 'No git_access level specified and none on agent config.' };
@@ -184,6 +199,15 @@ export const githubProvider: VcsProviderService = {
     promptFor: (memberName) => `Enter GitHub personal access token for ${memberName}`,
   },
 
+  appNotConfigured(credentials) {
+    if ((credentials as GitHubCredentials).type !== 'github-app') return null;
+    try {
+      return getGitHubApp() ? null : APP_NOT_CONFIGURED;
+    } catch {
+      return null; // an unreadable config is not "no app": deploy() reports it
+    }
+  },
+
   async deploy(agent, cmds, exec, credentials, label?, scopeUrl?) {
     const creds = credentials as GitHubCredentials;
     return creds.type === 'github-app'
@@ -197,12 +221,12 @@ export const githubProvider: VcsProviderService = {
   },
 
   async testConnectivity(agent, exec) {
-    const repo = agent.gitRepos?.find(r => r !== '*');
-    if (!repo) return { success: true, message: 'Skipped (no specific repo to test)' };
+    const repo = agent.gitRepos?.map(githubRepoOf).find(r => r !== undefined);
+    if (!repo) return { success: true, skipped: true, message: 'Skipped (no specific GitHub repo to test)' };
 
     try {
       await exec(`git ls-remote https://github.com/${repo}.git HEAD`);
-      return { success: true, message: `git ls-remote ${repo} succeeded` };
+      return { success: true, message: `git ls-remote ${repo} succeeded (the repository can be read; if it is public, that says nothing about the token)` };
     } catch {
       return { success: false, message: `git ls-remote ${repo} failed` };
     }

@@ -68,6 +68,14 @@ const SHARED = {
   setupFiles: ['tests/setup.ts'],
   globalSetup: ['tests/global-setup.ts'],
   teardownTimeout: 1000,
+  // 30 s per test and per hook, on every OS: the limit is there to end a hang,
+  // not to time the work. A test that spawns a CLI, git or a shell, or a hook
+  // that copies a tree, takes several times longer on a loaded CI runner than
+  // alone, and vitest's defaults (5 s, 10 s) failed such tests there. A test
+  // that means to check a deadline asserts the elapsed time itself. Set here,
+  // not only at the root: inline projects do not inherit root options.
+  testTimeout: 30_000,
+  hookTimeout: 30_000,
   // A fresh process and module graph per file: the per-file env above holds.
   isolate: true,
   // apra-fleet-qe83.3.2 rework: the linked bug is a root `vitest run` on

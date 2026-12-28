@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest';
 import type { LlmProvider } from '../src/types.js';
 import { loadCanonicalAgentSet } from '../src/services/agent-provisioner.js';
 import { loadAgentAssets } from '../src/cli/install.js';
-import { transformAgentForClaude } from '../src/cli/agent-transform.js';
+import { transformAgentForClaude, transformAgentForCodex, installedAgentRelPath } from '../src/cli/agent-transform.js';
 
 const ALL_PROVIDERS: LlmProvider[] = ['claude', 'codex', 'copilot', 'agy', 'opencode', 'none'];
 const MARKER_RE = /<!--\s*(if-tool|else-tool|end-tool):/;
@@ -26,8 +26,8 @@ describe('loadCanonicalAgentSet -- tool-conditional markers', () => {
   }
 
   // Local install writes transformAgentForClaude(raw) for every provider except
-  // opencode/agy; remote normalizes CRLF -> LF first, so compare on LF input.
-  for (const provider of ['claude', 'codex', 'copilot'] as LlmProvider[]) {
+  // opencode/agy/codex; remote normalizes CRLF -> LF first, so compare on LF input.
+  for (const provider of ['claude', 'copilot'] as LlmProvider[]) {
     it(`${provider}: remote output equals the local install output byte-for-byte`, () => {
       const local = new Map(
         loadAgentAssets().map(a => [
@@ -40,6 +40,20 @@ describe('loadCanonicalAgentSet -- tool-conditional markers', () => {
       }
     });
   }
+
+  it('codex: remote output equals the local install output byte-for-byte, at the installed path', () => {
+    const local = new Map(
+      loadAgentAssets().map(a => [
+        installedAgentRelPath('codex', a.relPath),
+        transformAgentForCodex(a.content.replace(/\r\n/g, '\n'), a.relPath),
+      ])
+    );
+    const remote = loadCanonicalAgentSet('codex');
+    expect(remote.map(f => f.relPath).sort()).toEqual([...local.keys()].sort());
+    for (const f of remote) {
+      expect(f.content, f.relPath).toBe(local.get(f.relPath));
+    }
+  });
 
   // kb-reconciler.md is the role prompt that still carries the ToolSearch
   // if-tool/else-tool branches (the other roles use the kb_* tools directly).

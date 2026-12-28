@@ -137,7 +137,7 @@ describe('phantom JWT connect-back does not permanently wedge a member (apra-fle
     // No interactive push was ever sent to the phantom session -- the eft.74
     // wedge (send_message to a channel nothing reads) never occurs.
     expect(connectBackNotification).not.toHaveBeenCalled();
-  }, 10000);
+  });
 
   it('regression: existing eft.28/eft.50 dead-session guard (channel-capable session with a genuinely dead pid) is unaffected -- still evicted and re-dispatched fresh, not merely subprocess-routed via the eft.74.1 opt-in gate', async () => {
     const member = makeTestAgent({ friendlyName: 'regression-dead-pid-member' });

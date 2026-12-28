@@ -56,6 +56,7 @@
 
 import { MEMBER_ALLOWED_TOOLS, MEMBER_TOOL_PREFIXES } from '../services/member-tool-allowlist.js';
 import { MEMBER_MCP_SERVER_NAME } from '../services/member-config-io.js';
+import { stringify as stringifyToml } from 'smol-toml';
 
 interface PermissionMap {
   edit: 'allow' | 'deny';
@@ -523,4 +524,74 @@ export function transformAgentForAgy(content: string, _filename: string): string
   );
 
   return agyFm + resolvedBody.trim() + '\n' + agyRules;
+}
+
+// --- Codex ------------------------------------------------------------------
+//
+// Codex loads custom agents from standalone TOML files in ~/.codex/agents/
+// (one agent per file; required keys `name`, `description` and
+// `developer_instructions`). A role agent therefore ships to Codex as
+// `<role>.toml` instead of `<role>.md`. The support files the roles point at
+// (_shared/*.md, schemas/*.json) keep their names, so the relative paths the
+// role prose cites still resolve next to the role file.
+//
+// Codex has no per-agent tool allowlist: a custom agent inherits the parent
+// session's tools (shell, file edits, subagents, MCP). The availability set
+// below is what a Codex agent can do in Claude tool names, and it decides the
+// conditional prose exactly as OPENCODE_NATIVE_TOOLS does for OpenCode.
+export const CODEX_NATIVE_TOOLS = ['Read', 'Grep', 'Glob', 'Bash', 'Write', 'Edit', 'Agent'];
+
+/** True for a top-level role definition (`doer.md`), not a support file. */
+function isRoleAgentPath(relPath: string): boolean {
+  const p = relPath.replace(/\\/g, '/');
+  return !p.includes('/') && p.endsWith('.md');
+}
+
+/**
+ * The path, relative to the provider's agents dir, an agent asset is installed
+ * at. Every provider keeps the source path except Codex, whose role
+ * definitions are TOML. Install, remote provisioning and uninstall all go
+ * through this, so they always agree on which files are ours.
+ */
+export function installedAgentRelPath(provider: string, relPath: string): string {
+  if (provider === 'codex' && isRoleAgentPath(relPath)) {
+    return relPath.replace(/\.md$/, '.toml');
+  }
+  return relPath;
+}
+
+/**
+ * Turns a Claude-format role (`---` frontmatter + markdown body) into a Codex
+ * custom-agent TOML file: `name` and `description` from the frontmatter, the
+ * body (conditional markers resolved for Codex) as `developer_instructions`.
+ * Support files (_shared/, schemas/) only get their markers resolved.
+ */
+export function transformAgentForCodex(content: string, relPath: string): string {
+  const fmMatch = content.match(/^---\s*\n([\s\S]*?)\n---\s*\n/);
+  if (!fmMatch || !isRoleAgentPath(relPath)) {
+    return resolveConditionalBody(content, toolAvailability(null, CODEX_NATIVE_TOOLS), relPath);
+  }
+
+  let name = '';
+  let description = '';
+  for (const line of fmMatch[1].split('\n')) {
+    const nameMatch = line.match(/^name:\s*(.+)/);
+    if (nameMatch) name = nameMatch[1].trim();
+    const descMatch = line.match(/^description:\s*(.+)/);
+    if (descMatch) description = descMatch[1].trim();
+  }
+  if (!name) name = relPath.replace(/\.md$/, '');
+
+  const declared = readFrontmatterTools(content);
+  const body = resolveConditionalBody(
+    content.slice(fmMatch[0].length),
+    toolAvailability(declared, CODEX_NATIVE_TOOLS),
+    relPath
+  );
+
+  return stringifyToml({
+    name,
+    description,
+    developer_instructions: body.trim() + '\n',
+  }) + '\n';
 }

@@ -42,6 +42,7 @@ const memberDetailSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'member
 const sessionStatsSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'session-stats.ts'), 'utf8');
 const memberCallCountsSrc = readFileSync(path.join(repoRoot, 'src', 'services', 'member-call-counts.ts'), 'utf8');
 const queryErrorsSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'query-errors.ts'), 'utf8');
+const sessionRecordSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'session-record.ts'), 'utf8');
 const errorRegistrySrc = readFileSync(path.join(repoRoot, 'src', 'services', 'error-registry.ts'), 'utf8');
 const memberErrorQuerySrc = readFileSync(path.join(repoRoot, 'src', 'services', 'member-error-query.ts'), 'utf8');
 const kbExportSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'kb-export.ts'), 'utf8');
@@ -339,6 +340,15 @@ describe('apra-fleet-client typedef vs server zod schema parity', () => {
         const typedefFields = extractTypedefProperties(apiMjsSrc, 'SessionStatsResult');
         assert.ok(resultFields.has('since') && resultFields.has('kb') && resultFields.has('code'), 'sanity: MemberCallStats should declare since, kb, code');
         assertFieldParity('SessionStatsResult vs MemberCallStats', resultFields, typedefFields);
+    });
+
+    test('SessionRecordOptions and SessionRecordResult match the server', () => {
+        const own = extractTopLevelKeys(extractBlock(sessionRecordSrc, 'export const sessionRecordSchema = z.object({', '\n});'), 2);
+        const member = extractTopLevelKeys(extractBlock(resolveMemberSrc, 'export const memberIdentifier = {', '\n}'), 2);
+        assert.ok(own.has('session_id') && member.has('member_id'), 'sanity: the schema should declare session_id and the member fields');
+        assertFieldParity('SessionRecordOptions vs sessionRecordSchema', new Set([...own, ...member]), extractTypedefProperties(apiMjsSrc, 'SessionRecordOptions'));
+        const result = new Set([...extractBlock(sessionRecordSrc, 'export interface SessionRecordResult {', '\n}').matchAll(/^ {2}([a-zA-Z_]\w*)\??:/gm)].map((m) => m[1]));
+        assertFieldParity('SessionRecordResult vs src/tools/session-record.ts', result, extractTypedefProperties(apiMjsSrc, 'SessionRecordResult'));
     });
 
     test('QueryErrorsOptions matches queryErrorsSchema field-for-field', () => {

@@ -12,25 +12,43 @@
 // real guard. This module is the explicit, always-on mutex that replaces
 // that accident with a deliberate, named lock.
 //
-// One pidfile per (branch, sorted-members) combination lives under
+// Each launcher has its own entry, `<key>.lock.d/<start-time>-<pid>`, under
 // `lockDir` (default: a fixed subdirectory of the OS tmpdir; override via
 // APRA_FLEET_SPRINT_LOCK_DIR for test isolation / a non-default host
-// layout). Its content is just the acquiring process's pid as plain text.
-// A conflicting acquire attempt:
-//   - if the recorded pid is alive AND its command line is a fleet-sprint
+// layout). `<key>` is one per (branch, sorted-members) combination. An
+// acquire attempt:
+//   1. creates its own entry exclusively. No one else ever uses that name.
+//   2. lists the directory and deletes the entries whose owner is dead. That
+//      can never remove the entry of a live launcher, as it could when all
+//      launchers shared one file name. The pid is read from the entry's name,
+//      so an entry that was only just created is never seen without its pid.
+//   3. wins only when its own entry is the only live one. Otherwise it removes
+//      its entry and refuses with the distinct, named SprintLockHeldError
+//      (never falls through to a generic error a caller could accidentally
+//      swallow/retry). Launchers that start at the same instant may all
+//      refuse, but two can never both win: whichever of them lists last sees
+//      the other's entry.
+//
+// The owner of an entry:
+//   - is alive when its pid is alive AND its command line is a fleet-sprint
 //     engine (the fleet-sprint bin/cli.mjs entry, runner.js, or `workflow
-//     fleet-sprint`) for this branch: refuses with the distinct, named
-//     SprintLockHeldError (never falls through to a generic error a caller
-//     could accidentally swallow/retry). A live pid whose command line is
-//     something else is a RECYCLED pid: the lock is reclaimed with a log
-//     line. An unreadable command line, or an engine command line that
-//     names no --branch, fails closed (refuses, naming the lock path). The
-//     first line of the lock file is always a bare pid
-//     (src/cli/fleet-se-guard.ts parses it with parseInt).
-//   - if the recorded pid is dead (crashed process that never released
-//     cleanly), or the pidfile is unreadable/corrupt: reclaims the stale
-//     pidfile and proceeds, exactly once per acquire() call, without a
-//     false block.
+//     fleet-sprint`) for this branch. A live pid whose command line is
+//     something else is a RECYCLED pid: the entry is deleted with a log line.
+//     An unreadable command line, or an engine command line that names no
+//     --branch, fails closed (refuses, naming the entry).
+//   - is dead when its pid is dead (a crashed process that never released
+//     cleanly).
+//   - is dead when its pid is our OWN and this process does not hold the
+//     entry: a killed engine left it and the OS gave us its number (Windows
+//     reuses pids, a restarted container repeats them).
+//
+// Older versions know only one shared pidfile, `<key>.lock`, whose first line is
+// a bare pid. The launcher whose entry won also takes that file, so that an
+// older engine or install guard sees it and an older engine that runs refuses
+// the launch. A stale, unreadable or corrupt one is replaced. Only the winner
+// touches it, so launchers of this version never compete over it.
+//
+// src/cli/fleet-se-guard.ts and src/services/cloud-clone-use.ts read both.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -45,6 +63,9 @@ function defaultLockDir() {
     return process.env.APRA_FLEET_SPRINT_LOCK_DIR
         || path.join(os.tmpdir(), 'apra-fleet-sprint-locks');
 }
+
+/** Entries of this process: only these make an entry with our own pid a live one. */
+const heldHere = new Set();
 
 /**
  * Filename-safe key for a (branch, members) pair -- deterministic
@@ -143,96 +164,172 @@ export function classifyEngineCommandLine(cmd, branch) {
     return branchLockForm(named) === branchLockForm(branch) ? 'same-branch' : 'other-branch';
 }
 
+// Copied in sprintLockEntryPid() in src/cli/fleet-se-guard.ts, which this
+// package cannot share. tests/cloud-beads-sync.test.ts ("the readers understand
+// what the engine writes") compares the two.
+const ENTRY_NAME_RE = /^\d+-(\d+)$/;
+
+function pause(ms) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Creates this launcher's own `<start-time>-<pid>` entry in `entryDir` and returns its path. */
+function createEntry(entryDir, pid) {
+    let startTime = Date.now();
+    for (let attempt = 1; ; attempt++) {
+        const entryPath = path.join(entryDir, `${startTime}-${pid}`);
+        try {
+            fs.mkdirSync(entryDir, { recursive: true });
+            fs.writeFileSync(entryPath, String(pid), { flag: 'wx' });
+            return entryPath;
+        } catch (err) {
+            // EEXIST: an earlier attempt of this pid in the same millisecond.
+            // Others: the last holder is removing the empty directory (macOS
+            // can answer EINVAL meanwhile, Windows EPERM or EBUSY).
+            if (attempt >= 20 || !['EEXIST', 'ENOENT', 'EINVAL', 'EPERM', 'EBUSY'].includes(err?.code)) throw err;
+            if (err.code === 'EEXIST') startTime++;
+            else if (err.code !== 'ENOENT') pause(25);
+        }
+    }
+}
+
 /**
- * Acquire the sprint lock for (branch, members). Synchronous (pidfile
- * open/write/read are all cheap local-disk ops and every existing call site
+ * Acquire the sprint lock for (branch, members). Synchronous (the file
+ * operations are all cheap local-disk ops and every existing call site
  * in this package -- sprint launch, once, before any dispatch -- has no need
  * to await anything else concurrently).
  *
  * @param {{ branch: string, members: string[], lockDir?: string, pid?: number, readCommandLine?: (pid: number) => string | null, log?: (line: string) => void }} opts
  * @returns {{ path: string, release: () => void }}
- * @throws {SprintLockHeldError} when a live process already holds the lock
- *   for this exact (branch, members) key, or a concurrent process wins the
- *   reclaim race.
+ * @throws {SprintLockHeldError} when another live process holds, or is
+ *   acquiring, the lock for this exact (branch, members) key.
  */
 export function acquireSprintLock({ branch, members, lockDir = defaultLockDir(), pid = process.pid, readCommandLine = readProcessCommandLine, log = (l) => console.error(l) }) {
-    fs.mkdirSync(lockDir, { recursive: true });
     const key = sprintLockKey(branch, members);
-    const lockPath = path.join(lockDir, `${key}.lock`);
+    const oldLockPath = path.join(lockDir, `${key}.lock`);
+    const entryDir = path.join(lockDir, `${key}.lock.d`);
+    const sprint = `Sprint branch "${branch}" (members: ${(members || []).join(', ')})`;
 
-    function tryAcquire(allowReclaim) {
-        try {
-            const fd = fs.openSync(lockPath, 'wx');
-            fs.writeSync(fd, String(pid));
-            fs.closeSync(fd);
-            return {
-                path: lockPath,
-                release: () => { try { fs.unlinkSync(lockPath); } catch { /* already gone -- fine */ } },
-            };
-        } catch (err) {
-            if (!err || err.code !== 'EEXIST') throw err;
-
-            let existingPid = null;
-            try {
-                existingPid = parseInt(fs.readFileSync(lockPath, 'utf8').trim(), 10);
-            } catch {
-                // File vanished (or became unreadable) between our openSync
-                // failing and this read -- treat as reclaimable below.
-            }
-
-            if (Number.isInteger(existingPid) && isPidAlive(existingPid)) {
-                // A live pid is not proof of a live engine: a crashed engine's
-                // pid can be recycled by an unrelated process (common on
-                // Windows). Check identity; refuse when it is the engine for
-                // this branch, or when identity cannot be verified.
-                let cmd = null;
-                try { cmd = readCommandLine(existingPid); } catch { cmd = null; }
-                if (typeof cmd !== 'string' || cmd.trim() === '') {
-                    throw new SprintLockHeldError(
-                        `[Sprint Lock] Sprint branch "${branch}" (members: ${(members || []).join(', ')}) lock ${lockPath} ` +
-                        `names live pid ${existingPid}, but its identity could not be verified (command line unreadable). ` +
-                        `Refusing to reclaim it -- if pid ${existingPid} is not a fleet-sprint engine, remove ${lockPath} and relaunch.`,
-                        { branch, members, existingPid },
-                    );
-                }
-                const identity = classifyEngineCommandLine(cmd, branch);
-                if (identity === 'unknown-branch') {
-                    throw new SprintLockHeldError(
-                        `[Sprint Lock] Sprint branch "${branch}" (members: ${(members || []).join(', ')}) lock ${lockPath} ` +
-                        `names live pid ${existingPid}, a fleet-sprint engine whose identity could not be verified (its ` +
-                        `command line names no --branch). Refusing to reclaim it -- if pid ${existingPid} is not this ` +
-                        `sprint's engine, remove ${lockPath} and relaunch.`,
-                        { branch, members, existingPid },
-                    );
-                }
-                if (identity === 'same-branch') {
-                    throw new SprintLockHeldError(
-                        `[Sprint Lock] Sprint branch "${branch}" (members: ${(members || []).join(', ')}) is already ` +
-                        `running under pid ${existingPid}. Refusing to start a second concurrent engine against the ` +
-                        `same sprint -- wait for it to finish, or stop it first.`,
-                        { branch, members, existingPid },
-                    );
-                }
-                log(`[Sprint Lock] reclaiming stale lock ${lockPath}: pid ${existingPid} is alive but is not a fleet-sprint engine for branch "${branch}" (recycled pid).`);
-            }
-
-            if (!allowReclaim) {
-                // We already reclaimed once in this call and STILL hit
-                // EEXIST -- a concurrent acquire won the race between our
-                // unlink and this retry.
-                throw new SprintLockHeldError(
-                    `[Sprint Lock] Sprint branch "${branch}" (members: ${(members || []).join(', ')}) lock could ` +
-                    `not be acquired -- a concurrent process claimed it during stale-pidfile reclaim.`,
-                    { branch, members },
-                );
-            }
-
-            // Stale pidfile (dead pid, or unreadable/corrupt content) --
-            // reclaim it and retry exactly once, never a false block.
-            try { fs.unlinkSync(lockPath); } catch { /* already gone -- fine */ }
-            return tryAcquire(false);
-        }
+    /** The pid that the pidfile of older versions names, NaN when it names none. */
+    function readOldLock() {
+        try { return parseInt(fs.readFileSync(oldLockPath, 'utf8').trim(), 10); } catch { return NaN; }
     }
 
-    return tryAcquire(true);
+    /** Every lock file that names `ownerPid`: an engine has an entry and the pidfile. */
+    function filesOf(ownerPid) {
+        let names = [];
+        try { names = fs.readdirSync(entryDir); } catch { /* gone */ }
+        const files = names.filter((n) => Number(ENTRY_NAME_RE.exec(n)?.[1]) === ownerPid).map((n) => path.join(entryDir, n));
+        if (readOldLock() === ownerPid) files.push(oldLockPath);
+        return files.join(' and ');
+    }
+
+    /** Returns when the owner of `lockPath` is dead, throws SprintLockHeldError otherwise. */
+    function assertStale(lockPath, existingPid) {
+        if (existingPid === pid && !heldHere.has(lockPath)) {
+            log(`[Sprint Lock] reclaiming stale lock ${lockPath}: it names pid ${existingPid}, which is this process, but this process does not hold it (a killed engine had the same pid).`);
+            return;
+        }
+        if (!isPidAlive(existingPid)) return;
+
+        const refuse = (message) => {
+            if (!fs.existsSync(lockPath)) return; // its owner released it meanwhile
+            throw new SprintLockHeldError(message, { branch, members, existingPid });
+        };
+
+        // A live pid is not proof of a live engine: a crashed engine's
+        // pid can be recycled by an unrelated process (common on
+        // Windows). Check identity; refuse when it is the engine for
+        // this branch, or when identity cannot be verified.
+        let cmd = null;
+        try { cmd = readCommandLine(existingPid); } catch { cmd = null; }
+        if (typeof cmd !== 'string' || cmd.trim() === '') {
+            if (!isPidAlive(existingPid)) return; // it exited meanwhile
+            return refuse(
+                `[Sprint Lock] ${sprint} lock ${lockPath} ` +
+                `names live pid ${existingPid}, but its identity could not be verified (command line unreadable). ` +
+                `Refusing to reclaim it -- if pid ${existingPid} is not a fleet-sprint engine, remove ${filesOf(existingPid)} and relaunch.`,
+            );
+        }
+        const identity = classifyEngineCommandLine(cmd, branch);
+        if (identity === 'unknown-branch') {
+            return refuse(
+                `[Sprint Lock] ${sprint} lock ${lockPath} ` +
+                `names live pid ${existingPid}, a fleet-sprint engine whose identity could not be verified (its ` +
+                `command line names no --branch). Refusing to reclaim it -- if pid ${existingPid} is not this ` +
+                `sprint's engine, remove ${filesOf(existingPid)} and relaunch.`,
+            );
+        }
+        if (identity === 'same-branch') {
+            return refuse(
+                `[Sprint Lock] ${sprint} is already ` +
+                `running or starting under pid ${existingPid}. Refusing to start a second concurrent engine against the ` +
+                `same sprint -- wait for it to finish, or stop it first. If no sprint is running (two launches at the ` +
+                `same instant refuse each other), launch again.`,
+            );
+        }
+        log(`[Sprint Lock] reclaiming stale lock ${lockPath}: pid ${existingPid} is alive but is not a fleet-sprint engine for branch "${branch}" (recycled pid).`);
+    }
+
+    function remove(lockPath) {
+        try { fs.unlinkSync(lockPath); } catch { /* already gone -- fine */ }
+    }
+
+    /** Takes the pidfile of older versions. Only for the launcher whose entry is the only live one. */
+    function takeOldLock() {
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            try {
+                fs.writeFileSync(oldLockPath, String(pid), { flag: 'wx' });
+                return;
+            } catch (err) {
+                if (err?.code !== 'EEXIST') throw err;
+            }
+            let existingPid = readOldLock();
+            if (Number.isNaN(existingPid)) {
+                pause(50); // an older version creates the file first and then writes its pid
+                existingPid = readOldLock();
+            }
+            assertStale(oldLockPath, existingPid);
+            remove(oldLockPath);
+        }
+        throw new SprintLockHeldError(
+            `[Sprint Lock] ${sprint} lock ${oldLockPath} could not be acquired: it could not be removed, or an older ` +
+            `apra-fleet version keeps claiming it.`,
+            { branch, members },
+        );
+    }
+
+    const entryPath = createEntry(entryDir, pid);
+    heldHere.add(entryPath);
+    let hasOldLock = false;
+    let released = false;
+    const release = () => {
+        // A second call must not delete the entry of a later lock with the same name.
+        if (released) return;
+        released = true;
+        // First, while our entry still keeps other launchers away from it.
+        if (hasOldLock) {
+            hasOldLock = false;
+            if (readOldLock() === pid) remove(oldLockPath);
+        }
+        heldHere.delete(entryPath);
+        remove(entryPath);
+        try { fs.rmdirSync(entryDir); } catch { /* another launcher's entry is in it, or it is gone -- fine */ }
+    };
+
+    try {
+        for (const name of fs.readdirSync(entryDir)) {
+            const other = path.join(entryDir, name);
+            const match = ENTRY_NAME_RE.exec(name);
+            if (!match || other === entryPath) continue;
+            assertStale(other, Number(match[1]));
+            remove(other);
+        }
+        takeOldLock();
+        hasOldLock = true;
+    } catch (err) {
+        release();
+        throw err;
+    }
+    return { path: entryPath, release };
 }

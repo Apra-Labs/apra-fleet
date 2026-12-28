@@ -1,0 +1,19 @@
+{
+  "tool": "kb_invalidate",
+  "case": "http-happy",
+  "kind": "happy",
+  "request": {
+    "ids": [
+      "46482d54-6f7d-4c97-ad77-bc16599cfb4d"
+    ]
+  },
+  "response": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"discarded\":[\"46482d54-6f7d-4c97-ad77-bc16599cfb4d\"],\"not_found\":[],\"already_discarded\":[]}"
+      }
+    ]
+  },
+  "session": "HTTP_A"
+}

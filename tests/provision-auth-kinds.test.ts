@@ -32,6 +32,7 @@ import {
   type ProvisionKindFailure,
   type ProvisionKindHandler,
 } from '../src/services/provision-auth-kinds.js';
+import { blockSecretsWithoutCloudStore, resetCloudSecretsBlock } from '../src/services/cloud-secret-gate.js';
 import { addAgent, getAgent, updateAgent } from '../src/services/registry.js';
 import { getActiveLogFile } from '../src/utils/log-helpers.js';
 import { backupAndResetRegistry, makeTestAgent, makeTestLocalAgent, restoreRegistry } from './test-helpers.js';
@@ -337,6 +338,22 @@ describe('provisionAuthForKind: prepare', () => {
     stub.kb.prepare = async () => { credentialUpdate(name, { network_policy: 'deny' }); };
     expectRefused(await failure(provision(name)), 'policy-deny');
     expect(delivered).toEqual([]);
+  });
+
+  it('while the cloud secret sync could not start: a static secret is refused with that reason, a live one still mints', async () => {
+    const name = staticSecret('blocked');
+    const s = live('blocked-live');
+    blockSecretsWithoutCloudStore(() => true);
+    try {
+      const err = await failure(provision(name));
+      expectRefused(err, 'secret-unreadable');
+      expect(err.message).toContain('the cloud secret sync could not start');
+      expect((await provision(s.name)).verification.status).toBe('verified');
+      expect(s.runs()).toBe(1);
+      expectNoValue(err.message);
+    } finally {
+      resetCloudSecretsBlock();
+    }
   });
 
   it('an expired static secret still refuses by policy first: member-not-allowed, then policy-deny', async () => {

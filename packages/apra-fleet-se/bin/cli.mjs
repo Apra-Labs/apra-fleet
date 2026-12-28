@@ -19,9 +19,12 @@ import { beadsExtension, kbCodeIntelExtension, decisionsExtension } from '../fle
 import { DECISION_PAUSE_SOURCE } from '../fleet-sprint/decision-wait.mjs';
 import { validateIssueId, validateBranchName, validateBranchPair, validateSprintName, validateDispatchTimeoutS, createMemberReservationClient, resyncReacquiredMember, commandResultToSoftGit } from '../fleet-sprint/runner.js';
 import { sprintIdentity } from '../fleet-sprint/coordination.mjs';
+import { endSprintPrompts, sprintPromptMembers, STOP_OPEN_CALLS_MS, STOP_RELEASE_MS } from '../fleet-sprint/sprint-stop.mjs';
 import { normalizeRole } from '../fleet-sprint/contracts.mjs';
 import { prepareLaunchTopology, toAlignCommandResult } from '../fleet-sprint/member-align.mjs';
+import { createAppSignInRenewal } from '../fleet-sprint/app-sign-in-renewal.mjs';
 import { ROLE_BACKLOG, resolveBacklogRoleAlias, selectBacklogMember, formatBacklogSelection } from '../fleet-sprint/backlog-role.mjs';
+import { createMemberLookup, pruneMissingRoleMembers, describeEmptiedRoles } from '../fleet-sprint/role-members.mjs';
 import { beadsSizeLaunchLine } from '../src/supervisor/beads-size.mjs';
 import { BEADS_IDENTITY_PROBES, parseBeadsIdentity, formatBeadsIdentity, parseExpectedIdentity } from '../fleet-sprint/beads-identity.mjs';
 
@@ -788,6 +791,51 @@ export function wirePauseReservations({ workflow, releaseForPause, reReserve, lo
 }
 
 /**
+ * Hand a finished run's members back. A STOPPED run (the runner has ended its
+ * prompts) first gives its open fleet calls a moment to finish and cancels the
+ * rest, so that no command of this sprint is left running on a released member.
+ * Both steps are bounded: a stop always ends.
+ */
+export async function releaseRunMembers({ stopped, endOpenCalls, releaseReservation, releaseLimitMs = STOP_RELEASE_MS, out = console } = {}) {
+    if (!stopped) {
+        await releaseReservation();
+        return;
+    }
+    const cancelled = await endOpenCalls();
+    if (cancelled > 0) out.error(`[sprint-stop] cancelled ${cancelled} call(s) still open at the fleet server.`);
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), releaseLimitMs); });
+    if (await Promise.race([releaseReservation(), limit]) === 'timeout') {
+        out.error(`[sprint-stop] WARNING: the member reservations could not be released within ${releaseLimitMs / 1000}s; exiting without it.`);
+    }
+    clearTimeout(timer);
+}
+
+/**
+ * From the moment a stopped run ends its prompts, a Ctrl-C hands the members
+ * back before the process exits. The handlers present so far (the viewer's
+ * saves the run state and exits at once) run after that, unless the state is
+ * already saved. A second Ctrl-C exits at once.
+ * @returns {() => void} removes the handler again
+ */
+export function releaseOnStopSigint({ releaseReservation, closeTransport, stateSaved, releaseLimitMs = STOP_RELEASE_MS, proc = process, exit = (code) => process.exit(code) }) {
+    const earlier = proc.listeners('SIGINT');
+    for (const l of earlier) proc.removeListener('SIGINT', l);
+    const onSigint = () => {
+        const limit = new Promise((resolve) => { setTimeout(resolve, releaseLimitMs); });
+        Promise.race([releaseReservation(), limit])
+            .catch((err) => console.error('[member-reservation] release-on-SIGINT failed:', err))
+            .then(closeTransport)
+            .finally(() => {
+                if (!stateSaved()) for (const l of earlier) l();
+                exit(130);
+            });
+    };
+    proc.once('SIGINT', onSigint);
+    return () => proc.removeListener('SIGINT', onSigint);
+}
+
+/**
  * Tail of a failed sprint run (the reservation is already released by the
  * caller). A failure after the sprint started work keeps the dashboard up for
  * a bounded grace window so the FAILED state stays inspectable (xbu.4). A
@@ -795,7 +843,9 @@ export function wirePauseReservations({ workflow, releaseForPause, reReserve, lo
  * sprint phase: argument validation, preflight, member/beads set-up, the
  * launch beads-health gate) has nothing to inspect, and lingering would hold
  * the supervisor's ledger reservation (released only when the child exits)
- * for the whole window and 409 a relaunch -- so it exits at once.
+ * for the whole window and 409 a relaunch -- so it exits at once. So does a
+ * run marked `sprintStopped` (fleet-sprint/sprint-stop.mjs): whoever stopped it
+ * does not need to inspect a failure.
  * `exit`, `proc` and `graceMs` are injectable for tests.
  */
 export async function finishFailedSprint({
@@ -806,7 +856,10 @@ export async function finishFailedSprint({
     out.error('Sprint failed:', err);
     proc.exitCode = 1;
     const initFailure = Boolean(err && typeof err === 'object' && err.sprintInitFailure === true);
-    if (initFailure && graceMs > 0) {
+    const stopped = Boolean(err && typeof err === 'object' && err.sprintStopped === true);
+    if (stopped) {
+        out.log('Sprint stopped on request: exiting without the failure grace window.');
+    } else if (initFailure && graceMs > 0) {
         out.log('Sprint FAILED during init (before the first sprint phase): skipping the failure grace window so the supervisor can release its reservation and a relaunch is accepted.');
     } else if (graceMs > 0) {
         out.log(
@@ -1028,6 +1081,25 @@ async function main() {
         }
         if (result.message) console.warn(result.message);
         validMembers = result.validMembers;
+        if (allowMissingMembers) {
+            // A missing member must leave the role map too, or the sprint
+            // would still dispatch its roles to it.
+            const findMember = createMemberLookup(parsed.members);
+            const pruned = pruneMissingRoleMembers(roleMap, (m) => findMember(m) !== undefined);
+            if (pruned.removed.length > 0) {
+                console.warn(`Warning: removed from --role-map (not registered with the fleet): ${pruned.removed.map((r) => `${r.role}: ${r.member}`).join(', ')}`);
+            }
+            const emptied = describeEmptiedRoles({ members: validMembers, pruned });
+            for (const e of emptied) {
+                if (e.fatal) console.error(`Error: ${e.sentence}`);
+                else console.warn(`Warning: ${e.sentence}`);
+            }
+            if (emptied.some((e) => e.fatal)) {
+                await closeFleetTransport();
+                process.exit(1);
+            }
+            roleMap = pruned.roleMap;
+        }
     } catch (err) {
         console.error(`Error: Failed to list fleet members: ${err.message}`);
         await closeFleetTransport();
@@ -1169,6 +1241,14 @@ async function main() {
             });
     };
     process.once('SIGINT', onLaunchSigint);
+    // The same self-heal the run uses, for the fetches outside it (launch
+    // alignment, resume), and only for a sign-in the GitHub App made. Nothing
+    // is asked or renewed unless a fetch is refused.
+    const onAuthFailure = createAppSignInRenewal({
+        callTool: (name, args) => mcpClient.callTool(name, args),
+        command: (cmd, { member_name }) => runAlignGit(cmd, member_name),
+        log: (msg) => console.log(msg),
+    });
     const topology = await reserveThenAlign({ sprintReservation, serviceUrl, align: () => prepareLaunchTopology({
         members: topologyMembers,
         mode: syncedMode ? 'synced' : 'legacy',
@@ -1179,6 +1259,7 @@ async function main() {
         getIdentity: (member) => runCommand('git rev-parse HEAD', member),
         getOriginUrl: (member) => runCommand('git remote get-url origin', member),
         doltProbe: (member) => runCommand('bd dolt pull', member),
+        onAuthFailure,
     }) });
     if (!topology.ok) {
         console.error(`Error: ${topology.message}`);
@@ -1330,17 +1411,17 @@ async function main() {
                 runGit: (cmd) => runGitSoft(cmd, member),
                 doltPull: (m) => runCommand('bd dolt pull', m),
                 log: (msg) => console.log(msg),
+                onAuthFailure,
             }),
             requestPause: (reason) => workflow.requestPause(reason),
             log: (msg) => console.error(msg),
         }),
     });
 
-    let reservationReleased = false;
-    const releaseReservationOnce = async () => {
-        if (reservationReleased) return;
-        reservationReleased = true;
-        await sprintReservation.releaseAll();
+    let releasing = null;
+    const releaseReservationOnce = () => {
+        releasing ??= sprintReservation.releaseAll();
+        return releasing;
     };
     // Ctrl-C during an in-flight sprint previously had no handler at all (Node's
     // default: immediate termination, no cleanup). Registering one here is what
@@ -1358,6 +1439,18 @@ async function main() {
     };
     process.removeListener('SIGINT', onLaunchSigint);
     process.once('SIGINT', onSigint);
+
+    let stopped = false; // the runner asks for endPrompts only after a stop
+    let settled = false; // the run is over and its final state is saved
+    let dropStopSigint = () => {};
+    const releaseMembers = () => {
+        settled = true;
+        return releaseRunMembers({
+            stopped,
+            endOpenCalls: () => transport.endPendingRequests(STOP_OPEN_CALLS_MS),
+            releaseReservation: releaseReservationOnce,
+        });
+    };
 
     try {
         const scriptPath = resolveRunnerScriptPath();
@@ -1396,16 +1489,32 @@ async function main() {
             // still-alive prior process before spawning a second one.
             // Mirrors createMemberReservationClient's callTool wiring above.
             callTool: (name, toolArgs) => mcpClient.callTool(name, toolArgs),
+            // Same id the prompts are dispatched under (memberReservationHolder).
+            endPrompts: () => {
+                stopped = true;
+                dropStopSigint = releaseOnStopSigint({
+                    releaseReservation: releaseReservationOnce,
+                    closeTransport: closeFleetTransport,
+                    stateSaved: () => settled,
+                });
+                return endSprintPrompts({
+                    client: mcpClient,
+                    members: sprintPromptMembers(validMembers, roleMap),
+                    sprintId: memberReservationHolder(values),
+                });
+            },
         });
         process.removeListener('SIGINT', onSigint);
-        await releaseReservationOnce();
+        await releaseMembers();
+        dropStopSigint();
         console.log('Sprint finished:', res);
         server.close();
         await closeFleetTransport();
         process.exit(0);
     } catch (err) {
         process.removeListener('SIGINT', onSigint);
-        await releaseReservationOnce();
+        await releaseMembers();
+        dropStopSigint();
         await finishFailedSprint({ err, server, closeTransport: closeFleetTransport, viewerPort });
     }
 }

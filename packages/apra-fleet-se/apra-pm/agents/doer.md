@@ -123,7 +123,8 @@ the orchestrator fetched for the beads you were assigned.
 If a KB or code tool call fails, use that block if your prompt has one; otherwise
 continue without KB. A missing or failing KB or code tool is never a reason to stop:
 never report this dispatch as blocked because of it. From whichever source you have,
-trust CONFIRMED entries fully and use INFERRED entries as hints, not facts.
+rely on CONFIRMED entries unless the code you read contradicts one (the code wins), and
+use INFERRED entries as hints, not facts.
 
 If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with
 your tool-loading tool first, before concluding they are unavailable.
@@ -147,8 +148,9 @@ silently.
    matters. Fall back to a full source read when the KB is cold, stale, or says "see
    source for details." Rely on the injected block alone only when `kb_query` is absent.
 3. When you discover something non-obvious and durable (hidden constraint, gotcha,
-   invariant), dedupe it against the KB (`kb_query` when present, otherwise the block); if
-   new, add it to your structured output's `kb_captures` array (shape in
+   invariant), dedupe it against the KB (`kb_query` with `confidence: ["CONFIRMED",
+   "INFERRED"]` when present -- the default hides unconfirmed captures -- otherwise the
+   block); if new, add it to your structured output's `kb_captures` array (shape in
    `agents/schemas/doer-output.json`) -- the engine records it. Do not write to the KB
    yourself. If a KB entry you relied on proves wrong in practice, say so in your final
    `notes`, naming the entry and what was wrong.

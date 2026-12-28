@@ -16,6 +16,7 @@ import { wrapUntrustedBlock, MERGE_RECOMMENDATIONS } from './contracts.mjs';
 import { formatStalenessBlock } from './parent-notes-staleness.mjs';
 import { LIVE_EVIDENCE_LABEL } from './beads-scope.mjs';
 import { formatPlannerReworkClause, formatPlanReviewerReworkClause } from './decision-binding.mjs';
+import { kbHarvestReviewBlock } from './kb.mjs';
 import { buildRejectedNewTaskResurfaceLines, kbKnowledgeBlock, kbPromotionBlock, kbDemotionBlock } from './runner.js';
 
 /**
@@ -553,8 +554,8 @@ export function buildStreakAssignmentPrompt({ readyBeadIds }) {
  * doer dispatched without one must return "BLOCKED" rather than guess whatever
  * branch happens to be checked out.
  * `kbKnowledge` carries the entries kb_session_prime returned for this member
- * (see kbKnowledgeBlock): the doer cannot read the KB itself on a member
- * dispatch, so this prompt is its only route to prior knowledge.
+ * (see kbKnowledgeBlock): a non-maintainer member's own KB is not primed, so
+ * this prompt is its reliable route to prior knowledge.
  * `kbBlock`, when an array, is the engine-gated KNOWLEDGE BANK block
  * (kb-injection.mjs) and replaces `kbKnowledge`: [] means none is injected.
  * @param {{ beadIds: string[], branch: string, feedback: string|null, kbKnowledge?: object[], kbBlock?: string[] }} opts
@@ -691,11 +692,10 @@ export function buildReviewerPrompt({ beadIds, acceptanceCriteriaJson, baseBranc
                   `needs rework (for example it broke the build or tests), name it in reopenIds.`),
         ] : []),
         // apra-fleet-0ef: the reviewer is the ONLY role permitted to mint
-        // CONFIRMED, but a KB entry id can only come from the KB, and the
-        // reviewer subagent has no apra-fleet MCP tools to look one up. Without
-        // this block it could never name an id, so `kb_promotions` came back
-        // empty on every round and nothing was ever promoted. The engine reads
-        // the candidates and executes; the judgment stays with the reviewer.
+        // CONFIRMED, and this block is its only source of promotable ids: without
+        // it `kb_promotions` comes back empty on every round. The engine reads the
+        // candidates and executes; the judgment stays with the reviewer, which may
+        // read a listed entry in full with kb_query but never records a decision.
         // Prior knowledge FIRST, then the promotion candidates: the reviewer
         // judges the work against what the repo already knows before it decides
         // which of this sprint's captures earned CONFIRMED.
@@ -895,7 +895,7 @@ export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, merg
  * @param {{ branch: string, baseBranch: string, targetIssues: string[], analysisArtifactFile: string, analysisText: string }} opts
  * @returns {string}
  */
-export function buildHarvesterPrompt({ branch, baseBranch, targetIssues, analysisArtifactFile, analysisText }) {
+export function buildHarvesterPrompt({ branch, baseBranch, targetIssues, analysisArtifactFile, analysisText, kbReview }) {
     // analysisText is orchestrator-computed, not another agent's output, so
     // wrapUntrustedBlock does not apply. It still gets a fence sized past the
     // longest backtick run in it, so a literal fence line inside the content
@@ -908,5 +908,6 @@ export function buildHarvesterPrompt({ branch, baseBranch, targetIssues, analysi
         'Update docs/ and README, and defer low-priority issues, per your agent contract.',
         `analysisArtifactFile: ${analysisArtifactFile}`,
         `analysisText (pre-computed by the orchestrator -- write verbatim to analysisArtifactFile, per Step 1 of your contract):\n${analysisFence}\n${analysisText}\n${analysisFence}`,
+        ...kbHarvestReviewBlock(kbReview),
     ].join('\n\n');
 }

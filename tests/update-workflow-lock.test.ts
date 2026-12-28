@@ -42,6 +42,8 @@ const NEW_MANIFEST = {
     'fleet-sprint/main.mjs': 'fleet-sprint/main.mjs',
     'hello-world/workflow.json': 'hello-world/workflow.json',
     'hello-world/main.mjs': 'hello-world/main.mjs',
+    'apra-pr-reviewer/workflow.json': 'apra-pr-reviewer/workflow.json',
+    'apra-pr-reviewer/main.mjs': 'apra-pr-reviewer/main.mjs',
   },
 };
 
@@ -113,5 +115,5 @@ describe('update-triggered re-install: EBUSY handling on a locked built-in workf
     expect(renameCalls.some(c => c[1] === helloWorldDest)).toBe(true);
 
     warnSpy.mockRestore();
-  }, 10000);
+  });
 });

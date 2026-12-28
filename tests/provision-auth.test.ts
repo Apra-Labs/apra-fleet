@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { makeTestAgent, makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from './test-helpers.js';
-import { addAgent } from '../src/services/registry.js';
+import { addAgent, getAgent } from '../src/services/registry.js';
 import { credentialSet, credentialDelete } from '../src/services/credential-store.js';
-import { encryptPassword } from '../src/utils/crypto.js';
+import { decryptPassword, encryptPassword } from '../src/utils/crypto.js';
 import { provisionAuth } from '../src/tools/provision-auth.js';
 import type { SSHExecResult } from '../src/types.js';
 
@@ -194,6 +194,17 @@ describe('provisionAuth', () => {
 
     const { text: result } = await provisionAuth({ member_id: member.id, api_key: '{{secret.MY_API_KEY}}' });
     expect(result).toContain('API key provisioned');
+    credentialDelete('MY_API_KEY');
+  });
+
+  it.each(['secret', 'secure'])('a key with dollar signs is kept unchanged ({{%s.NAME}})', async (kind) => {
+    const member = makeTestAgent({ friendlyName: 'dollar-key-member' });
+    addAgent(member);
+    credentialSet('MY_API_KEY', 'a$$b$&c$`d$1e$', { network_policy: 'allow' });
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+    await provisionAuth({ member_id: member.id, api_key: `{{${kind}.MY_API_KEY}}` });
+    expect(decryptPassword(Object.values(getAgent(member.id)!.encryptedEnvVars!)[0])).toBe('a$$b$&c$`d$1e$');
     credentialDelete('MY_API_KEY');
   });
 

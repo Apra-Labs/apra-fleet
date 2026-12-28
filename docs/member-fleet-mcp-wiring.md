@@ -71,7 +71,7 @@ this install's secret gets 401. Consequences:
 
 ### Role agents must grant the member tools
 
-Sprint roles are dispatched as `claude --agent <role>` (execute_prompt `agent`).
+Claude sprint roles are dispatched as `claude --agent <role>` (execute_prompt `agent`).
 A role file's `tools:` frontmatter is an allowlist for that whole session, so
 a list without `mcp__` entries hides the member's `kb_*` / `code_*` tools even
 though the entry above is connected (a plain `claude -p` in the folder sees
@@ -83,7 +83,13 @@ server-level `mcp__apra-fleet` pattern: a role run as a local subagent of an
 orchestrator session talks to the full fleet server and must still reach only
 `kb_*` / `code_*`. On a member the server serves only the member allowlist and
 the deny rules still apply. agy and opencode transforms are unchanged (no
-per-tool MCP allowlist there); codex has no role files.
+per-tool MCP allowlist there).
+
+Codex sprint roles are enforced by the prompt only. Fleet tells the `codex exec`
+session to read `developer_instructions` from `.codex/agents/<role>.toml` in
+the work folder, falling back to `agents/<role>.toml` in Codex home. Fleet
+applies no per-role tool allowlist or MCP grants to Codex sessions. Tool and
+MCP access come from the session configuration.
 
 The fleetMcp probe checks this path: for a claude member it re-provisions stale
 remote role files (as execute_prompt does once per server run) and requires

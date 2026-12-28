@@ -115,7 +115,7 @@ chmod +x apra-fleet-installer-linux-arm64 && ./apra-fleet-installer-linux-arm64
 | `~/.claude/skills/pm/cost.js` | CJS module with sprint cost functions, shipped with the PM skill (all providers with PM) |
 | `~/.claude/skills/fleet-kb/` | KB usage guide (all providers, same gating as fleet-sprint-cli; on Claude only when the fleet-kb plugin was not installed, since the plugin carries it as `/fleet-kb:kb`) |
 | `~/.claude/skills/fleet-sprint-cli/` | How to launch `apra-fleet workflow fleet-sprint` -- flag contract, preconditions, detached launch (all providers) |
-| `~/.claude/agents/` | PM role-agent files (planner, doer, reviewer, etc.), plus `schemas/` and `_shared/` -- written whenever PM is installed and the provider has an agents directory (not codex/copilot) |
+| `~/.claude/agents/` | PM role-agent files (planner, doer, reviewer, etc.), plus `schemas/` and `_shared/` -- written whenever PM is installed and the provider has an agents directory (not copilot). Codex gets them in `~/.codex/agents/` as Codex custom agents: each role is a `<role>.toml` file (`name`, `description`, `developer_instructions`) |
 | `~/.apra-fleet/claude-plugins/` | Local Claude Code plugin marketplace `apra-fleet-local` holding the fleet-status mod and the fleet-kb plugin (Claude only; see below) |
 
 For other providers, these are written to that provider's skill/config directories. For example, for Antigravity (`agy`), settings are written to `~/.gemini/antigravity-cli/settings.json`, and hooks / MCP configs are merged into `~/.gemini/config/hooks.json` and `~/.gemini/config/mcp_config.json`. These configure the agy CLI you run the orchestrator in; agy members get their grants in their own agy project instead (see [Antigravity (agy) provider](agy-provider.md)).
@@ -162,7 +162,7 @@ the engine's server- and schema-resolution order.
 `install` also populates `~/.apra-fleet/node_modules/`, `~/.apra-fleet/schemas/`,
 and `~/.apra-fleet/workflows/` (see the directory table above) so that
 `apra-fleet workflow <name> [args...]` -- the SEA-binary workflow runner --
-can run built-in workflows (`fleet-sprint`, `hello-world`) or any
+can run built-in workflows (`fleet-sprint`, `hello-world`, `apra-pr-reviewer`) or any
 user-authored workflow with zero system Node required. See
 `docs/authoring-workflows.md` for the full authoring contract.
 
@@ -699,7 +699,10 @@ this; `isMemberOutdated` still treats any version difference as outdated.
 - `<home>/.apra-fleet/data/member-install.json` exists (a member install writes
   it before the auto-start step, so it is present even if the auto-start failed;
   the exit is then non-zero with `E-MEMBER-AUTOSTART`, and re-running step f
-  retries).
+  retries). Exception: on a Mac where nobody is logged in at the screen (an
+  install over SSH), launchd cannot load the auto-start yet. The install then
+  succeeds with a warning: the auto-start loads at the next login, and until
+  then a fleet client starts the server when it needs one.
 - `apra-fleet call --member <uuid> --list-tools` lists the `kb_*` and `code_*`
   tools and none of `execute_*`, `register_*` or `credential_*`.
 - `member_detail` with `refresh: true` shows `fleetMcp` `available`.

@@ -34,6 +34,11 @@ let dataDir: string;
 let okScript: string;
 const savedDataDir = process.env.APRA_FLEET_DATA_DIR;
 
+// Every test here starts the real CLI several times, and no fake clock can shorten
+// a process start. A test that normally takes about 2 s was seen at 5.9 s on the
+// macOS Intel runner, over vitest's 5 s default.
+const REAL_CLI_TEST_TIMEOUT_MS = 30_000;
+
 function cli(args: string[], input?: string) {
   return spawnSync(process.execPath, [CLI, 'secret', ...args], {
     env: { ...process.env, APRA_FLEET_DATA_DIR: dataDir },
@@ -88,7 +93,7 @@ function expectNoCanary(...texts: string[]): void {
   }
 }
 
-describe('secret --live (real CLI)', () => {
+describe('secret --live (real CLI)', { timeout: REAL_CLI_TEST_TIMEOUT_MS }, () => {
   beforeEach(() => {
     sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-live-e2e-'));
     dataDir = path.join(sandbox, 'data');

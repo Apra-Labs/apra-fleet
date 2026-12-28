@@ -94,3 +94,77 @@ export function createRoleMemberResolver({ members, roleMap = null }) {
 
     return { roleMapSpecialists, backlogRoleMapMembers, unmappedRoleFallbackPool, getMemberForRole, getMembersForRole };
 }
+
+/**
+ * Find a member the way the fleet server does: by id, else by name without
+ * regard to case. A role map entry goes to the server as written, so every
+ * test of "is this member registered" must accept what the server accepts.
+ * @template {{ id?: string, name?: string }} T
+ * @param {T[]} rows list_members rows
+ * @returns {(ref: string) => T|undefined}
+ */
+export function createMemberLookup(rows) {
+    const byId = new Map();
+    const byName = new Map();
+    for (const row of Array.isArray(rows) ? rows : []) {
+        if (!row || typeof row.name !== 'string') continue;
+        if (row.id && !byId.has(row.id)) byId.set(row.id, row);
+        const name = row.name.toLowerCase();
+        if (!byName.has(name)) byName.set(name, row);
+    }
+    return (ref) => (typeof ref === 'string' ? byId.get(ref) ?? byName.get(ref.toLowerCase()) : undefined);
+}
+
+/**
+ * The role map without members the fleet does not know (a launch that allows
+ * missing members). A role that loses its last member is removed from the map,
+ * never left as an empty list: an empty list means "nobody", while an unmapped
+ * role is served by the launch's default members. Kept entries stay as written.
+ * @param {Record<string, string[]>|null|undefined} roleMap normalized role map
+ * @param {(name: string) => boolean} isRegistered
+ * @returns {{ roleMap: Record<string, string[]>|null|undefined, removed: Array<{ role: string, member: string }>, emptied: string[] }}
+ */
+export function pruneMissingRoleMembers(roleMap, isRegistered) {
+    const removed = [];
+    const emptied = [];
+    if (!roleMap || typeof roleMap !== 'object') return { roleMap, removed, emptied };
+    const out = {};
+    for (const [role, list] of Object.entries(roleMap)) {
+        if (!Array.isArray(list)) { out[role] = list; continue; }
+        const kept = list.filter((m) => isRegistered(m));
+        for (const m of list) if (!kept.includes(m)) removed.push({ role, member: m });
+        if (kept.length === 0 && list.length > 0) emptied.push(role);
+        else out[role] = kept;
+    }
+    return { roleMap: out, removed, emptied };
+}
+
+// Roles somebody puts on a dedicated machine on purpose: what they run there
+// must not run on another machine without being asked.
+const DEDICATED_ROLES = new Set(['deployer', 'integ-test-runner', 'regression-test-runner']);
+
+/**
+ * One sentence per role that pruneMissingRoleMembers() left without a member,
+ * naming who serves it instead. `fatal`: no other member may take over
+ * silently, so the sprint stops. That is the backlog role (its member's beads
+ * database is the one the sprint changes) and the DEDICATED_ROLES.
+ * @param {{ members: string[], pruned: ReturnType<typeof pruneMissingRoleMembers> }} opts
+ *   members: the registered launch members.
+ * @returns {Array<{ role: string, fatal: boolean, sentence: string }>}
+ */
+export function describeEmptiedRoles({ members, pruned }) {
+    const { getMembersForRole } = createRoleMemberResolver({ members, roleMap: pruned.roleMap ?? null });
+    return pruned.emptied.map((role) => {
+        const gone = pruned.removed.filter((r) => r.role === role).map((r) => `'${r.member}'`).join(', ');
+        const lost = `Role '${role}' has no member left: ${gone} is not registered with the fleet.`;
+        if (role === ROLE_BACKLOG) {
+            return { role, fatal: true, sentence: `${lost} The sprint needs this member's beads database and does not pick another one by itself. Register it, or name another member for the role.` };
+        }
+        if (DEDICATED_ROLES.has(role)) {
+            return { role, fatal: true, sentence: `${lost} The sprint does not run this role on another machine by itself. Register the member, name another one for the role, or take the role out of the role map to use the default members.` };
+        }
+        if (role === ROLE_KB_MAINTAINER) return { role, fatal: false, sentence: `${lost} The sprint picks the maintainer itself.` };
+        const takeOver = getMembersForRole(role).filter(Boolean).map((m) => `'${m}'`).join(', ');
+        return { role, fatal: false, sentence: `${lost} ${takeOver || 'No member'} takes over the role.` };
+    });
+}

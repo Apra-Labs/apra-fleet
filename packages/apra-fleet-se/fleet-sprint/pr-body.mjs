@@ -815,6 +815,8 @@ export function buildKbUsageSection(report) {
     const id8 = (id) => String(id).slice(0, 8);
     const usedPart = (u) => `${id8(u.id)} x${u.count || 1}`;
     const status = (w) => {
+        if (w.harvest === 'demote') return 'withdrawn by the harvest review';
+        if (w.harvest === 'kept') return 'offered to the harvest review: left as it is';
         if (w.offered === false) return 'not offered to the final review';
         if (w.offered === true) {
             const v = w.verdict === 'demote' ? 'demote' : (w.verdict === 'holds' ? 'holds' : 'no verdict');
@@ -867,6 +869,36 @@ export function buildKbUsageSection(report) {
         placement: 'tail',
         fit: fitTo,
         hardClip: fitTo,
+    };
+}
+
+/**
+ * The "KB harvest review" section for buildSprintPrBody's `sections` hook:
+ * the promotions and discards of the harvest review the KB has already
+ * applied (kbWork.harvestWrites()). No review runs after the harvest, so this
+ * list is where a human sees them. Its withdrawals are in "KB changes on
+ * merge". Returns null when there is none.
+ * @param {Array<{ kind: string, id: string, title?: string, reason?: string }>} [writes]
+ * @returns {{ id: string, priority: number, heading: string, text: string, placement: string }|null}
+ */
+export function buildKbHarvestSection(writes) {
+    const list = (Array.isArray(writes) ? writes : []).filter((w) => w && w.id && (w.kind === 'promote' || w.kind === 'discard'));
+    if (list.length === 0) return null;
+    const clip = (t, n) => { const x = inline(t); return x.length > n ? `${x.slice(0, n - 3)}...` : x; };
+    const promoted = list.filter((w) => w.kind === 'promote').length;
+    const lineOf = (w) => {
+        const verb = w.kind === 'promote' ? 'confirmed' : 'discarded';
+        const title = w.title ? ` "${clip(w.title, 60)}"` : '';
+        const reason = w.reason ? ` -- ${clip(w.reason, 120)}` : '';
+        return `- ${verb} ${String(w.id).slice(0, 8)}${title}${reason}`;
+    };
+    const lines = list.map(lineOf);
+    return {
+        id: 'kb-harvest',
+        priority: SECTION_PRIORITY.kbUsage,
+        heading: 'KB harvest review',
+        text: [`The harvester confirmed ${promoted} and discarded ${list.length - promoted} unconfirmed KB entries. The KB already has these changes, whether or not this PR merges:`, ...lines].join('\n'),
+        placement: 'tail',
     };
 }
 

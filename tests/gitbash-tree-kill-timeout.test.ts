@@ -57,7 +57,7 @@ function commandTree(topWinpid: number, topWinParent?: number): Proc[] {
 }
 const BYSTANDERS = ['unrelated bash', 'unrelated native'];
 
-type Action = { kind: 'taskkill'; winpid: number } | { kind: 'kill9'; msys: number };
+type Action = { kind: 'taskkill'; winpid: number; tree: boolean } | { kind: 'kill9'; msys: number } | { kind: 'stop'; msys: number };
 
 /** Replay kill actions in order; returns the names of surviving processes. */
 function survivorsAfter(procs: Proc[], actions: Action[]): string[] {
@@ -67,7 +67,8 @@ function survivorsAfter(procs: Proc[], actions: Action[]): string[] {
       for (const [w, p] of alive) if (p.msys === a.msys) alive.delete(w);
       continue;
     }
-    if (!alive.has(a.winpid)) continue;
+    if (a.kind === 'stop' || !alive.has(a.winpid)) continue;
+    if (!a.tree) { alive.delete(a.winpid); continue; }
     // taskkill /T: the pid plus every live process whose chain of LIVE
     // Windows parents reaches it, all taken from one snapshot.
     const doomed = new Set([a.winpid]);
@@ -93,8 +94,19 @@ const NO_BASH = process.platform === 'win32' || !fs.existsSync('/bin/bash');
 
 let scratch: string;
 
-/** Run a Git Bash kill command against a fake /proc built from `procs`. */
-function runGitBashKill(command: string, procs: Proc[]): Action[] {
+/** MSYS pids stopped before the first kill of `actions`. */
+function stoppedFirst(actions: Action[]): number[] {
+  const firstKill = actions.findIndex((a) => a.kind !== 'stop');
+  expect(actions.slice(firstKill).filter((a) => a.kind === 'stop'), 'a stop after the first kill').toEqual([]);
+  return actions.slice(0, firstKill).map((a) => (a as { msys: number }).msys).sort((x, y) => x - y);
+}
+
+/**
+ * Run a Git Bash kill command against a fake /proc built from `procs`.
+ * `windowsTree` is what the kill's Windows process query answers (parents
+ * first); by default the query fails.
+ */
+function runGitBashKill(command: string, procs: Proc[], windowsTree?: number[]): Action[] {
   const procDir = path.join(scratch, `proc-${Math.random().toString(36).slice(2)}`);
   for (const p of procs) {
     if (p.msys === undefined) continue;
@@ -106,14 +118,22 @@ function runGitBashKill(command: string, procs: Proc[]): Action[] {
   fs.writeFileSync(script, command.split('/proc/[0-9]*').join(`${procDir}/[0-9]*`));
   const log = path.join(scratch, 'kill.log');
   fs.writeFileSync(log, '');
-  const prelude = `taskkill() { echo "TK $*" >> '${log}'; }; kill() { echo "K $*" >> '${log}'; }; . '${script}'`;
+  const bin = path.join(scratch, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'powershell'), windowsTree ? `#!/bin/sh\nprintf '%s' '${windowsTree.join(' ')}'\n` : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const prelude = `PATH='${bin}':"$PATH"; taskkill() { echo "TK $*" >> '${log}'; }; kill() { echo "K $*" >> '${log}'; }; . '${script}'`;
   // execFileSync is mocked for the local-path tests, so use the real one.
   if (!cp.realExecFileSync) cp.realExecFileSync = realChildProcess.execFileSync;
   cp.realExecFileSync(bashPath(), ['-c', prelude], { stdio: 'ignore', timeout: 20_000 });
   const actions: Action[] = [];
   for (const line of fs.readFileSync(log, 'utf-8').split('\n')) {
-    const tk = /^TK \/\/F \/\/T \/\/PID (\d+)$/.exec(line);
-    if (tk) { actions.push({ kind: 'taskkill', winpid: Number(tk[1]) }); continue; }
+    const tk = /^TK \/\/F( \/\/T)?((?: \/\/PID \d+)+)$/.exec(line);
+    if (tk) {
+      for (const pid of tk[2].match(/\d+/g)!) actions.push({ kind: 'taskkill', winpid: Number(pid), tree: tk[1] !== undefined });
+      continue;
+    }
+    const st = /^K -STOP (\d+)$/.exec(line);
+    if (st) { actions.push({ kind: 'stop', msys: Number(st[1]) }); continue; }
     const k = /^K -9 (\d+)$/.exec(line);
     if (k) { actions.push({ kind: 'kill9', msys: Number(k[1]) }); continue; }
     if (line.trim()) throw new Error(`unexpected kill action: ${line}`);
@@ -271,8 +291,11 @@ describe('SSH path: a timed-out command on a remote member gets a whole-tree kil
     it.skipIf(NO_BASH)(`gitbash, ${trigger}: no descendant of the command survives, bystanders do`, async () => {
       const kill = await killCommandFor(remoteAgent({ os: 'windows', shell: 'gitbash' }), trigger);
       const procs = commandTree(9150);
-      const survivors = survivorsAfter(procs, runGitBashKill(kill, procs));
-      expect(survivors).toEqual(['top bash', ...BYSTANDERS].sort());
+      const actions = runGitBashKill(kill, procs);
+      expect(survivorsAfter(procs, actions)).toEqual(['top bash', ...BYSTANDERS].sort());
+      // A shell whose child is killed first forks its next command: the whole
+      // MSYS tree is stopped before anything is killed, and no bystander is.
+      expect(stoppedFirst(actions)).toEqual([200, 300, 400]);
     });
   }
 
@@ -349,15 +372,15 @@ describe('Local path: a timed-out command on a local Windows member gets a whole
   }
 
   /** The kill actions the local kill issued, in order, against `procs`. */
-  function localActions(procs: Proc[]): Action[] {
+  function localActions(procs: Proc[], windowsTree?: number[]): Action[] {
     const actions: Action[] = [];
     for (const call of cp.execFileCalls) {
       if (call.file === GITBASH_SHELL) {
         expect(call.args[0]).toBe('-c');
-        actions.push(...runGitBashKill(call.args[1], procs));
+        actions.push(...runGitBashKill(call.args[1], procs, windowsTree));
       } else if (call.file === TASKKILL_EXE) {
         expect(call.args.slice(0, 3)).toEqual(['/F', '/T', '/PID']);
-        actions.push({ kind: 'taskkill', winpid: Number(call.args[3]) });
+        actions.push({ kind: 'taskkill', winpid: Number(call.args[3]), tree: true });
       } else {
         throw new Error(`unexpected execFileSync: ${call.file}`);
       }
@@ -382,6 +405,16 @@ describe('Local path: a timed-out command on a local Windows member gets a whole
     await driveLocal(localAgent({ shell: 'gitbash' }), 'inactivity', undefined);
     const procs = commandTree(9100);
     expect(survivorsAfter(procs, localActions(procs))).toEqual(BYSTANDERS.slice().sort());
+  });
+
+  it.skipIf(NO_BASH)('gitbash via the Git launcher, no FLEET_PID marker: the Windows query finds the bash below the launcher, and parents are ended first', async () => {
+    setPlatform('win32');
+    await driveLocal(localAgent({ shell: 'gitbash' }), 'inactivity', undefined);
+    const procs: Proc[] = [{ name: 'launcher', winpid: 9100 }, ...commandTree(9150, 9100)];
+    const actions = localActions(procs, [9100, 9150, 9200]);
+    expect(stoppedFirst(actions)).toEqual([100, 200, 300, 400]);
+    expect(actions.filter((a) => a.kind === 'taskkill' && !a.tree).map((a) => (a as { winpid: number }).winpid)).toEqual([9100, 9150, 9200]);
+    expect(survivorsAfter(procs, actions)).toEqual(BYSTANDERS.slice().sort());
   });
 
   it('PowerShell local member: only the direct taskkill.exe /F /T, exactly as before', async () => {

@@ -9,7 +9,7 @@ import type { LlmProvider } from '../types.js';
 import { BUILTIN_DEFAULT_PORT, DEFAULT_PORT, DEFAULT_HOST, LOG_FILE_PATH, recordedMemberInstallPort, resolveServerPort, validPort } from '../paths.js';
 import { getServiceManager } from '../services/service-manager/index.js';
 import type { ServiceManager } from '../services/service-manager/types.js';
-import { LINUX_UNIT_NAME, MACOS_PLIST_LABEL, WINDOWS_TASK_NAME } from '../services/service-manager/types.js';
+import { awaitsLogin, LINUX_UNIT_NAME, MACOS_PLIST_LABEL, WINDOWS_TASK_NAME } from '../services/service-manager/types.js';
 import {
   BIN_DIR,
   HOOKS_DIR,
@@ -25,9 +25,10 @@ import {
   INSTALLABLE_LLM_PROVIDERS,
   ProviderInstallConfig
 } from './config.js';
-import { transformAgentForOpenCode, transformAgentForAgy, transformAgentForClaude } from './agent-transform.js';
+import { transformAgentForOpenCode, transformAgentForAgy, transformAgentForClaude, transformAgentForCodex, installedAgentRelPath } from './agent-transform.js';
 import { FLEET_DIR } from '../paths.js';
 import { extractWorkflowSubsystemAssets, extractGatewayAssets } from './workflow-assets.js';
+import { isRetiredPrAgent, removeRetiredPrAgents } from './retired-pr-reviewer.js';
 import { downloadAndExtractDolt, verifyDolt, probePathDolt } from './dolt-install.js';
 import { installBeads, beadsMismatchLines, beadsLinkLossWarning, type BeadsInstallDeps, type BeadsInstallResult } from './beads-install.js';
 import { DOLT_VERSION } from './dolt-install.js';
@@ -730,12 +731,14 @@ export function buildDevManifest(root: string): AssetManifest {
 
   const fleetSprintDir = path.join(root, 'packages', 'apra-fleet-se');
   const helloWorldDir = path.join(root, 'examples', 'workflows', 'hello-world');
+  const prReviewerDir = path.join(fleetSprintDir, 'workflows', 'apra-pr-reviewer');
   let builtinWorkflows: Record<string, string> | undefined;
   if (fs.existsSync(fleetSprintDir) || fs.existsSync(helloWorldDir)) {
     builtinWorkflows = {
       ...(fs.existsSync(fleetSprintDir) ? collectPackageTree(root, fleetSprintDir, 'fleet-sprint') : {}),
       ...collectShippedDocs(root, fleetSprintDir),
       ...(fs.existsSync(helloWorldDir) ? collectPackageTree(root, helloWorldDir, 'hello-world') : {}),
+      ...(fs.existsSync(prReviewerDir) ? collectPackageTree(root, prReviewerDir, 'apra-pr-reviewer') : {}),
     };
   }
 
@@ -869,11 +872,11 @@ export function pruneRetiredAgentFiles(agentsDir: string, llm: string, shipped: 
     // No record yet (first install, or one from before records existed).
   }
   const current = new Set(shipped.map(p => path.normalize(p)));
-  const removed: string[] = [];
+  const removed = removeRetiredPrAgents(agentsDir);
   for (const relPath of previous) {
     const rel = path.normalize(relPath);
     // Only paths inside agentsDir that this release dropped.
-    if (current.has(rel) || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..') continue;
+    if (current.has(rel) || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..' || isRetiredPrAgent(rel)) continue;
     const file = path.join(agentsDir, rel);
     if (fs.existsSync(file)) {
       fs.rmSync(file, { force: true });
@@ -1651,7 +1654,8 @@ Options:
                           Fails with E-MEMBER-AUTOSTART if the auto-start cannot be registered.
   --workflows <mode>      Which workflow assets to install: all (default) or none. Installs
                           ~/.apra-fleet/node_modules (workflow runtime), /schemas (agent role
-                          schemas), and /workflows/{fleet-sprint,hello-world} (built-in workflows).
+                          schemas), and /workflows/{fleet-sprint,hello-world,apra-pr-reviewer}
+                          (built-in workflows).
                           fleet-se requires Node.js 22.16+ and npm.
   --force                 Stop a running apra-fleet server before installing (SEA mode only).
                           With --member, only a server a previous member install left behind
@@ -1833,7 +1837,7 @@ Options:
 
   const installFleet = skillMode === 'fleet' || skillMode === 'pm' || skillMode === 'all';
   const installPm = skillMode === 'pm' || skillMode === 'all';
-  // Agents go to every target provider with an agents dir (codex/copilot have none).
+  // Agents go to every target provider with an agents dir (copilot has none).
   const installAgents = installPm && targets.some(t => t.paths.agentsDir !== undefined);
   const installWorkflows = workflowsMode === 'all';
 
@@ -2467,7 +2471,7 @@ ${manualStopHint(pidsAfterStop)}
         console.warn('  [!] PM agent source not found -- agents not installed');
         continue;
       }
-      for (const removed of pruneRetiredAgentFiles(agentsDestDir, llm, agentAssets.map(a => a.relPath))) {
+      for (const removed of pruneRetiredAgentFiles(agentsDestDir, llm, agentAssets.map(a => installedAgentRelPath(llm, a.relPath)))) {
         console.log(`    Removed retired agent file: ${removed}`);
       }
       for (const { relPath, content: rawContent } of agentAssets) {
@@ -2479,14 +2483,16 @@ ${manualStopHint(pidsAfterStop)}
           ? transformAgentForOpenCode(rawContent, relPath)
           : llm === 'agy'
           ? transformAgentForAgy(rawContent, relPath)
+          : llm === 'codex'
+          ? transformAgentForCodex(rawContent, relPath)
           : transformAgentForClaude(rawContent, relPath);
-        writeAssetFile(path.join(agentsDestDir, relPath), content);
+        writeAssetFile(path.join(agentsDestDir, installedAgentRelPath(llm, relPath)), content);
       }
     }
   }
 
   // --- Workflow-subsystem install step (optional, --workflows all|none) ---
-  // Writes ~/.apra-fleet/{node_modules,schemas,workflows/{fleet-sprint,hello-world}}.
+  // Writes ~/.apra-fleet/{node_modules,schemas,workflows/{fleet-sprint,hello-world,apra-pr-reviewer}}.
   // See docs/workflow-subsystem-plan.md Section 6 / Section 2.1 for the layout.
   if (installWorkflows) {
     // Two steps follow workflows (dolt, then Beads) before the optional service step.
@@ -2719,6 +2725,7 @@ ${manualStopHint(pidsAfterStop)}
   let serviceHealthy: boolean | null = null;
   let serviceReused = false;
   let serviceRunKey = false;
+  let serviceAwaitsLogin = false;
   if (serviceStep) {
     console.log(`  [${totalSteps}/${totalSteps}] Registering and starting service...`);
     // The server refuses to start when its configured port is taken (no
@@ -2772,10 +2779,14 @@ Error: ${conflict.message}
         throw startErr;
       }
     } catch (err) {
+      serviceAwaitsLogin = memberMode && awaitsLogin(err);
       console.warn(`    Service registration skipped: ${(err as Error).message}`);
       // A member install exists to leave an auto-starting server behind; without
       // the auto-start it is not a success, so say so with a typed status.
-      if (memberMode) {
+      if (serviceAwaitsLogin) {
+        console.warn(`    Warning: nobody is logged in at the screen of this Mac, so launchd could not load the auto-start now.
+    It loads at the next login. Until then a fleet client starts the server when it needs one; to start it now: apra-fleet start`);
+      } else if (memberMode) {
         console.error(`
 Error: E-MEMBER-AUTOSTART: the member install could not register the user-mode
 auto-start (${(err as Error).message}). The server binary is installed but will
@@ -2785,7 +2796,7 @@ not start automatically.
         return;
       }
       // --force stopped the server; reporting success would leave it down silently.
-      if (force && (runningScope?.relevant || guardStoppedService)) {
+      if (force && !serviceAwaitsLogin && (runningScope?.relevant || guardStoppedService)) {
         // A reused legacy (e.g. elevated) task refused the start; 'apra-fleet start'
         // hits the same refusal, so give the upgrade guidance instead.
         let legacyHint: string | null = null;
@@ -2859,7 +2870,7 @@ ${ACCESS_RESTART_NOTE}` : '';
     : '';
   const serviceLine = !serviceStep && guardStoppedService
     ? `\n  Service:     ${guardRestartedService ? 'restarted after --force stop' : 'NOT restarted (see the warning above; start it with ' + serviceRestartCommand() + ')'}`
-    : serviceStep ? `\n  Service:     ${serviceRegistered ? `${serviceState}${serviceReused ? ' (existing task reused)' : ''}${serviceRunKey ? ' (logon autostart via HKCU Run, no automatic restart)' : ''}` : 'registration skipped'}` : '';
+    : serviceStep ? `\n  Service:     ${serviceRegistered ? `${serviceState}${serviceReused ? ' (existing task reused)' : ''}${serviceRunKey ? ' (logon autostart via HKCU Run, no automatic restart)' : ''}` : serviceAwaitsLogin ? 'starts at the next login (see the warning above)' : 'registration skipped'}` : '';
   console.log(`
 Apra Fleet ${serverVersion} installed successfully for ${targetNames}.
   Binary:      ${BIN_DIR}

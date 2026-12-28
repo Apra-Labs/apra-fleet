@@ -103,6 +103,7 @@ import {
     createLlmAuthSelfHealCallback,
     assertPrMemberProviderMatchesRepo,
 } from './vcs-auth.mjs';
+import { createAppSignInRenewal } from './app-sign-in-renewal.mjs';
 import { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget, validateDispatchTimeoutS, validateSprintName } from './sprint-args.mjs';
 import { verifyBeadsIdentity, createBeadsIdentityProber, ensureBlockedRecomputed, BEADS_READING_ROLES } from './beads-identity-check.mjs';
 import { ROLE_BACKLOG, selectBacklogMember, formatBacklogSelection } from './backlog-role.mjs';
@@ -125,6 +126,7 @@ import {
     appendRejectedFindingToParentNotes, sanitizeNewTaskTitle, sanitizeNewTaskDescription,
 } from './abort.mjs';
 import { decideEnsureBranchAction } from './branch-ensure.mjs';
+import { settleStoppedRun } from './sprint-stop.mjs';
 // The git/dolt sync brackets: withGitSync (the full dispatch bracket), the
 // standalone bracket helpers every other sync/push site here goes through,
 // and the openSyncBracketCount clean-state pause-guard counter they share.
@@ -2015,7 +2017,8 @@ async function runSprintCycle(context) {
         gPull: (maintainerName, options) => gitSync.pullGitBefore(maintainerName, options),
         sprintChangedFiles,
         // Entries a doer or reviewer reported wrong (kb_wrong): offered to the
-        // final review's demotion block, never demoted by the engine itself.
+        // final review's demotion block and first in the harvest review, never
+        // demoted by the engine itself.
         reportedWrong: () => sprintState.kbUsage.wrongEntries(),
         // Feature detection for merge-carried withdrawals on the maintainer,
         // local or remote: its session must list kb_capabilities (whose
@@ -2848,10 +2851,9 @@ async function runSprintCycle(context) {
             return normalizeReviewerVerdict(degradedReviewForReviewBase(err), { log });
         }
         // apra-fleet-0ef: fetch the INFERRED entries this reviewer may promote
-        // and hand them to it in the prompt. The reviewer has no MCP kb_* tools
-        // of its own, so without this it can never name an entry id and
-        // `kb_promotions` comes back empty every round -- which is exactly why
-        // kb_promote had never once fired. Read from the reviewer's
+        // and hand them to it in the prompt. The list is the reviewer's only
+        // source of promotable ids: without it `kb_promotions` comes back empty
+        // every round. Read from the reviewer's
         // repository kb_maintainer -- the session every KB write is routed to,
         // so the one holding this sprint's captures -- and best-effort: a
         // cold KB must not fail the review.
@@ -3088,6 +3090,9 @@ async function runSprintCycle(context) {
     await runEnsureSprintBranchPhase({
         command, log, group, phase, endGroup, publishState,
         branchEnsureMembers, validated,
+        onAuthFailure: args && typeof args.callTool === 'function'
+            ? createAppSignInRenewal({ callTool: args.callTool, command, log })
+            : undefined,
     });
 
     // NON-DESTRUCTIVE re-ensure of the sprint branch on every member: an agent
@@ -5309,6 +5314,7 @@ async function runSprintCycle(context) {
         computeChildFloor, createChildBeadWithAllocatedId, sanitizePrText,
         reviewMergeBaseFor,
         reviewCatchUp,
+        publishState,
     });
 
     // =======================
@@ -5414,7 +5420,7 @@ async function runSprintCycle(context) {
     const lowerQualityBanner = logLowerQualityWarn(log, MEMBER_INIT_LOG_PREFIX, sprintState.memberInit, 'summary');
     const { pushed, prSkipped, beadsSyncFailure } = await runPublishPrPhase({
         lowerQualityBanner,
-        phase, log, command,
+        phase, log, command, publishState,
         args, validated, targetIssues, backlogMember, finalCycleLabel,
         gitSync, getMemberForRole,
         finalVerdictResult, costAnalysis,
@@ -5430,7 +5436,9 @@ async function runSprintCycle(context) {
         },
         reopenLog: sprintState.reopenLog,
         kbUsage: buildKbUsageReport(sprintState.kbUsage, typeof kbWork.demotionVerdicts === 'function' ? kbWork.demotionVerdicts() : [],
-            { kbOff: validated.kb === 'off', dispatchToolCalls: sprintState.dispatchToolCalls }),
+            { kbOff: validated.kb === 'off', dispatchToolCalls: sprintState.dispatchToolCalls,
+              harvest: typeof kbWork.harvestVerdicts === 'function' ? kbWork.harvestVerdicts() : undefined }),
+        kbHarvest: typeof kbWork.harvestWrites === 'function' ? kbWork.harvestWrites() : [],
     });
 
     // Final summary line: a skipped PR must not read as a clean success.
@@ -5585,10 +5593,24 @@ export async function main(context) {
         kbWorkOf: () => runContext.kbWork,
     });
 
+    // A stop ends the sprint's own prompts once the run has unwound: it starts
+    // no other one then, and the engine has not yet persisted the final state,
+    // so the result is in it.
+    const settleStop = (err) => settleStoppedRun({
+        err,
+        stopSignal: typeof context.stopSignal === 'function' ? context.stopSignal() : undefined,
+        endPrompts: args && args.endPrompts,
+        publishState,
+        log,
+    });
+
     try {
-        return await runSprintCycle(runContext);
+        const result = await runSprintCycle(runContext);
+        await settleStop();
+        return result;
     } catch (err) {
         if (!runContext.sprintWorkStarted) markInitFailure(err);
+        await settleStop(err);
         // An aborted sprint commits nothing further to the KB bible: its
         // queued confirmations are not flushed.
         if (runContext.kbWork && typeof runContext.kbWork.seal === 'function') {

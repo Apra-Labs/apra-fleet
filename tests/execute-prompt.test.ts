@@ -895,6 +895,8 @@ describe('busy-state clear on all exit paths (T5)', () => {
       { signal: controller.signal },
     );
 
+    await vi.advanceTimersByTimeAsync(0); // past setup: the main command is running
+    expect(mockExecCommand).toHaveBeenCalledTimes(2);
     controller.abort();
     resolveMain({ stdout: '', stderr: 'killed', code: 1 });
 
@@ -1542,14 +1544,16 @@ describe('dispatch-exception retry (apra-fleet-02s.1)', () => {
 
   it('does not retry when the client already cancelled the request (signal aborted)', async () => {
     const controller = new AbortController();
-    controller.abort();
     const member = makeTestAgent({ friendlyName: 'dispatch-retry-skip-on-abort' });
     memberId = member.id;
     addAgent(member);
 
     mockExecCommand
       .mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 })  // writePromptFile
-      .mockRejectedValueOnce(new Error('Command aborted by client')) // main execCommand throws
+      .mockImplementationOnce(async () => { // main execCommand: cancelled while it runs
+        controller.abort();
+        throw new Error('Command aborted by client');
+      })
       .mockResolvedValue({ stdout: '', stderr: '', code: 0 });  // deletePromptFile (finally block)
 
     const result = await executePrompt(
@@ -1830,7 +1834,7 @@ describe('dispatch-exception retry -- process-tree termination on kill (apra-fle
       .mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 })  // writePromptFile
       .mockImplementationOnce((_cmd: string, _timeout?: number, _maxTotal?: number, onPidCaptured?: (pid: number) => void) => {
         // Simulate the prior CLI invocation's PID being captured mid-flight
-        // (as the real ssh strategy does via setStoredPid + onPidCaptured,
+        // (as the real strategies do via onPidCaptured,
         // src/services/strategy.ts), then the call times out before the
         // process exits -- mirroring a backgrounded server left running as
         // an orphan across the retry (the apra-fleet-eft.13 cascade).
@@ -2866,15 +2870,15 @@ describe('context-headroom admission gate at the execute_prompt boundary (apra-f
           total_tokens: 150,
         },
       });
-      mockExecCommand.mockResolvedValue({
-        stdout: agyOutput,
-        stderr: '',
-        code: 0,
-      });
+      mockExecCommand.mockImplementation((async (_cmd: string, _t?: number, _m?: number, onPid?: (pid: number) => void) => {
+        onPid?.(4343);
+        return { stdout: agyOutput, stderr: '', code: 0 };
+      }) as any);
 
       const result = await executePrompt({ member_id: agyMember.id, prompt: 'task', session_id: 'agy-expected-id', timeout_s: 5 });
       expect(result.structuredContent?.reason).toBe('session_not_found');
       expect(result.structuredContent?.isError).toBe(true);
+      expect(getStoredPid(agyMember.id)).toBeUndefined();
       expect((result.structuredContent as any)?.returnedSessionId).toBe('agy-different-id');
       expect(isKnownSession(agyMember.id, 'agy-different-id')).toBe(true);
       expect((result.structuredContent as any)?.usage).toEqual({ input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, total_tokens: 150 });
@@ -3225,7 +3229,7 @@ describe('execute_prompt: typed failures carry a known sessionId', () => {
     expect(isKnownSession(member.id, 'sess-D')).toBe(true);
   });
 
-  it('no session_id in output -> no sessionId field and nothing recorded', async () => {
+  it('no session_id in output -> the id passed to the CLI is returned and recorded', async () => {
     const member = makeTestAgent({ friendlyName: 'typed-fail-nosid' });
     addAgent(member);
     mockExecCommand
@@ -3235,6 +3239,9 @@ describe('execute_prompt: typed failures carry a known sessionId', () => {
 
     const result = await executePrompt({ member_id: member.id, prompt: 'hi', resume: false, timeout_s: 5 });
     expect(result.structuredContent).toMatchObject({ isError: true, reason: 'max_turns_exhausted' });
-    expect(result.structuredContent).not.toHaveProperty('sessionId');
+    const launched = mockExecCommand.mock.calls.map(([cmd]) => /--session-id "([^"]+)"/.exec(cmd)?.[1]).find(Boolean);
+    expect(launched).toBeTruthy();
+    expect(result.structuredContent?.sessionId).toBe(launched);
+    expect(isKnownSession(member.id, launched!)).toBe(true);
   });
 });

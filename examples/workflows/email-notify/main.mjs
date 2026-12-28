@@ -71,8 +71,16 @@ console.log('[OK] Connected to fleet server.');
 const credentialName = config.provider === 'smtp' ? 'smtp_password' : 'sendgrid_api_key';
 
 // credential_store_list returns a JSON array of { name, scope, ... } entries.
+// An entry with 'unavailable' cannot be used now; the text says what fixes it.
+// It is no reason to store a local secret, which would replace a cloud one.
 const credList = parseToolJson(await fleetApi.credentialStoreList());
-const hasCredential = Array.isArray(credList) && credList.some(c => c.name === credentialName);
+const entries = Array.isArray(credList) ? credList.filter(c => c.name === credentialName) : [];
+const hasCredential = entries.some(c => !c.unavailable);
+
+if (entries.length > 0 && !hasCredential) {
+  console.error(`[FAIL] Credential "${credentialName}" cannot be used now: ${entries[0].unavailable}`);
+  process.exit(1);
+}
 
 if (!hasCredential) {
   console.log(`[..] Credential "${credentialName}" not found. Prompting for it now...`);

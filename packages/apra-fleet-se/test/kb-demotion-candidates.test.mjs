@@ -863,7 +863,7 @@ describe('vetKbWork: kb_demotions', () => {
     test('kb_demotions is reviewer-only: a non-reviewer role is refused wholesale and nothing is executed', () => {
         const result = vetKbWork('doer', { kb_demotions: [{ id: 'kb-aaa', reason: REASON, evidence_files: EVIDENCE }] });
         assert.deepEqual(result.demotions, []);
-        assert.ok(result.refused.some((r) => r === 'doer: kb_demotions refused -- demotion is reviewer-only'));
+        assert.ok(result.refused.some((r) => r === 'doer: kb_demotions refused -- this role was not offered entries to judge'));
     });
 
     test('a demotion with a missing id is refused; the rest of the list is still processed', () => {

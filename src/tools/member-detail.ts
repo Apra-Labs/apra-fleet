@@ -1,4 +1,4 @@
-import { listVcsCredentials } from '../services/vcs-credential-record.js';
+import { cloudSignInEndText, listVcsCredentials } from '../services/vcs-credential-record.js';
 import { z } from 'zod';
 import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
@@ -71,7 +71,14 @@ export async function memberDetail(input: MemberDetailInput): Promise<string> {
     // build the member-side helper path (its readers have no registry).
     vcsCredentials: listVcsCredentials(agent)
       .filter(e => e.label !== undefined)
-      .map(e => ({ label: e.label!, provider: e.provider, scopeUrl: e.scopeUrl ?? null, expiresAt: e.expiresAt ?? null, memberScoped: e.memberScoped === true })),
+      .map(e => ({ label: e.label!, provider: e.provider, scopeUrl: e.scopeUrl ?? null, expiresAt: e.expiresAt ?? null, memberScoped: e.memberScoped === true,
+        // Only on a sign-in made from a cloud secret: its name, and that the file on the member still has to go.
+        ...(e.cloudSecret ? { cloudSecret: e.cloudSecret.name } : {}),
+        ...(e.cloudSecret?.removal ? { removalPending: { reason: cloudSignInEndText(e.cloudSecret.removal.why), since: e.cloudSecret.removal.since } } : {}) })),
+    // Sign-ins the GitHub App made that expired and were removed; not
+    // credentials. The fleet-sprint engine may renew one of these.
+    expiredAppSignIns: (agent.expiredAppSignIns ?? [])
+      .map(m => ({ provider: m.provider, label: m.label, scopeUrl: m.scopeUrl, expiredAt: m.expiredAt, madeBy: m.madeBy })),
     // The git access level this member's VCS credentials are minted at
     // (register_member/update_member's git_access, stored as Agent.gitAccess).
     // Surfaced for the same reason as repo_remote_url above: the fleet-sprint

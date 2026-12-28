@@ -78,6 +78,11 @@ function createKey(): Buffer | null {
   return key;
 }
 
+/** SHA-256 of a text, in hex: to compare a value without showing it. */
+export function sha256Hex(text: string): string {
+  return crypto.createHash('sha256').update(text, 'utf-8').digest('hex');
+}
+
 export function encryptPassword(plaintext: string): string {
   const key = getOrCreateKey();
   const iv = crypto.randomBytes(IV_LENGTH);

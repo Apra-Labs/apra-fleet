@@ -2,7 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { defaultExclude } from 'vitest/config';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
+import vitestConfig from '../vitest.config.js';
 // @ts-expect-error -- plain .mjs helper shared with the test runners
 import * as lanes from '../scripts/test-lanes.mjs';
 
@@ -253,6 +256,18 @@ describe('test lanes: lane and shard selection', () => {
   });
 });
 
+describe('test lanes: vitest time limits', () => {
+  it('every project allows 30 s per test and per hook (inline projects do not inherit root options)', () => {
+    const { projects } = (vitestConfig as any).test;
+    expect(projects.map((p: any) => p.test.name)).toEqual(['parallel', 'serial']);
+    for (const { test } of projects) expect(test).toMatchObject({ testTimeout: 30_000, hookTimeout: 30_000 });
+  });
+
+  it('the running worker got them', () => {
+    expect((globalThis as any).__vitest_worker__.config).toMatchObject({ testTimeout: 30_000, hookTimeout: 30_000 });
+  });
+});
+
 describe('test lanes: CI wiring', () => {
   // The full lane is the only per-commit run of the files the core lane
   // leaves out. If a push to main stopped resolving to it, they would run
@@ -273,10 +288,10 @@ describe('test lanes: CI wiring', () => {
     expect(lane('workflow_dispatch', 'full')).toBe('full');
   });
 
-  it('main runs are never cancelled, and the test jobs run on every event', () => {
+  it('main runs are never cancelled, and the Linux and Windows test jobs run on every event', () => {
     expect(ci).toContain("  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}\n");
     expect(ci).toContain("  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n");
-    for (const job of ['test-ubuntu', 'test-macos', 'test-windows']) {
+    for (const job of ['test-ubuntu', 'test-windows']) {
       const start = ci.indexOf(`\n  ${job}:\n`);
       expect(start, `${job} job missing`).toBeGreaterThan(0);
       const rest = ci.slice(start + job.length + 5);
@@ -287,8 +302,9 @@ describe('test lanes: CI wiring', () => {
     }
   });
 
-  // Apple silicon hosted runners are scarce: per PR, in the merge queue and on
-  // main macOS runs on Intel; the full lane runs on Apple silicon nightly.
+  // Hosted macOS runners are scarce: ci.yml runs the macOS tests (on Intel) after
+  // the merge, not on pull requests or in the merge queue, and builds the macOS
+  // installers only where they are published. The nightly runs both on Apple silicon.
   const jobBody = (src: string, job: string) => {
     const start = src.indexOf(`\n  ${job}:\n`);
     expect(start, `${job} job missing`).toBeGreaterThan(0);
@@ -297,20 +313,77 @@ describe('test lanes: CI wiring', () => {
     return next === -1 ? rest : rest.slice(0, next);
   };
 
-  it('the macOS test job runs on Intel for every event (core and full lane), under the unchanged required check name', () => {
+  it('the macOS test job runs on Intel in 2 shards, on every event but pull requests and the merge queue', () => {
     const body = jobBody(ci, 'test-macos');
-    // A literal label, not an expression: the same Intel runner for pull
-    // requests, the merge queue, pushes to main and workflow_dispatch.
+    expect(parse(ci).jobs['test-macos'].if).toBe("github.event_name != 'pull_request' && github.event_name != 'merge_group'");
+    // A literal label, not an expression.
     expect(body).toMatch(/^    runs-on: macos-15-intel$/m);
-    expect(body).toContain('runner-label: macos-15-intel');
+    expect(body).toMatch(/^    name: test \(macos-15-intel, shard \$\{\{ matrix\.shard \}\}\/2\)$/m);
+    expect(body).toContain('      fail-fast: false\n      matrix:\n        shard: [1, 2]\n');
+    expect(body).toContain("          APRA_TEST_MAX_WORKERS: '2'\n");
+    expect(body).toContain('          runner-label: macos-15-intel\n          shard: ${{ matrix.shard }}/2\n');
     expect(ci).toContain('    name: build-and-test (macos-latest)\n    needs: test-macos\n    if: always()\n');
-    expect(jobBody(ci, 'build-and-test-macos')).toContain('[ "$RESULT" = success ] ||');
   });
 
-  it('build-binary builds darwin-arm64 on macos-15 and darwin-x64 on macos-15-intel; regression.yml macOS legs pin macos-15', () => {
-    const bb = jobBody(ci, 'build-binary');
-    expect(bb).toContain('          - os: macos-15\n            binary: apra-fleet-installer-darwin-arm64\n');
-    expect(bb).toContain('          - os: macos-15-intel\n            binary: apra-fleet-installer-darwin-x64\n');
+  // Runs the check's own script. A skipped macOS run may pass only where the job
+  // is skipped on purpose; anywhere else it would let an untested commit publish.
+  it('build-and-test (macos-latest) accepts skipped shards only on pull requests and in the merge queue', () => {
+    const jobs = parse(ci).jobs;
+    expect(jobs['build-and-test-macos'].needs).toBe('test-macos');
+    expect(jobs['build-and-test-macos'].steps[0].env).toEqual({ RESULT: '${{ needs.test-macos.result }}', EVENT: '${{ github.event_name }}' });
+    const exitCode = (os: string, event: string, result: string) =>
+      spawnSync('bash', ['-e', '-c', jobs[`build-and-test-${os}`].steps[0].run], { env: { ...process.env, EVENT: event, RESULT: result } }).status;
+    for (const event of ['pull_request', 'merge_group', 'push', 'workflow_dispatch']) {
+      const onPr = event === 'pull_request' || event === 'merge_group';
+      expect(exitCode('macos', event, 'success'), `${event} success`).toBe(0);
+      expect(exitCode('macos', event, 'skipped'), `${event} skipped`).toBe(onPr ? 0 : 1);
+      for (const bad of ['failure', 'cancelled']) expect(exitCode('macos', event, bad), `${event} ${bad}`).toBe(1);
+      for (const os of ['ubuntu', 'windows']) expect(exitCode(os, event, 'skipped'), `${os} ${event} skipped`).toBe(1);
+    }
+  });
+
+  // GitHub adds success() to an `if` without a status function, and success() is
+  // false when any job up the needs chain was skipped, as test-macos is on pull
+  // requests. Without !cancelled() these jobs would silently stop running there.
+  it('package and build-binary run on pull requests although test-macos is skipped, and only after the 3 checks passed', () => {
+    const jobs = parse(ci).jobs;
+    const checks = ['build-and-test-ubuntu', 'build-and-test-macos', 'build-and-test-windows'];
+    for (const job of ['package', 'build-binary']) {
+      expect(jobs[job].needs, job).toEqual(checks);
+      expect(jobs[job].if, job).toBe(`\${{ !cancelled() && github.event_name != 'merge_group' ${checks.map((c) => `&& needs.${c}.result == 'success'`).join(' ')} }}`);
+    }
+    // The macOS installers and every publishing job keep the implied success().
+    for (const job of ['build-binary-macos', 'sign-windows', 'release', 'prerelease', 'npm-publish']) {
+      expect(jobs[job].if, job).not.toMatch(/always\(\)|cancelled\(\)|failure\(\)/);
+    }
+    expect(jobs['build-binary-macos'].needs).toEqual(checks);
+  });
+
+  it('ci.yml builds the macOS installers only for pushes and v* tags, and the jobs that publish them wait for them', () => {
+    const wf = parse(ci);
+    const mac = wf.jobs['build-binary-macos'];
+    expect(mac['runs-on']).toBe('${{ matrix.os }}');
+    expect(mac.strategy).toEqual({ 'fail-fast': false, matrix: { include: [
+      { os: 'macos-15', binary: 'apra-fleet-installer-darwin-arm64' },
+      { os: 'macos-15-intel', binary: 'apra-fleet-installer-darwin-x64' },
+    ] } });
+    expect(mac.if).toBe("github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v')");
+    const build = mac.steps.find((s: { uses?: string }) => s.uses === './.github/actions/build-installer');
+    // Never the node_modules cache: every build of this job can ship.
+    expect(build.with).toEqual({ 'runner-label': '${{ matrix.os }}', binary: '${{ matrix.binary }}', cache: 'false' });
+    const upload = mac.steps.find((s: { uses?: string }) => s.uses?.startsWith('actions/upload-artifact@'));
+    expect(upload.with).toMatchObject({ name: '${{ matrix.binary }}', path: 'dist/${{ matrix.binary }}' });
+    for (const job of ['prerelease', 'release']) {
+      expect(wf.jobs[job].needs, job).toEqual(expect.arrayContaining(['build-binary', 'build-binary-macos']));
+    }
+    // No other ci.yml job asks for a macOS runner.
+    const onMac = Object.entries(wf.jobs as Record<string, any>).filter(([, j]) =>
+      [j['runs-on'], ...(j.strategy?.matrix?.include ?? []).map((i: { os?: string }) => i.os)]
+        .some((l) => /^macos-/.test(String(l)))).map(([n]) => n);
+    expect(onMac).toEqual(['test-macos', 'build-binary-macos']);
+  });
+
+  it('regression.yml macOS legs pin macos-15', () => {
     const reg = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'regression.yml'), 'utf8');
     const macLabels = [...reg.matchAll(/\bmacos-[a-z0-9-]+/g)].map((m) => m[0]);
     expect(macLabels.length).toBeGreaterThan(0);
@@ -341,5 +414,29 @@ describe('test lanes: CI wiring', () => {
     expect(body).toContain('[ "$(uname -m)" = arm64 ]');
     // Not advisory: a test failure fails the run.
     expect(nightly).not.toContain('continue-on-error');
+  });
+
+  it('the nightly also builds and smoke-tests the Apple silicon installer as its own job, and publishes nothing', () => {
+    const read = (...p: string[]) => fs.readFileSync(path.join(repoRoot, '.github', ...p), 'utf8');
+    const nightly = parse(read('workflows', 'macos-arm-nightly.yml'));
+    expect(Object.keys(nightly.jobs)).toEqual(['test-macos-arm', 'build-installer-macos-arm']);
+    const job = nightly.jobs['build-installer-macos-arm'];
+    expect(job['runs-on']).toBe('macos-15');
+    // Independent of the test job: one failing never hides the other.
+    expect(job.needs).toBeUndefined();
+    expect(job.if).toBeUndefined();
+    expect(job.steps.at(-1)).toMatchObject({
+      uses: './.github/actions/build-installer',
+      with: { 'runner-label': 'macos-15', binary: 'apra-fleet-installer-darwin-arm64', cache: 'false' },
+    });
+    expect(nightly.permissions).toEqual({ contents: 'read' });
+    const action = read('actions', 'build-installer', 'action.yml');
+    const publishes = /upload-artifact|gh release|npm publish|action-gh-release|continue-on-error|secrets\./;
+    expect(read('workflows', 'macos-arm-nightly.yml')).not.toMatch(publishes);
+    expect(action).not.toMatch(publishes);
+    const steps = (parse(action).runs.steps as Array<{ name: string }>).map((s) => s.name);
+    for (const smoke of ['version', 'help', 'workflow hello-world (no system Node)', 'workflow arg/error surface', 'workflow fleet-sprint --help (no system Node)']) {
+      expect(steps).toContain(`Smoke test - ${smoke}`);
+    }
   });
 });

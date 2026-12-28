@@ -93,6 +93,15 @@ export function getAllAgents(): Agent[] {
   return loadRegistry().agents;
 }
 
+/**
+ * The members as the registry file has them, without creating or changing any
+ * file: [] when there is no registry. Throws when it can not be read.
+ */
+export function peekAgents(): Agent[] {
+  if (!fs.existsSync(REGISTRY_PATH)) return [];
+  return (JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf-8')) as FleetRegistry).agents;
+}
+
 export function getAgent(id: string): Agent | undefined {
   return loadRegistry().agents.find(a => a.id === id);
 }

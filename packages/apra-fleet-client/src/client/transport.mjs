@@ -346,6 +346,50 @@ export class StreamableHttpTransport extends EventEmitter {
     }
     
     /**
+     * Send an explicit notifications/cancelled for each of this client's own
+     * unanswered requests, so the server stops them. Best effort, bounded.
+     */
+    async cancelInFlight() {
+        const sid = this.sessionId;
+        const pending = [...this.inFlight];
+        this.inFlight.clear();
+        if (!sid) return;
+        await Promise.all(pending.map(async (requestId) => {
+            try {
+                const res = await undiciFetch(this.url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json, text/event-stream',
+                        'mcp-session-id': sid,
+                        'mcp-protocol-version': '2024-11-05',
+                        ...(this.options.headers || {}),
+                    },
+                    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason: 'client released its session' } }),
+                    signal: AbortSignal.timeout(5000),
+                    dispatcher: sseDispatcher,
+                });
+                if (res && res.body) await res.body.cancel().catch(() => {});
+            } catch { /* best effort: the session may already be gone */ }
+        }));
+    }
+
+    /**
+     * Give unanswered requests up to `waitMs` to finish (also those whose
+     * caller stopped waiting), then cancel the rest. The session stays open.
+     * @returns {Promise<number>} how many were cancelled
+     */
+    async endPendingRequests(waitMs) {
+        const deadline = Date.now() + waitMs;
+        while (this.inFlight.size > 0 && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const left = this.inFlight.size;
+        await this.cancelInFlight();
+        return left;
+    }
+
+    /**
      * Release the server-side session (HTTP DELETE with the session id, best
      * effort and short-bounded), then stop(). stop() alone only aborts the
      * local streams and leaves the server's session, McpServer and any member
@@ -356,29 +400,9 @@ export class StreamableHttpTransport extends EventEmitter {
     async close() {
         const sid = this.sessionId;
         if (sid) {
-            // Cancel this client's own unanswered requests first (explicit
-            // notifications/cancelled): the server stops those, while a bare
-            // session close would leave them running. Best effort, bounded.
-            const pending = [...this.inFlight];
-            this.inFlight.clear();
-            await Promise.all(pending.map(async (requestId) => {
-                try {
-                    const res = await undiciFetch(this.url, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Accept': 'application/json, text/event-stream',
-                            'mcp-session-id': sid,
-                            'mcp-protocol-version': '2024-11-05',
-                            ...(this.options.headers || {}),
-                        },
-                        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason: 'client released its session' } }),
-                        signal: AbortSignal.timeout(5000),
-                        dispatcher: sseDispatcher,
-                    });
-                    if (res && res.body) await res.body.cancel().catch(() => {});
-                } catch { /* best effort: the session may already be gone */ }
-            }));
+            // Cancel this client's own unanswered requests first: a bare
+            // session close would leave them running on the server.
+            await this.cancelInFlight();
             try {
                 const res = await undiciFetch(this.url, {
                     method: 'DELETE',

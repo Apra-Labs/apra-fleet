@@ -275,7 +275,7 @@ on the host, the basis is left as is (`basis_stamped: false`). Under the http
 provider the server's `basis_stamped`/`rebased`/`previous_basis_files_changed`/
 `unstamped_files` are passed through; a reply with no `basis_stamped` adds
 `basis_stamp_unsupported`, an `E-KB-HTTP-UNSUPPORTED` message stating the basis
-was not re-based. `kb_invalidate` takes exactly one of `files` or `ids`; `ids` discards
+was not re-based. Under the http provider an optional `deferred: true` (with an optional `deferred_reason`) on the server's reply, with `previous_confidence` equal to `new_confidence`, means the server accepted the promote but deferred the tier change; both fields are passed through to the tool result and a reply without `deferred` is unchanged. A `deferred` on a reply whose two confidences differ is ignored. The entry keeps its tier meanwhile, so a later sprint may promote it again: a server that defers must treat that as the same request (the same deferred reply, no second audit note or approval request). `kb_invalidate` takes exactly one of `files` or `ids`; `ids` discards
 the entries (sets `superseded_at`, never deletes) and returns
 `{discarded, not_found, already_discarded}`. In a member session without the
 kb_maintainer grant neither form retires a CONFIRMED entry (section 2.5a): the
@@ -434,10 +434,21 @@ A MEMBER session is served an explicit tool list
   boundary against a process on the member's host). FULL sessions and the
   kb_maintainer session without `ref` read the named or work-tree file, and
   record it as trusted only when it equals the bible committed at HEAD.
-- Under an http project KB, `kb_invalidate {ids}` (id-level discard) is refused
-  with `E-KB-HTTP-UNSUPPORTED` (thrown): the http provider has no discard
-  operation, and nothing is discarded, on the remote or in the local fallback
-  store. In a MEMBER session `kb_invalidate {files}` is refused the same way
+- Under an http project KB, `kb_invalidate {ids}` (id-level discard) is sent to
+  the server as `POST /api/kb/invalidate {ids}`. A reply with per-id lists
+  (`discarded`, `not_found`, `already_discarded`, `refused`) is reported as
+  given; a bare `{invalidated: N}` confirms every sent id only when N covers
+  them all, otherwise none is claimed discarded and the sent ids are listed
+  in `unconfirmed` (with the server's count in `server_invalidated`).
+  `ownerTag` and `keepConfirmed` are applied before sending, so an id the
+  caller may not discard is never sent. They are applied by the client and are
+  routing guards, not a security boundary: anyone holding the server's token
+  can discard any id, so a server shared by callers that do not trust each
+  other must enforce its own rules and list what it denies in `refused`. The
+  ids form fails with `E-KB-HTTP-UNSUPPORTED`, and nothing is discarded, when
+  the server refuses it (400, 404, 422 or 501), or when in a MEMBER session
+  the server does not answer `GET /api/kb/query?ids=` with exactly those
+  entries and their `tags`. In a MEMBER session `kb_invalidate {files}` is refused the same way
   (the KB server has no own-scope invalidate; nothing is sent or changed);
   outside a MEMBER session `kb_invalidate {files}` is unaffected.
 - Under an http project KB, every request carries the project slug

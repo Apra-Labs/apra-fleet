@@ -93,10 +93,10 @@ describe('memory-contract/v1 recorded response fixtures validate against their s
       }
     }
 
-    // Non-vacuous: 78 of the 127 committed fixtures carry a `response` (the
-    // other 49 record a thrown refusal). Update this count, and the 127 in
+    // Non-vacuous: 81 of the 130 committed fixtures carry a `response` (the
+    // other 49 record a thrown refusal). Update this count, and the 130 in
     // tests/memory-contract-roundtrip.test.ts, whenever the corpus changes.
-    expect(keys.length).toBe(78); // 78 response fixtures of 127 committed (49 are thrown refusals)
+    expect(keys.length).toBe(81); // 81 response fixtures of 130 committed (49 are thrown refusals)
     expect(failures).toEqual([]);
   });
 
@@ -123,7 +123,7 @@ describe('memory-contract/v1 recorded response fixtures validate against their s
       }
     }
 
-    expect(keys.length).toBe(78); // 78 response fixtures of 127 committed (49 are thrown refusals)
+    expect(keys.length).toBe(81); // 81 response fixtures of 130 committed (49 are thrown refusals)
     expect(failures).toEqual([]);
   });
 

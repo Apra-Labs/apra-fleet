@@ -10,7 +10,8 @@ import { getOsCommands } from '../os/index.js';
 import { shouldProbeShell, probeWindowsShell } from '../services/shell-probe.js';
 import { getProvider } from '../providers/index.js';
 import { addAgent, getAgent, getAllAgents, hasDuplicateFolder, updateAgent } from '../services/registry.js';
-import { credentialResolve, credentialSet, isLiveSecret, sessionSetBlockedByExpiredPersistent } from '../services/credential-store.js';
+import { credentialResolve, credentialSet, isLiveSecret, sessionSetBlockedByExpiredPersistent, type CredentialMeta } from '../services/credential-store.js';
+import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { toolRefusal } from './credential-store-set.js';
 import { getStrategy } from '../services/strategy.js';
 import { assignIcon } from '../services/icons.js';
@@ -46,7 +47,7 @@ export const registerMemberSchema = z.object({
   port: z.number().default(22).describe('SSH port (default: 22, remote members only)'),
   username: z.string().optional().describe('SSH username (required for remote members). Spaces are allowed (e.g. "tester tester" on Windows) — passed directly to SSH, never shell-interpolated.'),
   auth_type: z.enum(['password', 'key']).optional().describe('Authentication method (required for non-cloud remote members; cloud members default to "key")'),
-  password: z.string().optional().describe('SSH password. Omit for out-of-band entry — a password prompt will open in a separate terminal window. Supports {{secret.NAME}} token — value is resolved from the credential store before use.'),
+  password: z.string().optional().describe('SSH password. Omit for out-of-band entry — a password prompt will open in a separate terminal window. Supports {{secret.NAME}} token — value is resolved from the credential store before use. A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
   key_path: z.string().optional().describe('Path to SSH private key. Used for both regular SSH connections and cloud instance lifecycle.'),
   work_folder: z.string().regex(/^[^<>\n\r]+$/, 'work_folder must not contain angle brackets or newlines').describe('Working directory on the target machine. For remote members, must be a fully-qualified/absolute path (e.g. "/home/bella/repo" or "C:\\Users\\bella\\repo") -- "~" and relative paths are rejected, since they are never resolved for a remote member. A folder may hold at most one LLM member and one LLM-less (llm_provider none) member.'),
   git_access: z.enum(['read', 'push', 'admin', 'issues', 'security', 'full']).optional().describe('Git access level for this member'),
@@ -253,6 +254,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
   // Resolve {{secret.NAME}} / legacy {{secure.NAME}} tokens in password field
   let resolvedPassword = input.password;
   let passwordLegacyNames: string[] = [];
+  let passwordFromCloud: CredentialMeta['cloud'];
   if (resolvedPassword) {
     const tokens = findSecretTokens(resolvedPassword);
     let resolved = resolvedPassword;
@@ -263,11 +265,12 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
         return toolRefusal(`[FAIL] '${name}' is a live secret, not a static secret, and cannot be used in the password field. Member was NOT registered.`);
       }
       const entry = credentialResolve(name, input.friendly_name);
-      if (entry && 'denied' in entry) return toolRefusal(`[FAIL] E-SECRET-MEMBER-NOT-ALLOWED: ${entry.denied} Member was NOT registered.`);
+      if (entry && 'denied' in entry) return toolRefusal(`[FAIL] ${entry.unavailable ? 'E-SECRET-UNAVAILABLE' : 'E-SECRET-MEMBER-NOT-ALLOWED'}: ${entry.denied} Member was NOT registered.`);
       if (entry && 'expired' in entry) return toolRefusal(`[FAIL] E-SECRET-EXPIRED: ${entry.expired} Member was NOT registered.`);
       if (entry) {
-        resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
-        resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
+        passwordFromCloud ??= entry.meta.cloud;
+        resolved = resolved.replaceAll(`{{secret.${name}}}`, () => entry.plaintext);
+        resolved = resolved.replaceAll(`{{secure.${name}}}`, () => entry.plaintext); // legacy spelling
         continue;
       }
       // Credential not found — auto-create via OOB
@@ -292,8 +295,8 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       if (blocked) return `[FAIL] ${blocked} Member was NOT registered.`;
       const plaintext = decryptPassword(oob.password);
       credentialSet(name, plaintext, persist, 'deny');
-      resolved = resolved.replaceAll(`{{secret.${name}}}`, plaintext);
-      resolved = resolved.replaceAll(`{{secure.${name}}}`, plaintext); // legacy spelling
+      resolved = resolved.replaceAll(`{{secret.${name}}}`, () => plaintext);
+      resolved = resolved.replaceAll(`{{secure.${name}}}`, () => plaintext); // legacy spelling
     }
     resolvedPassword = resolved;
     if (passwordLegacyNames.length > 0) {
@@ -637,6 +640,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
   } else {
     addAgent(tempAgent);
   }
+  if (tempAgent.encryptedPassword) noteCloudSecretCopy(passwordFromCloud, 'ssh-password', tempAgent.id);
   logLine('register_member', `id=${tempAgent.id} name=${tempAgent.friendlyName} type=${tempAgent.agentType}`, tempAgent);
   writeStatusline();
 

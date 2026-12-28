@@ -319,9 +319,19 @@ export interface DiscardResult {
   /**
    * Live CONFIRMED ids left untouched because the call asked to keep CONFIRMED
    * entries (keepConfirmed: a member session without the kb_maintainer grant).
-   * Present only when keepConfirmed was set.
+   * Present when keepConfirmed was set, or when a remote KB server itself
+   * refused some of the ids.
    */
   refused?: string[];
+  /**
+   * http KB only: ids sent to the server that its reply did not confirm. A
+   * server that answers a bare `{invalidated: N}` (no per-id lists) with
+   * N below the number of ids sent cannot say which ids it discarded, so none
+   * of them is reported in `discarded`; they are listed here instead, with
+   * the server's own count in `server_invalidated`.
+   */
+  unconfirmed?: string[];
+  server_invalidated?: number;
 }
 
 /** Options for id-level discard / file invalidation. */
@@ -377,6 +387,14 @@ export interface PromoteResult {
   previous_basis_files_changed?: string[];
   unstamped_files?: PromoteUnstampedFile[];
   basis_stamp_unsupported?: string;
+  /**
+   * http KB only: true when the server accepted the promote but deferred the
+   * tier change (confidence_before === confidence_after); deferred_reason is
+   * the server's own explanation, when it gave one. Absent for any reply that
+   * does not carry `deferred`.
+   */
+  deferred?: boolean;
+  deferred_reason?: string;
 }
 
 export interface MemoryProvider {

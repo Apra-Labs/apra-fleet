@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { FLEET_DIR } from './test-helpers.js';
-import { credentialSet, credentialDelete } from '../src/services/credential-store.js';
+import { credentialSet, credentialDelete, readGitSecretNames, credentialDataDir } from '../src/services/credential-store.js';
 import { setupGitApp } from '../src/tools/setup-git-app.js';
 const GIT_CONFIG_PATH = path.join(FLEET_DIR, 'git-config.json');
 const STORED_KEY_PATH = path.join(FLEET_DIR, 'github-app.pem');
@@ -181,6 +181,43 @@ describe('setupGitApp', () => {
     expect(tmpAfter.length).toBe(tmpBefore.length);
 
     credentialDelete('TEST_PEM');
+  });
+
+  it('records a {{secret.NAME}} private key as git-backing, so the cloud upload keeps it on the device', async () => {
+    credentialSet('APP_KEY_PEM', testPrivateKey, true, 'allow');
+    mockVerify.mockResolvedValue({ ok: true, appName: 'fleet-app', orgName: 'TestOrg' });
+    await setupGitApp({ app_id: '12345', private_key_path: '{{secret.APP_KEY_PEM}}', installation_id: 99999 });
+    expect(readGitSecretNames()).toContain('APP_KEY_PEM');
+    credentialDelete('APP_KEY_PEM');
+    expect(readGitSecretNames()).not.toContain('APP_KEY_PEM');
+  });
+
+  it('a device that never joined: an unreadable git-backing name list never fails the setup and logs nothing about it', async () => {
+    credentialSet('APP_KEY_UNREADABLE', testPrivateKey, true, 'allow');
+    mockVerify.mockResolvedValue({ ok: true, appName: 'fleet-app', orgName: 'TestOrg' });
+    const namesFile = path.join(credentialDataDir(), 'git-secret-names.json');
+    expect(fs.existsSync(path.join(credentialDataDir(), 'install-id'))).toBe(false);
+    const err = vi.spyOn(console, 'error');
+    try {
+      for (const make of [() => fs.writeFileSync(namesFile, '{"names":[1]}'), () => fs.mkdirSync(namesFile)]) {
+        make();
+        err.mockClear();
+        const result = await setupGitApp({ app_id: '12345', private_key_path: '{{secret.APP_KEY_UNREADABLE}}', installation_id: 99999 });
+        expect(typeof result).toBe('string');
+        expect(result as string).toContain('fleet-app');
+        expect(result as string).not.toMatch(/cloud|git-backing/i);
+        expect(err.mock.calls.map((c) => String(c[0])).filter((l) => /git-backing|cloud|\[fleet:warn\]/i.test(l))).toEqual([]);
+        // credential deletion works and stays silent with the list unreadable.
+        expect(credentialDelete('APP_KEY_UNREADABLE')).toBe(true);
+        expect(err.mock.calls.map((c) => String(c[0])).filter((l) => /git-backing|cloud/i.test(l))).toEqual([]);
+        credentialSet('APP_KEY_UNREADABLE', testPrivateKey, true, 'allow');
+        fs.rmSync(namesFile, { recursive: true, force: true });
+      }
+    } finally {
+      err.mockRestore();
+      fs.rmSync(namesFile, { recursive: true, force: true });
+      credentialDelete('APP_KEY_UNREADABLE');
+    }
   });
 
   it('returns error when {{secret.NAME}} credential is not found for private_key_path', async () => {

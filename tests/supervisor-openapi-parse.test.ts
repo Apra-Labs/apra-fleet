@@ -19,4 +19,13 @@ describe('supervisor-openapi.yaml', () => {
     const health = spec.paths['/api/health'].get.responses['200'].content['application/json'].schema.properties;
     expect(health.beadsSize.properties.level.enum).toEqual(['ok', 'warning', 'critical', 'error']);
   });
+
+  it('every reference points at something, and the routes of the cloud orders are there', () => {
+    const text = readFileSync(file, 'utf8');
+    const spec = parseDocument(text).toJS();
+    for (const [, ref] of text.matchAll(/\$ref: "#\/([^"]+)"/g)) {
+      expect(ref.split('/').reduce((at: any, key) => at?.[key], spec), ref).toBeDefined();
+    }
+    for (const route of ['/api/cloud-orders', '/api/cloud-orders/{orderId}', '/api/cloud-orders/{orderId}/check', '/api/cloud-orders/{orderId}/start', '/api/cloud-runs/{runId}/stop']) expect(spec.paths[route], route).toBeDefined();
+  });
 });

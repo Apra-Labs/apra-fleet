@@ -2,9 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { makeTestAgent, backupAndResetRegistry, restoreRegistry, FLEET_DIR } from './test-helpers.js';
+import { makeTestAgent, backupAndResetRegistry, restoreRegistry, FLEET_DIR, tokenInSignInWrite } from './test-helpers.js';
 import { addAgent, getAgent } from '../src/services/registry.js';
-import { credentialSet, credentialDelete } from '../src/services/credential-store.js';
+import { credentialSet, credentialDelete, readGitSecretNames, credentialDataDir } from '../src/services/credential-store.js';
 import { encryptPassword } from '../src/utils/crypto.js';
 import { provisionVcsAuth } from '../src/tools/provision-vcs-auth.js';
 import { githubProvider } from '../src/services/vcs/github.js';
@@ -271,6 +271,58 @@ describe('provisionVcsAuth', () => {
     expect(structuredContent.message).toBe('No repos specified and none on agent config.');
   });
 
+  it('github: github-app mode with no App configured is app_not_configured and leaves the existing credential, its record and its expiry timer alone', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      setGitHubAppConfig();
+      const member = makeTestAgent({ friendlyName: 'gh-no-app', gitAccess: 'push', gitRepos: ['Org/repo'] });
+      addAgent(member);
+      mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+      mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+      mockMint.mockResolvedValue({ token: 'ghs_abcdef', expiresAt: new Date(Date.now() + 3600_000).toISOString() });
+      await provisionVcsAuth({ member_id: member.id, provider: 'github', github_mode: 'github-app' });
+      const before = getAgent(member.id);
+      const timers = vi.getTimerCount();
+      expect(timers).toBeGreaterThan(0);
+
+      fs.unlinkSync(GIT_CONFIG_PATH);
+      mockExecCommand.mockClear();
+      const { text, structuredContent } = await provisionVcsAuth({ member_id: member.id, provider: 'github', github_mode: 'github-app' });
+
+      expect(structuredContent.ok).toBe(false);
+      expect(structuredContent.reason).toBe('app_not_configured');
+      expect(text).toContain('setup_git_app');
+      expect(mockExecCommand).not.toHaveBeenCalled();
+      expect(getAgent(member.id)).toEqual(before);
+      expect(vi.getTimerCount()).toBe(timers);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('github: a damaged git-config.json is deploy_threw, not a missing App', async () => {
+    fs.writeFileSync(GIT_CONFIG_PATH, '{ not json');
+    const member = makeTestAgent({ friendlyName: 'gh-damaged-config', gitAccess: 'push', gitRepos: ['Org/repo'] });
+    addAgent(member);
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+    const { structuredContent } = await provisionVcsAuth({ member_id: member.id, provider: 'github', github_mode: 'github-app' });
+    expect(structuredContent.ok).toBe(false);
+    expect(structuredContent.reason).toBe('deploy_threw');
+  });
+
+  it('github: a failed mint with an App configured stays deploy_failed', async () => {
+    setGitHubAppConfig();
+    const member = makeTestAgent({ friendlyName: 'gh-mint-fails', gitAccess: 'push', gitRepos: ['Org/repo'] });
+    addAgent(member);
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+    mockMint.mockRejectedValueOnce(new Error('422'));
+    const { structuredContent } = await provisionVcsAuth({ member_id: member.id, provider: 'github', github_mode: 'github-app' });
+    expect(structuredContent.reason).toBe('deploy_failed');
+  });
+
   it('github: github-app mode deploys successfully', async () => {
     const member = makeTestAgent({ friendlyName: 'gh-app', gitAccess: 'push', gitRepos: ['Org/Repo'] });
     addAgent(member);
@@ -414,7 +466,7 @@ describe('provisionVcsAuth', () => {
     // No `rm -f`/`Remove-Item` style revoke command targeting stable-label's
     // own file should appear -- only the legacy-migration remove (unlabeled)
     // and the fresh write.
-    expect(execCmds.filter(cmd => cmd.includes('fleet-git-credential-stable-label') && (cmd.includes('rm -f') || cmd.includes('Remove-Item'))).length).toBe(0);
+    expect(execCmds.filter(cmd => cmd.includes('fleet-git-credential-stable-label') && (cmd.startsWith('rm -f') || cmd.startsWith('Remove-Item'))).length).toBe(0);
   });
 
   // --- legacy-migration step must never drop a live credential registration ---
@@ -495,6 +547,17 @@ describe('provisionVcsAuth', () => {
     credentialDelete('GH_PAT');
   });
 
+  it.each(['secret', 'secure'])('a value with dollar signs is written unchanged ({{%s.NAME}})', async (kind) => {
+    const member = makeTestAgent({ friendlyName: 'gh-dollar-token', os: 'linux' });
+    addAgent(member);
+    credentialSet('GH_PAT', 'a$$b$&c$`d$1e$', { network_policy: 'allow' });
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+    await provisionVcsAuth({ member_id: member.id, provider: 'github', github_mode: 'pat', token: `{{${kind}.GH_PAT}}` });
+    expect(mockExecCommand.mock.calls.some(([cmd]) => tokenInSignInWrite(cmd as string) === 'a$$b$&c$`d$1e$')).toBe(true);
+    credentialDelete('GH_PAT');
+  });
+
   it('returns error when {{secret.NAME}} token is missing in github pat field', async () => {
     const member = makeTestAgent({ friendlyName: 'gh-missing-secret' });
     addAgent(member);
@@ -536,6 +599,62 @@ describe('provisionVcsAuth', () => {
     });
     expect(result).toContain('[OK]');
     credentialDelete('AZ_PAT');
+  });
+
+  it('records the {{secret.NAME}} name on the label (never the value), so the cloud upload keeps that secret local; a literal token records none', async () => {
+    const member = makeTestAgent({ friendlyName: 'az-secret-name' });
+    addAgent(member);
+    credentialSet('AZ_PAT_REC', 'az_pat_value_sentinel', { network_policy: 'allow' });
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+
+    const { text: result } = await provisionVcsAuth({
+      member_id: member.id, provider: 'azure-devops',
+      org_url: 'https://dev.azure.com/myorg', pat: '{{secret.AZ_PAT_REC}}', label: 'az',
+    });
+    expect(result).toContain('[OK]');
+    const rec = getAgent(member.id)!.vcsCredentials!.az;
+    expect(rec.secretNames).toEqual(['AZ_PAT_REC']);
+    expect(readGitSecretNames()).toContain('AZ_PAT_REC');
+    expect(JSON.stringify(getAgent(member.id))).not.toContain('az_pat_value_sentinel');
+
+    await provisionVcsAuth({
+      member_id: member.id, provider: 'azure-devops',
+      org_url: 'https://dev.azure.com/myorg', pat: 'az_literal_pat', label: 'az',
+    });
+    expect(getAgent(member.id)!.vcsCredentials!.az.secretNames).toBeUndefined();
+    credentialDelete('AZ_PAT_REC');
+  });
+
+  it('a device that never joined: an unreadable git-backing name list never fails provisioning and logs nothing about it', async () => {
+    const member = makeTestAgent({ friendlyName: 'az-unreadable-names' });
+    addAgent(member);
+    credentialSet('AZ_PAT_UNREADABLE', 'az_pat_value', { network_policy: 'allow' });
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+    const namesFile = path.join(credentialDataDir(), 'git-secret-names.json');
+    expect(fs.existsSync(path.join(credentialDataDir(), 'install-id'))).toBe(false);
+    const err = vi.spyOn(console, 'error');
+    try {
+      for (const make of [() => fs.writeFileSync(namesFile, '{not json'), () => fs.mkdirSync(namesFile)]) {
+        make();
+        err.mockClear();
+        const { text: result } = await provisionVcsAuth({
+          member_id: member.id, provider: 'azure-devops',
+          org_url: 'https://dev.azure.com/myorg', pat: '{{secret.AZ_PAT_UNREADABLE}}', label: 'az',
+        });
+        expect(result).toContain('[OK]');
+        expect(result).not.toMatch(/cloud|git-backing/i);
+        expect(getAgent(member.id)!.vcsCredentials!.az.secretNames).toEqual(['AZ_PAT_UNREADABLE']);
+        const lines = err.mock.calls.map((c) => String(c[0]));
+        expect(lines.filter((l) => /git-backing|cloud|\[fleet:warn\]/i.test(l))).toEqual([]);
+        fs.rmSync(namesFile, { recursive: true, force: true });
+      }
+    } finally {
+      err.mockRestore();
+      fs.rmSync(namesFile, { recursive: true, force: true });
+      credentialDelete('AZ_PAT_UNREADABLE');
+    }
   });
 
   it('resolves a legacy {{secure.NAME}} token in github pat field and appends a deprecation warning', async () => {

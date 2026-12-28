@@ -64,6 +64,19 @@ describe('SendGridProvider', () => {
     expect(body.attachments).toEqual([{ filename: 'a.txt', content: 'YWJj', type: 'text/plain' }]);
   });
 
+  it.each(['\nkey-1', '\r\nkey-1', 'key-1\nmy note', 'key-1\r\nmy note', 'key-1\0x'])('a key that is no header value (%j) is refused without the key in the text; nothing is sent', async (apiKey) => {
+    // The real check of fetch: its error quotes the whole header.
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => { new Headers(init.headers); return { ok: true, headers: { get: () => 'sent' } }; });
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const send = (key: string) => new SendGridProvider({ apiKey: key, from: 'from@example.com' }).send({ to: 'to@example.com', subject: 'Hi', body: 'Hello' });
+    const err = await send(apiKey).catch((e: Error) => e) as Error;
+    expect(err.message).toMatch(/line break or a NUL character/);
+    expect(err.message).not.toMatch(/key-1|my note/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    // White space at the end is cut off by fetch.
+    expect(await send('key-1 \r\n')).toEqual({ messageId: 'sent' });
+  });
+
   it('falls back to a generated message id when the header is absent', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, headers: { get: () => null } });
     global.fetch = fetchMock as unknown as typeof fetch;

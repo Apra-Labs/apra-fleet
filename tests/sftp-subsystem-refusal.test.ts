@@ -13,6 +13,7 @@ import { Duplex } from 'node:stream';
 import { describe, it, expect, afterEach } from 'vitest';
 import ssh2 from 'ssh2';
 import { openSftp } from '../src/services/sftp.js';
+import { waitUntil, EVENT_LIMIT_MS } from './helpers/wait-until.js';
 
 const { Client, Server, utils } = ssh2 as unknown as {
   Client: typeof import('ssh2').Client;
@@ -38,7 +39,7 @@ function duplexPair(): [Duplex, Duplex] {
 
 interface Harness {
   client: import('ssh2').Client;
-  stats: { opened: number; closed: number };
+  stats: { opened: number; subsystems: number; closed: number };
   waitClosed: (n: number) => Promise<void>;
 }
 
@@ -58,7 +59,7 @@ const live: Harness[] = [];
 
 /** Connect a real client to a real server whose sftp subsystem is `mode`. */
 async function connect(mode: 'refuse' | 'accept'): Promise<Harness> {
-  const stats = { opened: 0, closed: 0 };
+  const stats = { opened: 0, subsystems: 0, closed: 0 };
   const closeWaiters: Array<() => void> = [];
   const server = new Server({ hostKeys: [hostKey] }, (conn) => {
     conn.on('authentication', (ctx) => ctx.accept());
@@ -67,6 +68,7 @@ async function connect(mode: 'refuse' | 'accept'): Promise<Harness> {
         stats.opened += 1;
         const session = accept();
         session.on('subsystem', (acceptSub, rejectSub) => {
+          stats.subsystems += 1;
           if (mode === 'refuse') rejectSub();
           else acceptSub(); // accepted but never speaks SFTP: init stays pending
         });
@@ -82,10 +84,10 @@ async function connect(mode: 'refuse' | 'accept'): Promise<Harness> {
     client.once('error', reject);
     client.connect({ sock: clientSide as any, username: 'u', password: 'p', hostVerifier: () => true });
   });
-  // Bounded: resolves once n channels closed or after 2s, whichever is first,
+  // Bounded: resolves once n channels closed or at the limit, whichever is first,
   // so a leak fails the assertion below instead of hanging the test.
   const waitClosed = async (n: number): Promise<void> => {
-    const deadline = Date.now() + 2000;
+    const deadline = Date.now() + EVENT_LIMIT_MS;
     while (stats.closed < n && Date.now() < deadline) {
       await new Promise<void>((r) => { closeWaiters.push(r); setTimeout(r, 50); });
     }
@@ -105,7 +107,7 @@ describe('openSftp: refused subsystem request', () => {
     await expect(openSftp(client)).rejects.toThrow(/Unable to start subsystem: sftp/);
     await expect(openSftp(client)).rejects.toThrow(/Unable to start subsystem: sftp/);
     await waitClosed(2);
-    expect(stats).toEqual({ opened: 2, closed: 2 });
+    expect(stats).toEqual({ opened: 2, subsystems: 2, closed: 2 });
   });
 
   it('does not close a concurrent session that is still past its subsystem request', async () => {
@@ -113,7 +115,7 @@ describe('openSftp: refused subsystem request', () => {
     // Subsystem accepted, SFTP handshake never answered: this open stays pending.
     const pending = openSftp(client);
     pending.catch(() => {});
-    await new Promise((r) => setTimeout(r, 50));
+    await waitUntil(() => stats.subsystems === 1, 'the server receiving the sftp subsystem request');
     expect(stats.opened).toBe(1);
     // Simulate a refused open on the same client running the cleanup scan.
     const refusing = { sftp: (cb: (err: Error) => void) => cb(new Error('Unable to start subsystem: sftp')) };

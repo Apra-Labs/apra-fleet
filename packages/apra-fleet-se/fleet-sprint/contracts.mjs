@@ -946,6 +946,35 @@ export const finalVerdict = {
                 minLength: 1,
             },
         },
+        // New findings of the Final Review. Its prompt and the reviewer role
+        // file both ask for them here and the row's 'kb-apply' step records
+        // them, so the field must be declared or a reviewer that follows the
+        // schema drops them. Deliberately LENIENT (no required, no bounds): the
+        // engine vets each capture (vetKbWork), and a malformed one must never
+        // void the verdict.
+        kb_captures: {
+            type: 'array',
+            description: 'Durable, non-obvious knowledge you verified during this review and that no candidate block already lists. The engine records each one at INFERRED. Optional -- omit or send [] to capture nothing.',
+            items: {
+                description: 'An object with: type (knowledge, learning or runbook), title (8-160 characters), summary (20-500), content (40-2000, adding detail beyond the summary), source_files (at least one repo-relative file that makes the claim checkable) and optional symbols. The engine refuses an incomplete capture; the rest of the verdict is unaffected.',
+            },
+        },
+        // What the knowledge bank did for this review, as every reviewer
+        // round reports it (kb-usage.mjs vets both). A kb_wrong entry is
+        // offered first to the harvest review, the only review left after
+        // this one: without the field a wrong CONFIRMED entry the final
+        // reviewer came across could only be mentioned in notes. LENIENT for
+        // the same reason as kb_captures.
+        kb_used: {
+            type: 'array',
+            description: 'Ids of knowledge bank entries that actually shaped this review. Optional -- omit or send [] when none.',
+            items: { description: 'An entry id, copied verbatim.' },
+        },
+        kb_wrong: {
+            type: 'array',
+            description: 'Knowledge bank entries you found WRONG or STALE that you were not offered to judge: each {id, reason} (id copied verbatim; reason says what is false and how you know). The harvester checks them next. Optional -- omit or send [] when none.',
+            items: { description: 'An object with id and reason.' },
+        },
         // The Final Review's risk/value merge assessment, published near the
         // top of the sprint PR body (pr-body.mjs) so a human merger sees the
         // reviewer's merge recommendation before the free-text notes.

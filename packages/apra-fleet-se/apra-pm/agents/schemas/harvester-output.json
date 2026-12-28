@@ -3,7 +3,7 @@
   "$id": "apra-pm/harvester-output@1",
   "version": 1,
   "title": "harvester output",
-  "description": "Canonical machine-readable output contract for the harvester role. See agents/harvester.md Step 7 for the prose contract this mirrors.",
+  "description": "Canonical machine-readable output contract for the harvester role. See agents/harvester.md Step 8 for the prose contract this mirrors.",
   "type": "object",
   "required": [
     "status",
@@ -65,6 +65,80 @@
           },
           "symbols": {
             "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "kb_promotions": {
+      "type": "array",
+      "description": "Unconfirmed entries offered for review whose claim you verified in the code. Optional; accepted only for entries the dispatch prompt offered. The engine makes the kb_promote calls.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The entry id, copied verbatim from the 'KB REVIEW' or 're-verification candidates' block in your dispatch prompt. Those blocks are the ONLY source of ids you may judge -- never invent one.",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "description": "The evidence for this promotion -- what you actually checked. kb_promote refuses a trivial reason. At least 20 characters; the engine refuses a shorter one, and only that item."
+          }
+        }
+      }
+    },
+    "kb_discards": {
+      "type": "array",
+      "description": "Unconfirmed entries offered for review that the code shows to be WRONG. Optional; accepted only for entries the dispatch prompt offered. The engine makes the discard calls.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The entry id, copied verbatim from the 'KB REVIEW' or 're-verification candidates' block in your dispatch prompt. Those blocks are the ONLY source of ids you may judge -- never invent one.",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "description": "The evidence that the entry is wrong -- what you actually checked that contradicts its claim. At least 20 characters; the engine refuses a shorter one, and only that item."
+          }
+        }
+      }
+    },
+    "kb_demotions": {
+      "type": "array",
+      "description": "CONFIRMED entries offered for review whose claim is false on the sprint branch now. Optional; accepted only for entries the dispatch prompt offered. A demotion is recorded on this branch and takes effect only if the branch merges.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "reason",
+          "evidence_files"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The entry id, copied verbatim from the 'KB REVIEW' block in your dispatch prompt. That block is the ONLY source of ids you may judge -- never invent one.",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "description": "What you re-checked this review that the claim does not hold up against. At least 20 characters; the engine refuses a shorter one, and only that item."
+          },
+          "evidence_files": {
+            "type": "array",
+            "description": "The files you re-checked, as repo-relative paths (never absolute, no \"..\"), at least one. The engine refuses a demotion that names none, and only that item.",
             "items": {
               "type": "string"
             }

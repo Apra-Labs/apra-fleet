@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import os from 'node:os';
 import { makeTestAgent, makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from './test-helpers.js';
-import { addAgent, getAllAgents } from '../src/services/registry.js';
+import { addAgent, getAgent, getAllAgents } from '../src/services/registry.js';
+import { decryptPassword } from '../src/utils/crypto.js';
 import { updateMember, updateMemberSchema } from '../src/tools/update-member.js';
 import { credentialSet, credentialDelete } from '../src/services/credential-store.js';
 import { ClaudeProvider } from '../src/providers/claude.js';
@@ -213,6 +214,18 @@ describe('updateMember', () => {
       expect(result).toContain('Member "test-agent" updated.');
     } finally {
       credentialDelete(credName);
+    }
+  });
+
+  it.each(['secret', 'secure'])('a password with dollar signs is stored unchanged ({{%s.NAME}})', async (kind) => {
+    const member = makeTestAgent({ authType: 'password' });
+    addAgent(member);
+    credentialSet('dollar-cred', 'a$$b$&c$`d$1e$');
+    try {
+      await updateMember({ member_id: member.id, password: `{{${kind}.dollar-cred}}` });
+      expect(decryptPassword(getAgent(member.id)!.encryptedPassword!)).toBe('a$$b$&c$`d$1e$');
+    } finally {
+      credentialDelete('dollar-cred');
     }
   });
 
@@ -436,18 +449,21 @@ describe('updateMember -- agent re-provisioning (remote members)', () => {
     expect(mockUploadContentToHome).not.toHaveBeenCalled();
   });
 
-  it('does not attempt a connection or emit a provisioning warning for a codex remote member (no agents dir)', async () => {
+  it('re-provisions a codex remote member at its .codex/agents dir', async () => {
     const member = makeTestAgent({ llmProvider: 'codex' });
     addAgent(member);
+
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
+    mockUploadContentToHome.mockResolvedValue({ success: ['planner.toml'], failed: [] });
 
     const result = await updateMember({ member_id: member.id, category: 'doers' });
 
     expect(result).toContain('Member "test-agent" updated.');
-    expect(mockTestConnection).not.toHaveBeenCalled();
-    expect(mockExecCommand).not.toHaveBeenCalled();
-    expect(mockUploadContentToHome).not.toHaveBeenCalled();
-    expect(result).not.toContain('Could not reach member');
-    expect(result).not.toContain('Agents:');
+    expect(mockTestConnection).toHaveBeenCalled();
+    expect(mockUploadContentToHome).toHaveBeenCalledTimes(1);
+    const [, , calledDir] = mockUploadContentToHome.mock.calls[0];
+    expect(calledDir).toBe('.codex/agents');
   });
 
   it('does not attempt a connection or emit a provisioning warning for a copilot remote member (no agents dir)', async () => {

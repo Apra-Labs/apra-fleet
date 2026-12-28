@@ -21,6 +21,12 @@ import {
   buildHeadlessFallback,
 } from '../src/services/auth-socket.js';
 
+/** The launch happens only once the socket is listening, so after it a client can
+ *  connect. A fixed sleep can end before a slow listen (or its Windows retry). */
+async function waitForLaunch(launchFn: ReturnType<typeof vi.fn>): Promise<void> {
+  await vi.waitFor(() => { if (launchFn.mock.calls.length === 0) throw new Error('launch not yet called'); }, { timeout: 20_000 });
+}
+
 describe('auth-socket', () => {
   afterEach(async () => {
     await cleanupAuthSocket();
@@ -408,7 +414,7 @@ describe('auth-socket', () => {
 
       const resultPromise = collectOobPassword('oob-fresh', 'test_tool', { launchFn });
 
-      await new Promise(r => setTimeout(r, 50));
+      await waitForLaunch(launchFn);
       await sendPassword(getSocketPath(), 'oob-fresh', 'fresh-secret');
 
       const result = await resultPromise;
@@ -439,7 +445,7 @@ describe('auth-socket', () => {
 
       const resultPromise = collectOobApiKey('api-member', 'provision_llm_auth', { launchFn });
 
-      await new Promise(r => setTimeout(r, 50));
+      await waitForLaunch(launchFn);
       await sendPassword(getSocketPath(), 'api-member', 'my-api-key');
 
       const result = await resultPromise;
@@ -495,8 +501,8 @@ describe('auth-socket', () => {
 
       // Second call: should launch a fresh terminal (not hit the re-entrant guard)
       const launchFn2 = vi.fn().mockReturnValue('launched');
-      const result2Promise = collectOobApiKey('retry-cred', 'credential_store_set', { launchFn: launchFn2, waitTimeoutMs: 500 });
-      await new Promise(r => setTimeout(r, 50));
+      const result2Promise = collectOobApiKey('retry-cred', 'credential_store_set', { launchFn: launchFn2, waitTimeoutMs: 20_000 });
+      await waitForLaunch(launchFn2);
       await sendPassword(getSocketPath(), 'retry-cred', 'new-secret');
       const result2 = await result2Promise;
 
@@ -523,8 +529,8 @@ describe('auth-socket', () => {
 
       // Second call: should launch a fresh terminal
       const launchFn2 = vi.fn().mockReturnValue('launched');
-      const result2Promise = collectOobApiKey('cancel-cred', 'credential_store_set', { launchFn: launchFn2, waitTimeoutMs: 500 });
-      await new Promise(r => setTimeout(r, 50));
+      const result2Promise = collectOobApiKey('cancel-cred', 'credential_store_set', { launchFn: launchFn2, waitTimeoutMs: 20_000 });
+      await waitForLaunch(launchFn2);
       await sendPassword(getSocketPath(), 'cancel-cred', 'retry-secret');
       const result2 = await result2Promise;
 
@@ -547,7 +553,8 @@ describe('auth-socket', () => {
 
       const resultPromise = collectOobApiKey('grace-member', 'test_tool', { launchFn });
 
-      // Password arrives 100ms later
+      // The exit fires right after the launch; the password arrives 100ms later
+      await waitForLaunch(launchFn);
       await new Promise(r => setTimeout(r, 100));
       await sendPassword(getSocketPath(), 'grace-member', 'grace-secret');
 
