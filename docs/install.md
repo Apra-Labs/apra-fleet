@@ -229,12 +229,20 @@ when that is exported), `.bashrc` for bash on Linux, the first of
 the file is a link, belongs to another user or cannot be written, install does
 not touch it and prints the line to add.
 
-- `apra-fleet install --no-path` leaves PATH alone, now and at each later
-  update, and takes off what an earlier install added. `--path` turns it on again.
+- `apra-fleet install --no-path` takes off what install added and leaves PATH
+  alone at each later update. `apra-fleet install --path` turns it on again (use
+  the full path of `apra-fleet` for that). Given alone, both change only PATH of
+  the standalone install that is there: the server keeps running, and
+  providers, skills and workflows stay as they are. Without such an install they
+  stop with an error.
+- To leave PATH alone from the first install on, give `--no-path` together with
+  what to install, for example `install --llm claude --no-path`.
 - What you take off by hand stays off; install says so once. `--path` adds it again.
 - An entry, link or file that you made yourself is never changed or removed.
 - When another `apra-fleet` comes first on PATH, install names it. An old npm
   install is removed with `npm uninstall -g @apralabs/apra-fleet`.
+- On Linux `~/.local/bin` is often early on PATH, so the link can come before an
+  `apra-fleet` from npm: the bare name then runs the standalone one.
 - A problem here is a warning with the full path to use. It never fails the install.
 
 PATH is not changed by an npm install (npm puts `apra-fleet` on PATH itself), by

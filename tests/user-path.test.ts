@@ -233,6 +233,7 @@ function fsWithFakeLinks(): UserPathDeps['fs'] {
     lstatSync: ((p: string) => (links.has(p) ? { isSymbolicLink: () => true, isFile: () => false, nlink: 1 } : fs.lstatSync(p))) as any,
     readlinkSync: ((p: string) => links.get(p) ?? fs.readlinkSync(p)) as any,
     symlinkSync: ((target: string, p: string) => { links.set(p, target); }) as any,
+    readFileSync: ((p: string, o: any) => fs.readFileSync(links.get(p) ?? p, o)) as any,
     unlinkSync: ((p: string) => { if (!links.delete(p)) fs.unlinkSync(p); }) as any,
   };
 }
@@ -400,13 +401,72 @@ describe.runIf(usable)('Linux and macOS', () => {
     expect(read('.bashrc')).toMatch(/^mine\n# >>> apra-fleet/);
   });
 
-  it('a start-up file that cannot be written on the first install: the link is recorded, and no new terminal is promised', () => {
-    fs.writeFileSync(at('.bashrc'), 'mine\n');
-    use({ fs: { ...d.fs, appendFileSync: () => { throw new Error('ENOSPC'); } } });
+  it.each(['mine\n', null])('a disk that is full half way through the write (start-up file before: %j): it stays as it was, the link is recorded, no new terminal is promised', before => {
+    if (before !== null) fs.writeFileSync(at('.bashrc'), before);
+    const half = (write: (f: any, t: any, o: any) => void) => ((f: any, t: any, o: any) => {
+      write(f, String(t).slice(0, String(t).length / 2), o);
+      throw new Error('ENOSPC');
+    }) as any;
+    use({ fs: { ...d.fs, writeFileSync: half(fs.writeFileSync), appendFileSync: half(fs.appendFileSync) } as UserPathDeps['fs'] });
     const r = step();
-    expect(r.added).toBe(false);
+    expect(r).toMatchObject({ added: false, failed: true });
     expect(r.notes.join()).toContain('could not be put on your PATH (ENOSPC)');
     expect(record()).toEqual({ link: LINK() });
+    expect(fs.existsSync(at('.bashrc')) ? read('.bashrc') : null).toBe(before);
+    expect(fs.readdirSync(home).filter(f => f.includes('tmp'))).toEqual([]);
+  });
+
+  it('CRLF lines stay as they are, also when an editor turned the block into CRLF', () => {
+    fs.writeFileSync(at('.bashrc'), 'one\r\ntwo\r\n');
+    step();
+    expect(read('.bashrc').startsWith('one\r\ntwo\r\n# >>> apra-fleet')).toBe(true);
+    fs.writeFileSync(at('.bashrc'), read('.bashrc').replace(/\r?\n/g, '\r\n'));
+    removeRecordedUserPath(false);
+    expect(read('.bashrc')).toBe('one\r\ntwo\r\n');
+  });
+
+  it.runIf(!WIN_HOST)('the mode of a start-up file is kept', () => {
+    fs.writeFileSync(at('.bashrc'), 'mine\n');
+    fs.chmodSync(at('.bashrc'), 0o640);
+    step();
+    expect(fs.statSync(at('.bashrc')).mode & 0o7777).toBe(0o640);
+    removeRecordedUserPath(false);
+    expect(fs.statSync(at('.bashrc')).mode & 0o7777).toBe(0o640);
+  });
+
+  it('a start-up file with a second hard link is not touched', () => {
+    fs.writeFileSync(at('.bashrc'), 'mine\n');
+    fs.linkSync(at('.bashrc'), at('dotfile'));
+    expect(step().notes.join()).toContain('.bashrc is a link');
+    expect(read('.bashrc')).toBe('mine\n');
+  });
+
+  it('a start-up file of another user is not touched', () => {
+    fs.writeFileSync(at('.bashrc'), 'mine\n');
+    const getuid = Object.getOwnPropertyDescriptor(process, 'getuid');
+    Object.defineProperty(process, 'getuid', { value: () => fs.statSync(home).uid + 1, configurable: true });
+    try { expect(step().notes.join()).toContain('.bashrc belongs to another user'); }
+    finally { if (getuid) Object.defineProperty(process, 'getuid', getuid); else delete (process as any).getuid; }
+    expect(read('.bashrc')).toBe('mine\n');
+  });
+
+  it('a start-up file that became a link after our block went in: not "taken off", and uninstall names it', () => {
+    step();
+    fs.renameSync(at('.bashrc'), at('dotfile'));
+    d.fs.symlinkSync(at('dotfile'), at('.bashrc'));
+    expect(step()).toEqual({ added: false, notes: [] });
+    expect(removeRecordedUserPath(false).failed.join()).toContain('.bashrc is a link');
+  });
+
+  it('half a block, lines of the user and a whole block: nothing in between is lost, at update and at uninstall', () => {
+    step();
+    const block = read('.bashrc');
+    const joined = `one\n${block.replace('# <<< apra-fleet PATH <<<\n', '')}USER LINE\n${block}two\n`;
+    fs.writeFileSync(at('.bashrc'), joined);
+    expect(step().notes.join()).toContain('incomplete');
+    expect(read('.bashrc')).toBe(joined);
+    expect(removeRecordedUserPath(false).failed.join()).toContain('incomplete');
+    expect(read('.bashrc')).toBe(joined);
   });
 
   it('a block with one mark missing is never cut', () => {
@@ -426,7 +486,7 @@ describe.runIf(usable)('Linux and macOS', () => {
 
   it('a file system that refuses is a note, not an exception', () => {
     use({ fs: { ...d.fs, symlinkSync: () => { throw new Error('EROFS: read-only file system'); } } });
-    expect(step()).toEqual({ added: false, notes: [`apra-fleet could not be put on PATH (EROFS: read-only file system). Use the full path: ${BINARY()}`] });
+    expect(step()).toEqual({ added: false, failed: true, notes: [`apra-fleet could not be put on PATH (EROFS: read-only file system). Use the full path: ${BINARY()}`] });
     expect(record()).toBeUndefined();
   });
 

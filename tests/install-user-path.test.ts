@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
+const server = vi.hoisted(() => ({ running: false }));
 const svc = vi.hoisted(() => ({
   register: vi.fn(), start: vi.fn(), stop: vi.fn(), unregister: vi.fn(), isInstalled: vi.fn(async () => false),
   query: vi.fn(async () => ({ installed: false, running: false })),
@@ -17,8 +18,20 @@ vi.mock('../src/services/supervisor-service-cleanup.js', () => ({
 vi.mock('node:child_process', async importOriginal => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   execFileSync: vi.fn((cmd: string) => { if (/(^|[\\/])bd(\.exe)?$/.test(cmd)) return 'bd version 1.3.4 (test)\n'; throw new Error(`not run in this test: ${cmd}`); }),
-  execSync: vi.fn(() => { throw new Error('not run in this test'); }),
+  // The process list, and nothing else: it holds a server while one is said to run.
+  execSync: vi.fn((cmd: string) => {
+    if (server.running && /^tasklist/.test(cmd)) return '"apra-fleet.exe","4242","x"';
+    if (server.running && /^pgrep/.test(cmd)) return '4242';
+    throw new Error('not run in this test');
+  }),
 }));
+vi.mock('../src/cli/install-guard.js', async importOriginal => {
+  const real = await importOriginal<typeof import('../src/cli/install-guard.js')>();
+  return {
+    ...real,
+    classifyRunningServer: (dir: string) => (server.running ? { relevant: true, reason: 'data-dir', detail: 'pid 4242' } : real.classifyRunningServer(dir)),
+  };
+});
 
 import { runInstall, _setManifestOverride, _setSeaOverride } from '../src/cli/install.js';
 import { runUninstall } from '../src/cli/uninstall.js';
@@ -63,6 +76,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  server.running = false;
   _setUserPathDeps(null);
   _setSeaOverride(null);
   _setManifestOverride(null);
@@ -139,5 +153,65 @@ describe('install and uninstall change PATH', () => {
     process.env.APRA_FLEET_DATA_DIR = path.join(HOME, 'other-data');
     await runUninstall(['--yes', '--force'], { platform: 'linux' });
     expect(entries()).toEqual(['C:\\Tools']);
+  });
+});
+
+describe('install --path / --no-path alone', () => {
+  /** Every file of the home with its content and time, without install-config.json. */
+  const snapshot = () => Object.fromEntries((fs.readdirSync(HOME, { recursive: true, withFileTypes: true }))
+    .filter(e => e.isFile())
+    .map(e => path.join(e.parentPath, e.name))
+    .filter(f => f !== INSTALL_CONFIG_PATH)
+    .map(f => [f, `${fs.statSync(f, { bigint: true }).mtimeNs} ${fs.readFileSync(f, 'latin1')}`]));
+  const providers = () => JSON.parse(fs.readFileSync(INSTALL_CONFIG_PATH, 'utf8')).providers;
+
+  it.each([
+    ['a Claude install with skills', ['--llm', 'claude', '--skill', 'fleet', '--workflows', 'none']],
+    ['Codex only', ['--llm', 'codex', '--skill', 'none', '--workflows', 'none']],
+    ['core only', ['--llm', 'claude', '--skill', 'none', '--workflows', 'none']],
+  ])('%s, server running: only PATH changes, off and on again', async (_name, options) => {
+    await runInstall(['--force', ...options]);
+    const files = snapshot();
+    const before = providers();
+    vi.clearAllMocks();
+    server.running = true;
+
+    await runInstall(['--no-path']);
+    expect(process.exitCode).toBe(0);
+    expect(entries()).toEqual(['C:\\Tools']);
+    expect(out.join('\n')).toContain('PATH is left alone from now on');
+    await runInstall(['install', '--path']);
+    expect(process.exitCode).toBe(0);
+    expect(entries()).toEqual(['C:\\Tools', BIN_DIR]);
+    expect(out[out.length - 1]).toContain('Open a new terminal');
+
+    expect(snapshot()).toEqual(files);
+    expect(providers()).toEqual(before);
+    for (const call of Object.values(svc)) expect(call).not.toHaveBeenCalled();
+  });
+
+  it('with another option it is part of a full install, which a running server refuses', async () => {
+    await install();
+    server.running = true;
+    await expect(runInstall(['--no-path', '--skill', 'none', '--workflows', 'none'])).rejects.toThrow('exit 1');
+    expect(entries()).toContain(BIN_DIR);
+  });
+
+  it.each(['--path', '--no-path'])('%s without an install: says so, exits 1 and writes nothing', async flag => {
+    const files = snapshot();
+    await runInstall([flag]);
+    expect(process.exitCode).toBe(1);
+    expect(out.join('\n')).toContain('there is no standalone install of apra-fleet');
+    expect(entries()).toEqual(['C:\\Tools']);
+    expect(snapshot()).toEqual(files);
+    expect(fs.existsSync(INSTALL_CONFIG_PATH)).toBe(false);
+  });
+
+  it.each(['--path', '--no-path'])('%s that cannot be done exits 1', async flag => {
+    await install();
+    reg.fail = true;
+    await runInstall([flag]);
+    expect(process.exitCode).toBe(1);
+    expect(out.join('\n')).toContain('access denied');
   });
 });

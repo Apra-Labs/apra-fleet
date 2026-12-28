@@ -33,7 +33,7 @@ import { downloadAndExtractDolt, verifyDolt, probePathDolt } from './dolt-instal
 import { installBeads, beadsMismatchLines, beadsLinkLossWarning, type BeadsInstallDeps, type BeadsInstallResult } from './beads-install.js';
 import { DOLT_VERSION } from './dolt-install.js';
 import { checkPinnedVersion } from './version-pin.js';
-import { runUserPathStep } from './user-path.js';
+import { runUserPathStep, type UserPathStepOptions } from './user-path.js';
 import {
   classifyRunningServer, relevantServerPids, getInstallDataDir, getProcessApraFleet, liveInstancePidForDataDir, memberForceMayStop, fullInstallRefusalText, selfInvocationLines,
   writeMemberInstallMarker, clearMemberInstallMarker, recordFullInstallPort, FORCE_STOP_FULL_INSTALL_FLAG,
@@ -1567,6 +1567,27 @@ function pathHint(added: boolean, binaryPath: string): string[] {
     : ['Open a new terminal, then run: apra-fleet status', 'In this one:', ...full.map(l => `  ${l}`)];
 }
 
+/**
+ * `install --path` / `install --no-path` with no other option: the PATH part of
+ * the install that is there, and nothing else. Returns the exit code.
+ */
+function runPathOnly(flag: NonNullable<UserPathStepOptions['flag']>): number {
+  const installed = path.join(BIN_DIR, process.platform === 'win32' ? 'apra-fleet.exe' : 'apra-fleet');
+  if (!fs.existsSync(installed)) {
+    console.error(`Error: there is no standalone install of apra-fleet in ${BIN_DIR}, so PATH was not changed.`);
+    console.error(flag === 'path'
+      ? 'Install it first: a full install with the standalone installer puts it on PATH.'
+      : 'To install without changing PATH, also say what to install, for example: install --llm claude --no-path');
+    return 1;
+  }
+  // The installed binary counts, not the program that runs this.
+  const step = runUserPathStep({ flag, packaged: true, member: false, nonDefaultInstance: isNonDefaultInstance() });
+  for (const note of step.notes) (step.failed ? console.error : console.log)(note);
+  if (flag === 'path' && !step.added && step.notes.length === 0) console.log('apra-fleet is on your PATH already.');
+  console.log(pathHint(step.added, installed).join('\n'));
+  return step.failed ? 1 : 0;
+}
+
 export async function runInstall(args: string[]): Promise<void> {
   // --help / -h guard - must come first, before any side effects (#142)
   if (args.includes('--help') || args.includes('-h')) {
@@ -1584,7 +1605,8 @@ Usage:
   apra-fleet install --workflows none  Skip installing the workflow runtime + built-in workflows
   apra-fleet install --member          Member install: server + user-mode auto-start only (see below)
   apra-fleet install --force           Stop a running server before installing
-  apra-fleet install --no-path         Do not put apra-fleet on PATH (see below)
+  apra-fleet install --no-path         Only take apra-fleet off PATH; installs nothing (see below)
+  apra-fleet install --path            Only put apra-fleet on PATH again; installs nothing
   apra-fleet install --llm <provider>  Target LLM provider: claude (default), codex, copilot, agy, opencode
   apra-fleet install --llm claude --llm agy
                                        Configure several providers in one install
@@ -1613,11 +1635,14 @@ Options:
                           (built-in workflows).
                           fleet-se requires Node.js 22.16+ and npm.
   --no-path               Leave PATH alone, now and at each later update, and take off what an
-                          earlier install added. Without it the standalone installer appends its
+                          earlier install added. Given alone, it changes only PATH of the install
+                          that is there, also while the server runs. With other options, it is
+                          part of that install. Without it the standalone installer appends its
                           bin folder to your user Path (Windows), or puts a link in ~/.local/bin
                           and, when that folder is not on PATH, a marked block in your shell's
                           start-up file (Linux, macOS). A --member install does this only with --path.
   --path                  Put apra-fleet on PATH again after --no-path or after you took it off.
+                          Given alone, it changes only PATH, like --no-path.
   --force                 Stop a running apra-fleet server before installing (SEA mode only).
                           With --member, only a server a previous member install left behind
                           is stopped; anything else is refused (E-FULL-INSTALL-RUNNING).
@@ -1768,6 +1793,10 @@ Options:
     process.exit(1);
   }
   const pathFlag = args.includes('--path') ? 'path' as const : args.includes('--no-path') ? 'no-path' as const : undefined;
+  if (pathFlag && !args.some(a => a.startsWith('-') && a !== '--path' && a !== '--no-path')) {
+    process.exitCode = runPathOnly(pathFlag);
+    return;
+  }
 
   // The port a member install's server listens on, recorded in the marker
   // (the server reads it back at launch; the orchestrator reads it for the

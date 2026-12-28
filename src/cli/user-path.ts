@@ -11,7 +11,8 @@
  * - Recorded but gone means that the user took it off: it is not added again
  *   without `install --path`.
  * - Nothing here throws: a failure is one warning with the full path to use, and
- *   never changes the exit code of the install.
+ *   never changes the exit code of a full install.
+ * - A start-up file is replaced as a whole or not at all, never appended to.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -20,6 +21,7 @@ import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { windowsExecutable } from '../os/windows-executable.js';
 import { findExecutableOnPath, samePath, splitPath } from '../utils/find-on-path.js';
+import { selfInvocationLines } from './install-guard.js';
 import { BIN_DIR, readInstallConfig, writeUserPathRecord, type UserPathRecord } from './config.js';
 
 /** Upper bound for all registry work of one step. */
@@ -60,7 +62,7 @@ export interface UserPathDeps {
   binDir: string;
   registry: UserPathRegistry;
   fs: Pick<typeof fs, 'lstatSync' | 'readlinkSync' | 'symlinkSync' | 'unlinkSync' | 'accessSync' | 'mkdirSync'
-    | 'readFileSync' | 'appendFileSync' | 'writeFileSync' | 'renameSync'>;
+    | 'readFileSync' | 'writeFileSync' | 'renameSync' | 'chownSync' | 'chmodSync'>;
 }
 
 // --- Windows registry -------------------------------------------------------
@@ -226,7 +228,7 @@ export function readUserPathRecord(): UserPathRecord {
 
 const BLOCK_BEGIN = '# >>> apra-fleet PATH >>>';
 const BLOCK_END = '# <<< apra-fleet PATH <<<';
-const BLOCK_NOTE = '# Added by the apra-fleet installer; installing with --no-path takes it off.';
+const BLOCK_NOTE = "# Added by the apra-fleet installer; 'apra-fleet install --no-path' takes it off.";
 const EXPORT_LINE = 'export PATH="$PATH:$HOME/.local/bin"';
 const FISH_LINE = 'set -gx PATH $PATH "$HOME/.local/bin"';
 
@@ -247,12 +249,17 @@ const FISH_BLOCK = [
   BLOCK_END,
 ].join('\n');
 
-/** Where the block starts and ends in `text`, null when it is not there. Throws when only one mark is left. */
+/**
+ * Where the block starts and ends in `text`, null when it is not there. Throws
+ * when a mark is missing: what follows a begin mark is ours only up to its own
+ * end mark, so another begin mark before that means that lines of the user can be in between.
+ */
 function findBlock(text: string, file: string): { start: number; end: number } | null {
   const start = text.indexOf(BLOCK_BEGIN);
   const endMark = text.indexOf(BLOCK_END, Math.max(start, 0));
   if (start < 0 && endMark < 0) return null;
-  if (start < 0 || endMark < 0) throw new Error(`the apra-fleet block in ${file} is incomplete, so the file was left alone`);
+  const nextBegin = text.indexOf(BLOCK_BEGIN, start + 1);
+  if (start < 0 || endMark < 0 || (nextBegin >= 0 && nextBegin < endMark)) throw new Error(`the apra-fleet block in ${file} is incomplete, so the file was left alone`);
   return { start, end: endMark + BLOCK_END.length };
 }
 
@@ -296,12 +303,16 @@ function untouchable(d: UserPathDeps, st: fs.Stats, file: string): string | null
 // latin1 keeps every byte of a file in whatever encoding the user has.
 const readText = (d: UserPathDeps, file: string): string => d.fs.readFileSync(file, 'latin1');
 
-/** Replace a start-up file as a whole or not at all, with its mode kept. */
-function replaceText(d: UserPathDeps, file: string, text: string, mode: number): void {
+/** Write a start-up file as a whole or not at all, with the owner and mode of `old`; null when there is none yet. */
+function replaceText(d: UserPathDeps, file: string, text: string, old: fs.Stats | null): void {
   const tmp = `${file}.${randomBytes(6).toString('hex')}.apra-fleet-tmp`;
   try {
-    d.fs.writeFileSync(tmp, text, { encoding: 'latin1', mode: 0o600, flag: 'wx' });
-    fs.chmodSync(tmp, mode & 0o777);
+    // flush: a full disk can show only when the data really goes to it.
+    d.fs.writeFileSync(tmp, text, { encoding: 'latin1', flag: 'wx', flush: true, ...(old ? { mode: 0o600 } : {}) });
+    if (old) {
+      if (d.fs.lstatSync(tmp).gid !== old.gid) d.fs.chownSync(tmp, old.uid, old.gid);
+      d.fs.chmodSync(tmp, old.mode & 0o7777);
+    }
     d.fs.renameSync(tmp, file);
   } catch (err) {
     try { d.fs.unlinkSync(tmp); } catch { /* not created */ }
@@ -323,12 +334,18 @@ interface AddOutcome {
   notes: string[];
   /** False when the user still has to add a line by hand: a new terminal does not find the bare name yet. */
   reachable: boolean;
+  /** A start-up file could not be read or written. */
+  failed?: boolean;
   /** Another apra-fleet that a bare name runs. */
   shadow: string | null;
 }
 
-const goneNote = (what: string) =>
-  `${what} was taken off since the last install, so it was not added again. To have it back, run your install command once more with --path`;
+/** The command that puts apra-fleet on PATH again, with the full path: the bare name does not work then. */
+const pathAgain = (d: UserPathDeps) =>
+  selfInvocationLines({ platform: d.platform, execPath: binaryPath(d), sea: true, args: ['install', '--path'] }).join('   or   ');
+
+const goneNote = (d: UserPathDeps, what: string) =>
+  `${what} was taken off since the last install, so it was not added again. To have it back: ${pathAgain(d)}`;
 
 function addOnWindows(d: UserPathDeps, record: UserPathRecord): AddOutcome {
   const deadline = Date.now() + REGISTRY_TIME_LIMIT_MS;
@@ -340,7 +357,7 @@ function addOnWindows(d: UserPathDeps, record: UserPathRecord): AddOutcome {
   if (!active) {
     if (record.entry) {
       out.record = { ...record, entry: undefined, createdValue: undefined, removedByUser: [...(record.removedByUser ?? []), record.entry] };
-      out.notes.push(goneNote(`${record.entry} in your user Path`));
+      out.notes.push(goneNote(d, `${record.entry} in your user Path`));
     } else if (!record.removedByUser?.includes(d.binDir)) {
       if (now.kind !== null && now.kind !== 'String' && now.kind !== 'ExpandString') throw new Error(`the user Path has the unexpected type ${now.kind}`);
       if (d.binDir.includes(';')) throw new Error(`the folder name ${d.binDir} has a semicolon, which Path cannot hold`);
@@ -377,7 +394,7 @@ function addOnPosix(d: UserPathDeps, record: UserPathRecord): AddOutcome {
   } else if (record.link === link) {
     out.record.link = undefined;
     markRemoved(link);
-    out.notes.push(goneNote(link));
+    out.notes.push(goneNote(d, link));
     return out;
   } else if (removed(link)) {
     return out;
@@ -396,6 +413,7 @@ function addOnPosix(d: UserPathDeps, record: UserPathRecord): AddOutcome {
   } catch (err) {
     // The link stands, and must be recorded, whatever happens to the start-up file.
     out.reachable = onPath;
+    out.failed = true;
     out.notes.push(`${localBin} could not be put on your PATH (${message(err)}). Add this line to your shell's start-up file: ${EXPORT_LINE}`);
   }
 
@@ -412,17 +430,18 @@ function addBlock(d: UserPathDeps, out: AddOutcome, found: boolean, removed: (w:
   // A block of an earlier install: brought up to date, or noticed as gone.
   for (const b of recorded) {
     const st = lstat(d, b.file);
-    const text = st?.isFile() ? readText(d, b.file) : '';
+    // Read through a link too: a file moved into a dotfile folder still has our block.
+    const text = st ? readText(d, b.file) : '';
     const at = findBlock(text, b.file);
     if (!at) {
       out.record.blocks = (out.record.blocks ?? []).filter(x => x.file !== b.file);
       markRemoved(b.file);
-      out.notes.push(goneNote(`The apra-fleet block in ${b.file}`));
+      out.notes.push(goneNote(d, `The apra-fleet block in ${b.file}`));
       continue;
     }
     const want = b.file.endsWith('.fish') ? FISH_BLOCK : SH_BLOCK;
     if (text.slice(at.start, at.end) !== want && !untouchable(d, st!, b.file)) {
-      replaceText(d, b.file, text.slice(0, at.start) + want + text.slice(at.end), st!.mode);
+      replaceText(d, b.file, text.slice(0, at.start) + want + text.slice(at.end), st);
       out.changed = true;
     }
   }
@@ -452,11 +471,11 @@ function addBlock(d: UserPathDeps, out: AddOutcome, found: boolean, removed: (w:
     // Ours by its marks, only the record was lost: take it up again.
     if (!findBlock(text, target.file)) {
       newline = text !== '' && !text.endsWith('\n');
-      d.fs.appendFileSync(target.file, `${newline ? '\n' : ''}${target.block}\n`);
+      replaceText(d, target.file, `${text}${newline ? '\n' : ''}${target.block}\n`, st);
     }
   } else {
     d.fs.mkdirSync(path.posix.dirname(target.file), { recursive: true });
-    d.fs.writeFileSync(target.file, `${target.block}\n`, { flag: 'wx' });
+    replaceText(d, target.file, `${target.block}\n`, null);
   }
   out.record.blocks = [...(out.record.blocks ?? []), { file: target.file, ...(newline ? { newline } : {}) }];
   out.changed = true;
@@ -520,13 +539,13 @@ export function removeUserPath(d: UserPathDeps, record: UserPathRecord, dryRun: 
       if (!at) continue;
       const why = untouchable(d, st, b.file);
       if (why) throw new Error(why);
-      const after = text.slice(at.end).replace(/^\n/, '');
+      const after = text.slice(at.end).replace(/^\r?\n/, '');
       let before = text.slice(0, at.start);
-      if (b.newline && after === '') before = before.replace(/\n$/, '');
+      if (b.newline && after === '') before = before.replace(/\r?\n$/, '');
       if (!dryRun) {
         // The fish file is ours alone; every other one stays, even when empty.
         if (path.posix.basename(b.file) === 'apra-fleet.fish' && before + after === '') d.fs.unlinkSync(b.file);
-        else replaceText(d, b.file, before + after, st.mode);
+        else replaceText(d, b.file, before + after, st);
       }
       out.removed.push(`apra-fleet block from ${b.file}`);
     } catch (err) {
@@ -553,11 +572,13 @@ export interface UserPathStepOptions {
 export interface UserPathStepResult {
   /** Something was added now, so a new terminal finds the bare name. */
   added: boolean;
+  /** What was asked for could not be done; `notes` say why. */
+  failed?: boolean;
   /** Lines to print, and to keep for the next service command after a detached update. */
   notes: string[];
 }
 
-const SKIPPED = (why: string): UserPathStepResult => ({ added: false, notes: [`PATH was not changed: ${why}.`] });
+const SKIPPED = (why: string): UserPathStepResult => ({ added: false, failed: true, notes: [`PATH was not changed: ${why}.`] });
 const NOTHING: UserPathStepResult = { added: false, notes: [] };
 
 /** The PATH step of `apra-fleet install`. Never throws. */
@@ -573,7 +594,11 @@ export function runUserPathStep(opts: UserPathStepOptions): UserPathStepResult {
     if (opts.flag === 'no-path') {
       const r = removeUserPath(d, before, false);
       writeUserPathRecord({ optOut: true, ...r.left });
-      return { added: false, notes: [...r.removed.map(x => `Taken off: ${x}.`), ...r.failed, 'PATH is left alone from now on. To change that, install with --path'] };
+      return {
+        added: false,
+        ...(r.failed.length > 0 ? { failed: true } : {}),
+        notes: [...r.removed.map(x => `Taken off: ${x}.`), ...r.failed, `PATH is left alone from now on. To change that: ${pathAgain(d)}`],
+      };
     }
     if (!opts.packaged) return asked ? SKIPPED('--path is for the standalone installer; npm puts apra-fleet on PATH itself') : NOTHING;
     const has = before.entry || before.link || before.blocks;
@@ -593,9 +618,9 @@ export function runUserPathStep(opts: UserPathStepOptions): UserPathStepResult {
     if (r.shadow) {
       notes.push(`Another apra-fleet comes first on PATH: ${r.shadow}. A bare 'apra-fleet' runs that one. If it is an old npm install: npm uninstall -g @apralabs/apra-fleet`);
     }
-    return { added: r.changed && r.reachable && !r.shadow, notes };
+    return { added: r.changed && r.reachable && !r.shadow, ...(r.failed ? { failed: true } : {}), notes };
   } catch (err) {
-    return { added: false, notes: [`apra-fleet could not be put on PATH (${message(err)}). Use the full path: ${binaryPath(d)}`] };
+    return { added: false, failed: true, notes: [`apra-fleet could not be put on PATH (${message(err)}). Use the full path: ${binaryPath(d)}`] };
   }
 }
 
