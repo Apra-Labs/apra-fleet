@@ -48,7 +48,9 @@
  * After each successful pull the device -> cloud upload runs
  * (cloud-device-upload.ts): local members, repositories and persistent
  * secrets go up while the workspace is unlocked; a local secret is removed
- * only after its cloud copy was read back and matched.
+ * only after its cloud copy was read back and matched. Something new here (a
+ * secret, a member, a repository, also one that the command line made) starts
+ * such a pull within about a minute, not while the workspace is locked.
  *
  * Not built yet (seams):
  *  - Values encrypted to a device key (X25519 keypair, private key in the OS
@@ -78,7 +80,7 @@ import { createCloudSignIns, signInTimers, type CloudSignIns } from './cloud-sec
 import { logSafe, readJsonCapped, readRefusal } from './cloud-http.js';
 import { createDeviceUploader, type DeviceUploadContext, type UploadOutcome } from './cloud-device-upload.js';
 import { captureCommandKeys } from './cloud-command-state.js';
-import { cloudSidePolicy, deleteLocalAfterCloudReceipt, localSecretsForCloudUpload } from './credential-store.js';
+import { cloudSidePolicy, credentialList, deleteLocalAfterCloudReceipt, localSecretsForCloudUpload } from './credential-store.js';
 import { PING_INTERVAL_MS, createChangeTracker, readChangeSeq, resolvePingIntervalMs, type PullReason, type PullResult } from './cloud-change-tracker.js';
 import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type ChangeChannel, type ChannelGate, type HintListener } from './cloud-change-channel.js';
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
@@ -107,6 +109,8 @@ export {
   type SocketHandle,
   type SocketHandlers,
 } from './cloud-change-channel-ws.js';
+/** How often this computer is looked at for something new to upload. */
+export const LOCAL_LOOK_MS = 60 * 1000;
 /** Most per-secret change lines logged for one manifest; the rest are counted. */
 export const MAX_CHANGE_LINES = 20;
 /** Most secret names in the line for values that failed with a 403; the rest are counted. */
@@ -180,6 +184,8 @@ export interface CloudSecretSyncDeps {
    * successful manifest pull. Absent: nothing is uploaded.
    */
   upload?(ctx: DeviceUploadContext): Promise<UploadOutcome>;
+  /** One text for each thing here that the upload would look at; a new text starts a pull. Absent: only the cloud starts pulls. */
+  localItems?(): string[];
   /**
    * The cloud beads sync (cloud-beads-sync.ts): gets every beadsSeq a channel
    * delivers and a detection with each start and periodic pull. Absent:
@@ -696,6 +702,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     }
     const stale = membersStale;
     membersStale = false;
+    seen = localItems();
     let outcome: UploadOutcome = 'done';
     let refreshThrottled = false;
     const isCurrent = () => sameJoin(creds(), c);
@@ -719,10 +726,28 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
         throttled: () => refreshThrottled,
       });
     } catch { /* the uploader never throws; a throw ends its pass only */ }
+    waitsForUnlock = outcome === 'locked';
     // After the upload: it learns which workspace member is which member here.
     if (!stopped && isCurrent()) followUp();
     return outcome === 'throttled' || refreshThrottled ? { ...result, throttled: true } : result;
   }
+
+  /** What the last upload pass found here; null before the first one, or unreadable. */
+  let seen: Set<string> | null = null;
+  /** The unlock moves changeSeq, and that pull sends what waits. */
+  let waitsForUnlock = false;
+  function localItems(): Set<string> | null {
+    try { return deps.localItems ? new Set(deps.localItems()) : null; } catch { return null; }
+  }
+  function lookForNew(): void {
+    if (stopped || !seen || waitsForUnlock || !tracker.idle() || store.suspension() || !creds() || creds()?.credential === refusedCredential) return;
+    const now = localItems();
+    if (!now || [...now].every((i) => seen!.has(i))) return;
+    // One try for each new thing: when it fails, the next regular pull sends it.
+    seen = now;
+    void tracker.pullNow('local');
+  }
+  const lookTimer = deps.localItems ? deps.setInterval(lookForNew, LOCAL_LOOK_MS) : null;
 
   const tracker = createChangeTracker({
     pull: async (reason) => {
@@ -823,6 +848,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   function stop(): void {
     stopped = true;
     tracker.stop();
+    if (lookTimer !== null) deps.clearInterval(lookTimer);
     for (const t of [recheckTimer, expiryTimer, storeTimer]) if (t !== null) deps.clearTimeout(t);
     setCloudSignInsListener(null);
     store.onLocalChange = null;
@@ -1021,6 +1047,16 @@ async function loadMemberOrders(log: (msg: string) => void, store: CloudSecretSt
   });
 }
 
+/** The stored secrets (no values), local members and repositories of this computer, for CloudSecretSyncDeps.localItems. */
+export function localUploadItems(): string[] {
+  const members = getAllAgents().filter((a) => a.agentType === 'local');
+  return [
+    ...credentialList().filter((s) => s.scope === 'persistent').map((s) => `secret ${s.name} ${s.created_at}`),
+    ...members.map((a) => `member ${a.id} ${a.friendlyName} ${a.workFolder}`),
+    ...getAllAgents().flatMap((a) => (a.gitRepos ?? []).map((r) => `repository ${r}`)),
+  ];
+}
+
 export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore({ secretsFile: cloudSecretsPath(), log }), secrets = { complete: false }, orders = deviceOrders(log, store), textsSwitch: TextsSwitch = createTextsSwitch({ log, binding: () => { const c = readDeviceCredentials(); return c ? { deviceId: c.deviceId, workspaceId: c.workspaceId } : null; } })): CloudSecretSyncDeps => ({
   sprintTexts: textsSwitch,
   signIns: createCloudSignIns({ store, join: readDeviceCredentials, log, ...signInTimers }),
@@ -1142,6 +1178,7 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
     // An authenticated bootstrap reply replaces the pinned command-signing keys.
     onBootstrap: (body, creds) => { captureCommandKeys('bootstrap', body.commandKeys, creds, { log }); },
   }).run,
+  localItems: localUploadItems,
   fetch: (...a) => globalThis.fetch(...a),
   openSocket: realOpenSocket,
   readCredentials: readDeviceCredentials,

@@ -90,7 +90,7 @@ export function readChangeSeq(v: unknown): number | null {
 }
 
 /** Why a pull runs (log lines and the sync's members refresh). */
-export type PullReason = 'start' | 'change' | 'follow-up' | 'periodic' | 'retry-429' | 'stale' | 'manual' | 'credential' | 'recheck';
+export type PullReason = 'start' | 'change' | 'follow-up' | 'periodic' | 'retry-429' | 'stale' | 'manual' | 'credential' | 'recheck' | 'local';
 
 /**
  * How a pull ended:
@@ -121,6 +121,8 @@ export interface ChangeTracker {
   announce(seq: number, source: string): void;
   /** Pulls now, single-flight; resolves when the pull (and any follow-up) is done. */
   pullNow(reason: PullReason): Promise<void>;
+  /** No pull runs and none is waited for. */
+  idle(): boolean;
   /** Forgets the handled and announced values and pending pulls (a refused credential); the periodic pull stays. */
   reset(): void;
   stop(): void;
@@ -283,6 +285,7 @@ export function createChangeTracker(deps: ChangeTrackerDeps): ChangeTracker {
     start: () => { armPeriodic(); return pullNow('start'); },
     announce,
     pullNow,
+    idle: () => !stopped && running === null && changeTimer === null && staleTimer === null && backoffTimer === null,
     reset,
     stop,
     state: () => ({ handled, announced }),
