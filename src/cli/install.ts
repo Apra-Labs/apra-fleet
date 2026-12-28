@@ -1587,6 +1587,7 @@ function runPathOnly(flag: NonNullable<UserPathStepOptions['flag']>): number {
   const step = runUserPathStep({ flag, packaged: true, member: false, nonDefaultInstance: isNonDefaultInstance() });
   for (const note of step.notes) (step.failed ? console.error : console.log)(note);
   if (flag === 'path' && !step.added && step.notes.length === 0) console.log('apra-fleet is on your PATH already.');
+  console.log('Only PATH was handled: nothing was installed or upgraded.');
   console.log(pathHint(step, installed).join('\n'));
   return step.failed ? 1 : 0;
 }

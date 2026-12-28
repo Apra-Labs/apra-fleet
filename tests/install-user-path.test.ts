@@ -193,6 +193,7 @@ describe('install --path / --no-path alone', () => {
     expect(process.exitCode).toBe(0);
     expect(entries()).toEqual(['C:\\Tools']);
     expect(out.join('\n')).toContain('PATH is left alone from now on');
+    expect(out.join('\n')).toContain('nothing was installed or upgraded');
     await runInstall(['install', '--path']);
     expect(process.exitCode).toBe(0);
     expect(entries()).toEqual(['C:\\Tools', BIN_DIR]);

@@ -233,11 +233,17 @@ const BLOCK_NOTE = "# Added by the apra-fleet installer; 'apra-fleet install --n
 const EXPORT_LINE = 'export PATH="$PATH:$HOME/.local/bin"';
 const FISH_LINE = 'set -gx PATH $PATH "$HOME/.local/bin"';
 
+/**
+ * Set by the block in a shell where it added the folder. PATH there proves
+ * nothing about new terminals: the block can be gone by the time we look.
+ */
+const BLOCK_VAR = 'APRA_FLEET_PATH_BLOCK';
+
 /** Appends ~/.local/bin in interactive shells that do not have it yet. Plain sh syntax: it can go into ~/.profile. */
 const SH_BLOCK = [
   BLOCK_BEGIN,
   BLOCK_NOTE,
-  `case $- in *i*) case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) ${EXPORT_LINE} ;; esac ;; esac`,
+  `case $- in *i*) case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) ${EXPORT_LINE} ${BLOCK_VAR}=1 ;; esac ;; esac`,
   BLOCK_END,
 ].join('\n');
 
@@ -246,6 +252,7 @@ const FISH_BLOCK = [
   BLOCK_NOTE,
   'if status is-interactive; and not contains -- "$HOME/.local/bin" $PATH',
   `    ${FISH_LINE}`,
+  `    set -gx ${BLOCK_VAR} 1`,
   'end',
   BLOCK_END,
 ].join('\n');
@@ -401,7 +408,7 @@ function addOnWindows(d: UserPathDeps, record: UserPathRecord): AddOutcome {
   return out;
 }
 
-function addOnPosix(d: UserPathDeps, record: UserPathRecord): AddOutcome {
+function addOnPosix(d: UserPathDeps, record: UserPathRecord, asked: boolean): AddOutcome {
   const out: AddOutcome = { record: { ...record }, changed: false, notes: [], shells: 'all', shadow: null };
   const localBin = path.posix.join(d.home, '.local', 'bin');
   const link = path.posix.join(localBin, 'apra-fleet');
@@ -431,10 +438,12 @@ function addOnPosix(d: UserPathDeps, record: UserPathRecord): AddOutcome {
   const onPath = pathDirs.includes(localBin);
   try {
     // The bin folder itself on PATH (put there by hand) serves a bare name just as well.
-    addBlocks(d, out, onPath || pathDirs.includes(d.binDir), removed, markRemoved);
+    // --path does not rely on this terminal at all: a block too many is harmless.
+    const found = pathDirs.includes(d.binDir) || (onPath && !d.env[BLOCK_VAR]);
+    addBlocks(d, out, found && !asked, asked, removed, markRemoved);
   } catch (err) {
     // The link stands, and must be recorded, whatever happens to the start-up files.
-    out.shells = onPath ? 'all' : 'none';
+    out.shells = 'none';
     out.failed = true;
     out.notes.push(`${localBin} could not be put on your PATH (${message(err)}). Add this line to your shell's start-up file: ${EXPORT_LINE}`);
   }
@@ -446,7 +455,7 @@ function addOnPosix(d: UserPathDeps, record: UserPathRecord): AddOutcome {
 }
 
 /** Which new shells find the folder afterwards. A problem with one file never stops the work on another. */
-function addBlocks(d: UserPathDeps, out: AddOutcome, found: boolean, removed: (w: string) => boolean, markRemoved: (w: string) => void): void {
+function addBlocks(d: UserPathDeps, out: AddOutcome, found: boolean, asked: boolean, removed: (w: string) => boolean, markRemoved: (w: string) => void): void {
   const want = startupFiles(d);
   const broken = new Set<string>();
   const attempt = (file: string, line: string, work: () => boolean): boolean => {
@@ -522,8 +531,8 @@ function addBlocks(d: UserPathDeps, out: AddOutcome, found: boolean, removed: (w
   const file = want.login;
   if (file === 'none') {
     login = false;
-    // Said with the change that makes it matter, not again at every update.
-    if (main && out.changed) {
+    // Said with the change that makes it matter and to who asks, not again at every update.
+    if (main && (out.changed || asked)) {
       out.notes.push(`A bash login shell, for example over SSH, does not read ${want.main}, and you have no .bash_profile, .bash_login or .profile. To find apra-fleet there too, put this line in ${path.posix.join(d.home, '.profile')}: ${want.line}`);
     }
   } else if (file !== undefined) {
@@ -598,8 +607,12 @@ export function removeUserPath(d: UserPathDeps, record: UserPathRecord, dryRun: 
       if (!at) continue;
       const why = untouchable(d, st, b.file);
       if (why) throw new Error(why);
-      const after = text.slice(at.end).replace(/^\r?\n/, '');
+      let after = text.slice(at.end).replace(/^\r?\n/, '');
       let before = text.slice(0, at.start);
+      // More whole blocks: two dotfiles joined by hand.
+      for (let m = findBlock(after, b.file); m; m = findBlock(after, b.file)) {
+        after = after.slice(0, m.start) + after.slice(m.end).replace(/^\r?\n/, '');
+      }
       if (b.newline && after === '') before = before.replace(/\r?\n$/, '');
       if (!dryRun) {
         // The fish file is ours alone; every other one stays, even when empty.
@@ -668,10 +681,10 @@ export function runUserPathStep(opts: UserPathStepOptions): UserPathStepResult {
 
     const start = asked ? { ...before, optOut: undefined, removedByUser: undefined } : before;
     // --path asks for it again, also for what the record still has but the user took off.
-    let r = d.platform === 'win32' ? addOnWindows(d, start) : addOnPosix(d, start);
+    let r = d.platform === 'win32' ? addOnWindows(d, start) : addOnPosix(d, start, asked);
     if (asked && r.record.removedByUser) {
       const again = compact({ ...r.record, removedByUser: undefined });
-      r = d.platform === 'win32' ? addOnWindows(d, again) : addOnPosix(d, again);
+      r = d.platform === 'win32' ? addOnWindows(d, again) : addOnPosix(d, again, asked);
     }
     const after = compact(r.record);
     if (JSON.stringify(after) !== JSON.stringify(before)) writeUserPathRecord(after);

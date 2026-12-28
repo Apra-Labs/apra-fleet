@@ -4,7 +4,7 @@
  * Links are emulated on Windows, where making one needs a privilege; on Linux
  * and macOS the real file system is used.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -455,6 +455,30 @@ describe.runIf(usable)('Linux and macOS', () => {
     expect(fs.statSync(at('.bashrc')).mode & 0o7777).toBe(0o640);
   });
 
+  it('the group of a start-up file is kept, and its data is flushed before it takes the place of the old one', () => {
+    fs.writeFileSync(at('.bashrc'), 'mine\n');
+    const old = fs.statSync(at('.bashrc'));
+    const d0 = d.fs;
+    const chown = vi.fn();
+    const write = vi.fn(fs.writeFileSync);
+    use({ fs: {
+      ...d.fs,
+      lstatSync: ((p: string) => { const st = d0.lstatSync(p) as fs.Stats; if (p.endsWith('.apra-fleet-tmp')) st.gid = old.gid + 1; return st; }) as any,
+      chownSync: chown, writeFileSync: write as any,
+    } });
+    step();
+    expect(chown).toHaveBeenCalledWith(expect.stringMatching(/\.apra-fleet-tmp$/), old.uid, old.gid);
+    expect(write).toHaveBeenCalledWith(expect.stringMatching(/\.apra-fleet-tmp$/), expect.anything(), expect.objectContaining({ flush: true }));
+  });
+
+  it('two whole blocks in one file: uninstall takes both, and nothing else', () => {
+    step();
+    const block = read('.bashrc');
+    fs.writeFileSync(at('.bashrc'), `one\n${block}two\n${block}three\n`);
+    expect(removeRecordedUserPath(false).failed).toEqual([]);
+    expect(read('.bashrc')).toBe('one\ntwo\nthree\n');
+  });
+
   it('a start-up file with a second hard link is not touched', () => {
     fs.writeFileSync(at('.bashrc'), 'mine\n');
     fs.linkSync(at('.bashrc'), at('dotfile'));
@@ -509,6 +533,49 @@ describe.runIf(usable)('Linux and macOS', () => {
     use({ fs: { ...d.fs, symlinkSync: () => { throw new Error('EROFS: read-only file system'); } } });
     expect(step()).toEqual({ added: false, failed: true, notes: [`apra-fleet could not be put on PATH (EROFS: read-only file system). Use the full path: ${BINARY()}`] });
     expect(record()).toBeUndefined();
+  });
+
+  describe.each<[string, NodeJS.Platform, string]>([['bash', 'linux', '.bashrc'], ['zsh', 'darwin', '.zshrc']])('%s on %s: the terminal that is open', (name, platform, file) => {
+    /** The environment of a terminal opened now: what the block in the start-up file does to it. */
+    const openTerminal = () => {
+      const text = fs.existsSync(at(file)) ? read(file) : '';
+      const ours = text.includes('# >>> apra-fleet PATH >>>');
+      shell(name, platform, ours ? {
+        PATH: `/usr/bin:/bin:${home}/.local/bin`,
+        ...(text.includes('APRA_FLEET_PATH_BLOCK=1') ? { APRA_FLEET_PATH_BLOCK: '1' } : {}),
+      } : {});
+    };
+    beforeEach(() => { shell(name, platform); step(); openTerminal(); });
+
+    it('--no-path, then --path: the block is back', () => {
+      step({ flag: 'no-path' });
+      expect(read(file)).toBe('');
+      expect(step({ flag: 'path' })).toEqual({ added: true, notes: [] });
+      expect(read(file)).toContain('# >>> apra-fleet PATH >>>');
+    });
+
+    it('block taken out by hand, then --path: the block is back', () => {
+      fs.writeFileSync(at(file), 'mine\n');
+      expect(step({ flag: 'path' })).toEqual({ added: true, notes: [] });
+      expect(read(file)).toMatch(/^mine\n# >>> apra-fleet/);
+    });
+
+    it('uninstall, then install: the block is back', () => {
+      removeRecordedUserPath(false);
+      fs.rmSync(INSTALL_CONFIG_PATH);
+      expect(step()).toEqual({ added: true, notes: [] });
+      expect(read(file)).toContain('# >>> apra-fleet PATH >>>');
+    });
+
+    it('--path puts the block in also when the folder is on PATH by other means; without it nothing is edited', () => {
+      removeRecordedUserPath(false);
+      fs.rmSync(INSTALL_CONFIG_PATH);
+      shell(name, platform, { PATH: `/usr/bin:${home}/.local/bin` });
+      step();
+      expect(read(file)).toBe('');
+      expect(step({ flag: 'path' }).added).toBe(true);
+      expect(read(file)).toContain('# >>> apra-fleet PATH >>>');
+    });
   });
 
   describe('bash on Linux, login shells', () => {
@@ -588,8 +655,11 @@ describe.runIf(usable)('Linux and macOS', () => {
       const good = read('.bash_profile');
       fs.writeFileSync(at('.bashrc'), read('.bashrc').replace('# <<< apra-fleet PATH <<<\n', ''));
       fs.writeFileSync(at('.bash_profile'), good.replace('case $-', 'old case $-'));
-      expect(step().notes.join()).toContain('incomplete');
+      const r = step();
+      expect(r.notes.join()).toContain('incomplete');
       expect(read('.bash_profile')).toBe(good);
+      // The damaged one is still on record, and is not promised as working.
+      expect(r).toMatchObject({ added: true, only: 'login' });
     });
 
     it('a block taken out of .bashrc by the user does not come back through a login file made later', () => {
