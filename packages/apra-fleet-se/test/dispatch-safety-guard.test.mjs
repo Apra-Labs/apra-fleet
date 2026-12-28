@@ -476,7 +476,9 @@ const DISPATCH_ROLE_PATH = path.join(__dirname, '../fleet-sprint/dispatch-role.m
 // 16 -> 18: createBibleEntriesById (reported-wrong ids looked up in the branch
 // bible) reads `git show HEAD:<bible>` and, on a failed read, `git ls-tree`;
 // both pass member_name and are failSoft.
-const EXPECTED_COMMAND_COUNT = 18;
+// 18 -> 19: recordCycleCommits (the per-cycle record of the Final Review) reads
+// `git log origin/<base>..HEAD` on the reviewer member; member_name, failSoft.
+const EXPECTED_COMMAND_COUNT = 19;
 // Bumped 9 -> 10 (2026-07-18): the doer max_turns-exhaustion resume path
 // (dispatchDoerResume) adds one new agent() call site -- a resume-and-continue
 // dispatch on the SAME session with an escalated max_turns, verified compliant

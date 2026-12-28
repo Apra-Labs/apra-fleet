@@ -761,9 +761,10 @@ export function renderResultExtrasHtml(result) {
     // success.
     let warnHtml = '';
     for (let i = 0; i < warnings.length; i++) {
+        const shown = warnings[i].length > 160 ? warnings[i].slice(0, 160) + '...' : warnings[i];
         warnHtml += '<span title="' + escapeHtml(warnings[i]) + '" style="color: var(--warning, #f59e0b); ' +
             'font-weight: 700; font-size: 11px; border: 1px solid var(--warning, #f59e0b); border-radius: 4px; ' +
-            'padding: 2px 6px; white-space: nowrap;">WARNING: ' + escapeHtml(warnings[i]) + '</span>';
+            'padding: 2px 6px; white-space: nowrap;">WARNING: ' + escapeHtml(shown) + '</span>';
     }
 
     return verdictHtml + warnHtml + prHtml;

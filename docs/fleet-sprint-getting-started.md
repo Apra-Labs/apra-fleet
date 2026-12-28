@@ -179,12 +179,139 @@ own role definition):
   needs allowed in its CLI permission settings. The deployer checks this *before
   running anything* and stops with a clear report if your allowlist is missing
   entries, rather than failing mid-deploy.
+- `## Teardown` (optional, recommended; the sprint warns at start when it is
+  missing) -- how to stop what a deploy started. The sprint engine itself runs
+  it on the deployer's member, in its work folder, with a time limit: after
+  every integration test (passed, failed or skipped), right after a deploy that
+  failed, before the next deploy when an earlier teardown failed, and before a
+  sprint reports its end (also after a stop). It is never run by an AI role and
+  never taken from the sprint branch: the engine reads it from `deploy.md` on
+  the base branch when the sprint starts. The scripts its commands call come
+  from the member's checkout, so a script the sprint changed runs as changed.
+  Write it as:
+  1. one or more fenced code blocks, one command per line. Each line runs as
+     its own command, so a `cd` or a variable set on one line does not carry
+     over to the next, and a command split over lines is refused (put it on
+     one line or in a script). The block is chosen by the member's shell: a block
+     tagged `sh` / `bash` runs only on a member whose shell is POSIX (Linux,
+     macOS, and Windows with Git Bash); a block tagged `powershell` / `pwsh`
+     only on a PowerShell member; an untagged block in any shell (for one
+     cross-platform command such as `node scripts/server.mjs stop`). A member
+     with no matching block, or whose shell cannot be read, runs nothing: the
+     sprint warns (naming member and shell) and the deploy and test roles keep
+     their own teardown instructions. Each command (and the check) has a
+     time limit of 120 s in all and 60 s without output; after a stop the
+     whole teardown gets 30 s.
+  2. a `Check:` line (or `Check (sh):` / `Check (powershell):`) outside the
+     blocks. It has two forms: a command in backticks, or a command in
+     backticks, the word `prints`, and the text its standard output must
+     contain, also in backticks (`**Check:**` in bold is fine). Text on
+     standard error does not count. Write one Check line per shell; a
+     `Check (sh):` or `Check (powershell):` line replaces the plain one on that
+     shell.
+
+  The commands run exactly as they stand. `deploy.md`, its Teardown included,
+  must also work when you run it by hand without a sprint, so its commands find
+  what they stop by themselves: by a file the deploy wrote in its work folder, or
+  by a name only this project uses. Every sprint on a machine shares a fixed
+  name, so one sprint's Teardown can then stop another's instance.
+
+  The engine reads this section more strictly than a Markdown viewer, so a
+  line runs only when every reader sees it as a command:
+  1. Only a code fence that starts at the very start of a line (no indent) at
+     the section's top level runs. A fence that is indented (even 1-3
+     spaces, or a tab), quoted (`> `), in a list item, or inside another
+     fence makes the Teardown not runnable. So does any line that starts with
+     an HTML tag (`<details>`, `<pre>`): write the Teardown without HTML.
+  2. HTML comments (`<!-- ... -->`) are removed first: a block you commented
+     out never runs. A comment that is never closed, that hides a heading, or
+     a comment marker in inline code makes the Teardown not runnable.
+  3. A `Check:` line counts only at the start of a line (a `-` bullet is
+     fine). A Check line that is quoted, indented as code, in a numbered list
+     or inside a fence makes the Teardown not runnable, and so does a Check
+     line with `---` or `===` right under it (that makes it a heading). So
+     does any other wording after the command (`does not print`, a note), two
+     backticks in a row, and a second Check line for the same shell.
+  4. The section ends at the next level-1 or level-2 heading, written with
+     `#`/`##` or as a text line underlined with `===` or `---`. A second
+     Teardown heading in `deploy.md` makes the Teardown not runnable, and so
+     do a `---` right under a list item or a quote (put a blank line between
+     them) and a Teardown heading that is inside a code fence. To be sure
+     where the section ends, the same goes for a `##` line inside a block, a
+     heading without a space after the `#`, and code fences anywhere in
+     `deploy.md` that do not pair up.
+  5. A fence that is never closed, a Check line whose command is not in
+     backticks, or an expected text written without backticks also makes it
+     not runnable. A fence's language is the first word of its info string
+     (`` ```sh title=stop `` is an `sh` block).
+  6. A line that is only part of a command makes it not runnable: one that
+     ends in `\`, a PowerShell backtick, `|`, `&&` or `||`, or leaves a quote,
+     a bracket, an `if` or a loop open, a here-document, and a PowerShell
+     `<#` comment.
+
+  When the Teardown is not runnable nothing in it runs, and the warning names
+  the line (counted from the line after the Teardown heading). When
+  `deploy.md` has a `Check:` line, a passed sprint then ends as
+  `success-with-warnings` and says why: for a line it does not understand,
+  blocks with a tag it does not know (`cmd`, `bat`), or a heading such as
+  `### Teardown` or `## Teardown (notes)`. Without a `Check:` line (a Teardown
+  in prose, say) the sprint log says once that the engine does not run it, the
+  roles follow it as before, and the result does not change. No block for the
+  member's shell, and a `deploy.md` that could not be read at the start, are
+  always warnings in the result.
+
+  ````markdown
+  ## Teardown
+  ```
+  node scripts/server.mjs stop
+  ```
+  Check: `node scripts/server.mjs status` prints `stopped`
+  ````
+
+  The teardown passed when every command exited 0 and the check passed. With
+  an expected text, the text decides: the check passes when its standard output
+  contains it, whatever its exit code, so a probe that fails once nothing runs
+  is fine (`` Check: `curl -s -o /dev/null -w %{http_code} http://localhost:3001/health` prints `000` ``).
+  Without an expected text, the check passes when it exits 0. A check that
+  times out or cannot run never passes. A failed teardown is reported
+  as a sprint warning, and a passed sprint then ends as
+  `success-with-warnings` (the pull request names the member and the failed
+  step; command output stays in the sprint log and result); the next deploy on that
+  member runs the teardown first and is not started if it fails again. When a
+  deploy fails with nothing left to develop and the teardown after it passed,
+  the deploy and the integration test run once more in the same cycle; if that
+  deploy fails too, the sprint ends as not passed, naming the deploy failure,
+  and the work stays on its branch. Rules:
+  stopping nothing must succeed (running it twice, or with nothing up, must
+  exit 0); stop what the
+  deploy started (a pid file or the project's own stop script), never
+  "whatever listens on port X", which on a shared machine may be someone
+  else's program. A Teardown without commands or without a Check line is not
+  run ("teardown is not runnable: write commands and a Check line").
+  Before each deploy the engine notes, in the fleet data directory, that an
+  instance of this repository may be up on that member (member, repository,
+  sprint, base commit; never command text). A note left by a sprint that
+  crashed is acted on by the next sprint of the same repository on that
+  member: it re-reads `deploy.md` at the noted base commit and runs that
+  Teardown, and when that one fails or cannot run there, the current Teardown
+  of the base branch once. So a Teardown you fixed also clears what the broken
+  one left; the sprint result then still warns that the old instance may be up
+  and how to check it, because the current Teardown may stop something else.
+  When the noted commit is not on the base branch it runs nothing
+  and reports the leftover instance. If the teardown runs and fails, deploys of
+  this repository on that member are not started until it passes or you stop
+  the instance and remove the note (the warning in the sprint result names its
+  file). Deploys are held back only where the current Teardown can run on that
+  member; otherwise the leftover instance is only reported and the deploy goes
+  ahead.
 - A sandbox / isolated test-deploy mode (optional) -- if `deploy.md` distinguishes
   one from its production deploy, sprint-dispatched deploys (always for
-  integration/regression testing) use it, leave the instance running for the
-  test phase, and your test playbooks own its teardown. Every phase's dispatch
-  prompt carries the sprint's own `sprintId` line, so a runbook can key the
-  instance's location on it.
+  integration/regression testing) use it and leave the instance running for the
+  test phase; the `## Teardown` above stops it afterwards (without one, your
+  test playbooks own its teardown). Every phase's dispatch prompt carries the
+  sprint's own `sprintId` line, so a runbook can key the instance's location
+  on it. A Teardown gets no such line: let the deploy write that location to a
+  file the Teardown reads.
 
 Write every step as plain commands. Recent Claude Code CLIs in headless mode
 refuse shell `for`/`while` loops and `$(...)` command substitution even when each

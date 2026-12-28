@@ -866,7 +866,7 @@ paths:
                       latest: { $ref: "#/components/schemas/HistoryEvent" }
                       resultStatus:
                         type: string
-                        description: present for a finished sprint; success or success-with-warnings (branch pushed, PR skipped, the reason is in warnings). Treat both as success.
+                        description: "present for a finished sprint; success or success-with-warnings (a PASS with warnings: branch pushed but PR skipped, a beads sync failure, a deploy.md Teardown that failed, or was not run although deploy.md has a Check line or could not be read, or an instance an earlier sprint left that may still be up; the reasons are in warnings). Treat both as success."
                       warnings:
                         type: array
                         items: { type: string }
@@ -983,7 +983,8 @@ paths:
       summary: Manually tear down a wedged reservation
       description: >
         Asks the reservation's still-live child to stop itself and waits up to
-        60 s for it to exit; if it does not, best-effort kills it (SIGKILL, in
+        90 s for it to exit (it ends its prompts and runs deploy.md's Teardown
+        first); if it does not, best-effort kills it (SIGKILL, in
         the production wiring; a kill failure never blocks the release) and
         ends the sprint's prompts from the supervisor. Then releases BOTH
         ledger axes (members + issueRoots) atomically and records a FORCE_RELEASED history event. When the ledger has NO

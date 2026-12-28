@@ -58,6 +58,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
  */
 export const GUARDED_MODULES = [
     'runner.js',
+    // deploy.md Teardown (the engine runs it), the per-cycle record of the
+    // Final Review and the Plan skip test. teardown.mjs holds the exec
+    // adapter's one command() call site.
+    'teardown.mjs',
+    'cycle-ledger.mjs',
+    'plan-skip.mjs',
     'vcs-auth.mjs',
     'mcp-result.mjs',
     'member-target.mjs',
