@@ -2412,7 +2412,9 @@ export function memberBeadsPath(home: string, targetOs: TargetOS, shell: MemberS
 /**
  * The member-side bd probe: bd on the member's PATH first, else the member
  * install's <home>/.apra-fleet/bin copy -- the same order every fleet-built
- * member command resolves it in (BIN_DIR is appended to PATH). Tagged like
+ * member command resolves it in (BIN_DIR is appended to PATH). When PATH itself
+ * finds the bin dir copy (the installer puts that folder on the user's Path on
+ * Windows), the answer is tagged as the bin dir copy too: its repair differs. Tagged like
  * buildFleetVersionProbe: always exits 0, outcome in stdout.
  */
 /** Printed before the version when the bd that answered is the fleet bin dir copy. */
@@ -2423,11 +2425,12 @@ export function buildBeadsProbe(bdPath: string, targetOs: TargetOS, shell: Membe
   const ps = psQuote(bdPath);
   return memberCommandFor(targetOs, shell, {
     posix:
-      `if command -v bd >/dev/null 2>&1; then bd --version 2>/dev/null || printf '%s\\n' '${EXEC_FAILED_SENTINEL}'; ` +
+      `if command -v bd >/dev/null 2>&1; then if [ "$(command -v bd)" -ef ${p} ]; then printf '%s\\n' '${BD_IN_BIN_DIR_TAG}'; fi; bd --version 2>/dev/null || printf '%s\\n' '${EXEC_FAILED_SENTINEL}'; ` +
       `elif [ -x ${p} ]; then printf '%s\\n' '${BD_IN_BIN_DIR_TAG}'; ${p} --version 2>/dev/null || printf '%s\\n' '${EXEC_FAILED_SENTINEL}'; ` +
       `else printf '%s\\n' '${NO_INSTALL_SENTINEL}'; fi`,
     powershell:
-      `if (Get-Command bd -ErrorAction SilentlyContinue) { $bd = 'bd' } elseif (Test-Path -LiteralPath ${ps}) { $bd = ${ps}; [Console]::Out.Write('${BD_IN_BIN_DIR_TAG}' + [Environment]::NewLine) } else { $bd = $null }; ` +
+      `$onPath = Get-Command bd -ErrorAction SilentlyContinue | Select-Object -First 1; ` +
+      `if ($onPath) { $bd = 'bd'; if ($onPath.Source -eq ${ps}) { [Console]::Out.Write('${BD_IN_BIN_DIR_TAG}' + [Environment]::NewLine) } } elseif (Test-Path -LiteralPath ${ps}) { $bd = ${ps}; [Console]::Out.Write('${BD_IN_BIN_DIR_TAG}' + [Environment]::NewLine) } else { $bd = $null }; ` +
       `if ($bd) { try { $out = & $bd --version; if ($LASTEXITCODE -ne 0) { [Console]::Out.Write('${EXEC_FAILED_SENTINEL}') } ` +
       `else { [Console]::Out.Write(($out | Out-String)) } } catch { [Console]::Out.Write('${EXEC_FAILED_SENTINEL}') } } ` +
       `else { [Console]::Out.Write('${NO_INSTALL_SENTINEL}') }; exit 0`,

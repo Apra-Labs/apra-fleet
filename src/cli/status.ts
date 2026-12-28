@@ -11,7 +11,8 @@ import { serverVersion } from '../version.js';
 import { showPendingServiceNotice } from '../services/service-notice.js';
 import { checkClaudeUserScopeRegistration, claudeUserConfigPath, type ClaudeRegistrationState } from '../services/claude-local-scope-mcp.js';
 import { memberAccessSecretPath, readMemberAccessSecret } from '../services/member-access-secret.js';
-import { readInstallConfig } from './config.js';
+import { BIN_DIR, readInstallConfig } from './config.js';
+import { findExecutableOnPath } from '../utils/find-on-path.js';
 import { bdPinWarning } from './beads-install.js';
 import { DEFAULT_PORT } from '../paths.js';
 import { readSupervisorLiveness, formatSupervisorLine } from './supervisor-liveness.js';
@@ -102,7 +103,8 @@ function claudeRegistrationWarning(): string | null {
 /** Warning for a PATH bd off the pinned major.minor, or null. */
 function bdWarning(): string | null {
   try {
-    return bdPinWarning((cmd, args, opts) => execFileSync(cmd, args, { stdio: 'pipe', encoding: 'utf-8', shell: opts.shell, windowsHide: true, timeout: 5000 }) as unknown as string, os.hostname() || 'this host');
+    return bdPinWarning((cmd, args, opts) => execFileSync(cmd, args, { stdio: 'pipe', encoding: 'utf-8', shell: opts.shell, windowsHide: true, timeout: 5000 }) as unknown as string, os.hostname() || 'this host',
+      { findOnPath: name => findExecutableOnPath(name), platform: process.platform, binDir: BIN_DIR });
   } catch { return null; }
 }
 

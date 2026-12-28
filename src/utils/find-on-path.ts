@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 export interface FindOnPathOptions {
@@ -32,6 +32,19 @@ function defaultIsFile(p: string): boolean {
 export function splitPath(envPath: string, platform: NodeJS.Platform = process.platform): string[] {
   const parts = envPath.split(platform === 'win32' ? ';' : ':');
   return (platform === 'win32' ? parts.map((d) => d.trim().replace(/^"(.*)"$/, '$1')) : parts).filter(Boolean);
+}
+
+/** `p` for comparison: links resolved when it exists, no trailing separator, any case on win32. */
+function comparable(p: string, platform: NodeJS.Platform): string {
+  let r = p;
+  try { r = realpathSync.native(p) || p; } catch { /* missing: compare as given */ }
+  if (platform === 'win32') return path.win32.normalize(r).replace(/\\+$/, '').toLowerCase();
+  return path.posix.normalize(r).replace(/(.)\/+$/, '$1');
+}
+
+/** True when both paths name the same file or folder. */
+export function samePath(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  return comparable(a, platform) === comparable(b, platform);
 }
 
 /** Resolve an executable on PATH (PATHEXT-aware on Windows) without a shell. */

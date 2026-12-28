@@ -42,7 +42,7 @@ import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, realFleetSe
 import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, SERVICE_NOTICE_PATH } from '../services/service-notice.js';
 import { convertClaudeAllowToAgyPermissions, formatAgyPermissionRules } from '../providers/agy.js';
 import { isPidAlive, isApraFleetProcess } from '../utils/process-utils.js';
-import { codeIntelPathWarning } from '../utils/find-on-path.js';
+import { codeIntelPathWarning, findExecutableOnPath } from '../utils/find-on-path.js';
 import { writeCodeIntelConfig, codeIntelInstallNotice, codeIntelInvalidConfigWarning } from './code-intel-config.js';
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
@@ -89,6 +89,7 @@ function beadsStepDeps(): BeadsInstallDeps {
   return {
     platform: process.platform,
     exec: (cmd, args, opts) => execFileSync(cmd, args, { stdio: 'pipe', encoding: 'utf-8', shell: opts.shell, windowsHide: true }) as unknown as string,
+    findOnPath: name => findExecutableOnPath(name),
     existsSync: p => fs.existsSync(p),
     mkdirSync: p => { fs.mkdirSync(p, { recursive: true }); },
     rmSync: p => { fs.rmSync(p, { recursive: true, force: true }); },
@@ -2495,7 +2496,7 @@ ${manualStopHint(pidsAfterStop)}
   console.log(`  [${beadsStep}/${totalSteps}] Installing Beads task tracker...`);
   const beadsResult = installBeads(BIN_DIR, beadsStepDeps());
   if (beadsResult.state === 'installed' && beadsResult.location === 'bin-dir') {
-    console.log(`  - bd installed for this user at ${beadsResult.binPath} (fleet commands find it there; add ${BIN_DIR} to your own shell PATH to use bd by hand)`);
+    console.log(`  - bd installed for this user at ${beadsResult.binPath} (fleet commands find it there; to use bd by hand, ${BIN_DIR} must be on your PATH)`);
   } else if (beadsResult.state === 'missing') {
     console.warn(`  [!] Beads (bd) NOT installed: ${beadsResult.reason}`);
     console.warn(`  [!] Fix: ${beadsResult.fix}`);
