@@ -181,8 +181,9 @@ secrets from the cloud and resolves them from the local store only.
 - **Off ends every upload at once:** no secret, member, repository, backlog or sprint goes up any more, and no
   local copy is removed. A start that is under way does not complete. A sync that runs already goes on in one
   direction until `apra-fleet restart` (do this when no sprint runs): the secrets of the workspace stay in use and
-  up to date, and sprint orders from the console are still carried out and reported. That holds also after another
-  `apra-fleet join`, then with the workspace joined last.
+  up to date, and sprint and member orders from the console are still carried out and reported. That holds also after another
+  `apra-fleet join`, then with the workspace joined last. Switched on again before the restart, what waited goes
+  up within about 2 minutes.
 
 If both conditions hold when the server starts but the sync cannot load or start, the server runs without it and refuses
 every `{{secret.NAME}}`, local ones included, and every static secret used as the KB token: the
@@ -654,7 +655,8 @@ the computer itself work the same with and without orders, and the cloud never e
 - **The heartbeat says what stands in the way** before anybody starts something (`problems`, at most 8, only
   what holds now; a change is sent within 30 seconds after it was noticed): `device_sync_off` (the sync is
   switched off), `device_sync_failed` (it is switched on, but its start failed: the computer goes on without it and
-  tries again by itself; the text says why),
+  tries again by itself, or, when it failed at the server start, every secret is refused until the server is
+  restarted or the computer is joined again; the text says which),
   `supervisor_off`, `supervisor_other`, `backlog_member_not_ready`, `clock_wrong`, `order_log_unusable`,
   `work_record_damaged`, `order_record_damaged`, `orders_unchecked`, `order_left_open` (another version
   of apra-fleet began the order) and `sprint_lost` (the supervisor has no trace of the sprint).

@@ -244,6 +244,77 @@ describe('switched off in config.json while the server runs', () => {
     await until(() => !credentialList().some((c) => c.name === 'AFTER_OFF'));
   });
 
+  it('off in the middle of an upload, then on: the next look finishes what waited, and the backlog is looked at', async () => {
+    credentialSet('SECOND_KEY', 'fake-second', true, 'allow');
+    let release = () => {};
+    slow = { end: '/value', until: new Promise((r) => { release = r; }) };
+    join();
+    switchOnInFile();
+    _resetCache();
+    await start();
+    await until(() => vi.mocked(globalThis.fetch).mock.calls.some(([u]) => String(u).endsWith('/value')));
+    off();
+    release();
+    await until(() => logs.some((l) => l.includes('switched off')));
+    await new Promise((r) => setTimeout(r, 100));
+    slow = null;
+    expect(credentialList()).toHaveLength(2);
+    switchOnInFile();
+    look();
+    await until(() => credentialList().length === 0);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(cloud.writes.filter((w) => w.route === 'secrets')).toHaveLength(2);
+    // Once: the next look has nothing to do.
+    const pulls = cloud.hits.manifest;
+    look();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(cloud.hits.manifest).toBe(pulls);
+  });
+
+  it('locked, off, unlocked while off, on: the next look sends what waited; not with a refused credential', async () => {
+    cloud.setLocked(true);
+    join();
+    switchOnInFile();
+    _resetCache();
+    await start();
+    await until(() => logs.some((l) => l.includes('the workspace is locked')));
+    await new Promise((r) => setTimeout(r, 100));
+    off();
+    look();
+    cloud.setLocked(false);
+    switchOnInFile();
+    // Held back after a refusal: that guard stays in front.
+    const pulls = cloud.hits.manifest;
+    const store = activeCloudSecretStore()!;
+    store.suspend({ credential: 'x' });
+    look();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(cloud.hits.manifest).toBe(pulls);
+    store.resume();
+    look();
+    await until(() => !credentialList().some((c) => c.name === NAME));
+  });
+
+  it('on again: the backlog is looked at with the next look, once', async () => {
+    let on = true;
+    let detects = 0;
+    const beads = { hint() {}, detect() { detects++; }, exportFile: async () => {}, stop() {}, idle: async () => {} };
+    join();
+    const h = startCloudSecretSync({ ...realCloudSecretSyncDeps((m) => logs.push(m)), beads, switchedOn: () => on });
+    await h.firstPull;
+    look();
+    const n = detects;
+    on = false; look();
+    expect(detects).toBe(n);
+    on = true; look();
+    expect(detects).toBe(n + 1);
+    await until(() => cloud.hits.manifest >= 2);
+    await new Promise((r) => setTimeout(r, 100));
+    look();
+    expect(detects).toBe(n + 1);
+    h.stop();
+  });
+
   it('in the middle of an upload: the local copy stays', async () => {
     let release = () => {};
     slow = { end: '/value', until: new Promise((r) => { release = r; }) };
@@ -456,7 +527,7 @@ describe('the start while the server runs fails', () => {
     expect(cloud.writes).toEqual([]);
   });
 
-  it.each([['the switch goes off', true], ['the credential file is busy once', false]])('%s right at the take-over: no take-over, and nothing goes up after it', async (_what, off) => {
+  it.each([['the switch goes off', 'off'], ['the credential file is busy once', 'credential'], ['the list of detached secrets is busy once', 'detach']])('%s right at the take-over: no take-over, and nothing goes up after it', async (_what, how) => {
     const detach = path.join(FLEET_DIR, 'cloud-detached-secrets.json');
     fs.writeFileSync(detach, '{"version":1,"detached":[]}');
     addAgent({ id: 'id-alice', friendlyName: 'alice', agentType: 'local', workFolder: path.join(FLEET_DIR, 'alice'), createdAt: new Date().toISOString(), gitRepos: ['https://github.com/acme/shop'] } as Agent);
@@ -469,7 +540,9 @@ describe('the start while the server runs fails', () => {
     let fail = false;
     vi.spyOn(fs, 'readFileSync').mockImplementation(((f: never, ...a: never[]) => {
       if (String(f) === detach && cloud.writes.some((w) => w.route === 'members') && hit++ === 0) {
-        if (off) fs.writeFileSync(CONFIG, JSON.stringify({ cloud: { deviceSync: false } })); else fail = true;
+        if (how === 'off') fs.writeFileSync(CONFIG, JSON.stringify({ cloud: { deviceSync: false } }));
+        else if (how === 'credential') fail = true;
+        else throw Object.assign(new Error('busy'), { code: 'EBUSY' });
       }
       if (fail && String(f) === HUB_CREDENTIALS_PATH) { fail = false; throw Object.assign(new Error('busy'), { code: 'EBUSY' }); }
       return (real as (...x: never[]) => unknown)(f, ...a);
@@ -591,9 +664,12 @@ describe('the start while the server runs fails', () => {
     _resetCache();
     await start({ importSync: (async () => { imports++; return imports === 1 ? Promise.reject(new Error('boom')) : load(); }) as CloudStartupDeps['importSync'] });
     expect(cloudSecretsBlocked()).toBe(true);
+    const told = [{ code: 'device_sync_failed', message: expect.stringMatching(/Every secret is refused there until the server is restarted.*joined again/) }];
+    expect(lastBeat().problems).toEqual(told);
     await beat();
     await new Promise((r) => setTimeout(r, 100));
     expect(imports).toBe(1);
+    expect(cloud.beats.flatMap((b) => b.problems ?? []).filter((p) => p.code === 'device_sync_off')).toEqual([]);
     expect(cloudSecretsBlocked()).toBe(true);
     cloud.setAcceptedCredentials(['second']);
     join('second');
@@ -606,6 +682,7 @@ describe('the start while the server runs fails', () => {
     await beat();
     await until(started);
     expect(cloudSecretsBlocked()).toBe(false);
+    await until(() => !lastBeat().problems);
   });
 
   it('the server stops while it starts: nothing runs on', async () => {

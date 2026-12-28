@@ -115,7 +115,7 @@ export function joinText(sync: ReturnType<typeof switchSyncOn>, serverRuns: bool
   if (sync.state === 'off') {
     return 'Sync with the workspace is OFF: it was switched off on this computer, and join leaves that as it is.\n'
       + (serverRuns ? 'Facts about this computer are sent. If the server that runs now had the sync on, it uploads nothing more, but it\n'
-        + 'gets the secrets of this workspace, and carries out sprint orders and reports on them, until: apra-fleet restart\n' : 'Only facts about this computer are sent.\n')
+        + 'gets the secrets of this workspace, and carries out sprint and member orders and reports on them, until: apra-fleet restart\n' : 'Only facts about this computer are sent.\n')
       + 'To switch it on: apra-fleet cloud sync on';
   }
   if (sync.state === 'failed') {

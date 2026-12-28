@@ -103,7 +103,7 @@ describe('apra-fleet cloud sync', () => {
     fs.writeFileSync(file, JSON.stringify({ server: 'https://cloud.invalid', workspaceId: 'w', deviceId: 'd', installId: 'i', credential: 'fake' }));
     try {
       expect((await cli('sync', 'on')).out).toMatch(/without a restart.*after failed tries within 30/);
-      expect((await cli('sync', 'off')).out).toMatch(/uploads nothing more[\s\S]*apra-fleet restart[\s\S]*do not come back/);
+      expect((await cli('sync', 'off')).out).toMatch(/uploads nothing more[\s\S]*sprint and member orders[\s\S]*apra-fleet restart[\s\S]*do not come back/);
     } finally { fs.rmSync(file); }
   });
   it('a damaged file is not overwritten; wrong words change nothing', async () => {

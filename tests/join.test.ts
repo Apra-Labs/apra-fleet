@@ -275,7 +275,7 @@ describe('apra-fleet join --key', () => {
       // A server that runs may still have the sync of before.
       const running = joinMod.joinText({ state: 'off' }, true);
       expect(running).not.toContain('Only facts');
-      expect(running).toMatch(/uploads nothing more[\s\S]*gets the secrets of this workspace[\s\S]*until: apra-fleet restart/);
+      expect(running).toMatch(/uploads nothing more[\s\S]*gets the secrets of this workspace[\s\S]*sprint and member orders[\s\S]*until: apra-fleet restart/);
     });
 
     it.each([

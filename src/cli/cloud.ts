@@ -77,7 +77,7 @@ export async function runCloud(args: string[], deps: CloudCliDeps = realDeps): P
       }
       if (was !== 'off') writeCloudMemberSettings({ deviceSync: false });
       deps.out('Sync with the cloud: off');
-      if (joined) deps.out('A running apra-fleet server uploads nothing more: no secret, member, repository, backlog or sprint. The secrets of the workspace stay in use, and sprint orders from the console are still carried out and reported, until: apra-fleet restart   (sprints are running: do this after they end)\nThe restart also deletes the cloud secrets on this computer and the git sign-ins made from them. Secrets that moved to the workspace do not come back.');
+      if (joined) deps.out('A running apra-fleet server uploads nothing more: no secret, member, repository, backlog or sprint. The secrets of the workspace stay in use, and sprint and member orders from the console are still carried out and reported, until: apra-fleet restart   (sprints are running: do this after they end)\nThe restart also deletes the cloud secrets on this computer and the git sign-ins made from them. Secrets that moved to the workspace do not come back.');
       return 0;
     }
     if (group === 'main-folder' && values.length + flags.length <= 1 && flags.every((f) => f === '--clear')) {

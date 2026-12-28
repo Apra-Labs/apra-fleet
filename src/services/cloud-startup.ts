@@ -156,7 +156,9 @@ export async function startCloudServices(
   /** A live start that is not finished: stopped with the server. */
   let liveSync: Sync = null;
   /** For the console: why the sync that is switched on does not run. */
-  let liveProblem: string | null = null;
+  let liveProblem: string | null = failedFor
+    ? 'The sync is switched on, but did not start with the apra-fleet server; the log of the server says why. Every secret is refused there until the server is restarted with the sync working or switched off, or until this computer is joined again with a new key.'
+    : null;
   let liveTries = 0;
   let nextTry = -Infinity;
   let triedFor: string | null = null;

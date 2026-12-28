@@ -757,12 +757,26 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   /** The unlock moves changeSeq, and that pull sends what waits. */
   let waitsForUnlock = false;
   let offLogged = false;
-  const switchedOn = (): boolean => deps.switchedOn?.() ?? true;
+  /** The switch was found off since the last look that was allowed to pull: something may wait that `seen` names already. */
+  let sawOff = false;
+  const switchedOn = (): boolean => {
+    const on = deps.switchedOn?.() ?? true;
+    if (!on) sawOff = true;
+    return on;
+  };
   function localItems(): Set<string> | null {
     try { return deps.localItems ? new Set(deps.localItems()) : null; } catch { return null; }
   }
   function lookForNew(): void {
-    if (stopped || !seen || waitsForUnlock || !tracker.idle() || !switchedOn() || store.suspension() || !creds() || creds()?.credential === refusedCredential) return;
+    if (stopped || !tracker.idle() || !switchedOn() || store.suspension() || !creds() || creds()?.credential === refusedCredential) return;
+    if (sawOff) {
+      // Switched on again: one pull for all that waited, whatever was seen or locked before, and the backlog with it.
+      sawOff = false;
+      deps.beads?.detect();
+      void tracker.pullNow('local');
+      return;
+    }
+    if (!seen || waitsForUnlock) return;
     const now = localItems();
     if (!now || [...now].every((i) => seen!.has(i))) return;
     // One try for each new thing: when it fails, the next regular pull sends it.

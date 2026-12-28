@@ -227,7 +227,7 @@ export interface DeviceUploadContext {
    * known the pass stops before that.
    */
   ready?(): boolean;
-  /** Whether secrets resolve with `store` at this moment. Asked before each secret and each local delete: without it a removed local copy would leave the secret nowhere. */
+  /** Whether secrets resolve with `store` at this moment. Asked right before each local delete: without it a removed local copy would leave the secret nowhere. */
   inUse?(): boolean;
   /** True once a manifest refresh in this pass got a 429. */
   throttled?(): boolean;
@@ -1330,7 +1330,6 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       }
       if (pruned && !save(state)) return 'stopped';
       for (const cand of candidates) {
-        if (ctx.inUse && !ctx.inUse()) return notInUse();
         const r = await uploadSecret(c, ctx, state, cand, memberIds);
         if (r === 'locked' || r === 'stopped' || r === 'throttled') return r;
         // A 429 anywhere in this pass (a read-back, a refresh) ends it: the sync backs off.
