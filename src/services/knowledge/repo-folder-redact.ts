@@ -12,6 +12,13 @@
 // scheme has two or more characters so a drive letter ('C:') is not one. Text
 // without user info, and ordinary folder paths, are returned unchanged.
 
+/**
+ * Longest repo_folder accepted (Linux's own limit for a path). The patterns
+ * below take time quadratic in the length of the text, so a longer value is
+ * refused (requestedRepoFolder) and never matched, logged or quoted.
+ */
+export const MAX_REPO_FOLDER_LENGTH = 4096;
+
 const SCHEME_USERINFO = /([a-z][a-z0-9+.-]+:[/\\]+)\S*@/gi;
 
 /**
@@ -28,6 +35,7 @@ export function startsWithUserInfo(repoFolder: string): boolean {
 
 /** A repo_folder value as passed by the caller, safe to log or quote (pure). */
 export function redactRepoFolder(repoFolder: string): string {
+  if (repoFolder.length > MAX_REPO_FOLDER_LENGTH) return `(${repoFolder.length} characters, not shown)`;
   return redactUserInfo(repoFolder.replace(BARE_USERINFO, '$1'));
 }
 

@@ -1,7 +1,7 @@
 // The repository a remote KB request is about, as the HTTP provider sends it.
 //
-// kb_* tools take no repository argument: fleet resolves the repository from
-// the calling session (kb-self.ts). HttpKbProvider forwards that resolved
+// Fleet resolves the repository from the calling session, or from the
+// repo_folder of the call (kb-self.ts). HttpKbProvider forwards that resolved
 // repository to a shared remote KB server as two headers, so the server can
 // keep repositories apart:
 //

@@ -57,6 +57,9 @@ const RECONNECT = { maxRetries: 0, maxReconnectionDelay: 100, initialReconnectio
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 const TMP_PREFIX = 'kb-repo-folder-http-';
 const ALL_TIERS = ['CONFIRMED', 'INFERRED', 'UNVERIFIED'];
+// Without a length limit this many letters blocked the server for over a minute.
+const LONG_REPO_FOLDER = 200_000;
+const LONG_REPO_FOLDER_MS = 5000;
 const NOTE_COUNT = 40;
 const FAKE_TOKEN = 'NOT_A_REAL_KEY';
 const GIT_ID = ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false'];
@@ -592,8 +595,23 @@ describe('the repo_folder error-text table', { timeout: GIT_HEAVY_TIMEOUT_MS }, 
     const out = await call(client, 'kb_stats');
     expect(out.isError).toBe(true);
     expect(out.text).toContain('E-SELF-NO-REMOTE');
-    expect(out.text).toContain('open the client in a repository that has an origin remote');
+    expect(out.text).toContain("Run 'git remote add origin <url>' in '" + fs.realpathSync.native(noOriginRoot) + "', or open the client in a repository that has an origin remote.");
     expect(out.text).not.toContain('repo_folder');
+  });
+
+  // kb_list only refuses the input, but its refusal is logged with the value.
+  it.each([
+    ['kb_query', { query: 'x' }, 'E-REPO-FOLDER-INVALID'],
+    ['kb_list', {}, 'E-REPO-FOLDER-UNSUPPORTED'],
+  ])('a very long repo_folder is refused at once and never quoted (%s)', async (tool, args, code) => {
+    const client = await connectWithRoots([parent]);
+    const start = performance.now();
+    const out = await call(client, tool, { ...args, repo_folder: 'q'.repeat(LONG_REPO_FOLDER) });
+    expect(performance.now() - start).toBeLessThan(LONG_REPO_FOLDER_MS);
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain(code);
+    expect(out.text).not.toContain('qqqq');
+    expect(out.text.length).toBeLessThan(1000);
   });
 
   it('E-REPO-FOLDER-UNSUPPORTED, member session: says to drop it', async () => {

@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { redactRepoFolder, redactUserInfo } from '../../src/services/knowledge/repo-folder-redact.js';
+import { MAX_REPO_FOLDER_LENGTH, redactRepoFolder, redactUserInfo } from '../../src/services/knowledge/repo-folder-redact.js';
 import { selectRepoFolder, RepoFolderError } from '../../src/services/knowledge/repo-folder-selection.js';
+import { requestedRepoFolder } from '../../src/services/knowledge/kb-repo-folder-input.js';
 import { formatKbCallLine } from '../../src/services/knowledge/kb-call-log.js';
 import { GIT_HEAVY_TIMEOUT_MS } from '../helpers/git-timeout.js';
 
@@ -126,5 +127,28 @@ describe('a URL in repo_folder is refused before resolving', { timeout: GIT_HEAV
     });
     expect(line).toContain('repo_folder="https://example.test/w.git"');
     for (const fragment of [USER, 'NOT', 'A_REAL_KEY']) expect(line).not.toContain(fragment);
+  });
+});
+
+describe('a repo_folder longer than the limit', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
+  const logLineOf = (repoFolder: string) => formatKbCallLine({
+    toolName: 'kb_list', input: { repo_folder: repoFolder },
+    caller: { session: 'full', origin: 'agent' }, error: new Error('E-X'), elapsedMs: 1,
+  });
+
+  it('is logged by its length only, without matching it', () => {
+    const start = performance.now();
+    const line = logLineOf('q'.repeat(200_000));
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(line).toContain('repo_folder="(200000 characters, not shown)"');
+    expect(line).not.toContain('qqqq');
+  });
+
+  it('the limit itself is accepted; one character more is refused', () => {
+    const longest = 'q'.repeat(MAX_REPO_FOLDER_LENGTH);
+    expect(requestedRepoFolder('kb_query', { repo_folder: longest }, false)).toBe(longest);
+    expect(redactRepoFolder(longest)).toBe(longest);
+    expect(() => requestedRepoFolder('kb_query', { repo_folder: longest + 'q' }, false))
+      .toThrow(/^E-REPO-FOLDER-INVALID: .* of 4097 characters; the longest accepted is 4096/);
   });
 });

@@ -15,6 +15,7 @@
 // selectRepoFolder (repo-folder-selection.ts) through the call context.
 
 import { z } from 'zod';
+import { MAX_REPO_FOLDER_LENGTH } from './repo-folder-redact.js';
 import { RepoFolderError } from './repo-folder-selection.js';
 
 /** The tools that accept repo_folder: six kb_* tools and the nine code_* tools. */
@@ -37,7 +38,7 @@ export const REPO_FOLDER_TOOLS: readonly string[] = Object.freeze([
 ]);
 
 export const REPO_FOLDER_DESCRIPTION =
-  'Folder of the repository this call is about, absolute or relative to the opened folder. Needed when the session was opened in a folder that holds several repositories; use the checkout you are working in. All other paths in the call are relative to that repository. Must be inside a folder the client opened. Pass it again on follow-up calls such as code_reindex and code_status. Not for member sessions.';
+  'Pass on every call when the opened folder holds several repositories: the folder of the one to use, absolute or relative to the opened folder. Other paths are then relative to that repository. Not for member sessions.';
 
 /** The real repo_folder key of a supporting tool's input schema. */
 export const REPO_FOLDER_SHAPE = {
@@ -52,8 +53,9 @@ export function isRepoFolderTool(tool: string): boolean {
  * The repo_folder a kb_* or code_* call asked for, or undefined when it
  * passed none (a key present with value undefined counts as absent). Throws
  * E-REPO-FOLDER-UNSUPPORTED for a member session and for a tool outside
- * REPO_FOLDER_TOOLS. The value is not validated here: selectRepoFolder does
- * that under the client roots once the call runs.
+ * REPO_FOLDER_TOOLS, and E-REPO-FOLDER-INVALID for a value that is no text or
+ * too long. Which folder it names is checked by selectRepoFolder, under the
+ * client roots, once the call runs.
  */
 export function requestedRepoFolder(tool: string, input: unknown, memberSession: boolean): string | undefined {
   if (!input || typeof input !== 'object') return undefined;
@@ -78,6 +80,14 @@ export function requestedRepoFolder(tool: string, input: unknown, memberSession:
       'E-REPO-FOLDER-INVALID',
       `${tool} was called with a repo_folder that is not a non-empty string; the call was not run.`,
       'Pass the repository folder as a path relative to the folder the client opened (for example \'widgets\'), or an absolute path inside it.',
+    );
+  }
+  if (value.length > MAX_REPO_FOLDER_LENGTH) {
+    // Refused before anything matches, resolves or quotes the value.
+    throw new RepoFolderError(
+      'E-REPO-FOLDER-INVALID',
+      `${tool} was called with a repo_folder of ${value.length} characters; the longest accepted is ${MAX_REPO_FOLDER_LENGTH}. The call was not run.`,
+      'Pass the path of the repository folder, relative to the folder the client opened (for example \'widgets\').',
     );
   }
   return value;

@@ -42,6 +42,18 @@ function hasNoConfiguredOrigin(folder: string, env: NodeJS.ProcessEnv): boolean 
   }
 }
 
+/** What a failed `git remote get-url origin` in `folder` says about its origin. Never throws. */
+export function originAfterGitFailure(folder: string, env: NodeJS.ProcessEnv, err: unknown): OriginRead {
+  const e = err as { status?: number | null; code?: string; signal?: string | null };
+  if (e.status === NO_SUCH_REMOTE_EXIT) return { kind: 'none' };
+  if (e.status === FATAL_EXIT && hasNoConfiguredOrigin(folder, env)) return { kind: 'none' };
+  if (e.code === 'ETIMEDOUT' || e.signal) return { kind: 'failed', reason: 'git did not answer within 3 seconds' };
+  // git's own message is not quoted: it can echo a configured URL, which may
+  // carry credentials.
+  if (typeof e.status === 'number') return { kind: 'failed', reason: `'git remote get-url origin' exited with status ${e.status}` };
+  return { kind: 'failed', reason: `git could not be run${e.code ? ` (${e.code})` : ''}` };
+}
+
 /** Read `folder`'s origin remote once, now. Never throws. */
 export function readOrigin(folder: string): OriginRead {
   // Same ceiling as kb-self / resolveProjectSlug: the folder itself must be
@@ -53,14 +65,7 @@ export function readOrigin(folder: string): OriginRead {
     }).trim();
     return url ? { kind: 'ok', url } : { kind: 'none' };
   } catch (err) {
-    const e = err as { status?: number | null; code?: string; signal?: string | null };
-    if (e.status === NO_SUCH_REMOTE_EXIT) return { kind: 'none' };
-    if (e.status === FATAL_EXIT && hasNoConfiguredOrigin(folder, env)) return { kind: 'none' };
-    if (e.code === 'ETIMEDOUT' || e.signal) return { kind: 'failed', reason: 'git did not answer within 3 seconds' };
-    // git's own message is not quoted: it can echo a configured URL, which may
-    // carry credentials.
-    if (typeof e.status === 'number') return { kind: 'failed', reason: `'git remote get-url origin' exited with status ${e.status}` };
-    return { kind: 'failed', reason: `git could not be run${e.code ? ` (${e.code})` : ''}` };
+    return originAfterGitFailure(folder, env, err);
   }
 }
 

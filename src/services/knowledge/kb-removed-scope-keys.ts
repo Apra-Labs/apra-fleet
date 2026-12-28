@@ -31,7 +31,7 @@ export const KB_REMOVED_SCOPE_KEYS = Object.keys(KB_REMOVED_SCOPE_KEY_REPLACEMEN
 
 const removedDescription = 'REMOVED -- do not pass. A call carrying it fails with E-SCOPE-KEY-REMOVED; the KB is always the calling session\'s own.';
 const repoFolderNotSupportedDescription =
-  'Not supported on this tool -- do not pass. A call carrying it fails with E-REPO-FOLDER-UNSUPPORTED; open the client inside the repository and run the tool there.';
+  'Not supported on this tool -- fails with E-REPO-FOLDER-UNSUPPORTED.';
 
 /**
  * Spread into every kb_* input schema (last, after the tool's own keys) so a

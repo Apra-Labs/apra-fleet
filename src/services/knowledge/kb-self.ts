@@ -428,7 +428,7 @@ export function resolveSelfAnchor(): KbAnchor {
         `This is a FULL session (no member identity) and none of the client's MCP roots (${listForError(self.roots?.folders ?? [folder])}) is in a git repository with an origin remote, so the session has no KB identity (code tools use the first offered git repository, '${folder}').`,
         isRepoFolderSupported()
           ? `${REPO_FOLDER_FIX} If '${folder}' is the repository you mean, kb tools need it to have an origin remote.`
-          : 'Use a client that opens in a repository with an origin, or open the client in a repository that has an origin remote.',
+          : `Run 'git remote add origin <url>' in '${folder}', or open the client in a repository that has an origin remote.`,
       );
     }
     return validateSelfFolder(folder);
@@ -672,6 +672,6 @@ export function mergeSplitById<T extends { id: string }>(
   return opts.limit !== undefined ? merged.slice(0, opts.limit) : merged;
 }
 
-/** Appended to every kb_* tool description so callers know there is no scope argument. */
+/** Appended to every kb_* tool description so callers know its scope. */
 export const KB_SELF_NOTE =
-  ' Scope: always the calling session\'s own KB -- a member session uses its registered work folder; any other session uses the first MCP client root (roots/list) inside a git repository with an origin remote, as that repository\'s top level, or the fleet server\'s working folder when the client offers no roots. A session opened in a folder that holds several repositories passes repo_folder (on kb_query, kb_context, kb_session_prime, kb_capture, kb_feedback and kb_capabilities) to name the repository the call is about; other paths in the call are then relative to that repository. There is no other repo/path scope argument (the removed repo_path, repo and repo_remote_url keys fail with E-SCOPE-KEY-REMOVED). Fails with E-SELF-NO-WORKFOLDER, E-SELF-NOT-A-REPO or E-SELF-NO-REMOTE (each with a one-line remediation) when that folder cannot carry a KB identity (it must be a git repository with an origin remote).';
+  ' Scope: always the calling session\'s own KB -- a member session uses its registered work folder; any other session uses the first MCP client root (roots/list) inside a git repository with an origin remote, as that repository\'s top level, or the fleet server\'s working folder when the client offers no roots -- unless the call passes repo_folder where supported; there is no other repo/path scope argument (the removed repo_path, repo and repo_remote_url keys fail with E-SCOPE-KEY-REMOVED). Fails with E-SELF-NO-WORKFOLDER, E-SELF-NOT-A-REPO or E-SELF-NO-REMOTE (each with a one-line remediation) when that folder cannot carry a KB identity (it must be a git repository with an origin remote).';
