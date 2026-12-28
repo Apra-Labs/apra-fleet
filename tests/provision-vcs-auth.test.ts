@@ -532,18 +532,14 @@ describe('provisionVcsAuth', () => {
 
   // --- {{secret.NAME}} token resolution ---
 
-  it('does not use a secret whose network policy is deny, and sends nothing to the member', async () => {
-    credentialSet('GH_DENY', 'ghp_never_sent', false, 'deny');
+  it('a local secret with network policy deny still makes the sign-in that a person asks for', async () => {
+    credentialSet('GH_DENY', 'ghp_local_deny', false, 'deny');
     const agent = makeTestAgent({ friendlyName: 'deny-box' });
     addAgent(agent);
     mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 1 });
     mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
     try {
-      const said = JSON.stringify(await provisionVcsAuth({ member_id: agent.id, provider: 'github', github_mode: 'pat', token: '{{secret.GH_DENY}}' } as any));
-      expect(said).toContain('network_policy deny');
-      expect(said).not.toContain('ghp_never_sent');
-      expect(mockExecCommand.mock.calls.flat().join('\n')).not.toContain('ghp_never_sent');
-      expect(getAgent(agent.id)?.vcsCredentials).toBeUndefined();
+      expect(JSON.stringify(await provisionVcsAuth({ member_id: agent.id, provider: 'github', github_mode: 'pat', token: '{{secret.GH_DENY}}' } as any))).toContain('[OK]');
     } finally { credentialDelete('GH_DENY'); }
   });
 

@@ -144,6 +144,16 @@ afterEach(() => {
 });
 
 describe('provision_vcs_auth with a cloud secret', () => {
+  it.each(['deny', 'something-new'])('is refused while its network policy is %s; nothing is sent', async (networkPolicy) => {
+    await list(entry({ networkPolicy }));
+    sent.length = 0;
+    const said = JSON.stringify(await github());
+    expect(said).toContain('secret_variable_denied');
+    expect(said).not.toContain(MARK);
+    expect(sent.some((s) => s.cmd.includes(MARK))).toBe(false);
+    expect(signInOf()).toBeUndefined();
+  });
+
   it('works for all three git hosts; the record names the secret, no answer holds the value, gh is not logged in', async () => {
     const answers = [
       await github({ gh_login: true }),
