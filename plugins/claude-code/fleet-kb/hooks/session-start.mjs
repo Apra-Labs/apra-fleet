@@ -318,6 +318,8 @@ export const CLIENTS = {
     opener: 'the agent CLI',
     tools: 'Call them on the MCP server apra-fleet, for example its tool kb_query; ignore this block if there is no such server.',
     rules: SERVER_INSTRUCTIONS_RULES,
+    // No other source gives them there; Claude Code has them from the server.
+    rulesWithRepoFolder: true,
   },
 };
 
@@ -345,10 +347,11 @@ export function scopeLines(scope, client = CLIENTS.claude) {
 export function renderContext(scope, { mode = 'full', cap = MAX_CHARS, client = CLIENTS.claude } = {}) {
   const scopePart = scopeLines(scope, client);
   if (scopePart.length === 0) return '';
-  // Outside a repository the one short line is all a session needs.
-  if (scope.kind === 'not-a-repo') return fit(scopePart.join('\n'), cap);
   // Rules are only useful when kb_* calls can succeed.
-  const rulesApply = scope.kind === 'repo' && mode !== 'scope-only';
+  const usable = scope.kind === 'repo' || (!!scope.repoFolder && !!client.rulesWithRepoFolder);
+  const rulesApply = usable && mode !== 'scope-only';
+  // Outside a repository, without rules, the one short line is all a session needs.
+  if (scope.kind === 'not-a-repo' && !rulesApply) return fit(scopePart.join('\n'), cap);
   const head = [header(rulesApply ? `fleet-kb rules v${RULES_VERSION}` : 'fleet-kb scope', client), ...scopePart];
   if (!rulesApply) return fit(head.join('\n'), cap);
   return renderRules(head, client.rules, cap);

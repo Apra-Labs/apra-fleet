@@ -625,11 +625,27 @@ describe('Antigravity CLI format (installed by apra-fleet as an agy SessionStart
     assert.match(asked[0].systemMessage.systemMessage, /^KB scope for this session: /m);
   });
 
-  test('a parent folder of repositories gets the repo_folder line when the server takes it', () => {
+  test('a parent folder of repositories gets the repo_folder line, then the rules, when the server takes it', () => {
     const data = withKbConfig(mkdir('fleet-data-agy-repo-folder'));
     fs.writeFileSync(path.join(data, 'server.json'), JSON.stringify({ pid: process.pid, version: 'v0.4.7', kb_repo_folder: true }));
-    const text = steps(build({ cwd: parentOfRepos('agy-parent') }, cleanEnv({ APRA_FLEET_DATA_DIR: data }), {}, 'agy'))[0].systemMessage.systemMessage;
-    assert.match(text, /pass repo_folder with the repository's folder/);
+    const cwd = parentOfRepos('agy-parent');
+    const say = (folder, extra = {}) => build({ cwd: folder }, cleanEnv({ APRA_FLEET_DATA_DIR: data, ...extra }), {}, 'agy');
+    const textOf = (out) => steps(out)[0].systemMessage.systemMessage;
+    const text = textOf(say(cwd));
+    assert.match(text, /pass repo_folder with the repository's folder[^\n]*\n1\. /);
+    for (let n = 1; n <= 6; n++) assert.equal(text.match(new RegExp(`^${n}\\. `, 'gm'))?.length, 1);
+    assert.doesNotMatch(text, /shortened/);
+    assert.ok(text.length <= MAX_CHARS, `${text.length} chars`);
+    // No repository below: the old line alone. Dispatched: nothing.
+    const empty = textOf(say(mkdir('agy-parent-empty')));
+    assert.match(empty, /skip them/);
+    assert.doesNotMatch(empty, /^1\. /m);
+    assert.equal(say(cwd, { APRA_FLEET_DISPATCHED: '1' }), '');
+    // Rules turned off, by the switch or by the file: the line alone.
+    const lineOnly = (out) => { assert.match(textOf(out), /pass repo_folder/); assert.equal(textOf(out).split('\n').length, 1); };
+    lineOnly(say(cwd, { FLEET_KB_HOOK: 'scope-only' }));
+    fs.writeFileSync(path.join(data, 'knowledge', 'usage-rules-off'), '');
+    lineOnly(say(cwd));
   });
 
   test('says nothing in a session apra-fleet dispatched, unless FLEET_KB_HEADLESS=on', () => {
