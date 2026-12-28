@@ -27,6 +27,7 @@ import {
 } from './config.js';
 import { transformAgentForOpenCode, transformAgentForAgy, transformAgentForClaude, transformAgentForCodex, installedAgentRelPath } from './agent-transform.js';
 import { FLEET_DIR } from '../paths.js';
+import { KB_CONFIG_PATH, kbConfigPresent, writeStockKbConfigIfAbsent } from '../services/knowledge/kb-config.js';
 import { extractWorkflowSubsystemAssets, extractGatewayAssets } from './workflow-assets.js';
 import { isRetiredPrAgent, removeRetiredPrAgents } from './retired-pr-reviewer.js';
 import { downloadAndExtractDolt, verifyDolt, probePathDolt } from './dolt-install.js';
@@ -48,7 +49,7 @@ import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
 import {
   CLAUDE_KB_INTERIM_ID, CLAUDE_KB_PLUGIN, nodeOnPath, CLAUDE_LOCAL_PLUGINS, CLAUDE_MOD_PLUGIN, claudeKbInterimInstalled, claudeModRegistered,
-  claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
+  claudeKbBuiltinOnDisk, claudeKbInterimEnabled, claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
   isClaudeModRuntimeFile, removeApraFleetStatusLine, type ClaudeModResult,
 } from './claude-mod.js';
 
@@ -348,11 +349,92 @@ export function toStandaloneFleetKbSkill(text: string): string {
 export const AGY_KB_HOOK_NAME = 'apra-fleet-kb';
 export const KB_HOOK_SCRIPT = 'fleet-kb-session-start.mjs';
 
+/**
+ * The node that runs the fleet-kb hooks, as an absolute path: the hook command
+ * is resolved against the session's PATH, which can lack node (a client started
+ * from a GUI or a service), and a bare `node` then fails without a word. An npm
+ * install runs on node itself (process.execPath); a single-executable build is
+ * not node, so it takes the node found on PATH now. Null: no node to run them.
+ */
+export function kbHookRuntime(): string | null {
+  return isSea() ? nodeOnPath() : process.execPath;
+}
+
+/**
+ * The agy SessionStart command for the hook script at `script`. agy runs hook
+ * commands through cmd.exe on Windows (the same shell its status line command
+ * targets, see configureStatusline), where a command that starts with a quoted
+ * path loses its quotes; there node's folder goes first on PATH instead. Other
+ * platforms run it through sh, which takes the quoted path as is.
+ */
+export function agyKbHookCommand(runtime: string, script: string, platform: NodeJS.Platform): string {
+  const fwd = (p: string) => p.replace(/\\/g, '/');
+  return platform === 'win32'
+    ? `set PATH=${path.win32.dirname(runtime)};%PATH% && node "${fwd(script)}" --format=agy`
+    : `"${runtime}" "${script}" --format=agy`;
+}
+
+/**
+ * fleet-kb's hooks/hooks.json with each `node ...` command run by `runtime`
+ * (quoted, forward slashes) instead of a bare node. Claude Code runs plugin
+ * hooks through bash, also on Windows (Git Bash). The repo copy keeps `node`:
+ * it is the same file as the marketplace copy. Throws when no command starts
+ * with `node `, so a drifted hooks.json cannot ship with a bare node unnoticed.
+ */
+export function withKbHookRuntime(hooksJson: string, runtime: string): string {
+  const parsed = JSON.parse(hooksJson);
+  const quoted = `"${runtime.replace(/\\/g, '/')}" `;
+  let rewritten = 0;
+  for (const entries of Object.values(parsed?.hooks ?? {})) {
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      for (const hook of Array.isArray(entry?.hooks) ? entry.hooks : []) {
+        if (typeof hook?.command === 'string' && hook.command.startsWith('node ')) {
+          hook.command = quoted + hook.command.slice('node '.length);
+          rewritten++;
+        }
+      }
+    }
+  }
+  if (rewritten === 0) throw new Error("fleet-kb hooks.json: no command starts with 'node '");
+  return JSON.stringify(parsed, null, 2) + '\n';
+}
+
+/** fleet-kb's plugin files with hooks/hooks.json run by `runtime` (see withKbHookRuntime). */
+export function kbPluginFilesForRuntime(
+  files: Array<{ relPath: string; content: Buffer }>, runtime: string,
+): Array<{ relPath: string; content: Buffer }> {
+  return files.map((f) => (f.relPath.replace(/\\/g, '/') === 'hooks/hooks.json'
+    ? { relPath: f.relPath, content: Buffer.from(withKbHookRuntime(f.content.toString('utf-8'), runtime)) }
+    : f));
+}
+
+/**
+ * The interim fleet-kb@apra copy printed the KB usage rules in every session.
+ * Once the built-in copy is on disk, both copies leave the rules to the
+ * apra-fleet server, which sends them only on an install with a KB config. A
+ * user of the interim copy with no config would lose them on this upgrade, so
+ * the stock config is written for them (it selects the local KB they already
+ * use; nothing else changes) and install says so. Never throws.
+ */
+export function keepKbRulesForInterimUser(interimEnabled: boolean): void {
+  if (!interimEnabled || !claudeKbBuiltinOnDisk() || kbConfigPresent()) return;
+  try {
+    if (writeStockKbConfigIfAbsent()) {
+      console.log(`    [!] KB usage rules kept for the ${CLAUDE_KB_INTERIM_ID} plugin you had enabled: wrote ${KB_CONFIG_PATH} ` +
+        '(local KB, as before). apra-fleet now sends the rules only to an install with a KB config.');
+    }
+  } catch (err) {
+    console.warn(`  [!] Could not write ${KB_CONFIG_PATH} (${err instanceof Error ? err.message : String(err)}): ` +
+      `the KB usage rules the ${CLAUDE_KB_INTERIM_ID} plugin printed stop until a KB config exists (run kb_setup).`);
+  }
+}
+
 /** Install (or refresh) the agy KB scope hook. Returns a reason when skipped, else null. */
 export function installAgyKbHook(manifest: AssetManifest): string | null {
   const script = claudePluginFiles(manifest, CLAUDE_KB_PLUGIN).find((f) => f.relPath === 'hooks/session-start.mjs');
   if (!script) return 'not in this build';
-  if (!nodeOnPath()) return "Node.js was not found on PATH (the hook runs with node)";
+  const runtime = kbHookRuntime();
+  if (!runtime) return "Node.js was not found on PATH (the hook runs with node)";
   const dest = path.join(HOOKS_DIR, KB_HOOK_SCRIPT);
   fs.mkdirSync(HOOKS_DIR, { recursive: true });
   fs.writeFileSync(dest, script.content);
@@ -360,7 +442,7 @@ export function installAgyKbHook(manifest: AssetManifest): string | null {
   fs.mkdirSync(path.dirname(hooksFile), { recursive: true });
   const hooks = readAgyConfigForMerge(hooksFile);
   hooks[AGY_KB_HOOK_NAME] = {
-    SessionStart: [{ type: 'command', command: `node "${dest.replace(/\\/g, '/')}" --format=agy` }],
+    SessionStart: [{ type: 'command', command: agyKbHookCommand(runtime, dest, process.platform) }],
   };
   fs.writeFileSync(hooksFile, JSON.stringify(hooks, null, 2) + '\n', { mode: 0o600 });
   return null;
@@ -2161,9 +2243,19 @@ ${manualStopHint(pidsAfterStop)}
         try { modFiles = claudePluginFiles(manifest, CLAUDE_MOD_PLUGIN); } catch { /* unreadable asset -> reported as not packaged */ }
         let kbFiles: Array<{ relPath: string; content: Buffer }> = [];
         try { kbFiles = claudePluginFiles(manifest, CLAUDE_KB_PLUGIN); } catch { /* unreadable asset -> fleet-kb not packaged */ }
+        const kbRuntime = kbHookRuntime();
+        if (kbRuntime && kbFiles.length > 0) {
+          try { kbFiles = kbPluginFilesForRuntime(kbFiles, kbRuntime); } catch (err) {
+            console.warn(`  [!] fleet-kb plugin not installed: ${err instanceof Error ? err.message : String(err)}`);
+            kbFiles = [];
+          }
+        }
+        // Read before the interim copy is uninstalled below.
+        const interimEnabled = claudeKbInterimEnabled(paths);
         modResult = installClaudeMod(modFiles, {
           alreadyRegistered: claudeModRegistered(paths), kbFiles, kbInterimInstalled: claudeKbInterimInstalled(paths),
         });
+        keepKbRulesForInterimUser(interimEnabled);
         claudeModResult = modResult;
         const kb = modResult.status === 'installed' ? modResult.kb : undefined;
         if (kb?.status === 'installed' && kb.interim === 'removed') {

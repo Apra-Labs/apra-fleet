@@ -226,6 +226,30 @@ export function claudeKbInterimInstalled(paths: ProviderInstallConfig): boolean 
   return hasKey(readConfig(paths).enabledPlugins, CLAUDE_KB_INTERIM_ID);
 }
 
+/** True when Claude's user settings have the interim copy of fleet-kb enabled (listed as false: not enabled). */
+export function claudeKbInterimEnabled(paths: ProviderInstallConfig): boolean {
+  const enabled = readConfig(paths).enabledPlugins as Record<string, unknown> | undefined;
+  return hasKey(enabled, CLAUDE_KB_INTERIM_ID) && enabled![CLAUDE_KB_INTERIM_ID] === true;
+}
+
+/**
+ * True when the local marketplace holds the built-in fleet-kb: the same check
+ * the plugin's hook makes (builtinInstalled in hooks/session-start.mjs). Once
+ * it holds, the interim copy's hook stops printing the rules, whatever the
+ * claude CLI steps did.
+ */
+export function claudeKbBuiltinOnDisk(): boolean {
+  const dir = claudePluginsDir();
+  try {
+    if (!fs.existsSync(path.join(dir, CLAUDE_KB_PLUGIN, '.claude-plugin', 'plugin.json'))) return false;
+    const market = JSON.parse(fs.readFileSync(path.join(dir, '.claude-plugin', 'marketplace.json'), 'utf-8'));
+    return market?.name === CLAUDE_MOD_MARKETPLACE && Array.isArray(market.plugins) &&
+      market.plugins.some((p: { name?: unknown } | null) => p?.name === CLAUDE_KB_PLUGIN);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Install (or upgrade) the fleet-status mod for Claude Code. `files` are the
  * mod's runtime files relative to the mod folder. Never throws: any failure is

@@ -289,6 +289,94 @@ describe('install --llm claude: fleet-kb', () => {
     expect(out).toContain('Removed the interim fleet-kb@apra plugin');
   });
 
+  it('the installed hooks.json runs the resolved node, never a bare one (the repo copy keeps node)', async () => {
+    fakeClaude();
+    await runClaudeInstall();
+    const installed = JSON.parse(fs.readFileSync(path.join(PLUGINS_DIR, 'fleet-kb', 'hooks', 'hooks.json'), 'utf-8'));
+    const commands = installed.hooks.SessionStart.flatMap((e: any) => e.hooks.map((h: any) => h.command));
+    expect(commands).toEqual([`"${process.execPath.replace(/\\/g, '/')}" "\${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs"`]);
+    for (const c of commands) expect(c).not.toMatch(/^node\b/);
+    const repo = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'plugins', 'claude-code', 'fleet-kb', 'hooks', 'hooks.json'), 'utf-8'));
+    expect(repo.hooks.SessionStart[0].hooks[0].command).toMatch(/^node /);
+    expect(() => install.withKbHookRuntime('{"hooks":{"SessionStart":[{"hooks":[{"command":"other"}]}]}}', '/n')).toThrow(/no command starts with 'node '/);
+  });
+
+  describe('interim fleet-kb@apra enabled, no KB config: the KB rules survive the upgrade', () => {
+    const KB_CONFIG = () => path.join(FLEET_BASE, 'data', 'knowledge', 'config.json');
+
+    async function fullScopeInstructions(): Promise<string | undefined> {
+      const { createHttpTransport } = await import('../src/services/http-transport.js');
+      const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+      const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+      const { memberSecretRequestInit } = await import('./test-helpers.js');
+      const handle = await createHttpTransport({ registerTools: async () => {}, preferredPort: 0 });
+      const client = new Client({ name: 'kb-upgrade-client', version: '1.0.0' }, { capabilities: {} });
+      try {
+        await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${handle.port}/mcp`), {
+          reconnectionOptions: { maxRetries: 0, maxReconnectionDelay: 100, initialReconnectionDelay: 100, reconnectionDelayGrowFactor: 1 },
+          requestInit: memberSecretRequestInit(),
+        }));
+        return client.getInstructions();
+      } finally {
+        try { await client.close(); } catch { /* ignore */ }
+        await handle.close();
+      }
+    }
+
+    it('install writes the stock config, says so, and a full-scope session then receives the rules', async () => {
+      const { KB_USAGE_INSTRUCTIONS } = await import('../src/services/knowledge/kb-usage-instructions.generated.js');
+      writeSettings({ enabledPlugins: { 'fleet-kb@apra': true } });
+      expect(fs.existsSync(KB_CONFIG())).toBe(false);
+      expect(await fullScopeInstructions()).toBeUndefined(); // the regression: no config, no rules
+      fakeClaude();
+      const out = await runClaudeInstall();
+      expect(JSON.parse(fs.readFileSync(KB_CONFIG(), 'utf-8'))).toEqual({ provider: 'sqlite' });
+      if (process.platform !== 'win32') expect(fs.statSync(KB_CONFIG()).mode & 0o777).toBe(0o600);
+      expect(out).toContain(`[!] KB usage rules kept for the fleet-kb@apra plugin you had enabled: wrote ${KB_CONFIG()}`);
+      expect(await fullScopeInstructions()).toBe(KB_USAGE_INSTRUCTIONS);
+    });
+
+    it.each([
+      ['the interim uninstall fails', (a: string[]) => a[1] === 'uninstall' && a[2] === 'fleet-kb@apra'],
+      ['the built-in plugin install fails', (a: string[]) => a[2] === 'fleet-kb@apra-fleet-local'],
+    ])('also when %s: the built-in copy on disk already silences the interim hook', async (_case, fail) => {
+      writeSettings({ enabledPlugins: { 'fleet-kb@apra': true } });
+      fakeClaude({ fail });
+      await runClaudeInstall();
+      expect(fs.existsSync(KB_CONFIG())).toBe(true);
+    });
+
+    it('not written: interim listed but disabled, not listed at all, or the built-in copy never laid out', async () => {
+      writeSettings({ enabledPlugins: { 'fleet-kb@apra': false } });
+      fakeClaude();
+      await runClaudeInstall();
+      expect(fs.existsSync(KB_CONFIG())).toBe(false);
+
+      writeSettings({});
+      fakeClaude();
+      await runClaudeInstall();
+      expect(fs.existsSync(KB_CONFIG())).toBe(false);
+
+      fs.rmSync(FLEET_BASE, { recursive: true, force: true });
+      writeSettings({ enabledPlugins: { 'fleet-kb@apra': true } });
+      install._setManifestOverride(testManifest(true, false));
+      fakeClaude();
+      await runClaudeInstall();
+      expect(fs.existsSync(KB_CONFIG())).toBe(false); // the interim copy still prints the rules itself
+    });
+
+    it('an existing KB config is never touched', async () => {
+      const existing = JSON.stringify({ provider: 'http', url: 'https://kb.example.test', token_ref: '{{secret.KB}}' });
+      fs.mkdirSync(path.dirname(KB_CONFIG()), { recursive: true });
+      fs.writeFileSync(KB_CONFIG(), existing);
+      writeSettings({ enabledPlugins: { 'fleet-kb@apra': true } });
+      fakeClaude();
+      const out = await runClaudeInstall();
+      expect(fs.readFileSync(KB_CONFIG(), 'utf-8')).toBe(existing);
+      expect(out).not.toContain('KB usage rules kept');
+    });
+  });
+
   it('a failing interim removal is reported, never fatal', async () => {
     writeSettings({ statusLine: OUR_STATUSLINE(), enabledPlugins: { 'fleet-kb@apra': true } });
     fakeClaude({ fail: (a) => a[1] === 'uninstall' });

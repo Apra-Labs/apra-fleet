@@ -70,6 +70,25 @@ export function kbConfigPresent(): boolean {
 }
 
 /**
+ * Write the stock KB config ({"provider":"sqlite"}, mode 0600) when there is
+ * none; never touches an existing one. It selects what no config selects
+ * already (the local sqlite KB), so it changes no KB behaviour; it only marks
+ * this install as using the KB, which is what kbConfigPresent() gates the KB
+ * usage rules on. Returns false when a config was already there. Throws when
+ * the file cannot be written.
+ */
+export function writeStockKbConfigIfAbsent(): boolean {
+  fs.mkdirSync(path.dirname(KB_CONFIG_PATH), { recursive: true });
+  try {
+    fs.writeFileSync(KB_CONFIG_PATH, JSON.stringify({ provider: 'sqlite' }, null, 2), { mode: 0o600, flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  }
+  return true;
+}
+
+/**
  * The raw embedding.model value from the KB config, resolved to a profile or
  * the disabled state by resolveEmbeddingModel (embedding/profiles.ts). Kept
  * apart from readKbConfigFromDisk (which throws on a broken http config) so a

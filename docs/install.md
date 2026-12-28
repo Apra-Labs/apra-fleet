@@ -272,17 +272,27 @@ skill. After the mod installs, install runs:
 claude plugin install fleet-kb@apra-fleet-local --scope user
 ```
 
-The hook runs with `node`, so fleet-kb is skipped when Node.js is not on PATH.
+The hook runs with node. Install writes the absolute path of that node into
+the installed `hooks/hooks.json` (the node apra-fleet runs on for an npm
+install, the node found on PATH for a single-executable build), so a session
+whose PATH has no node still runs it. Install skips fleet-kb when Node.js is not
+on PATH; reinstall after moving or upgrading node to a new path.
 Its outcome is its own: a failure never affects the mod or the statusLine. The
 summary shows `Claude KB: fleet-kb installed` or `skipped: <reason>`.
 
-fleet-kb was first published as an interim copy in the public Apra Labs plugin
-marketplace (`fleet-kb@apra`). Claude Code loads only one plugin of a given
-name, the one enabled first, so a leftover interim copy would keep running
-instead of this one. When Claude's user settings list `fleet-kb@apra`,
-install runs `claude plugin uninstall fleet-kb@apra --scope user` after
+A copy of fleet-kb is also in the public Apra Labs plugin marketplace
+(`fleet-kb@apra`). Claude Code loads only one plugin of a given name, the one
+enabled first, so a leftover marketplace copy would keep running instead of
+this one. When Claude's user settings list `fleet-kb@apra`, install runs
+`claude plugin uninstall fleet-kb@apra --scope user` after
 fleet-kb@apra-fleet-local installs. A failure is printed with the command to
-run by hand and never fails the install. The two copies are kept identical
+run by hand and never fails the install. The marketplace copy printed the KB
+usage rules in every session; with this one installed both copies leave the
+rules to the server, which sends them only when a KB config exists (see
+below). So when `fleet-kb@apra` was enabled and there is no KB config, install
+writes the stock one (`{"provider":"sqlite"}`, mode 0600: the local KB that
+was already in use) and prints a `[!] KB usage rules kept ...` line. An
+existing config is never changed. The two copies are kept identical
 apart from the interim note. A fingerprint test in the plugin pins this copy's
 content, so any change to it must update the pin, and the same change (and pin)
 goes to the marketplace copy; the test does not read the other copy.
@@ -312,8 +322,10 @@ The rules the fleet-kb hook prints reach every provider, not only Claude Code:
 4. **Antigravity CLI (agy).** agy has a SessionStart hook event and fleet already writes agy's
    global `~/.gemini/config/hooks.json`, so `install --llm agy` adds a hook named
    `apra-fleet-kb` there that runs `~/.apra-fleet/hooks/fleet-kb-session-start.mjs --format=agy`
-   (the plugin's hook script). It tells each agy session its KB scope only. It is skipped when
-   Node.js is not on PATH, and `apra-fleet uninstall` removes it. Codex, Copilot and OpenCode
+   (the plugin's hook script) with the same absolute node path as the Claude hook (on Windows,
+   where agy runs hook commands through cmd.exe, by putting node's folder first on PATH). It tells
+   each agy session its KB scope only. A single-executable build skips it when Node.js is not on
+   PATH, and `apra-fleet uninstall` removes it. Codex, Copilot and OpenCode
    get no session-start hook.
 
 ## Install for other providers (Antigravity, Codex, Copilot, OpenCode)

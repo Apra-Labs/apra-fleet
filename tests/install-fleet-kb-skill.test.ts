@@ -161,17 +161,36 @@ describe('agy: fleet-kb SessionStart hook', () => {
     const hooks = readHooks();
     expect(hooks.hooks.PostToolUse).toBeDefined(); // fleet's existing hook stays
     expect(hooks['apra-fleet-kb']).toEqual({
-      SessionStart: [{ type: 'command', command: `node "${script().replace(/\\/g, '/')}" --format=agy` }],
+      SessionStart: [{ type: 'command', command: install.agyKbHookCommand(process.execPath, script(), process.platform) }],
     });
+    expect(hooks['apra-fleet-kb'].SessionStart[0].command).not.toMatch(/^node\b/);
     const plugin = fs.readFileSync(path.resolve(__dirname, '..', 'plugins', 'claude-code', 'fleet-kb', 'hooks', 'session-start.mjs'));
     expect(fs.readFileSync(script())).toEqual(plugin);
   });
 
-  it('is skipped without node on PATH', async () => {
+  it('the command runs the resolved node, never a bare one: npm install -> process.execPath, single executable -> node from PATH', () => {
+    const script = '/h/.apra-fleet/hooks/fleet-kb-session-start.mjs';
+    expect(install.agyKbHookCommand('/usr/local/bin/node', script, 'linux')).toBe(`"/usr/local/bin/node" "${script}" --format=agy`);
+    // cmd.exe: no leading quote (it would strip it); node's folder goes first on PATH instead.
+    expect(install.agyKbHookCommand('C:\\Program Files\\nodejs\\node.exe', 'C:\\h\\hook.mjs', 'win32'))
+      .toBe('set PATH=C:\\Program Files\\nodejs;%PATH% && node "C:/h/hook.mjs" --format=agy');
+    install._setSeaOverride(false);
+    expect(install.kbHookRuntime()).toBe(process.execPath);
+    install._setSeaOverride(true);
+    mod._setClaudeModDeps({ resolveNode: () => '/opt/node/bin/node' });
+    expect(install.kbHookRuntime()).toBe('/opt/node/bin/node');
+  });
+
+  it('npm install without node on PATH: still installed, run by the node install runs on', async () => {
     mod._setClaudeModDeps({ resolveNode: () => null });
     await runInstall('agy', 'none');
-    expect(readHooks()['apra-fleet-kb']).toBeUndefined();
-    expect(vi.mocked(console.log).mock.calls.flat().join('\n')).toContain('fleet-kb SessionStart hook not installed: Node.js was not found');
+    expect(readHooks()['apra-fleet-kb'].SessionStart[0].command).toBe(install.agyKbHookCommand(process.execPath, script(), process.platform));
+  });
+
+  it('single executable without node on PATH: no runtime, so installAgyKbHook skips with a reason', () => {
+    install._setSeaOverride(true);
+    mod._setClaudeModDeps({ resolveNode: () => null });
+    expect(install.kbHookRuntime()).toBeNull();
   });
 
   it('no other provider gets it', async () => {
