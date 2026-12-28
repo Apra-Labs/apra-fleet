@@ -42,7 +42,7 @@ import { getStrategy } from './strategy.js';
 import { takeAwayCloudSignIns } from './vcs-cloud-sign-in-removal.js';
 import { recordVcsCredential } from './vcs-credential-record.js';
 import { vcsGitEnvPrefix } from './vcs-git-env.js';
-import { TOKEN_USERNAMES, gitHostOf, writeLocalSignIn } from './vcs-local-sign-in.js';
+import { TOKEN_USERNAMES, gitHostOf, signInFile, writeLocalSignIn } from './vcs-local-sign-in.js';
 import { asPersonsVcsChange } from './vcs-sign-in-guard.js';
 
 /** The present join of this device. */
@@ -350,7 +350,7 @@ export function createMemberDevice(deps: MemberDeviceDeps) {
     if (path.basename(agent.workFolder).toLowerCase() !== folderName.toLowerCase() || stillBelow(folder, main.folder) === 'outside' || pathKey(folder) !== pathKey(path.join(main.folder, path.basename(folder)))) {
       out.push(reason('folder_outside', `the folder ${agent.workFolder} of the member is not directly below the main folder ${main.folder}; if the main folder was changed, set it back`));
     }
-    if (busy(agent.id)) out.push(reason('member_busy', `something works on the member "${agent.friendlyName}"`));
+    if (busy(agent.id)) out.push(reason('member_busy', `something works on the member "${agent.friendlyName}"; end the prompt or command that runs on it`));
     const use = await cloneUse(agent);
     if (use !== 'free') out.push(reason('folder_in_sprint', use === 'in-use' ? `a running sprint uses the member "${agent.friendlyName}" or its folder ${folder}, or can use it` : `it could not be found out whether a sprint uses the folder ${folder}`));
     if (withFolder && !out.length) { const why = await againstDeletion(folder, agent.id); if (why) out.push(why); }
@@ -390,8 +390,8 @@ export function createMemberDevice(deps: MemberDeviceDeps) {
     folderOf(name: string): string | null { const m = mainFolder(); return m.ok ? path.join(m.folder, name) : null; },
     clone: (args: AddMemberArgs, dir: string, secret: OrderSecret | undefined, signal: AbortSignal) => git.clone(args.repository.url, dir, signInOf(args, secret), signal),
     largeFiles: (args: AddMemberArgs, dir: string, secret: OrderSecret | undefined, signal: AbortSignal) => git.largeFiles(dir, args.repository.url, signInOf(args, secret), signal),
-    /** The git sign-ins that came from the cloud are off this computer. */
-    signOut: async (agent: Agent): Promise<boolean> => (await takeAwayCloudSignIns(agent, true)).size === 0,
+    /** Takes the git sign-ins that came from the cloud off this computer. Returns the files that are still there. */
+    signOut: async (agent: Agent): Promise<string[]> => Promise.all([...(await takeAwayCloudSignIns(agent, true)).keys()].map((label) => signInFile(agent, label))),
     /** Out of the registry, with what fleet wrote for the member. Judged by the registry. */
     async unregister(agent: Agent): Promise<boolean> {
       let said = '';

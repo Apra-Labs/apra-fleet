@@ -43,6 +43,11 @@ async function shellHome(agent: Agent): Promise<string> {
   return out;
 }
 
+/** Where git finds the sign-in of a member. */
+export async function signInFile(agent: Agent, label: string): Promise<string> {
+  return path.join(await shellHome(agent), `${gitCredentialHelperStem(label, agent.id)}${getAgentOS(agent) === 'windows' ? '.bat' : ''}`);
+}
+
 /**
  * Writes the file and returns true when git gets the value from it. `false`:
  * it is not certain what is there. The caller keeps the record of the sign-in.
@@ -55,7 +60,7 @@ export async function writeLocalSignIn(agent: Agent, provider: GitProvider, labe
   const text = windows
     ? ['@echo off', 'setlocal DisableDelayedExpansion', ...lines.map((l) => `echo ${escapeBatchMetachars(l)}`), ''].join('\r\n')
     : ['#!/bin/sh', ...lines.map((l) => `printf '%s\\n' ${escapeShellArg(l)}`), ''].join('\n');
-  const file = path.join(await shellHome(agent), `${gitCredentialHelperStem(label, agent.id)}${windows ? '.bat' : ''}`);
+  const file = await signInFile(agent, label);
   const tmp = `${file}.tmp`;
   try {
     fs.rmSync(tmp, { force: true });

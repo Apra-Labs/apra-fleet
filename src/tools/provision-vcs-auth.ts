@@ -48,8 +48,6 @@ function resolveSecretField(value: string, callingMember: string): { resolved: s
     if ('denied' in entry) return { error: entry.denied, code: 'secret_variable_denied' };
     if ('expired' in entry) return { error: entry.expired, code: 'secret_variable_expired' };
     if (entry.meta.cloud) {
-      // The workspace said deny: a git sign-in is for talking to a server. The policy of a local secret covers commands only.
-      if (entry.meta.network_policy === 'deny') return { error: `Credential '${name}' has network policy deny in the cloud, so it is not used for a git sign-in. Nothing was deployed.`, code: 'secret_variable_denied' };
       // Only a whole value can be written again when the secret gets a new one.
       if (tokens[0].raw !== value) {
         return { error: `Credential '${name}' is a cloud secret: it must be the whole value of the field, {{secret.${name}}} and nothing else, so that the sign-in can be renewed with it. Nothing was deployed.`, code: 'secret_variable_denied' };

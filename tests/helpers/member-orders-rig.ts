@@ -52,7 +52,9 @@ export async function createRig() {
     /** Runs while a clone does. */
     during: null as ((signal?: AbortSignal) => Promise<void>) | null,
     /** What the device knows of its secrets, as right after a start. */
-    manifestKnown: true, valueThere: true,
+    manifestKnown: true, valueThere: true, detached: false,
+    /** What git's settings make of an address. */
+    addressOf: (url: string): string => url,
     beats: 0, beads: [] as string[], beadsWork: true,
     /** The git sign-in that the member had at each backlog command in its folder. */
     beadsSignIn: [] as (string | undefined)[],
@@ -112,8 +114,8 @@ export async function createRig() {
         fetch: rig.fetch, readCredentials: () => rig.creds, log: (l) => { rig.lines.push(l); }, device: rig.device, dir: data, now: () => rig.clock, monotonic: () => rig.mono, syncOn: () => true,
         secrets: {
           manifestKnown: () => rig.manifestKnown,
-          secretById: (id) => (rig.entry?.id === id ? { entry: rig.entry, detached: false, listed: true } : { detached: false, listed: false }),
-          usableValue: (id) => (rig.valueThere && rig.entry?.id === id ? { value: TOKEN, valueVersion: 1 } : null),
+          secretById: (id) => (rig.entry?.id === id ? { entry: rig.entry, detached: rig.detached, listed: true } : { detached: false, listed: false }),
+          usableValue: (id) => (rig.valueThere && !rig.detached && rig.entry?.id === id ? { value: TOKEN, valueVersion: 1 } : null),
         },
         heartbeat: async () => { rig.beats++; },
         write: (file, d) => {
@@ -142,7 +144,7 @@ export async function createRig() {
   const run = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] });
   const git: MemberGit = {
     problem: async () => null,
-    addressOf: async (url) => url,
+    addressOf: async (url) => rig.addressOf(url),
     probe: async (_url, signIn) => { rig.signIns.push(signIn?.token); return rig.probeTrouble; },
     clone: async (url, dir, signIn, signal) => {
       rig.clones.push(dir);

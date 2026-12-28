@@ -88,7 +88,7 @@ The rules are the same for a remote and a local member, and for live and static 
 - **`allowedMembers`** names the members that may use the secret, by friendly name.
   - `execute_command`: another member is refused, before a live secret's helper runs.
   - The KB: on every KB call, in the fleet server that makes it. That is the orchestrator's for a local member and the member's own for a remote member, whose own store and registered name then apply. A member that server cannot name is refused. A session with no member identity, such as the operator's own, has no member to check.
-- **`deny`** stops the value leaving. It covers commands, the KB and e-mail, not the sign-ins that a person sets up by naming the secret (`provision_vcs_auth`, `provision_llm_auth`, `setup_git_app`, a member's SSH password). A cloud secret with `deny` is not used for a git sign-in either: `provision_vcs_auth` refuses it with `secret_variable_denied`.
+- **`deny`** stops the value leaving. It covers commands, the KB and e-mail, not the sign-ins that a person sets up by naming the secret (`provision_vcs_auth`, `provision_llm_auth`, `setup_git_app`, a member's SSH password); cloud secrets behave the same.
   - `execute_command`: the word check in [Network policy](#network-policy), before a live secret's helper runs.
   - The KB: every KB call is refused, for every caller, because every KB call sends the token over the network. Nothing is sent. `kb_setup` refuses a `deny` secret, so a config cannot be set up that fails on every call.
 
@@ -176,7 +176,8 @@ never overrides those.) The refusal and one fleet log line say so. Fix the cause
 the switch off, is not affected by any failure in the cloud code.
 
 - The heartbeat of a joined device (with or without `cloud.deviceSync`) carries facts about the
-  computer, its health, and `memberStatus`: for each member of this device that is linked to a cloud
+  computer, its health, the member orders that it takes and, when one is set, the full path of the main
+  folder (see **Member orders** below), and `memberStatus`: for each member of this device that is linked to a cloud
   member, `busy`, `idle` or `unknown` under the cloud's member id. It is read from what the server
   already holds; no member is asked. `idle` is said only when this server saw a command or a file
   transfer of its own on the member end and nothing runs there; a member that it ran none on since
@@ -693,9 +694,14 @@ cloud console, and remove one that was created so. It takes three things, all se
 - **Failure.** What an order made is taken away again when it fails before the member is registered.
   After that the member stays, and a new order goes on with the step that is missing. A crash in
   between is finished or undone at the next start.
+- **A secret deleted on this computer** (`apra-fleet secret --delete`) is not used by an order: it is
+  refused. Take the secret away from this device and its members in the console and link it again, or
+  choose another one.
 - **Remove.** Only a member that an order created during the present join. Its folder is deleted only
   when the order says so, and never when it is not directly below the main folder, another member
   works in it, or a running sprint uses it. Links in it are deleted, not followed.
+  While something works on the member the order is refused; when that starts, or a program holds the file
+  of its git sign-in, after the removal has begun, the removal waits, says what to close, and goes on by itself.
 - Members that were registered on this computer are never changed or removed by an order.
 - The orders are written to `cloud-member-orders.json`, and the highest order number of each member to
   `cloud-order-numbers.json`, both in the data dir and only once there was such an order. While one of

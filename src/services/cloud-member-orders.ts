@@ -698,20 +698,24 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
   async function remove(s: Session, orderId: string, mayGoOn: () => void): Promise<void> {
     let e = s.get(orderId);
     const here = device.find(e.memberId, s.join());
+    /** Something holds it up that a person can end: tried again with the next list, however long it takes. */
+    const waitFor = async (message: string): Promise<void> => {
+      await s.tell(orderId, { state: 'begun', step: 'remove', waiting: reason('member_busy', message) });
+      once(`remove:${orderId}:${message}`, `cloud member orders: ${nameOf(e)} waits: ${message}`);
+    };
     if (here.kind === 'made' && !e.unregistered) {
       const { agent } = here;
       const against = await device.checkRemove(agent, path.basename(e.workFolder!), e.deleteFolder === true);
       mayGoOn();
-      if (against.length) { await s.refuse(orderId, against, 'remove'); return; }
+      const lasting = against.filter((r) => r.code !== 'member_busy');
+      if (lasting.length) { await s.refuse(orderId, lasting, 'remove'); return; }
+      if (against.length) { await waitFor(against[0].message!); return; }
       await s.tell(orderId, { state: 'begun', step: 'remove' });
       mayGoOn();
-      if (!await device.signOut(agent)) {
-        s.mine.again = true;
-        once(`sign-in:${orderId}`, `cloud member orders: ${nameOf(e)}: a git sign-in of the member could not be removed yet (another program may hold its file); tried again`);
-        return;
-      }
+      const held = await device.signOut(agent);
+      if (held.length) { await waitFor(`the git sign-in file ${held.join(', ')} of the member "${agent.friendlyName}" cannot be deleted; close the program that has it open (a git command, an editor or a terminal)`); return; }
       mayGoOn();
-      if (!await device.unregister(agent)) { await s.refuse(orderId, [reason('member_busy', `the member "${agent.friendlyName}" could not be removed, because something works on it; try again`)], 'remove'); return; }
+      if (!await device.unregister(agent)) { await waitFor(`the member "${agent.friendlyName}" could not be removed yet; end the prompt or command that runs on it`); return; }
     }
     if (e.registered && !e.unregistered) e = s.change(orderId, { unregistered: true });
     mayGoOn();
@@ -738,13 +742,15 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     const wait = reason('git_secret_missing', 'the device does not have the git credential yet');
     if (!deps.secrets.manifestKnown()) return { wait, soon: true };
     const { entry, detached } = deps.secrets.secretById(secretId);
+    // No waiting brings it back, whatever the cloud says about it.
+    if (detached) return { refused: reason('git_secret_missing', 'the git credential was deleted on this device (apra-fleet secret --delete) and is not used here; take it away from this device and its members in the console and link it again, or choose another one') };
     if (entry && Array.isArray(entry.members) && entry.members.includes(args.memberId)) {
       mine.asked.delete(orderId);
       if (manifestPolicy(entry) === 'deny') return { refused: reason('git_secret_denied', 'the network policy of the git credential is deny; choose another one or change it in the console') };
       if (entry.expiresAt !== null && entry.expiresAt <= now()) return { refused: reason('git_secret_expired', 'the git credential has expired; give it a new value in the console') };
       const v = deps.secrets.usableValue(secretId);
       if (v) return { secret: { value: v.value, from: { id: entry.id, name: entry.name, valueVersion: v.valueVersion, workspaceId: mine.c!.workspaceId, deviceId: mine.c!.deviceId, ...(entry.expiresAt !== null ? { expiresAt: entry.expiresAt } : {}) } } };
-      return detached ? { wait: reason('git_secret_missing', 'the git credential was detached on this device; it cannot be used here') } : { wait, soon: true };
+      return { wait, soon: true };
     }
     if (!mine.asked.has(orderId)) {
       // The list leaves an expired one out: only this answer says why. The value of a 200 is not looked at.

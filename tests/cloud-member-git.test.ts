@@ -32,7 +32,7 @@ describe('no other sign-in of this computer is used', () => {
       `[credential]\n\thelper = "${helper.replace(/"/g, '\\"')}"`, `[credential "${g.url}"]\n\thelper = "${helper.replace(/"/g, '\\"')}"\n\tusername = other`,
       `[http]\n\textraHeader = "Authorization: Basic ${scope}-general"`, `[http "${g.url}/"]\n\textraHeader = "Authorization: Basic ${scope}-host"`,
       `[http "${g.url}/shop.git"]\n\textraHeader = "Authorization: Basic ${scope}-repo"`,
-      `[core]\n\taskPass = echo`,
+      `[core]\n\taskPass = echo\n\thooksPath = ${path.join(home, 'template', 'hooks').replace(/\\/g, '/')}`,
       `[filter "bad"]\n\tsmudge = "echo ran >> '${ran.replace(/\\/g, '/')}'; cat"\n\tclean = cat\n\trequired = true`,
       `[init]\n\ttemplateDir = ${path.join(home, 'template').replace(/\\/g, '/')}`,
     ].join('\n');
@@ -99,6 +99,13 @@ describe('what the server says', () => {
     expect(g.headers.length).toBe(before);
     expect(await m().probe(`${(await serve({ status: 503 })).url}/shop.git`)).toBe('unreachable');
     expect(await m().probe('http://127.0.0.1:1/shop.git')).toBe('unreachable');
+  }, 60_000);
+  it('the sign-in goes to its own server only', async () => {
+    const g = await serve({ basic: BASIC });
+    expect(await m().probe(`${g.url}/shop.git`, { ...signIn(g), host: 'github.com' })).toBe('unreadable');
+    expect(g.headers.length).toBeGreaterThan(0);
+    expect(g.auth).toEqual([]);
+    expect(await m().probe(`${g.url}/shop.git`, signIn(g))).toBeNull();
   }, 60_000);
   it('only the transports that are allowed', async () => {
     const g = await serve();

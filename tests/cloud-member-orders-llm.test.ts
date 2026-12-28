@@ -9,19 +9,21 @@ let calls: string;
 const env = { ...process.env };
 beforeEach(async () => {
   rig = await createRig();
-  const bin = path.join(rig.root, 'bin');
-  fs.mkdirSync(bin);
+  // Every command of a member looks here first, whatever its PATH is (on Windows: in Git Bash).
+  const home = path.join(rig.root, 'home');
+  const bin = path.join(home, '.local', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  Object.assign(process.env, { HOME: home, USERPROFILE: home });
   calls = path.join(rig.root, 'calls.txt');
   fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\necho "$*" >> '${calls.replace(/\\/g, '/')}'\necho "2.9.9 (Claude Code)"\n`, { mode: 0o755 });
-  if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'claude.cmd'), `@echo %*>>"${calls}"\r\n@echo 2.9.9 (Claude Code)\r\n`);
   const name = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH')!;
-  // No real one is ever found.
+  // Nor is a real one found by a program that this process starts itself.
   const rest = (process.env[name] ?? '').split(path.delimiter).filter((d) => d && !['claude', 'claude.exe', 'claude.cmd', 'claude.ps1'].some((f) => fs.existsSync(path.join(d, f))));
   process.env[name] = [bin, ...rest].join(path.delimiter);
 });
 afterEach(async () => { for (const k of Object.keys(process.env)) if (!(k in env)) delete process.env[k]; Object.assign(process.env, env); await rig.close(); });
 
-const settings = { llmProvider: 'claude', unattended: 'auto', tags: ['doer'] };
+const settings = { llmProvider: 'claude', unattended: 'auto', tags: ['doer'], ...(process.platform === 'win32' ? { shell: 'gitbash' } : {}) };
 const permissions = () => path.join(rig.main, 'shop-builder', '.claude', 'settings.local.json');
 
 it('is registered with its permissions, never "dangerous"; one that stopped after the registration gets them', async () => {

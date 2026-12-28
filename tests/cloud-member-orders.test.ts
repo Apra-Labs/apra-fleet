@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { inFlightAgents } from '../src/services/in-flight-agents.js';
 import { addAgent, getAllAgents } from '../src/services/registry.js';
+import { signInFile } from '../src/services/vcs-local-sign-in.js';
 import { createRig, T, TOKEN, type Rig } from './helpers/member-orders-rig.js';
 import { MEM } from './helpers/signed-orders.js';
 
@@ -96,6 +98,54 @@ describe('a creation', () => {
     expect(rig.last(p)).toMatchObject({ code: 'git_secret_missing' });
     expect(rig.signIns.filter(Boolean)).toEqual([]);
   });
+
+  it('asks no server with a secret that is for another one, or when a git setting leads elsewhere', async () => {
+    const m = rig.start();
+    const o = rig.give('addMember', { git: { provider: 'bitbucket', secretId: 'sec-1' } });
+    await rig.list(m);
+    expect(rig.last(o)).toMatchObject({ state: 'refused', code: 'git_host_not_allowed', onDevice: false });
+    rig.addressOf = () => 'https://mirror.example.com/acme/shop.git';
+    const p = rig.give('addMember', { orderNo: 2 });
+    await rig.list(m);
+    expect(rig.last(p)).toMatchObject({ state: 'refused', code: 'git_host_not_allowed', onDevice: false });
+    expect([rig.signIns, rig.clones]).toEqual([[], []]);
+  });
+
+  it('refuses a secret that was deleted on this device, also when the cloud still gives it', async () => {
+    rig.detached = true;
+    rig.value = () => new Response('{"value":"x","valueVersion":1}', { status: 200 });
+    const o = rig.give('addMember');
+    await rig.list(rig.start());
+    expect(rig.last(o)).toMatchObject({ state: 'refused', code: 'git_secret_missing', onDevice: false });
+    expect(rig.last(o)!.message).toContain('link it again');
+    expect(rig.reports.some((r) => r.body.waiting)).toBe(false);
+  });
+
+  it('undoes nothing from the registration on', async () => {
+    const o = rig.give('addMember');
+    const first = rig.start();
+    rig.device.signIn = async () => { first.stop(); throw new Error('the process ends here'); };
+    await rig.list(first);
+    rig.detached = true;
+    await rig.list(rig.start());
+    expect(rig.last(o)).toMatchObject({ state: 'refused', code: 'git_secret_missing', onDevice: true, madeByOrder: true });
+    expect(rig.member()).toBeDefined();
+    expect(fs.existsSync(path.join(target(), 'README.md'))).toBe(true);
+  }, 60_000);
+
+  it('leaves its checkout when a person has a member in it by the time it is undone', async () => {
+    const o = rig.give('addMember');
+    const m = rig.start();
+    rig.device.register = async () => {
+      addAgent({ id: 'mine', friendlyName: 'mine', agentType: 'local', workFolder: target(), createdAt: '' } as any);
+      return { registered: false, composed: false };
+    };
+    await rig.list(m);
+    expect(rig.last(o)).toMatchObject({ state: 'refused', code: 'register_failed', onDevice: false });
+    expect(fs.existsSync(path.join(target(), 'README.md'))).toBe(true);
+    expect(getAllAgents().map((a) => a.id)).toEqual(['mine']);
+    expect(m.open()).toBe(false);
+  }, 60_000);
 
   it('undoes a checkout that failed; an unreachable server is waited for', async () => {
     rig.trouble = 'no-space';
@@ -254,6 +304,56 @@ describe('a removal', () => {
     expect(rig.last(o)).toMatchObject({ state: 'refused', code, onDevice: true, madeByOrder: true });
     expect(rig.member()?.vcsCredentials?.github).toBeDefined();
     expect(fs.existsSync(target())).toBe(true);
+  }, 60_000);
+
+  it('is refused while something works on the member; once it has begun it waits for that', async () => {
+    const m = await made();
+    const { id } = rig.member()!;
+    inFlightAgents.add(id);
+    try {
+      const o = rig.give('removeMember');
+      await rig.list(m);
+      expect(rig.last(o)).toMatchObject({ state: 'refused', code: 'member_busy', onDevice: true, madeByOrder: true });
+      inFlightAgents.delete(id);
+      const p = rig.give('removeMember', { orderNo: 3 });
+      rig.fault = (_w, b) => { if (b?.state === 'begun') inFlightAgents.add(id); return undefined; };
+      await rig.list(m);
+      await rig.list(m);
+      expect(rig.last(p)).toMatchObject({ state: 'begun', step: 'remove', waiting: { code: 'member_busy' } });
+      expect(rig.last(p)!.waiting!.message).toContain('"builder"; end the prompt or command');
+      expect(rig.reports.filter((r) => r.orderId === p.orderId && r.body.waiting)).toHaveLength(1);
+      expect(rig.member()?.vcsCredentials?.github).toBeDefined();
+      expect(fs.existsSync(path.join(target(), 'README.md'))).toBe(true);
+      expect(m.open()).toBe(true);
+      rig.fault = () => undefined;
+      inFlightAgents.delete(id);
+      await rig.list(m);
+      expect(rig.last(p)).toEqual({ state: 'applied' });
+      expect(fs.existsSync(target())).toBe(false);
+    } finally { inFlightAgents.delete(id); }
+  }, 60_000);
+
+  it('waits for the file of the git sign-in and names it, and for the registry', async () => {
+    const m = await made();
+    const file = await signInFile(rig.member()!, 'github');
+    // A folder in its place: no system deletes that as a file.
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    fs.writeFileSync(path.join(file, 'x'), '');
+    const unregister = rig.device.unregister;
+    const o = rig.give('removeMember');
+    await rig.list(m);
+    expect(rig.last(o)).toMatchObject({ state: 'begun', step: 'remove', waiting: { code: 'member_busy' } });
+    expect(rig.last(o)!.waiting!.message).toContain(file);
+    expect(rig.member()).toBeDefined();
+    fs.rmSync(file, { recursive: true });
+    rig.device.unregister = async () => false;
+    await rig.list(m);
+    expect(rig.last(o)).toMatchObject({ state: 'begun', waiting: { code: 'member_busy', message: expect.stringContaining('could not be removed yet') } });
+    expect(fs.existsSync(target())).toBe(true);
+    rig.device.unregister = unregister;
+    await rig.list(m);
+    expect(rig.last(o)).toEqual({ state: 'applied' });
   }, 60_000);
 
   it('says when the folder is left, and a later order goes on with it', async () => {
