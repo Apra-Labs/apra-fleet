@@ -205,12 +205,21 @@ export interface CloudSecretSyncDeps {
   hasLeft?(): boolean;
   /** Told once when this computer left the workspace (after the secrets were deleted). */
   onLeft?(): void;
+  /**
+   * The server runs already (a join while sprints run): the store is used for
+   * secrets only once it holds the whole list with every value and the members
+   * are linked. Until then secrets resolve as before. Without it the store is
+   * used at once, as at a server start.
+   */
+  live?: boolean;
 }
 
 export interface CloudSecretSyncHandle {
   stop(): void;
   /** Pulls the manifest now (tests); resolves when the pull and its value fetches are done. */
   pull(): Promise<void>;
+  /** Whether the store of this sync is the one secrets resolve with (`live`: not before the first complete pull). */
+  inUse?(): boolean;
   /** Resolves when the pull made at start (and its upload pass) is done. */
   firstPull: Promise<void>;
   /** A changeSeq hint from any source, as a channel would deliver it (tests). */
@@ -236,7 +245,8 @@ export interface CloudSecretSyncHandle {
 export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSyncHandle {
   const store = deps.store;
   const handle = {} as CloudSecretSyncHandle;
-  setActiveCloudSecretStore(store);
+  let inUse = !deps.live;
+  if (inUse) setActiveCloudSecretStore(store);
   const random = deps.random ?? Math.random;
 
   let stopped = false;
@@ -674,7 +684,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     // An applied pull makes the values complete. Any other pull (network, 429,
     // a value that could not be fetched) never makes them complete; it keeps
     // them complete only while the held manifest still has every value.
-    setComplete(result.kind === 'applied' || heldStillComplete());
+    setComplete(inUse && (result.kind === 'applied' || heldStillComplete()));
     if (result.kind === 'applied' && wasComplete && (reason === 'start' || reason === 'periodic')) deps.beads?.detect();
     // The upload runs inside the serialized pull, so it always sees a fresh
     // manifest, and only when the cloud answered: a lock or a failure ends
@@ -689,6 +699,12 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     let outcome: UploadOutcome = 'done';
     let refreshThrottled = false;
     const isCurrent = () => sameJoin(creds(), c);
+    const ready = () => {
+      if (inUse || stopped || !isCurrent()) return;
+      inUse = true;
+      setActiveCloudSecretStore(store);
+      setComplete(true);
+    };
     try {
       outcome = await deps.upload({
         creds: c,
@@ -699,6 +715,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
           if ((await pullManifest(c)).kind === 'throttled') refreshThrottled = true;
         },
         membersStale: stale,
+        ...(inUse ? {} : { ready }),
         throttled: () => refreshThrottled,
       });
     } catch { /* the uploader never throws; a throw ends its pass only */ }
@@ -818,14 +835,21 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     setActiveCloudSecretStore(null);
   }
 
-  setCloudSignInsListener(signInsNow);
-  store.onLocalChange = signInsNow;
-  // What the stored secrets already tell without the cloud: expired, deleted here, another join.
-  expire();
-  signInsNow();
-  const firstPull = tracker.start();
-  for (const ch of channels) ch.start();
-  return Object.assign(handle, { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, heartbeatAccepted, ...(heartbeatFeed ? { heartbeatFeed } : {}), ...(deps.orders ? { orders: deps.orders } : {}), ...(deps.sprintTexts ? { sprintTexts: (raw: unknown) => deps.sprintTexts!.fromHeartbeat(raw) } : {}) });
+  let firstPull: Promise<void>;
+  try {
+    setCloudSignInsListener(signInsNow);
+    store.onLocalChange = signInsNow;
+    // What the stored secrets already tell without the cloud: expired, deleted here, another join.
+    expire();
+    signInsNow();
+    firstPull = tracker.start();
+    for (const ch of channels) ch.start();
+  } catch (err) {
+    // Half started: a pull that goes on alone would move local secrets away.
+    stop();
+    throw err;
+  }
+  return Object.assign(handle, { stop, inUse: () => inUse && !stopped, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, heartbeatAccepted, ...(heartbeatFeed ? { heartbeatFeed } : {}), ...(deps.orders ? { orders: deps.orders } : {}), ...(deps.sprintTexts ? { sprintTexts: (raw: unknown) => deps.sprintTexts!.fromHeartbeat(raw) } : {}) });
 }
 
 export interface MaybeStartDeps {
@@ -1130,11 +1154,11 @@ export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: Cloud
   clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
 });
 
-/** Server startup: the guarded start with the real dependencies. */
-export function startCloudSecretSyncIfEnabled(log: (msg: string) => void): CloudSecretSyncHandle | null {
+/** The guarded start with the real dependencies. `live`: not at a server start (CloudSecretSyncDeps.live). */
+export function startCloudSecretSyncIfEnabled(log: (msg: string) => void, live = false): CloudSecretSyncHandle | null {
   return maybeStartCloudSecretSync({
     enabled: () => cloudDeviceSyncEnabled(),
-    start: () => startCloudSecretSync(realCloudSecretSyncDeps(log)),
+    start: () => startCloudSecretSync({ ...realCloudSecretSyncDeps(log), live }),
     log,
   });
 }

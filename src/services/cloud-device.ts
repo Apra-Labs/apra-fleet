@@ -344,8 +344,8 @@ export interface HeartbeatDeps {
   onSprintTexts?(raw: unknown): void;
   /** The sprint orders: the runs and the supervisors a beat names, and the `runs` of the reply (raw). */
   orders?: HeartbeatOrders;
-  /** cloud.deviceSync is off, so nothing here takes an order. Asked only when there is no `orders`. */
-  syncOff?(): boolean;
+  /** The sync does not run, so nothing here takes an order: true when it is off, or why it could not start. Asked only when there is no `orders`. */
+  syncOff?(): boolean | string;
 }
 
 export interface HeartbeatOrders {
@@ -491,7 +491,10 @@ function createBeat(deps: HeartbeatDeps, announce = false, keepTrying = false): 
       const legacyBody = () => (legacyJson !== null && legacyJson !== lastSentFacts ? { facts: legacyFacts } : {});
 
       let orders: ReturnType<HeartbeatOrders['heartbeat']> = {};
-      try { orders = deps.orders ? deps.orders.heartbeat() : deps.syncOff?.() ? { supervisors: [], problems: [{ code: 'device_sync_off' }] } : {}; } catch { /* a beat without them */ }
+      try {
+        const off = deps.orders ? false : deps.syncOff?.();
+        orders = deps.orders ? deps.orders.heartbeat() : off ? { supervisors: [], problems: [{ code: 'device_sync_off', ...(typeof off === 'string' ? { message: off } : {}) }] } : {};
+      } catch { /* a beat without them */ }
       // Idle is never a guess: work that a sprint of an order left there may still run.
       for (const id of orders.left ?? []) if (memberStatus?.[id] === 'idle') memberStatus = { ...memberStatus, [id]: 'unknown' };
       problemsSaid = JSON.stringify(orders.problems ?? []);

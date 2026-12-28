@@ -219,6 +219,13 @@ export interface DeviceUploadContext {
   refreshManifest(): Promise<void>;
   /** True when the pull was started by a changeSeq difference or the periodic pull: the cached workspace member list may be out of date. */
   membersStale?: boolean;
+  /**
+   * A sync that starts while the server runs: secrets still resolve from this
+   * computer only. Called once the members are linked and before a secret goes
+   * up, so the cloud's rules apply before any local copy is removed. When the
+   * links cannot be known the pass stops before that.
+   */
+  ready?(): void;
   /** True once a manifest refresh in this pass got a 429. */
   throttled?(): boolean;
 }
@@ -1258,6 +1265,11 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
         converted = true;
       }
       if (converted && !save(state)) return 'stopped';
+      if (ctx.ready && (out === 'done' || out === 'locked')) {
+        // A member without a known link would be denied the secrets limited to it.
+        if (cloudMembers === null && agents.some((a) => a.agentType === 'local' && !linkOf(c, state, a))) return 'stopped';
+        ctx.ready();
+      }
       if (out !== 'done') return out;
       if (throttledThisPass) return 'throttled';
       out = await uploadRepositories(c, state, agents);

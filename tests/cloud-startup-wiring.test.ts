@@ -45,7 +45,8 @@ describe('startCloudServices wiring', () => {
     const { deps, realHeartbeatDeps, heartbeatStop, startDeviceHeartbeat } = setup(importSync);
     const handle = await startCloudServices(log, deps);
     expect(realHeartbeatDeps).toHaveBeenCalledWith(log, undefined, undefined);
-    expect(startDeviceHeartbeat).toHaveBeenCalledWith({}, false);
+    // It starts a sync that is switched on later.
+    expect(startDeviceHeartbeat).toHaveBeenCalledWith({ onAccepted: expect.any(Function), syncOff: expect.any(Function) }, false);
     expect(log).not.toHaveBeenCalled();
     handle.stop();
     expect(heartbeatStop).toHaveBeenCalledTimes(1);
