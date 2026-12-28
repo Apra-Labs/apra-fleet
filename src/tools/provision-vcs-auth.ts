@@ -47,6 +47,8 @@ function resolveSecretField(value: string, callingMember: string): { resolved: s
     if (!entry) return { error: `Credential "${name}" not found. Run credential_store_set first${cloudSecretsInUse() ? ', or give this computer the secret in the cloud console' : ''}.`, code: 'secret_variable_not_found' };
     if ('denied' in entry) return { error: entry.denied, code: 'secret_variable_denied' };
     if ('expired' in entry) return { error: entry.expired, code: 'secret_variable_expired' };
+    // A git sign-in is for talking to a server.
+    if (entry.meta.network_policy === 'deny') return { error: `Credential "${name}" has network_policy deny, so it is not used for a git sign-in. Nothing was deployed.`, code: 'secret_variable_denied' };
     if (entry.meta.cloud) {
       // Only a whole value can be written again when the secret gets a new one.
       if (tokens[0].raw !== value) {
