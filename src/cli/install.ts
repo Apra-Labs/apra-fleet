@@ -473,19 +473,30 @@ const BARE_NODE_NOTE = "no space-free path to node (no 8.3 short name), so it ru
  * apra-fleet server, which sends them only on an install with a KB config. A
  * user of the interim copy with no config would lose them on this upgrade, so
  * an empty config is written for them (it sets nothing: they keep the local KB
- * they already use) and install says so. Not for a user who had turned the
- * rules off (claudeKbRulesOff). Never throws.
+ * they already use) and `note` gets the message for the user, who must learn
+ * that their other clients get the rules too. Not for a user who had turned
+ * the rules off (claudeKbRulesOff). Never throws.
  */
-export function keepKbRulesForInterimUser(interimEnabled: boolean, rulesOff = false): void {
+export function keepKbRulesForInterimUser(interimEnabled: boolean, rulesOff = false, note: (text: string) => void = console.log): void {
   if (!interimEnabled || rulesOff || !claudeKbBuiltinOnDisk() || kbConfigPresent()) return;
   try {
     if (writeEmptyKbConfigIfAbsent()) {
-      console.log(`    [!] KB usage rules kept for the ${CLAUDE_KB_INTERIM_ID} plugin you had enabled: wrote ${KB_CONFIG_PATH} ` +
-        '(empty: local KB, as before). apra-fleet now sends the rules only to an install with a KB config.');
+      note([
+        `[!] Your KB usage rules from the ${CLAUDE_KB_INTERIM_ID} plugin are kept.`,
+        '    - apra-fleet now sends them itself, so your other AI clients get them too, not only Claude Code.',
+        '    - They cost about 500 tokens per session.',
+        '    - To stop them in every client, create this empty file:',
+        `      ${KB_USAGE_RULES_OFF_PATH}`,
+        `    - Your KB stays as it was. An empty KB config was written: ${KB_CONFIG_PATH}`,
+      ].join('\n'));
     }
   } catch (err) {
-    console.warn(`  [!] Could not write ${KB_CONFIG_PATH} (${err instanceof Error ? err.message : String(err)}): ` +
-      `the KB usage rules the ${CLAUDE_KB_INTERIM_ID} plugin printed stop until a KB config exists (run kb_setup).`);
+    note([
+      `[!] Your KB usage rules from the ${CLAUDE_KB_INTERIM_ID} plugin could not be kept: Claude Code no longer gets them.`,
+      `    - Reason: could not write the KB config ${KB_CONFIG_PATH} (${err instanceof Error ? err.message : String(err)}).`,
+      '    - To get them back, fix that and run: apra-fleet kb profile full',
+      '    - Your other AI clients then get them too, about 500 tokens per session.',
+    ].join('\n'));
   }
 }
 
@@ -494,16 +505,26 @@ export function keepKbRulesForInterimUser(interimEnabled: boolean, rulesOff = fa
  * get them from the server instead, which cannot see that switch: turn them off
  * there too. Returns whether the rules are off. Never throws.
  */
-export function keepKbRulesOff(): boolean {
+export function keepKbRulesOff(note: (text: string) => void = console.log): boolean {
   let off = false;
   try {
     off = claudeKbRulesOff(getProviderInstallConfig('claude'));
     if (off && turnKbUsageRulesOff()) {
-      console.log(`    [!] KB usage rules stay off, as you had set for fleet-kb in Claude Code: wrote ${KB_USAGE_RULES_OFF_PATH}. To get them, first remove that setting, then delete the file.`);
+      note([
+        '[!] Your KB usage rules stay off, as you had set for the fleet-kb plugin in Claude Code.',
+        '    - They are off in every AI client now, because apra-fleet would send them to all of them.',
+        '    - This file keeps them off:',
+        `      ${KB_USAGE_RULES_OFF_PATH}`,
+        `    - To get them, first remove your setting (FLEET_KB_HOOK, APRA_FLEET_KB_RULES or the disabled ${CLAUDE_KB_INTERIM_ID}), then delete the file.`,
+      ].join('\n'));
     }
   } catch (err) {
-    console.warn(`  [!] Could not check or keep the KB usage rules turned off (${err instanceof Error ? err.message : String(err)}); ` +
-      `to stop them, create the file ${KB_USAGE_RULES_OFF_PATH}.`);
+    note([
+      '[!] Could not check whether you had turned the KB usage rules off, or could not keep them off.',
+      `    - Reason: ${err instanceof Error ? err.message : String(err)}`,
+      '    - apra-fleet may send them to every AI client. To stop them, create this empty file:',
+      `      ${KB_USAGE_RULES_OFF_PATH}`,
+    ].join('\n'));
   }
   return off;
 }
@@ -2300,7 +2321,14 @@ ${manualStopHint(pidsAfterStop)}
   // --- Step 4: Configure hooks + statusline in settings.json ---
   let claudeModResult: ClaudeModResult | null = null;
   // For every provider: the server's rules reach Claude Code whichever client this install is for.
-  const rulesOff = memberMode ? false : keepKbRulesOff();
+  // Said in full at the end, below the summary: this step scrolls away. The
+  // short line stays here in case a later step fails.
+  const kbRulesNotes: string[] = [];
+  const noteKbRules = (text: string): void => {
+    kbRulesNotes.push(text);
+    console.log('    [!] Your KB usage rules: see the note at the end of this output.');
+  };
+  const rulesOff = memberMode ? false : keepKbRulesOff(noteKbRules);
   for (const { llm, paths } of targets) {
     console.log(`  [4/${totalSteps}] Configuring ${paths.name} settings...`);
     // OpenCode has a strict config schema -- hooks/statusLine/defaultModel are not valid keys
@@ -2345,7 +2373,7 @@ ${manualStopHint(pidsAfterStop)}
         const interimEnabled = claudeKbInterimEnabled(paths);
         modResult = installClaudeMod(modFiles, {
           alreadyRegistered: claudeModRegistered(paths), kbFiles, kbInterimInstalled: claudeKbInterimInstalled(paths), kbHookRuntime: kbRuntime,
-          onFilesWritten: () => keepKbRulesForInterimUser(interimEnabled, rulesOff),
+          onFilesWritten: () => keepKbRulesForInterimUser(interimEnabled, rulesOff, noteKbRules),
         });
         claudeModResult = modResult;
         const kb = modResult.status === 'installed' ? modResult.kb : undefined;
@@ -3063,7 +3091,7 @@ Apra Fleet ${serverVersion} installed successfully for ${targetNames}.
   Beads:       ${beadsVersion}
   Dolt:        ${doltVersion}${claudeModLine}${serviceLine}
 
-${instructions}${forceNote}${accessNote}
+${instructions}${forceNote}${accessNote}${kbRulesNotes.map((n) => `\n\n${n}`).join('')}
 `);
 
   if (beadsResult.state === 'version-mismatch') {

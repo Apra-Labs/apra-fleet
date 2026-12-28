@@ -329,6 +329,7 @@ describe('install --llm claude: fleet-kb', () => {
 
   describe('interim fleet-kb@apra enabled, no KB config: the KB rules survive the upgrade', () => {
     const KB_CONFIG = () => path.join(FLEET_BASE, 'data', 'knowledge', 'config.json');
+    const RULES_KEPT = '[!] Your KB usage rules from the fleet-kb@apra plugin are kept.';
     const RULES_OFF = () => path.join(FLEET_BASE, 'data', 'knowledge', 'usage-rules-off');
 
     it('the config is written before the interim copy is uninstalled, so a stopped install loses nothing', async () => {
@@ -379,7 +380,14 @@ describe('install --llm claude: fleet-kb', () => {
       const out = await runClaudeInstall();
       expect(JSON.parse(fs.readFileSync(KB_CONFIG(), 'utf-8'))).toEqual({});
       if (process.platform !== 'win32') expect(fs.statSync(KB_CONFIG()).mode & 0o777).toBe(0o600);
-      expect(out).toContain(`[!] KB usage rules kept for the fleet-kb@apra plugin you had enabled: wrote ${KB_CONFIG()}`);
+      // One clear message, after the summary: what is kept, who else gets it, the cost, how to stop it.
+      const note = out.slice(out.indexOf(RULES_KEPT));
+      expect(out.split(RULES_KEPT)).toHaveLength(2);
+      expect(out.indexOf(RULES_KEPT)).toBeGreaterThan(out.indexOf('installed successfully for'));
+      expect(note).toContain('your other AI clients get them too, not only Claude Code');
+      expect(note).toContain('about 500 tokens per session');
+      expect(note).toContain(`To stop them in every client, create this empty file:\n      ${RULES_OFF()}\n`);
+      expect(note.indexOf(KB_CONFIG())).toBeGreaterThan(note.indexOf(RULES_OFF()));
       expect(await fullScopeInstructions()).toBe(KB_USAGE_INSTRUCTIONS);
       // It chooses no KB: a later `kb-setup --keep` toward a remote KB still goes ahead.
       const { kbConfigMatch, readKbConfigFromDisk } = await import('../src/services/knowledge/kb-config.js');
@@ -399,8 +407,11 @@ describe('install --llm claude: fleet-kb', () => {
         fakeClaude();
         const out = await runClaudeInstall();
         expect(fs.existsSync(KB_CONFIG())).toBe(false);
-        expect(out).not.toContain('KB usage rules kept');
-        expect(out).toContain(`[!] KB usage rules stay off, as you had set for fleet-kb in Claude Code: wrote ${RULES_OFF()}`);
+        expect(out).not.toContain(RULES_KEPT);
+        const note = out.slice(out.indexOf('[!] Your KB usage rules stay off, as you had set for the fleet-kb plugin in Claude Code.'));
+        expect(note).toContain('off in every AI client now');
+        expect(note).toContain(`This file keeps them off:\n      ${RULES_OFF()}\n`);
+        expect(note).toContain('first remove your setting (FLEET_KB_HOOK, APRA_FLEET_KB_RULES or the disabled fleet-kb@apra), then delete the file');
         // A KB set up later does not bring them either.
         fs.writeFileSync(KB_CONFIG(), '{}');
         expect(await fullScopeInstructions()).toBeUndefined();
@@ -419,15 +430,38 @@ describe('install --llm claude: fleet-kb', () => {
       expect(fs.existsSync(KB_CONFIG())).toBe(true);
     });
 
+    it('a config that cannot be written: says the rules stop in Claude Code, why, and how to get them back', async () => {
+      writeSettings({ enabledPlugins: { 'fleet-kb@apra': true } });
+      const dir = path.dirname(KB_CONFIG());
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(dir), { recursive: true });
+      fs.writeFileSync(dir, 'a file where the folder should be');
+      try {
+        fakeClaude();
+        const out = await runClaudeInstall();
+        expect(out).not.toContain(RULES_KEPT);
+        const note = out.slice(out.indexOf('could not be kept: Claude Code no longer gets them.'));
+        expect(note).toContain(`Reason: could not write the KB config ${KB_CONFIG()} (`);
+        expect(note).toContain('run: apra-fleet kb profile full');
+      } finally {
+        fs.rmSync(dir, { force: true });
+      }
+    });
+
     it('not written: interim listed but disabled, not listed at all, or the built-in copy never laid out', async () => {
       writeSettings({ enabledPlugins: { 'fleet-kb@apra': false } });
       fakeClaude();
-      await runClaudeInstall();
+      const first = await runClaudeInstall();
+      expect(first).not.toContain(RULES_KEPT);
       expect(fs.existsSync(KB_CONFIG())).toBe(false);
 
+      fs.rmSync(RULES_OFF(), { force: true });
       writeSettings({});
       fakeClaude();
-      await runClaudeInstall();
+      const both = await runClaudeInstall(); // the recorded output holds the first run too
+      expect(both.startsWith(first)).toBe(true);
+      expect(both.slice(first.length)).toContain('installed successfully for');
+      expect(both.slice(first.length)).not.toContain('Your KB usage rules');
       expect(fs.existsSync(KB_CONFIG())).toBe(false);
 
       fs.rmSync(FLEET_BASE, { recursive: true, force: true });
@@ -446,7 +480,7 @@ describe('install --llm claude: fleet-kb', () => {
       fakeClaude();
       const out = await runClaudeInstall();
       expect(fs.readFileSync(KB_CONFIG(), 'utf-8')).toBe(existing);
-      expect(out).not.toContain('KB usage rules kept');
+      expect(out).not.toContain('Your KB usage rules');
     });
   });
 

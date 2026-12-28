@@ -296,11 +296,12 @@ fleet-kb@apra-fleet-local installs. A failure is printed with the command to
 run by hand and never fails the install. The marketplace copy printed the KB
 usage rules in every session; here the server sends them, and only when a KB
 config exists (see below). So when `fleet-kb@apra` was enabled and there is no
-KB config, install writes an empty one (`{}`, mode 0600) and prints a
-`[!] KB usage rules kept ...` line. It sets nothing: the local KB stays in
-use, and `kb-setup --keep` treats it as no config. From then on every client
-connected to this install gets the rules, not only Claude Code (to stop them,
-see below). An existing config is never changed. When `FLEET_KB_HOOK` or
+KB config, install writes an empty one (`{}`, mode 0600). It sets nothing: the
+local KB stays in use, and `kb-setup --keep` treats it as no config. From then
+on every client connected to this install gets the rules, not only Claude
+Code, at about 500 tokens per session. A `[!] Your KB usage rules ... are kept`
+note at the end of the install output says so, with the full path of the empty
+file that stops them in every client (`usage-rules-off`, see below). An existing config is never changed. When `FLEET_KB_HOOK` or
 `APRA_FLEET_KB_RULES` had turned the rules off (in the environment, or in the
 `env` block of Claude's settings), or `fleet-kb@apra` was disabled, install
 turns them off in the server too. The two copies are kept identical
