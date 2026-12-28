@@ -284,6 +284,41 @@ export function cloudDeviceSyncSwitchOn(): boolean {
   return loadUserConfig().cloud?.deviceSync === true;
 }
 
+/**
+ * cloud.deviceSync as config.json has it now. 'absent': no file, or no switch
+ * in it. 'unclear': the file cannot be read, is not valid, or holds something
+ * that is neither true nor false. A file with a byte order mark is not read by
+ * loadUserConfig, so its `true` counts as absent (writing it again repairs that).
+ */
+export function readDeviceSyncSwitch(): 'on' | 'off' | 'absent' | 'unclear' {
+  let text: string;
+  try { text = fs.readFileSync(path.join(FLEET_DIR, 'config.json'), 'utf-8'); } catch (err: any) {
+    return err?.code === 'ENOENT' ? 'absent' : 'unclear';
+  }
+  try {
+    const cfg = JSON.parse(text.replace(/^\uFEFF/, '')) as { cloud?: { deviceSync?: unknown } } | null;
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return 'unclear';
+    if (cfg.cloud === undefined) return 'absent';
+    if (!cfg.cloud || typeof cfg.cloud !== 'object' || Array.isArray(cfg.cloud)) return 'unclear';
+    const v = cfg.cloud.deviceSync;
+    if (v === true) return text.startsWith('\uFEFF') ? 'absent' : 'on';
+    return v === undefined ? 'absent' : v === false ? 'off' : 'unclear';
+  } catch { return 'unclear'; }
+}
+
+/**
+ * Takes the `cloud` part of config.json as it is now into the cached config.
+ * Everything else stays as it was read first: a running server must not take up
+ * other edits of the file in the middle of a sprint. Returns the way back.
+ */
+export function refreshCloudConfig(): () => void {
+  const before = loadUserConfig();
+  cached = undefined;
+  const { cloud } = loadUserConfig();
+  cached = { ...before, cloud };
+  return () => { cached = before; };
+}
+
 /** Reset the cached config -- for testing only. */
 export function _resetCache(): void {
   cached = undefined;

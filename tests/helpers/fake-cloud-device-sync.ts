@@ -1,7 +1,7 @@
 /**
  * A local fake of the cloud routes device sync uses: /health, the device
  * websocket (ping -> pong with changeSeq, the 10 s pong limit, the close
- * after 5 unanswered pings in a minute), the secret manifest (ETag,
+ * after 5 unanswered pings in a minute), the join, the heartbeat, the secret manifest (ETag,
  * changeSeq in the body and X-Change-Seq), the value route, and the device
  * write routes (secrets POST/PATCH, members, repositories) with the
  * workspace lock. Listens on 127.0.0.1 only; tests never reach a real cloud.
@@ -97,6 +97,8 @@ export interface FakeCloud {
   setManifestLag: (pulls: number) => void;
   /** The manifest leaves out networkPolicy, deviceLinked and members (an older cloud). */
   setLegacyManifest: (on: boolean) => void;
+  /** The body of each accepted heartbeat, in order. */
+  beats: Array<{ facts?: Record<string, unknown>; problems?: Array<{ code: string; message?: string }> }>;
   /** Device writes received, in order. */
   writes: FakeWrite[];
   faults: FakeFault[];
@@ -155,6 +157,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
   let legacyManifest = false;
   const visibleAfter = new Map<string, number>();
   const writes: FakeWrite[] = [];
+  const beats: FakeCloud['beats'] = [];
   const faults: FakeFault[] = [];
   const corrupt = new Set<string>();
   const members = new Map<string, FakeMember>();
@@ -170,6 +173,10 @@ export async function startFakeCloud(): Promise<FakeCloud> {
       res.end(JSON.stringify(healthWsUrl ? { status: 'ok', wsUrl: healthWsUrl } : { status: 'ok' }));
       return;
     }
+    if (req.method === 'POST' && url === '/v1/devices/join') {
+      req.resume().on('end', () => json(res, 200, { workspaceId: FAKE_WS, device: { id: FAKE_DEVICE, name: 'this-computer' }, credential: FAKE_CREDENTIAL, defaultMember: null }));
+      return;
+    }
     if (!authed) { json(res, 401, { error: { code: 'revoked', message: 'refused' } }); return; }
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/bootstrap`) {
       hits.bootstrap++;
@@ -183,6 +190,12 @@ export async function startFakeCloud(): Promise<FakeCloud> {
       }
       json(res, 200, { workspace: { id: FAKE_WS, ...(reportedLock === 'absent' ? {} : { deviceWrites: reportedLock ?? { unlocked: !locked, until: null } }) }, devices: [], members: [...members.values()].map((m) => ({ ...m, version: m.version ?? 1, isDefault: m.isDefault === true, llmProvider: m.llmProvider ?? 'none' })), projects: [], repositories: [], secrets: [], links: [], workflowDefinitions: [], serverTime: Date.now(), ...(commandKeys !== undefined ? { commandKeys } : {}) });
       bootstrapRead();
+      return;
+    }
+    if (req.method === 'POST' && url === `/v1/ws/${FAKE_WS}/device/heartbeat`) {
+      const body: Buffer[] = [];
+      req.on('data', (d: Buffer) => body.push(d));
+      req.on('end', () => { beats.push(JSON.parse(Buffer.concat(body).toString('utf-8'))); json(res, 200, { serverTime: Date.now(), changeSeq, channels: { v: 1, rev: 1, pingIntervalSec: 300, hint: [{ kind: 'heartbeat' }] } }); });
       return;
     }
     if (req.method === 'GET' && url === `/v1/ws/${FAKE_WS}/device/secrets`) {
@@ -360,6 +373,7 @@ export async function startFakeCloud(): Promise<FakeCloud> {
     setCommandKeys: (k) => { commandKeys = k; },
     setLegacyManifest: (on) => { legacyManifest = on; },
     writes,
+    beats,
     faults,
     corrupt,
     members,

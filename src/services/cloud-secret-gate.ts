@@ -42,9 +42,15 @@ export function cloudDetachedPath(): string {
   return path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, CLOUD_DETACHED_FILE);
 }
 
-export function readDetachFile(file: string): DetachRecord[] {
+/** `unread`: told when the file is there but could not be read just now (not when it is damaged). */
+export function readDetachFile(file: string, unread: () => void = () => {}): DetachRecord[] {
+  let text: string;
+  try { text = fs.readFileSync(file, 'utf-8'); } catch (err: any) {
+    if (err?.code !== 'ENOENT') unread();
+    return [];
+  }
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as { detached?: unknown };
+    const parsed = JSON.parse(text) as { detached?: unknown };
     if (!Array.isArray(parsed?.detached)) return [];
     return parsed.detached.filter((r): r is DetachRecord =>
       !!r && typeof r === 'object'

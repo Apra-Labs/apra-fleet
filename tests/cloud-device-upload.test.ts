@@ -297,12 +297,12 @@ describe('a secret that backs a git credential stays local', () => {
     expect(logs.join('\n')).toContain('the git-backing secret list could not be read');
   });
 
-  it('when the member list cannot be read, no secret uploads', async () => {
+  it('when the member list cannot be read, nothing uploads', async () => {
     credentialSet('DEPLOY_KEY', VALUE, true, 'allow');
     await start(uploader({ listAgents: () => { throw new Error('registry unreadable'); } }));
     expect(secretWrites()).toHaveLength(0);
     expect(localNames()).toContain('DEPLOY_KEY');
-    expect(logs.join('\n')).toContain('secrets stay local this pass: the member list could not be read');
+    expect(logs.join('\n')).toContain('the member list of this computer could not be read; nothing is sent');
   });
 });
 
@@ -442,20 +442,54 @@ describe('failure paths keep the local copy', () => {
     expect(logs.some((l) => l.startsWith('cloud secret sync: the cloud answered 429 (too many requests); next pull in'))).toBe(true);
   });
 
-  it('403 workspace_locked: nothing more is sent, everything stays; the next pull after unlock uploads', async () => {
-    agents = [localAgent('alice')];
+  it('locked: no member, repository or secret is sent, everything stays; the next pull after unlock uploads', async () => {
+    agents = [localAgent('alice', { gitRepos: ['https://github.com/acme/shop'] })];
     credentialSet('A_KEY', VALUE, true, 'allow');
     credentialSet('B_KEY', VALUE, true, 'allow');
     cloud.setLocked(true);
     await start();
-    expect(cloud.writes).toHaveLength(1);
-    expect(cloud.writes[0].route).toBe('members');
+    await handle!.pull();
+    expect(cloud.writes).toEqual([]);
     expect(localNames()).toEqual(expect.arrayContaining(['A_KEY', 'B_KEY']));
     expect(logs.filter((l) => l.includes('workspace is locked'))).toHaveLength(1);
     cloud.setLocked(false);
     await handle!.pull();
     expect(localNames()).not.toContain('A_KEY');
     expect(cloud.members.size).toBe(1);
+    expect(cloud.writes.map((w) => w.route)).toEqual(expect.arrayContaining(['members', 'repositories', 'secrets']));
+  });
+
+  it('an unlock that has ended by the cloud clock holds members back too', async () => {
+    agents = [localAgent('alice')];
+    cloud.setReportedLock({ unlocked: true, until: 1 });
+    await start();
+    expect(cloud.writes).toEqual([]);
+  });
+
+  it('a cloud that does not report the lock is asked as before: its 403 ends the pass', async () => {
+    agents = [localAgent('alice', { gitRepos: ['https://github.com/acme/shop'] })];
+    credentialSet('A_KEY', VALUE, true, 'allow');
+    cloud.setLocked(true);
+    cloud.setReportedLock('absent');
+    await start();
+    expect(cloud.writes.map((w) => w.route)).toEqual(['members']);
+    expect(localNames()).toContain('A_KEY');
+  });
+
+  it('locked: a member that the workspace has already is still linked, and a rename there still arrives', async () => {
+    agents = [localAgent('alice')];
+    handle = startSync(deps(uploader(), { openSocket: realOpenSocket }));
+    await handle.firstPull;
+    const id = [...cloud.members.keys()][0];
+    cloud.setLocked(true);
+    const m = cloud.members.get(id)!;
+    m.friendlyName = 'renamed-there';
+    m.version = 2;
+    agents.push(localAgent('new-one'));
+    const sent = cloud.writes.length;
+    cloud.signal();
+    await until(() => agents[0].friendlyName === 'renamed-there');
+    expect(cloud.writes).toHaveLength(sent);
   });
 
   it.each([
@@ -1237,9 +1271,9 @@ describe('a member the cloud already has: its id comes from bootstrap', () => {
     await handle!.pull();
     expect(await resolveCommandSecret('PRUNE_M', 'alice-renamed')).toMatchObject({ plaintext: VALUE });
     expect(await resolveCommandSecret('PRUNE_M', 'alice')).toHaveProperty('denied');
-    // The rename went up by cloud id (a PATCH of the name only); nothing was posted or matched again.
+    // The rename went up by cloud id (a PATCH of the name only, after one look at the lock); nothing was posted or matched again.
     expect(cloud.writes.slice(writes)).toEqual([{ method: 'PATCH', route: 'members/m-alice', body: { version: 1, friendlyName: 'alice-renamed' } }]);
-    expect(cloud.hits.bootstrap).toBe(reads);
+    expect(cloud.hits.bootstrap).toBe(reads + 1);
     // A new member that takes the old name is another member: no scope.
     agents = [agents[0], localAgent('alice', { id: 'id-alice-2' } as Partial<Agent>)];
     cloud.faults.push({ route: 'members', mode: 'status', status: 409, code: 'name_taken_on_device' });
@@ -1634,6 +1668,7 @@ describe('member renames, both ways, by cloud id', () => {
     rename('alice2');
     await handle!.pull();
     expect(cloud.members.get(id)!.friendlyName).toBe('alice');
+    expect(patches()).toEqual([]);
     cloud.setLocked(false);
     await handle!.pull();
     expect(cloud.members.get(id)!.friendlyName).toBe('alice2');

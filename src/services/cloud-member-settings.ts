@@ -40,12 +40,19 @@ export function readCloudMemberSettings(file: string = CONFIG()): CloudMemberSet
   };
 }
 
-/** Changes the two settings and keeps everything else of the file. Throws, with nothing written, when the file is damaged. */
-export function writeCloudMemberSettings(change: { mainFolder?: string | null; allowedGit?: string[] }, file: string = CONFIG()): void {
+/**
+ * Changes cloud settings (the two for members, and the switch of the sync) and
+ * keeps everything else of the file. A linked file is changed at its target.
+ * Throws, with nothing written, when the file is damaged or write protected.
+ */
+export function writeCloudMemberSettings(change: { mainFolder?: string | null; allowedGit?: string[]; deviceSync?: boolean }, file: string = CONFIG()): void {
   let text: string | null = null;
+  try { file = fs.realpathSync(file); } catch { /* not there yet */ }
   try { text = fs.readFileSync(file, 'utf-8'); } catch (err: any) { if (err?.code !== 'ENOENT') throw err; }
   let cfg: unknown = {};
   if (text !== null) {
+    // The rename below would replace a write-protected file on Linux and macOS.
+    try { fs.accessSync(file, fs.constants.W_OK); } catch { throw new Error(`${file} is write protected; nothing was changed.`); }
     try { cfg = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { cfg = undefined; }
     if (!isObj(cfg) || (cfg.cloud !== undefined && !isObj(cfg.cloud))) throw new Error(`${file} is not valid; nothing was changed. Repair it first.`);
   }
@@ -53,6 +60,7 @@ export function writeCloudMemberSettings(change: { mainFolder?: string | null; a
   if (change.mainFolder === null) delete cloud.mainFolder;
   else if (change.mainFolder !== undefined) cloud.mainFolder = change.mainFolder;
   if (change.allowedGit) { if (change.allowedGit.length) cloud.allowedGit = change.allowedGit; else delete cloud.allowedGit; }
+  if (change.deviceSync !== undefined) cloud.deviceSync = change.deviceSync;
   const next: Record<string, unknown> = { ...(cfg as Record<string, unknown>), cloud };
   if (Object.keys(cloud).length === 0) delete next.cloud;
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
