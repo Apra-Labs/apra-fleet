@@ -1,0 +1,438 @@
+/**
+ * apra-fleet on the user's PATH (src/cli/user-path.ts), driven through the
+ * install and uninstall commands' own steps with a fake registry and a temp home.
+ * Links are emulated on Windows, where making one needs a privilege; on Linux
+ * and macOS the real file system is used.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { INSTALL_CONFIG_PATH, readInstallConfig, writeInstallConfig, type UserPathRecord } from '../src/cli/config.js';
+import {
+  _registryScripts, _setUserPathDeps, readUserPathRecord, realUserPathRegistry, removeRecordedUserPath, runUserPathStep,
+  type UserPathDeps, type UserPathStepOptions,
+} from '../src/cli/user-path.js';
+
+const WIN_HOST = process.platform === 'win32';
+const FULL: UserPathStepOptions = { packaged: true, member: false, nonDefaultInstance: false };
+const step = (over: Partial<UserPathStepOptions> = {}) => runUserPathStep({ ...FULL, ...over });
+const record = (): UserPathRecord | undefined => readInstallConfig().path;
+
+beforeEach(() => {
+  fs.rmSync(INSTALL_CONFIG_PATH, { force: true });
+  writeInstallConfig('claude', 'all', 'all');
+});
+afterEach(() => _setUserPathDeps(null));
+
+describe('Windows user Path', () => {
+  const HOME = "C:\\Users\\Zo\u00eb O'Neil";
+  const BIN = `${HOME}\\.apra-fleet\\bin`;
+  let reg: { value: string | null; kind: string | null; machinePath: string; writes: number; fail?: string };
+
+  const deps = (over: Partial<UserPathDeps> = {}): UserPathDeps => ({
+    platform: 'win32', env: { USERPROFILE: HOME, PATHEXT: '.EXE;.CMD' }, home: HOME, accountHome: () => HOME, accountShell: () => null,
+    binDir: BIN, fs,
+    registry: {
+      read: () => { if (reg.fail) throw new Error(reg.fail); return { value: reg.value, kind: reg.kind, machinePath: reg.machinePath }; },
+      write: ({ expected, next, kind }) => {
+        expect(expected).toBe(reg.value);
+        reg.value = next; reg.kind = next === null ? null : kind; reg.writes++;
+      },
+    },
+    ...over,
+  });
+  const start = (value: string | null, kind: string | null = 'String') => {
+    reg = { value, kind, machinePath: 'C:\\Windows', writes: 0 };
+    _setUserPathDeps(deps());
+  };
+
+  it.each(['String', 'ExpandString'])('appends to a %s value, keeps its kind and its unexpanded entries, and uninstall restores it', kind => {
+    for (const before of ['%USERPROFILE%\\go\\bin;C:\\Tools', 'C:\\Tools;', '']) {
+      start(before, kind);
+      expect(step()).toEqual({ added: true, notes: [] });
+      expect(reg.value!.startsWith(before)).toBe(true);
+      expect(reg.value!.split(';').filter(Boolean).pop()).toBe(BIN);
+      expect(reg.kind).toBe(kind);
+      expect(removeRecordedUserPath(false)).toMatchObject({ removed: [`${BIN} from your user Path`], failed: [] });
+      expect(reg).toMatchObject({ value: before, kind });
+      fs.rmSync(INSTALL_CONFIG_PATH);
+    }
+  });
+
+  it('creates a missing value as REG_EXPAND_SZ and uninstall deletes it again', () => {
+    start(null, null);
+    expect(step().added).toBe(true);
+    expect(reg).toMatchObject({ value: BIN, kind: 'ExpandString' });
+    removeRecordedUserPath(false);
+    expect(reg.value).toBeNull();
+  });
+
+  it('a second install writes nothing', () => {
+    start('C:\\Tools');
+    step();
+    expect(step()).toEqual({ added: false, notes: [] });
+    expect(reg.writes).toBe(1);
+  });
+
+  it.each([`${BIN.toUpperCase()}\\`, '%USERPROFILE%\\.apra-fleet\\bin', `"${BIN}"`])('an entry made by hand (%s) is enough, and uninstall leaves it', entry => {
+    start(`${entry};C:\\Tools`);
+    expect(step().added).toBe(false);
+    expect(reg.writes).toBe(0);
+    expect(record()).toBeUndefined();
+    expect(removeRecordedUserPath(false).removed).toEqual([]);
+    expect(reg.value).toBe(`${entry};C:\\Tools`);
+  });
+
+  it('uninstall leaves a hand-made spelling next to the entry it added', () => {
+    start('C:\\Tools');
+    step();
+    reg.value = `${BIN}\\;${reg.value}`;
+    removeRecordedUserPath(false);
+    expect(reg.value).toBe(`${BIN}\\;C:\\Tools`);
+  });
+
+  it('an entry the user removed stays removed, is named once, and --path adds it again', () => {
+    start('C:\\Tools');
+    step();
+    reg.value = 'C:\\Tools';
+    expect(step().notes.join()).toContain('--path');
+    expect(step()).toEqual({ added: false, notes: [] });
+    expect(reg.value).toBe('C:\\Tools');
+    expect(step({ flag: 'path' }).added).toBe(true);
+    expect(reg.value).toBe(`C:\\Tools;${BIN}`);
+    // Also when --path is what notices that it is gone.
+    reg.value = 'C:\\Tools';
+    expect(step({ flag: 'path' })).toEqual({ added: true, notes: [] });
+  });
+
+  it('--no-path takes the entry off and later installs respect it, until --path', () => {
+    start('C:\\Tools');
+    step();
+    step({ flag: 'no-path' });
+    expect(reg.value).toBe('C:\\Tools');
+    // The installer of an update gets neither flag; it also rewrites the provider entry.
+    writeInstallConfig('claude', 'all', 'all');
+    expect(step()).toEqual({ added: false, notes: [] });
+    expect(reg.value).toBe('C:\\Tools');
+    expect(step({ flag: 'path' }).added).toBe(true);
+    expect(record()).toEqual({ entry: BIN });
+  });
+
+  it.each<[string, Partial<UserPathStepOptions>, Partial<UserPathDeps>]>([
+    ['a member install', { member: true }, {}],
+    ['an npm or dev install', { packaged: false }, {}],
+    ['another data folder or port', { nonDefaultInstance: true }, {}],
+    ['a redirected home', {}, { accountHome: () => 'C:\\Users\\somebody-else' }],
+    ['an unknown account', {}, { accountHome: () => null }],
+  ])('%s does not touch the registry', (_name, opts, over) => {
+    start('C:\\Tools');
+    _setUserPathDeps(deps({ ...over, registry: { read: () => { throw new Error('read'); }, write: () => { throw new Error('write'); } } }));
+    expect(step(opts)).toEqual({ added: false, notes: [] });
+  });
+
+  it('a member install with --path does, and its next upgrade keeps it', () => {
+    start('C:\\Tools');
+    expect(step({ member: true, flag: 'path' }).added).toBe(true);
+    reg.value = 'C:\\Tools';
+    expect(step({ member: true }).notes.join()).toContain('was taken off');
+  });
+
+  it('a failing registry is one note with the full path, for install and uninstall', () => {
+    start('C:\\Tools');
+    step();
+    reg.fail = 'access denied';
+    const r = step();
+    expect(r.added).toBe(false);
+    expect(r.notes).toEqual([`apra-fleet could not be put on PATH (access denied). Use the full path: ${BIN}\\apra-fleet.exe`]);
+    expect(removeRecordedUserPath(false)).toMatchObject({ removed: [], failed: [expect.stringContaining('access denied')] });
+    // --no-path that could not finish keeps the entry on record for the uninstall.
+    step({ flag: 'no-path' });
+    expect(record()).toEqual({ optOut: true, entry: BIN });
+  });
+
+  it('a write that times out after the value was changed is recorded, so uninstall can take it off', () => {
+    start('C:\\Tools');
+    const base = deps();
+    _setUserPathDeps({ ...base, registry: { read: base.registry.read, write: (c, t) => { base.registry.write(c, t); throw new Error('no answer in time'); } } });
+    expect(step()).toEqual({ added: true, notes: [] });
+    expect(removeRecordedUserPath(false).failed).toEqual([]);
+    expect(reg.value).toBe('C:\\Tools');
+  });
+
+  it('refuses a value that is not text and one that would get too long', () => {
+    start('x', 'MultiString');
+    expect(step().notes.join()).toContain('MultiString');
+    start('x'.repeat(32_760));
+    expect(step().notes.join()).toContain('longer than Windows allows');
+    expect(reg.writes).toBe(0);
+  });
+
+  // Off Windows a Windows folder name cannot lead to a real file.
+  it.runIf(WIN_HOST)('names another apra-fleet that comes first, from the machine Path too', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-'));
+    fs.writeFileSync(path.join(dir, 'apra-fleet.cmd'), '');
+    start('C:\\Tools');
+    reg.machinePath = dir;
+    const r = step();
+    expect(r.notes.join().toLowerCase()).toContain(`another apra-fleet comes first on path: ${path.join(dir, 'apra-fleet.cmd').toLowerCase()}`);
+    expect(r.notes.join()).toContain('npm uninstall -g @apralabs/apra-fleet');
+    expect(r.added).toBe(false);
+    expect(reg.value).toBe(`C:\\Tools;${BIN}`);
+  });
+
+  it('a dry run of the uninstall names the entry and changes nothing', () => {
+    start('C:\\Tools');
+    step();
+    expect(removeRecordedUserPath(true).removed).toHaveLength(1);
+    expect(reg.value).toBe(`C:\\Tools;${BIN}`);
+  });
+
+  it('the real registry runner refuses to work under a test', () => {
+    expect(() => realUserPathRegistry.read(1000)).toThrow('not used in tests');
+    expect(() => realUserPathRegistry.write({ expected: null, next: null, kind: 'String' }, 1000)).toThrow('not used in tests');
+  });
+
+  // The real PowerShell with the registry key replaced by an object in memory.
+  it.runIf(WIN_HOST)('the PowerShell scripts carry any text, keep the kind and refuse a changed value', () => {
+    const KEY_LINE = /^\$k = \[Microsoft\.Win32\.Registry\].*$/m;
+    const run = (script: string, input: unknown, stored: string | null, tail = '') => {
+      expect(script).toMatch(KEY_LINE);
+      const b64 = (t: string) => Buffer.from(t).toString('base64');
+      const fake = `$k = New-Object psobject; $global:stored = if ($env:FAKE_PATH) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:FAKE_PATH)) } else { $null }
+$k | Add-Member ScriptMethod GetValue { $global:stored }
+$k | Add-Member ScriptMethod GetValueKind { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+$k | Add-Member ScriptMethod SetValue { $global:stored = $args[1]; $global:done = 'set ' + $args[0] + ' ' + $args[2] }
+$k | Add-Member ScriptMethod DeleteValue { $global:done = 'delete ' + $args[0] }
+$k | Add-Member ScriptMethod Close { }`;
+      const patched = script.replace(KEY_LINE, () => fake).replace(/^try \{ \[Environment\]::SetEnvironmentVariable.*$/m, '');
+      expect(patched).not.toMatch(/CurrentUser|SetEnvironmentVariable/);
+      return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(patched + tail, 'utf16le').toString('base64')],
+        { input: b64(JSON.stringify(input)), env: { ...process.env, FAKE_PATH: stored === null ? '' : b64(stored) }, encoding: 'utf8', stdio: 'pipe' });
+    };
+    const decode = (s: string) => { const { machinePath: _shown, ...rest } = JSON.parse(Buffer.from(s.trim(), 'base64').toString()); return rest; };
+    const tail = `[Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress @{ v = $global:stored; done = $global:done }))))`;
+    const old = `%USERPROFILE%\\x;C:\\\u4e2d "q" '${'y'.repeat(3000)}`;
+
+    expect(decode(run(_registryScripts.READ_SCRIPT, {}, old))).toEqual({ value: old, kind: 'ExpandString' });
+    expect(decode(run(_registryScripts.READ_SCRIPT, {}, null))).toEqual({ value: null, kind: null });
+    expect(decode(run(_registryScripts.WRITE_SCRIPT, { expected: old, next: `${old};${BIN}`, kind: 'String' }, old, tail)))
+      .toEqual({ v: `${old};${BIN}`, done: 'set Path String' });
+    expect(decode(run(_registryScripts.WRITE_SCRIPT, { expected: null, next: BIN, kind: 'ExpandString' }, null, tail)).done).toBe('set Path ExpandString');
+    expect(decode(run(_registryScripts.WRITE_SCRIPT, { expected: BIN, next: null, kind: 'ExpandString' }, BIN, tail)).done).toBe('delete Path');
+    expect(() => run(_registryScripts.WRITE_SCRIPT, { expected: 'a', next: 'b', kind: 'String' }, 'A', tail)).toThrow(/changed by another program/);
+  });
+});
+
+/** The file calls with links kept in memory, for a Windows host. */
+function fsWithFakeLinks(): UserPathDeps['fs'] {
+  const links = new Map<string, string>();
+  return {
+    ...fs,
+    lstatSync: ((p: string) => (links.has(p) ? { isSymbolicLink: () => true, isFile: () => false, nlink: 1 } : fs.lstatSync(p))) as any,
+    readlinkSync: ((p: string) => links.get(p) ?? fs.readlinkSync(p)) as any,
+    symlinkSync: ((target: string, p: string) => { links.set(p, target); }) as any,
+    unlinkSync: ((p: string) => { if (!links.delete(p)) fs.unlinkSync(p); }) as any,
+  };
+}
+
+/** A POSIX-shaped name of a temp folder; on Windows it works while the temp folder is on the current drive. */
+const posixTmp = os.tmpdir().replace(/^[A-Za-z]:/, '').replace(/\\/g, '/');
+const usable = !WIN_HOST || path.parse(os.tmpdir()).root.toLowerCase() === path.parse(process.cwd()).root.toLowerCase();
+
+describe.runIf(usable)('Linux and macOS', () => {
+  let home: string;
+  let d: UserPathDeps;
+  const at = (...p: string[]) => path.posix.join(home, ...p);
+  const read = (...p: string[]) => fs.readFileSync(at(...p), 'latin1');
+  const LINK = () => at('.local', 'bin', 'apra-fleet');
+  const BINARY = () => at('.apra-fleet', 'bin', 'apra-fleet');
+  const linkTarget = () => d.fs.readlinkSync(LINK());
+  const use = (over: Partial<UserPathDeps>) => { d = { ...d, ...over }; _setUserPathDeps(d); };
+  const shell = (name: string, platform: NodeJS.Platform = 'linux', env: NodeJS.ProcessEnv = {}) =>
+    use({ platform, env: { SHELL: `/bin/${name}`, PATH: '/usr/bin:/bin', ...env } });
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(`${posixTmp}/it's a home-`).replace(/\\/g, '/');
+    fs.mkdirSync(at('.apra-fleet', 'bin'), { recursive: true });
+    fs.writeFileSync(BINARY(), '#!/bin/sh\necho the-installed-one\n', { mode: 0o755 });
+    d = {
+      platform: 'linux', env: {}, home, accountHome: () => home, accountShell: () => null, binDir: at('.apra-fleet', 'bin'),
+      registry: { read: () => { throw new Error('no registry here'); }, write: () => { throw new Error('no registry here'); } },
+      fs: WIN_HOST ? fsWithFakeLinks() : fs,
+    };
+    shell('bash');
+  });
+
+  it('~/.local/bin on PATH: the link only, no start-up file', () => {
+    shell('bash', 'linux', { PATH: `/usr/bin:${home}/.local/bin/` });
+    expect(step()).toEqual({ added: true, notes: [] });
+    expect(linkTarget()).toBe(BINARY());
+    expect(fs.existsSync(at('.bashrc'))).toBe(false);
+    expect(step()).toEqual({ added: false, notes: [] });
+  });
+
+  it('a .bashrc without a final newline: the block gets its own lines, once, and uninstall restores every byte', () => {
+    const before = 'alias ll="ls -l"\n# caf\xe9';
+    fs.writeFileSync(at('.bashrc'), before, 'latin1');
+    expect(step()).toEqual({ added: true, notes: [] });
+    const after = read('.bashrc');
+    expect(after.startsWith(`${before}\n# >>> apra-fleet PATH >>>\n`)).toBe(true);
+    expect(after.endsWith('# <<< apra-fleet PATH <<<\n')).toBe(true);
+    expect(step()).toEqual({ added: false, notes: [] });
+    expect(read('.bashrc')).toBe(after);
+
+    expect(removeRecordedUserPath(false)).toMatchObject({ removed: [`link ${LINK()}`, `apra-fleet block from ${at('.bashrc')}`], failed: [] });
+    expect(read('.bashrc')).toBe(before);
+    expect(() => d.fs.lstatSync(LINK())).toThrow();
+    expect(fs.existsSync(at('.local', 'bin'))).toBe(true);
+  });
+
+  it('text the user put after the block survives an update of the block and the uninstall', () => {
+    fs.writeFileSync(at('.bashrc'), 'one\n');
+    step();
+    const block = read('.bashrc').slice(4);
+    fs.writeFileSync(at('.bashrc'), `one\n${block.replace('case $-', 'old case $-')}two\n`);
+    step();
+    expect(read('.bashrc')).toBe(`one\n${block}two\n`);
+    removeRecordedUserPath(false);
+    expect(read('.bashrc')).toBe('one\ntwo\n');
+  });
+
+  it('zsh: .zshrc is created, in ZDOTDIR when set, and stays (empty) after the uninstall', () => {
+    shell('zsh', 'darwin');
+    step();
+    expect(read('.zshrc')).toContain('.local/bin');
+    removeRecordedUserPath(false);
+    expect(read('.zshrc')).toBe('');
+    fs.rmSync(INSTALL_CONFIG_PATH);
+    shell('zsh', 'darwin', { ZDOTDIR: at('zsh') });
+    step();
+    expect(read('zsh', '.zshrc')).toContain('.local/bin');
+  });
+
+  it('a .zshrc that is a link is not touched; the line to add is printed', () => {
+    fs.writeFileSync(at('dotfile'), 'mine\n');
+    shell('zsh', 'darwin');
+    d.fs.symlinkSync(at('dotfile'), at('.zshrc'));
+    const r = step();
+    expect(r.notes.join()).toContain('.zshrc is a link');
+    expect(r.notes.join()).toContain('export PATH="$PATH:$HOME/.local/bin"');
+    expect(read('dotfile')).toBe('mine\n');
+    expect(record()?.blocks).toBeUndefined();
+  });
+
+  it('macOS bash: an existing .profile is used and never hidden by a new .bash_profile', () => {
+    fs.writeFileSync(at('.profile'), 'mine\n');
+    shell('bash', 'darwin');
+    step();
+    expect(read('.profile')).toMatch(/^mine\n# >>> apra-fleet/);
+    expect(fs.existsSync(at('.bash_profile'))).toBe(false);
+  });
+
+  it('macOS bash without any of the three files: .bash_profile', () => {
+    shell('bash', 'darwin');
+    step();
+    expect(read('.bash_profile')).toContain('.local/bin');
+  });
+
+  it('fish: a file of our own, gone after the uninstall', () => {
+    shell('fish');
+    step();
+    expect(read('.config', 'fish', 'conf.d', 'apra-fleet.fish')).toContain('set -gx PATH $PATH "$HOME/.local/bin"');
+    removeRecordedUserPath(false);
+    expect(fs.existsSync(at('.config', 'fish', 'conf.d', 'apra-fleet.fish'))).toBe(false);
+  });
+
+  it('an unknown shell: the link, and the line to add', () => {
+    shell('tcsh');
+    expect(step().notes.join()).toContain("Add this line to your shell's start-up file");
+    expect(linkTarget()).toBe(BINARY());
+  });
+
+  it('names another apra-fleet that comes first on PATH', () => {
+    fs.mkdirSync(at('npm'));
+    fs.writeFileSync(at('npm', 'apra-fleet'), '', { mode: 0o755 });
+    shell('bash', 'linux', { PATH: `/usr/bin:${at('npm')}` });
+    const r = step();
+    expect(r.notes.join()).toContain(`Another apra-fleet comes first on PATH: ${at('npm', 'apra-fleet')}`);
+    expect(r.added).toBe(false);
+  });
+
+  it('the bin folder put on PATH by hand: no start-up file is edited', () => {
+    shell('bash', 'linux', { PATH: `/usr/bin:${home}/.apra-fleet/bin` });
+    expect(step()).toEqual({ added: true, notes: [] });
+    expect(fs.existsSync(at('.bashrc'))).toBe(false);
+  });
+
+  it('a file of the user at ~/.local/bin/apra-fleet is left alone by install and uninstall', () => {
+    fs.mkdirSync(at('.local', 'bin'), { recursive: true });
+    fs.writeFileSync(LINK(), 'mine');
+    expect(step().notes.join()).toContain('is not our link');
+    removeRecordedUserPath(false);
+    expect(fs.readFileSync(LINK(), 'utf8')).toBe('mine');
+  });
+
+  it('a link that points elsewhere by now is not removed', () => {
+    step();
+    d.fs.unlinkSync(LINK());
+    d.fs.symlinkSync('/opt/mine/apra-fleet', LINK());
+    expect(removeRecordedUserPath(false).removed.join()).not.toContain('link');
+    expect(linkTarget()).toBe('/opt/mine/apra-fleet');
+  });
+
+  it('a link or a block the user removed stays removed until --path', () => {
+    step();
+    fs.writeFileSync(at('.bashrc'), 'mine\n');
+    expect(step().notes.join()).toContain('was taken off');
+    expect(step()).toEqual({ added: false, notes: [] });
+    expect(read('.bashrc')).toBe('mine\n');
+    d.fs.unlinkSync(LINK());
+    expect(step().notes.join()).toContain('was taken off');
+    expect(step()).toEqual({ added: false, notes: [] });
+    expect(() => d.fs.lstatSync(LINK())).toThrow();
+    expect(step({ flag: 'path' }).added).toBe(true);
+    expect(linkTarget()).toBe(BINARY());
+    expect(read('.bashrc')).toMatch(/^mine\n# >>> apra-fleet/);
+  });
+
+  it('a block with one mark missing is never cut', () => {
+    step();
+    const broken = read('.bashrc').replace('# <<< apra-fleet PATH <<<', '');
+    fs.writeFileSync(at('.bashrc'), `${broken}\nmine\n`);
+    expect(step().notes.join()).toContain('incomplete');
+    expect(removeRecordedUserPath(false).failed.join()).toContain('incomplete');
+    expect(read('.bashrc')).toBe(`${broken}\nmine\n`);
+  });
+
+  it('HOME of another account (sudo that keeps HOME): nothing is written', () => {
+    use({ accountHome: () => '/root' });
+    expect(step()).toEqual({ added: false, notes: [] });
+    expect(fs.existsSync(at('.local'))).toBe(false);
+  });
+
+  it('a file system that refuses is a note, not an exception', () => {
+    use({ fs: { ...d.fs, symlinkSync: () => { throw new Error('EROFS: read-only file system'); } } });
+    expect(step()).toEqual({ added: false, notes: [`apra-fleet could not be put on PATH (EROFS: read-only file system). Use the full path: ${BINARY()}`] });
+    expect(record()).toBeUndefined();
+  });
+
+  it.runIf(!WIN_HOST)('a new interactive bash finds the bare name; one that is not interactive is unchanged', () => {
+    fs.writeFileSync(at('.bashrc'), '# mine');
+    step();
+    const bash = (...args: string[]) => execFileSync('/bin/bash', [...args, 'command -v apra-fleet && apra-fleet; echo "[$PATH]"'],
+      { env: { HOME: home, PATH: '/usr/bin:/bin' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const found = bash('--rcfile', at('.bashrc'), '-i', '-c');
+    expect(found).toContain('the-installed-one');
+    expect(found).toContain(`[/usr/bin:/bin:${home}/.local/bin]`);
+    expect(bash('--rcfile', at('.bashrc'), '-c')).toContain('[/usr/bin:/bin]');
+  });
+
+  it('a damaged record is ignored, not trusted', () => {
+    const cfg = readInstallConfig() as any;
+    cfg.path = { entry: 7, link: ['x'], blocks: [{ nofile: 1 }, null], removedByUser: 'x' };
+    fs.writeFileSync(INSTALL_CONFIG_PATH, JSON.stringify(cfg));
+    expect(readUserPathRecord()).toEqual({});
+  });
+});
