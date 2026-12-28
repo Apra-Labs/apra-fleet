@@ -45,6 +45,8 @@ const MAX_ANSWER_BYTES = 256 * 1024;
 const RETRY_AFTER_MAX_MS = 60 * 60 * 1000;
 /** A git server that did not answer is asked again this soon at the earliest. */
 const ASK_SERVER_AGAIN_MS = 60_000;
+/** After a restart the device has its secrets again within this time; an order that has begun waits no longer for one. */
+const SECRET_WAIT_MS = 10 * 60_000;
 /** The process that works says so this often; one that did not for as long as RUN_STALE_MS is gone. */
 const RUN_TOUCH_MS = 10_000;
 const RUN_STALE_MS = 90_000;
@@ -166,6 +168,8 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     later: new Map<string, number>(),
     /** orderIds for which the value route was asked, until an entry of the secret is seen. */
     asked: new Set<string>(),
+    /** orderId -> since when a creation that has begun waits for its secret. */
+    secretSince: new Map<string, number>(),
     /** The list, or a report, is to be tried again. */
     again: false,
   });
@@ -258,7 +262,7 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       // "Try again" may only make it anew when no heartbeat names it any more.
       if (e.told.state === 'refused' && e.told.onDevice === false && log.ofMember(e.memberId).some((x) => x.registered)) await deps.heartbeat?.().catch(() => {});
       const r = await send(e, e.told);
-      if (r.kind !== 'again') change(orderId, { reported: true });
+      if (r.kind !== 'again') change(orderId, { reported: true, ...(r.kind === 'not-taken' ? { notTaken: true as const } : {}) });
     }
 
     async function end(orderId: string, state: 'applied' | 'refused', told: MemberOrderReport, over: Partial<MemberOrderEntry> = {}): Promise<void> {
@@ -331,7 +335,7 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
   async function takeOne(s: Session, orderId: string, memberId: string, listedAs: unknown, payload: unknown): Promise<void> {
     const { log, mine } = s;
     const known = log.get(orderId);
-    if (known && (known.state === 'applied' || known.state === 'refused')) { if (known.reported) s.change(orderId, { reported: false }); return; }
+    if (known && (known.state === 'applied' || known.state === 'refused')) { if (known.reported && !known.notTaken) s.change(orderId, { reported: false }); return; }
     if (known && known.state === 'over') return;
     if (known && hasBegunRecord(known)) {
       let same = false;
@@ -548,18 +552,22 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     const isPlaced = (): boolean => { const e = s.get(orderId); return e.placing !== undefined && device.folderId(folder) === e.placing; };
 
     if (await step('check')) return;
-    const { secret, wait, refused } = await secretFor(s, orderId, args);
-    // From here on never a wait without end.
-    const noSecret = refused ?? wait;
+    const { secret, wait, refused, soon } = await secretFor(s, orderId, args);
+    // From here on never a wait without end: only for what comes by itself, and not for long.
+    if (soon && !mine.secretSince.has(orderId)) mine.secretSince.set(orderId, mono());
+    const mayCome = soon === true && mono() - mine.secretSince.get(orderId)! < SECRET_WAIT_MS;
+    const noSecret = refused ?? (mayCome ? undefined : wait);
     const placed = isPlaced();
     const checked: Checked = await device.checkAdd(args, s.join(), secret, placed);
     let agent = checked.place === 'made' ? (device.find(args.memberId, s.join()) as { agent?: import('../types.js').Agent }).agent : undefined;
     // For a member that has its sign-in already the secret is not needed any more.
-    const findings = [...checked.findings, ...(noSecret && !(agent && device.signedIn(agent, args)) ? [noSecret] : [])];
+    const needed = !(agent && device.signedIn(agent, args));
+    const findings = [...checked.findings, ...(noSecret && needed ? [noSecret] : [])];
     if (findings.length) {
       if (agent) { if (!over()) await s.refuse(orderId, findings, 'check'); } else await fail('check', findings);
       return;
     }
+    if (wait && needed) { await waitFor('check', wait); return; }
     if (checked.waiting && !(placed && checked.waiting.code === 'server_unreachable')) { await waitFor('check', checked.waiting); return; }
     for (const n of checked.notes) note(n);
 
@@ -722,13 +730,13 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
 
   // --- The secret ---
 
-  /** The value of the order's secret; or why there is none, and whether that passes. */
-  async function secretFor(s: Session, orderId: string, args: AddMemberArgs): Promise<{ secret?: OrderSecret; wait?: Reason; refused?: Reason }> {
+  /** The value of the order's secret; or why there is none, and whether that passes. `soon`: the device gets it by itself. */
+  async function secretFor(s: Session, orderId: string, args: AddMemberArgs): Promise<{ secret?: OrderSecret; wait?: Reason; refused?: Reason; soon?: boolean }> {
     if (!args.git) return {};
     const { secretId } = args.git;
     const { mine } = s;
     const wait = reason('git_secret_missing', 'the device does not have the git credential yet');
-    if (!deps.secrets.manifestKnown()) return { wait };
+    if (!deps.secrets.manifestKnown()) return { wait, soon: true };
     const { entry, detached } = deps.secrets.secretById(secretId);
     if (entry && Array.isArray(entry.members) && entry.members.includes(args.memberId)) {
       mine.asked.delete(orderId);
@@ -736,7 +744,7 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       if (entry.expiresAt !== null && entry.expiresAt <= now()) return { refused: reason('git_secret_expired', 'the git credential has expired; give it a new value in the console') };
       const v = deps.secrets.usableValue(secretId);
       if (v) return { secret: { value: v.value, from: { id: entry.id, name: entry.name, valueVersion: v.valueVersion, workspaceId: mine.c!.workspaceId, deviceId: mine.c!.deviceId, ...(entry.expiresAt !== null ? { expiresAt: entry.expiresAt } : {}) } } };
-      return { wait: detached ? reason('git_secret_missing', 'the git credential was detached on this device; it cannot be used here') : wait };
+      return detached ? { wait: reason('git_secret_missing', 'the git credential was detached on this device; it cannot be used here') } : { wait, soon: true };
     }
     if (!mine.asked.has(orderId)) {
       // The list leaves an expired one out: only this answer says why. The value of a 200 is not looked at.

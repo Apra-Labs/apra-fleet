@@ -167,6 +167,24 @@ describe('a creation', () => {
     expect(rig.clones).toHaveLength(clones);
   }, 60_000);
 
+  it('gets the backlog with the git sign-in that it was given right before', async () => {
+    const o = rig.give('addMember', { backlog: { prefix: 'acme' } });
+    await rig.list(rig.start());
+    expect(rig.last(o)).toMatchObject({ state: 'applied' });
+    expect(rig.beads.some((c) => c.includes('bootstrap') && !c.includes('--dry-run'))).toBe(true);
+    expect(new Set(rig.beadsSignIn)).toEqual(new Set(['sec-1']));
+  }, 60_000);
+
+  it('never sends a final report again that the cloud did not accept', async () => {
+    const o = rig.give('addMember');
+    const m = rig.start();
+    rig.fault = (_w, b) => (b?.state === 'applied' ? new Response('{"error":{"code":"bad_args"}}', { status: 400 }) : undefined);
+    for (let i = 0; i < 3; i++) await rig.list(m);
+    expect(rig.reports.filter((r) => r.body.state === 'applied')).toEqual([]);
+    expect(rig.requests.filter((r) => r.endsWith('/outcome')).length).toBe(rig.reports.length + 1);
+    expect(rig.log().get(o.orderId)).toMatchObject({ state: 'applied', reported: true });
+  }, 60_000);
+
   it('changes nothing of a member that is linked and that no order made', async () => {
     addAgent({ id: 'own', friendlyName: 'mine', agentType: 'local', workFolder: rig.root, createdAt: '', cloudMember: { id: MEM, deviceId: rig.creds.deviceId } } as any);
     const before = JSON.stringify(getAllAgents());
@@ -386,6 +404,34 @@ describe('a crash at any write', () => {
       expect(fs.readdirSync(rig.main)).toEqual([]);
     }
   }, 90_000);
+
+  /** Ends during the checkout, and starts again while the device does not have its secrets yet. */
+  const half = async (without: 'manifestKnown' | 'valueThere') => {
+    const o = rig.give('addMember');
+    const first = rig.start();
+    const move = rig.device.moveFolder;
+    rig.device.moveFolder = async (from, to) => { await move(from, to); first.stop(); throw new Error('the process ends here'); };
+    await rig.list(first);
+    rig[without] = false;
+    const m = rig.start();
+    await rig.list(m);
+    expect(rig.last(o)).toMatchObject({ state: 'begun', waiting: { code: 'git_secret_missing' } });
+    expect(fs.existsSync(target())).toBe(true);
+    return { o, m };
+  };
+  it.each(['manifestKnown', 'valueThere'] as const)('goes on when the device has its secrets again: %s', async (without) => {
+    const { o, m } = await half(without);
+    rig[without] = true;
+    await rig.list(m);
+    expect(rig.last(o)).toEqual({ state: 'applied', workFolder: target(), madeByOrder: true });
+    expect(rig.clones).toHaveLength(1);
+  }, 60_000);
+  it('waits for them ten minutes at most, then undoes what it made', async () => {
+    const { o, m } = await half('manifestKnown');
+    for (let i = 0; i < 11; i++) await rig.list(m);
+    expect(rig.last(o)).toMatchObject({ state: 'refused', code: 'git_secret_missing', onDevice: false });
+    expect(fs.readdirSync(rig.main)).toEqual([]);
+  }, 60_000);
 
   it('while a checkout is undone: the rest of it is never put in place', async () => {
     const o = rig.give('addMember');

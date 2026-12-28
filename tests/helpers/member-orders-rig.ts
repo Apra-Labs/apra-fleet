@@ -51,7 +51,11 @@ export async function createRig() {
     trouble: null as GitTrouble | null, probeTrouble: null as GitTrouble | null,
     /** Runs while a clone does. */
     during: null as ((signal?: AbortSignal) => Promise<void>) | null,
+    /** What the device knows of its secrets, as right after a start. */
+    manifestKnown: true, valueThere: true,
     beats: 0, beads: [] as string[], beadsWork: true,
+    /** The git sign-in that the member had at each backlog command in its folder. */
+    beadsSignIn: [] as (string | undefined)[],
     writes: 0, stopAtWrite: 0,
     device: {} as MemberDevice,
 
@@ -94,6 +98,7 @@ export async function createRig() {
         cloneUse: async () => rig.use,
         beads: async (agent, command) => {
           rig.beads.push(command);
+          if (agent.id) rig.beadsSignIn.push(agent.vcsCredentials?.github?.cloudSecret?.id);
           const db = path.join(agent.workFolder, '.beads', 'embeddeddolt');
           if (command === BEADS_COMMANDS.version) return { code: 0, stdout: `bd version ${BEADS_VERSION.replace(/^v/, '')}` };
           if (command.includes('--dry-run')) return { code: 0, stdout: JSON.stringify({ has_existing: fs.existsSync(db), action: 'sync' }) };
@@ -106,9 +111,9 @@ export async function createRig() {
       const m = createMemberOrders({
         fetch: rig.fetch, readCredentials: () => rig.creds, log: (l) => { rig.lines.push(l); }, device: rig.device, dir: data, now: () => rig.clock, monotonic: () => rig.mono, syncOn: () => true,
         secrets: {
-          manifestKnown: () => true,
+          manifestKnown: () => rig.manifestKnown,
           secretById: (id) => (rig.entry?.id === id ? { entry: rig.entry, detached: false, listed: true } : { detached: false, listed: false }),
-          usableValue: (id) => (rig.entry?.id === id ? { value: TOKEN, valueVersion: 1 } : null),
+          usableValue: (id) => (rig.valueThere && rig.entry?.id === id ? { value: TOKEN, valueVersion: 1 } : null),
         },
         heartbeat: async () => { rig.beats++; },
         write: (file, d) => {

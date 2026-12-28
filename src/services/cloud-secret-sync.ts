@@ -983,16 +983,17 @@ export function beadsSecretValues(store: CloudSecretStore, readCreds: () => Devi
 /** The sprint and member orders of this device. Loaded at once only when it took one before. */
 const deviceOrders = (log: (msg: string) => void, store: CloudSecretStore): CloudOrders => lazyOrders(async () => {
   const [{ createCloudOrders }, { createDeviceOrderRunner }] = await Promise.all([import('./cloud-orders.js'), import('./cloud-order-device.js')]);
-  return createCloudOrders({ fetch: (...a) => globalThis.fetch(...a), readCredentials: readDeviceCredentials, log, runner: createDeviceOrderRunner(log), members: { there: memberOrdersThere, load: () => loadMemberOrders(log, store) } });
+  const orders: CloudOrders = createCloudOrders({ fetch: (...a) => globalThis.fetch(...a), readCredentials: readDeviceCredentials, log, runner: createDeviceOrderRunner(log), members: { there: memberOrdersThere, load: () => loadMemberOrders(log, store, orders) } });
+  return orders;
 }, log, memberOrdersThere() || fs.existsSync(path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, 'cloud-orders.json')));
 const memberOrdersThere = (): boolean => fs.existsSync(path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, 'cloud-member-orders.json'));
 
-async function loadMemberOrders(log: (msg: string) => void, store: CloudSecretStore): Promise<MemberOrders> {
+async function loadMemberOrders(log: (msg: string) => void, store: CloudSecretStore, orders: CloudOrders): Promise<MemberOrders> {
   const [{ createMemberOrders }, { createMemberDevice }, { realHeartbeatDeps, sendHeartbeatOnce }] = await Promise.all([import('./cloud-member-orders.js'), import('./cloud-member-device.js'), import('./cloud-device.js')]);
   return createMemberOrders({
     fetch: (...a) => globalThis.fetch(...a), readCredentials: readDeviceCredentials, log, device: createMemberDevice({ log }), secrets: store,
     registered: (cloudId, localId) => store.rememberMember(cloudId, localId),
-    heartbeat: () => sendHeartbeatOnce(realHeartbeatDeps(log)),
+    heartbeat: () => sendHeartbeatOnce(realHeartbeatDeps(log, undefined, undefined, orders)),
   });
 }
 

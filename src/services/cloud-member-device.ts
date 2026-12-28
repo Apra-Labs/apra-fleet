@@ -36,7 +36,7 @@ import { remoteKey } from './cloud-sprint-sync.js';
 import { inFlightAgents } from './in-flight-agents.js';
 import { probeLlmAuthStatus } from './llm-auth-label.js';
 import { ownWork } from './member-busy.js';
-import { getAgent, getAllAgents, updateAgent } from './registry.js';
+import { getAgent, getAllAgents } from './registry.js';
 import { readMemberStatus } from './statusline.js';
 import { getStrategy } from './strategy.js';
 import { takeAwayCloudSignIns } from './vcs-cloud-sign-in-removal.js';
@@ -94,7 +94,9 @@ export function createMemberDevice(deps: MemberDeviceDeps) {
   const cloneUse = deps.cloneUse ?? createCloneUseCheck();
   const hostOf = deps.hostOf ?? gitHostOf;
   // The member's own sign-in, as in every command of the member.
-  const beads = deps.beads ?? beadsMemberRunner((agent) => (cmd, ms, max) => getStrategy(agent).execCommand(vcsGitEnvPrefix(agent) + cmd, ms, max));
+  const run = deps.beads ?? beadsMemberRunner((agent) => (cmd, ms, max) => getStrategy(agent).execCommand(vcsGitEnvPrefix(agent) + cmd, ms, max));
+  // As it is registered now: the sign-in is written after the member was read.
+  const beads: NonNullable<MemberDeviceDeps['beads']> = (agent, cmd, ms) => run(getAgent(agent.id) ?? agent, cmd, ms);
 
   const os = (): NonNullable<Agent['os']> => (process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux');
   /** A folder of this computer that no member has (yet), for what is asked in it. */
@@ -398,7 +400,5 @@ export function createMemberDevice(deps: MemberDeviceDeps) {
       if (!gone) deps.log(`cloud member orders: member ${agent.id} was not removed: ${said.replace(/[^\x20-\x7e]+/g, ' ').slice(0, 300)}`);
       return gone;
     },
-    /** An ordinary member of this device from now on. */
-    release(agent: Agent): void { updateAgent(agent.id, { cloudMember: undefined, cloudOrder: undefined }); },
   };
 }

@@ -69,6 +69,8 @@ export interface MemberOrderEntry {
   told?: MemberOrderReport;
   /** An end state the cloud has, or does not want any more. */
   reported: boolean;
+  /** The cloud did not accept the last report (400): the same one is never sent again. */
+  notTaken?: true;
 
   // Written with `applying`: all that is needed to go on without the order.
   /** SHA-256 of the canonical JSON of the verified {body, sig, kid}. */
