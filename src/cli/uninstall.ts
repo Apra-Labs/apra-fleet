@@ -10,6 +10,7 @@ import type { LlmProvider } from '../types.js';
 import { agentInstallRecordPath, isApraFleetRunning, loadAgentAssets } from './install.js';
 import { installedAgentRelPath } from './agent-transform.js';
 import { getServiceManager } from '../services/service-manager/index.js';
+import { clearKbRulesNotes } from '../services/knowledge/kb-rules-notice.js';
 import {
   SUPERVISOR_WINDOWS_TASK_NAME,
   cleanupSupervisorService,
@@ -1014,6 +1015,7 @@ Options:
     }
     // Note: we don't remove FLEET_BASE/data to preserve logs/registry if user reinstalls.
     // But we should remove the install-config.json if it was a full uninstall.
+    clearKbRulesNotes(); // about rules that nothing sends any more
     const configPath = path.join(FLEET_BASE, 'data', 'install-config.json');
     if (fs.existsSync(configPath)) {
       try { fs.unlinkSync(configPath); } catch (e) { removalFailures.push({ path: configPath, error: e }); }

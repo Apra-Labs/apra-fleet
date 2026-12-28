@@ -40,6 +40,7 @@ import {
   CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_FULL_INSTALL_CODE, readMemberInstallMarker, memberHostRefusalText,
 } from './install-guard.js';
 import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, realFleetSeProbes, installFleetSeTarget, IGNORE_RUNNING_SPRINTS_FLAG, type FleetSeProbes } from './fleet-se-guard.js';
+import { clearKbRulesNotes, saveKbRulesNote, type KbRulesNote } from '../services/knowledge/kb-rules-notice.js';
 import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, SERVICE_NOTICE_PATH } from '../services/service-notice.js';
 import { convertClaudeAllowToAgyPermissions, formatAgyPermissionRules } from '../providers/agy.js';
 import { isPidAlive, isApraFleetProcess } from '../utils/process-utils.js';
@@ -477,11 +478,11 @@ const BARE_NODE_NOTE = "no space-free path to node (no 8.3 short name), so it ru
  * that their other clients get the rules too. Not for a user who had turned
  * the rules off (claudeKbRulesOff). Never throws.
  */
-export function keepKbRulesForInterimUser(interimEnabled: boolean, rulesOff = false, note: (text: string) => void = console.log): void {
+export function keepKbRulesForInterimUser(interimEnabled: boolean, rulesOff = false, note: KbRulesNote = (_kind, text) => console.log(text)): void {
   if (!interimEnabled || rulesOff || !claudeKbBuiltinOnDisk() || kbConfigPresent()) return;
   try {
     if (writeEmptyKbConfigIfAbsent()) {
-      note([
+      note('kept', [
         `[!] Your KB usage rules from the ${CLAUDE_KB_INTERIM_ID} plugin are kept.`,
         '    - apra-fleet now sends them itself, so your other AI clients get them too, not only Claude Code.',
         '    - They cost about 500 tokens per session.',
@@ -491,7 +492,7 @@ export function keepKbRulesForInterimUser(interimEnabled: boolean, rulesOff = fa
       ].join('\n'));
     }
   } catch (err) {
-    note([
+    note('not-kept', [
       `[!] Your KB usage rules from the ${CLAUDE_KB_INTERIM_ID} plugin could not be kept: Claude Code no longer gets them.`,
       `    - Reason: could not write the KB config ${KB_CONFIG_PATH} (${err instanceof Error ? err.message : String(err)}).`,
       '    - To get them back, fix that and run: apra-fleet kb profile full',
@@ -505,12 +506,12 @@ export function keepKbRulesForInterimUser(interimEnabled: boolean, rulesOff = fa
  * get them from the server instead, which cannot see that switch: turn them off
  * there too. Returns whether the rules are off. Never throws.
  */
-export function keepKbRulesOff(note: (text: string) => void = console.log): boolean {
+export function keepKbRulesOff(note: KbRulesNote = (_kind, text) => console.log(text)): boolean {
   let off = false;
   try {
     off = claudeKbRulesOff(getProviderInstallConfig('claude'));
     if (off && turnKbUsageRulesOff()) {
-      note([
+      note('off', [
         '[!] Your KB usage rules stay off, as you had set for the fleet-kb plugin in Claude Code.',
         '    - They are off in every AI client now, because apra-fleet would send them to all of them.',
         '    - This file keeps them off:',
@@ -519,7 +520,7 @@ export function keepKbRulesOff(note: (text: string) => void = console.log): bool
       ].join('\n'));
     }
   } catch (err) {
-    note([
+    note('off-unknown', [
       '[!] Could not check whether you had turned the KB usage rules off, or could not keep them off.',
       `    - Reason: ${err instanceof Error ? err.message : String(err)}`,
       '    - apra-fleet may send them to every AI client. To stop them, create this empty file:',
@@ -2321,12 +2322,14 @@ ${manualStopHint(pidsAfterStop)}
   // --- Step 4: Configure hooks + statusline in settings.json ---
   let claudeModResult: ClaudeModResult | null = null;
   // For every provider: the server's rules reach Claude Code whichever client this install is for.
-  // Said in full at the end, below the summary: this step scrolls away. The
-  // short line stays here in case a later step fails.
+  // Said in full at the end, below the summary: this step scrolls away. Saved
+  // at once, so a service verb shows it when this install stops early or has
+  // no console; said in full here when it cannot be saved.
   const kbRulesNotes: string[] = [];
-  const noteKbRules = (text: string): void => {
+  const noteKbRules: KbRulesNote = (kind, text) => {
+    if (!saveKbRulesNote(kind, text)) { console.log(text); return; }
     kbRulesNotes.push(text);
-    console.log('    [!] Your KB usage rules: see the note at the end of this output.');
+    console.log("    [!] Your KB usage rules: see the note at the end of this output. If the install stops early, 'apra-fleet status' shows it.");
   };
   const rulesOff = memberMode ? false : keepKbRulesOff(noteKbRules);
   for (const { llm, paths } of targets) {
@@ -3093,6 +3096,7 @@ Apra Fleet ${serverVersion} installed successfully for ${targetNames}.
 
 ${instructions}${forceNote}${accessNote}${kbRulesNotes.map((n) => `\n\n${n}`).join('')}
 `);
+  if (kbRulesNotes.length > 0 && process.stdout.isTTY) clearKbRulesNotes(); // shown now
 
   if (beadsResult.state === 'version-mismatch') {
     // Last line on stderr, so a caller that keeps only the output tail (the

@@ -448,6 +448,108 @@ describe('install --llm claude: fleet-kb', () => {
       }
     });
 
+    describe('the note reaches a person', () => {
+      const NOTICE = () => path.join(FLEET_BASE, 'data', 'kb-rules-notice.json');
+      const POINTER = "see the note at the end of this output. If the install stops early, 'apra-fleet status' shows it.";
+      /** What `apra-fleet status` prints on stderr first, before it asks for the server. */
+      async function status(): Promise<string> {
+        const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+        err.mockClear();
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        const { runStatus } = await import('../src/cli/status.js');
+        await runStatus([]).catch(() => {});
+        return err.mock.calls.map((c) => c.join(' ')).join('\n');
+      }
+      async function onConsole<T>(isTTY: boolean, fn: () => Promise<T>): Promise<T> {
+        const had = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+        Object.defineProperty(process.stdout, 'isTTY', { value: isTTY, configurable: true });
+        try { return await fn(); } finally {
+          if (had) Object.defineProperty(process.stdout, 'isTTY', had); else delete (process.stdout as any).isTTY;
+        }
+      }
+      async function upgrade(isTTY = false): Promise<string> {
+        writeSettings({ enabledPlugins: { 'fleet-kb@apra': true } });
+        fakeClaude();
+        return onConsole(isTTY, runClaudeInstall);
+      }
+
+      it('install without a console: the next status shows it once, not twice', async () => {
+        const out = await upgrade();
+        expect(out).toContain(POINTER);
+        expect((await status()).split(RULES_KEPT)).toHaveLength(2);
+        expect(await status()).not.toContain('KB usage rules');
+        expect(fs.existsSync(NOTICE())).toBe(false);
+      });
+
+      it('install on a console printed it: status does not repeat it', async () => {
+        expect(await upgrade(true)).toContain(RULES_KEPT);
+        expect(await status()).not.toContain('KB usage rules');
+      });
+
+      it('a later step fails, also on a console: only the pointer line was printed, and status shows the note', async () => {
+        writeSettings({ enabledPlugins: { 'fleet-kb@apra': true } });
+        fakeClaude();
+        const lines: string[] = [];
+        vi.spyOn(console, 'log').mockImplementation((...a) => {
+          lines.push(a.join(' '));
+          if (/^ {2}\[5\//.test(lines.at(-1)!)) throw new Error('step 5 fails');
+        });
+        await onConsole(true, () => expect(install.runInstall(['--llm', 'claude', '--skill', 'none', '--workflows', 'none'])).rejects.toThrow('step 5 fails'));
+        expect(lines.join('\n')).toContain(POINTER);
+        expect(lines.join('\n')).not.toContain(RULES_KEPT);
+        expect((await status()).split(RULES_KEPT)).toHaveLength(2);
+      });
+
+      it('the Windows service step, which clears or replaces the service notice, leaves it alone', async () => {
+        const { WindowsServiceManager } = await import('../src/services/service-manager/windows.js');
+        const { writeServiceNotice, SERVICE_NOTICE_PATH } = await import('../src/services/service-notice.js');
+        expect(SERVICE_NOTICE_PATH.startsWith(FLEET_BASE)).toBe(true);
+        await upgrade();
+        writeServiceNotice('old service guidance');
+        const svc = new WindowsServiceManager(() => '', path.join(FLEET_BASE, 'svc', 'service.bat'), {
+          runReg: () => '', env: { SystemRoot: 'C:\\Windows' }, whoami: () => 'HOST\\u', probeWsh: () => true,
+        });
+        expect(await svc.register('/x/apra-fleet', [], path.join(FLEET_BASE, 'svc', 'log.txt'))).toBe('created');
+        writeServiceNotice('new service guidance');
+        const out = await status();
+        expect(out).not.toContain('old service guidance');
+        expect(out).toContain('new service guidance');
+        expect(out).toContain(RULES_KEPT);
+      });
+
+      it('a note that is no longer true is dropped: rules turned off since', async () => {
+        await upgrade();
+        fs.writeFileSync(RULES_OFF(), '');
+        expect(await status()).not.toContain('KB usage rules');
+        fs.rmSync(RULES_OFF());
+        expect(await status()).not.toContain('KB usage rules'); // dropped, not postponed
+      });
+
+      it('could not keep the rules off: says so, why, and how to stop them; status shows it once', async () => {
+        writeSettings({ env: { FLEET_KB_HOOK: 'off' } });
+        const dir = path.dirname(RULES_OFF());
+        fs.mkdirSync(path.dirname(dir), { recursive: true });
+        fs.writeFileSync(dir, 'a file where the folder should be');
+        fakeClaude();
+        const HEAD = '[!] Could not check whether you had turned the KB usage rules off, or could not keep them off.';
+        const out = await onConsole(false, runClaudeInstall);
+        const note = out.slice(out.indexOf(HEAD));
+        expect(out.split(HEAD)).toHaveLength(2);
+        expect(note).toContain('    - Reason: ');
+        expect(note).toContain(`To stop them, create this empty file:\n      ${RULES_OFF()}\n`);
+        expect((await status()).split(HEAD)).toHaveLength(2);
+        expect(await status()).not.toContain(HEAD);
+      });
+
+      it('nobody else gets a notice file', async () => {
+        writeSettings({});
+        fakeClaude();
+        const out = await runClaudeInstall();
+        expect(out).not.toContain('KB usage rules');
+        expect(fs.existsSync(NOTICE())).toBe(false);
+      });
+    });
+
     it('not written: interim listed but disabled, not listed at all, or the built-in copy never laid out', async () => {
       writeSettings({ enabledPlugins: { 'fleet-kb@apra': false } });
       fakeClaude();

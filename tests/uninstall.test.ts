@@ -341,6 +341,15 @@ describe('uninstall', () => {
     expect(saved.defaultModel).toBe('custom-model');
   });
 
+  it('a full uninstall drops a pending note about the KB rules; a partial one keeps it', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const dropped = () => vi.mocked(fs.rmSync).mock.calls.some(([p]) => String(p).endsWith('kb-rules-notice.json'));
+    await runUninstall(['--llm', 'claude', '--yes']);
+    expect(dropped()).toBe(false);
+    await runUninstall(['--yes']);
+    expect(dropped()).toBe(true);
+  });
+
   it('migrates old install-config format', async () => {
     // Mock old format
     vi.spyOn(fs, 'readFileSync').mockImplementation((p: any) => {
