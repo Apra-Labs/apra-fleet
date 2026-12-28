@@ -674,6 +674,33 @@ the computer itself work the same with and without orders, and the cloud never e
 - Without a joined workspace, or with `cloud.deviceSync` off, no order is asked for and there are no
   such files. A joined computer with `cloud.deviceSync` off says so in its heartbeat.
 
+**Member orders.** An owner or admin of the workspace can create a member on this computer from the
+cloud console, and remove one that was created so. It takes three things, all set on this computer:
+
+| Needed | How |
+|---|---|
+| The computer is joined and `cloud.deviceSync` is on | as for sprint orders |
+| The main folder: every ordered member gets its folder directly below it | `apra-fleet cloud main-folder <path>`; without a path it shows it |
+| The git server and account, unless another local member already has a checkout from it | `apra-fleet cloud allow-git <host>/<account>` |
+
+- **Create.** Everything is checked first and nothing is written; what is wrong is reported in one
+  answer. Then the repository is checked out beside its place, moved there when complete, the member
+  is registered, gets its git sign-in from the cloud secret of the order, and its backlog when the
+  project has one. A checkout of the same repository that is there already is used as it is.
+- **Unattended.** The console can ask for `auto` at most, never for `dangerous`.
+- **Git.** The check and the checkout use only the secret of the order: no other sign-in, helper,
+  hook or prompt of this computer. The token is on no command line and in no log, report or address.
+- **Failure.** What an order made is taken away again when it fails before the member is registered.
+  After that the member stays, and a new order goes on with the step that is missing. A crash in
+  between is finished or undone at the next start.
+- **Remove.** Only a member that an order created during the present join. Its folder is deleted only
+  when the order says so, and never when it is not directly below the main folder, another member
+  works in it, or a running sprint uses it. Links in it are deleted, not followed.
+- Members that were registered on this computer are never changed or removed by an order.
+- The orders are written to `cloud-member-orders.json`, and the highest order number of each member to
+  `cloud-order-numbers.json`, both in the data dir and only once there was such an order. While one of
+  them cannot be read, no member order is carried out. Sprint orders do not depend on them.
+
 ---
 
 ## Live secrets
