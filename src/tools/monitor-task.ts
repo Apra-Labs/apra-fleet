@@ -35,19 +35,31 @@ function errMessage(err: unknown): string {
  * So: snapshot the wrapper's direct children, kill the wrapper (ends the
  * retry loop), then kill the snapshotted child trees, which would otherwise
  * be orphaned. taskkill /T is not used: it does not guarantee that order.
+ *
+ * Windows keeps the number of a dead parent and reuses numbers, so start times
+ * decide: a process older than its recorded parent is not its child, and one
+ * that is younger than task.pid (5 s of slack for a clock that was set) is not
+ * the wrapper. Without a process list only the wrapper is ended, and it says so.
  */
 export function stopTaskStep(taskId: string, isWindows: boolean): { command: string; description: string } {
   if (isWindows) {
     const pidFile = `$env:USERPROFILE\\.fleet-tasks\\${taskId}\\task.pid`;
     const script = [
-      'function Stop-FleetTree($i) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$i" | ForEach-Object { Stop-FleetTree $_.ProcessId }; Stop-Process -Id $i -Force -ErrorAction SilentlyContinue }',
+      'function Stop-FleetTree($i, $t) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$i" | Where-Object { $_.CreationDate -ge $t } | ForEach-Object { Stop-FleetTree $_.ProcessId $_.CreationDate }; Stop-Process -Id $i -Force -ErrorAction SilentlyContinue }',
       `if (-not (Test-Path "${pidFile}")) { echo 'no task.pid: the task is not running'; exit 0 }`,
       `$p = [int](Get-Content "${pidFile}" -Raw).Trim()`,
-      '$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$p")',
-      'Stop-Process -Id $p -Force -ErrorAction SilentlyContinue',
-      'foreach ($k in $kids) { Stop-FleetTree $k.ProcessId }',
+      `$at = (Get-Item "${pidFile}").LastWriteTime`,
+      "$other = $false; $kids = @(); $said = 'stopped'",
+      'try { $w = Get-CimInstance Win32_Process -Filter "ProcessId=$p" -ErrorAction Stop; ' +
+        '$other = [bool]($w -and ($w.CreationDate -gt $at.AddSeconds(5))); ' +
+        '$from = if ($w -and -not $other) { $w.CreationDate } else { $at }; ' +
+        '$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$p" -ErrorAction Stop | Where-Object { ($_.CreationDate -ge $from) -and -not ($other -and ($_.CreationDate -ge $w.CreationDate)) }) } ' +
+        "catch { $said = 'stopped the task wrapper only: the process list could not be read, so check for processes that the task started' }",
+      'if ($other) { $said = "process $p is younger than the task and was left alone; ended what the task had left running" }',
+      'if (-not $other) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }',
+      'foreach ($k in $kids) { Stop-FleetTree $k.ProcessId $k.CreationDate }',
       `Remove-Item -Path "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\run.ps1", "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\main.cmd", "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\restart.cmd" -Force -ErrorAction SilentlyContinue`,
-      'echo stopped',
+      'echo $said',
     ].join('; ');
     return {
       command: wrapPowerShellEncoded(script),

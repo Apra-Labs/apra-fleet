@@ -176,8 +176,8 @@ never overrides those.) The refusal and one fleet log line say so. Fix the cause
 the switch off, is not affected by any failure in the cloud code.
 
 - The heartbeat of a joined device (with or without `cloud.deviceSync`) carries facts about the
-  computer, its health, the member orders that it takes and, when one is set, the full path of the main
-  folder (see **Member orders** below), and `memberStatus`: for each member of this device that is linked to a cloud
+  computer, its health, the member orders that it takes and, with `cloud.deviceSync` on and a main folder
+  set, the full path of that folder (see **Member orders** below), and `memberStatus`: for each member of this device that is linked to a cloud
   member, `busy`, `idle` or `unknown` under the cloud's member id. It is read from what the server
   already holds; no member is asked. `idle` is said only when this server saw a command or a file
   transfer of its own on the member end and nothing runs there; a member that it ran none on since
