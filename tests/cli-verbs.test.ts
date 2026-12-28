@@ -691,9 +691,9 @@ describe('runStatus', () => {
   it('omits live fields when server is stopped', async () => {
     await runStatus([]);
     const out = output();
-    expect(out).not.toContain('PID');
-    expect(out).not.toContain('Port');
-    expect(out).not.toContain('URL');
+    // Labels, not words: a temp folder in a path can be called aft-NURLPj.
+    expect(out).toMatch(/^ *State: +stopped/m);
+    expect(out).not.toMatch(/^ *(PID|Port|URL):/m);
   });
 
   // GitHub #585: an unclean previous exit is reported before anything else.
