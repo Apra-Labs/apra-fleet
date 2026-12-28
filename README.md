@@ -123,10 +123,10 @@ apra-fleet start             # npm install registers no OS service: start the se
 ```
 
 The standalone installer instead registers and starts a user-level service
-(no `start` needed) and does not add anything to PATH: the binary is
-`~/.apra-fleet/bin/apra-fleet` (Windows PowerShell:
-`& "$HOME\.apra-fleet\bin\apra-fleet.exe" status`). See
-[docs/install.md](docs/install.md).
+(no `start` needed) and puts `apra-fleet` on your PATH: open a new terminal and
+run `apra-fleet status`. See
+[docs/install.md](docs/install.md#apra-fleet-on-your-path) for what it changes
+and how to switch that off (`--no-path`).
 
 The default install includes fleet-se (fleet-sprint, supervisor, bd), which requires a system Node.js 22.16+ and npm on PATH; the installer fails up front if they are missing. Use `apra-fleet install --workflows none` to install the core only.
 
@@ -185,9 +185,7 @@ Open the dashboard, watch your fleet PLAN->BUILD->REVIEW->TEST->SHIP in a loop t
 fleet-sprint ...` command above is the same one command for everyone --
 whether you installed via `npm install -g @apralabs/apra-fleet`, the
 standalone binary, or a git-clone dev checkout. There is no separate
-`fleet-sprint` command to install or remember. (Standalone installer: the
-binary is not on PATH, so use `~/.apra-fleet/bin/apra-fleet` or add
-`~/.apra-fleet/bin` to PATH -- see step 1.) See
+`fleet-sprint` command to install or remember. See
 [the full flag reference](packages/apra-fleet-se/fleet-sprint/docs/README.md)
 for every option.
 
