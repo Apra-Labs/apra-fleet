@@ -317,6 +317,7 @@ describe.runIf(usable)('Linux and macOS', () => {
     shell('zsh', 'darwin');
     d.fs.symlinkSync(at('dotfile'), at('.zshrc'));
     const r = step();
+    expect(r.added).toBe(false);
     expect(r.notes.join()).toContain('.zshrc is a link');
     expect(r.notes.join()).toContain('export PATH="$PATH:$HOME/.local/bin"');
     expect(read('dotfile')).toBe('mine\n');
@@ -347,7 +348,9 @@ describe.runIf(usable)('Linux and macOS', () => {
 
   it('an unknown shell: the link, and the line to add', () => {
     shell('tcsh');
-    expect(step().notes.join()).toContain("Add this line to your shell's start-up file");
+    const r = step();
+    expect(r.added).toBe(false);
+    expect(r.notes.join()).toContain("Add this line to your shell's start-up file");
     expect(linkTarget()).toBe(BINARY());
   });
 
@@ -395,6 +398,15 @@ describe.runIf(usable)('Linux and macOS', () => {
     expect(step({ flag: 'path' }).added).toBe(true);
     expect(linkTarget()).toBe(BINARY());
     expect(read('.bashrc')).toMatch(/^mine\n# >>> apra-fleet/);
+  });
+
+  it('a start-up file that cannot be written on the first install: the link is recorded, and no new terminal is promised', () => {
+    fs.writeFileSync(at('.bashrc'), 'mine\n');
+    use({ fs: { ...d.fs, appendFileSync: () => { throw new Error('ENOSPC'); } } });
+    const r = step();
+    expect(r.added).toBe(false);
+    expect(r.notes.join()).toContain('could not be put on your PATH (ENOSPC)');
+    expect(record()).toEqual({ link: LINK() });
   });
 
   it('a block with one mark missing is never cut', () => {

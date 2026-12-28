@@ -126,6 +126,9 @@ describe('install and uninstall change PATH', () => {
     expect(out.join('\n')).toContain(`Removing ${BIN_DIR} from your user Path`);
     await runUninstall(['--yes', '--force', '--skill', 'fleet']);
     expect(entries()).toContain(BIN_DIR);
+    // The only provider goes, the record stays for the full uninstall.
+    await runUninstall(['--yes', '--force', '--llm', 'claude']);
+    expect(entries()).toContain(BIN_DIR);
     await runUninstall(['--yes', '--force'], { platform: 'linux' });
     expect(entries()).toEqual(['C:\\Tools']);
     expect(fs.existsSync(INSTALL_CONFIG_PATH)).toBe(false);

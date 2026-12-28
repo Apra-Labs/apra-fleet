@@ -321,6 +321,8 @@ interface AddOutcome {
   changed: boolean;
   /** Things the user should know, one line each. */
   notes: string[];
+  /** False when the user still has to add a line by hand: a new terminal does not find the bare name yet. */
+  reachable: boolean;
   /** Another apra-fleet that a bare name runs. */
   shadow: string | null;
 }
@@ -330,7 +332,7 @@ const goneNote = (what: string) =>
 
 function addOnWindows(d: UserPathDeps, record: UserPathRecord): AddOutcome {
   const deadline = Date.now() + REGISTRY_TIME_LIMIT_MS;
-  const out: AddOutcome = { record, changed: false, notes: [], shadow: null };
+  const out: AddOutcome = { record, changed: false, notes: [], reachable: true, shadow: null };
   const now = d.registry.read(REGISTRY_TIME_LIMIT_MS - RECHECK_TIME_LIMIT_MS);
   const entries = (now.value ?? '').split(';');
   let userPath = now.value ?? '';
@@ -361,7 +363,7 @@ function addOnWindows(d: UserPathDeps, record: UserPathRecord): AddOutcome {
 }
 
 function addOnPosix(d: UserPathDeps, record: UserPathRecord): AddOutcome {
-  const out: AddOutcome = { record: { ...record }, changed: false, notes: [], shadow: null };
+  const out: AddOutcome = { record: { ...record }, changed: false, notes: [], reachable: true, shadow: null };
   const localBin = path.posix.join(d.home, '.local', 'bin');
   const link = path.posix.join(localBin, 'apra-fleet');
   const removed = (what: string) => out.record.removedByUser?.includes(what) === true;
@@ -393,6 +395,7 @@ function addOnPosix(d: UserPathDeps, record: UserPathRecord): AddOutcome {
     addBlock(d, out, onPath || pathDirs.includes(d.binDir), removed, markRemoved);
   } catch (err) {
     // The link stands, and must be recorded, whatever happens to the start-up file.
+    out.reachable = onPath;
     out.notes.push(`${localBin} could not be put on your PATH (${message(err)}). Add this line to your shell's start-up file: ${EXPORT_LINE}`);
   }
 
@@ -426,14 +429,20 @@ function addBlock(d: UserPathDeps, out: AddOutcome, found: boolean, removed: (w:
 
   if (found) return;
   if (target.file === null) {
+    out.reachable = false;
     out.notes.push(`${path.posix.join(d.home, '.local', 'bin')} is not on your PATH. Add this line to your shell's start-up file: ${target.line}`);
     return;
   }
-  if (removed(target.file) || out.record.blocks?.some(b => b.file === target.file)) return;
+  if (removed(target.file)) {
+    out.reachable = false;
+    return;
+  }
+  if (out.record.blocks?.some(b => b.file === target.file)) return;
 
   const st = lstat(d, target.file);
   const why = st && untouchable(d, st, target.file);
   if (why) {
+    out.reachable = false;
     out.notes.push(`${why}, so it was not changed. Add this line to it yourself: ${target.line}`);
     return;
   }
@@ -584,7 +593,7 @@ export function runUserPathStep(opts: UserPathStepOptions): UserPathStepResult {
     if (r.shadow) {
       notes.push(`Another apra-fleet comes first on PATH: ${r.shadow}. A bare 'apra-fleet' runs that one. If it is an old npm install: npm uninstall -g @apralabs/apra-fleet`);
     }
-    return { added: r.changed && !r.shadow, notes };
+    return { added: r.changed && r.reachable && !r.shadow, notes };
   } catch (err) {
     return { added: false, notes: [`apra-fleet could not be put on PATH (${message(err)}). Use the full path: ${binaryPath(d)}`] };
   }
