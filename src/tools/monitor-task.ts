@@ -35,17 +35,25 @@ function errMessage(err: unknown): string {
  * So: snapshot the wrapper's direct children, kill the wrapper (ends the
  * retry loop), then kill the snapshotted child trees, which would otherwise
  * be orphaned. taskkill /T is not used: it does not guarantee that order.
+ *
+ * Windows keeps the number of a dead parent and reuses numbers, so start times
+ * decide: a process older than its recorded parent is not its child, and one
+ * that is younger than task.pid is not the wrapper.
  */
 export function stopTaskStep(taskId: string, isWindows: boolean): { command: string; description: string } {
   if (isWindows) {
     const pidFile = `$env:USERPROFILE\\.fleet-tasks\\${taskId}\\task.pid`;
     const script = [
-      'function Stop-FleetTree($i) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$i" | ForEach-Object { Stop-FleetTree $_.ProcessId }; Stop-Process -Id $i -Force -ErrorAction SilentlyContinue }',
+      'function Stop-FleetTree($i, $t) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$i" | Where-Object { $_.CreationDate -ge $t } | ForEach-Object { Stop-FleetTree $_.ProcessId $_.CreationDate }; Stop-Process -Id $i -Force -ErrorAction SilentlyContinue }',
       `if (-not (Test-Path "${pidFile}")) { echo 'no task.pid: the task is not running'; exit 0 }`,
       `$p = [int](Get-Content "${pidFile}" -Raw).Trim()`,
-      '$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$p")',
-      'Stop-Process -Id $p -Force -ErrorAction SilentlyContinue',
-      'foreach ($k in $kids) { Stop-FleetTree $k.ProcessId }',
+      `$at = (Get-Item "${pidFile}").LastWriteTime`,
+      '$w = Get-CimInstance Win32_Process -Filter "ProcessId=$p"',
+      '$other = $w -and ($w.CreationDate -gt $at)',
+      '$from = if ($w -and -not $other) { $w.CreationDate } else { $at }',
+      '$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$p" | Where-Object { ($_.CreationDate -ge $from) -and -not ($other -and ($_.CreationDate -ge $w.CreationDate)) })',
+      'if (-not $other) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }',
+      'foreach ($k in $kids) { Stop-FleetTree $k.ProcessId $k.CreationDate }',
       `Remove-Item -Path "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\run.ps1", "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\main.cmd", "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\restart.cmd" -Force -ErrorAction SilentlyContinue`,
       'echo stopped',
     ].join('; ');

@@ -4,8 +4,8 @@
  * ends, and by the stop step that kills it. Text checks on both OS flavours,
  * plus a real bash run of each path where bash maps paths natively.
  */
-import { describe, it, expect } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { describe, it, expect, vi } from 'vitest';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -81,4 +81,62 @@ describe('the stop step deletes the command-bearing files after the kill', () =>
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
+});
+
+describe.skipIf(process.platform !== 'win32')('the Windows stop step ends only the processes of the task', () => {
+  type Row = [pid: number, parent: number, second: number];
+  /** Runs the real script against a made-up process table; task.pid (100) is written at second 10. */
+  function stopped(table: Row[]): number[] {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'task-tree-'));
+    try {
+      const dir = path.join(home, '.fleet-tasks', 'cleanup-t1');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'task.pid'), '100');
+      fs.writeFileSync(path.join(dir, 'run.ps1'), 'x');
+      const base = new Date(2026, 0, 5, 12, 0, 0).getTime();
+      fs.utimesSync(path.join(dir, 'task.pid'), new Date(base + 10_000), new Date(base + 10_000));
+      const rows = table.map(([pid, parent, second]) => `[pscustomobject]@{ProcessId=${pid};ParentProcessId=${parent};CreationDate=([datetime]'2026-01-05T12:00:00').AddSeconds(${second})}`).join(',');
+      const fake = `$table = @(${rows}); function Get-CimInstance($Class, $Filter) { $n, $v = $Filter -split '='; $table | Where-Object { $_.$n -eq [int]$v } }; `
+        + 'function Stop-Process { param($Id, [switch]$Force, $ErrorAction) if ($table.ProcessId -contains $Id) { Write-Output "ended $Id" } }; ';
+      const script = path.join(home, 'stop.ps1');
+      fs.writeFileSync(script, fake + ps1Script(stopTaskStep('cleanup-t1', true).command));
+      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { env: { ...process.env, USERPROFILE: home }, encoding: 'utf8' });
+      expect(r.stdout, r.stderr).toContain('stopped');
+      expect(fs.existsSync(path.join(dir, 'run.ps1'))).toBe(false);
+      return [...r.stdout.matchAll(/ended (\d+)/g)].map((m) => Number(m[1]));
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  it('ends the wrapper first, then its tree, and no older process with a reused parent number', () => {
+    expect(stopped([[100, 1, 9], [101, 100, 12], [102, 101, 13], [200, 100, 3], [201, 101, 4], [202, 200, 5]])).toEqual([100, 102, 101]);
+  }, 60_000);
+
+  it('the wrapper is gone: ends what it left running', () => {
+    expect(stopped([[101, 100, 12], [200, 100, 3]])).toEqual([101]);
+  }, 60_000);
+
+  it('its number belongs to a younger process now: ends what the task left, not that process and its children', () => {
+    expect(stopped([[100, 1, 50], [101, 100, 12], [300, 100, 51]])).toEqual([101]);
+  }, 60_000);
+
+  it('a real tree is gone afterwards', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'task-real-'));
+    const child = spawn(process.execPath, ['-e', "const c=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)']);console.log(c.pid);setInterval(()=>{},1000)"]);
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    try {
+      const inner = Number(await new Promise<string>((done) => child.stdout.once('data', (d) => done(String(d)))));
+      const dir = path.join(home, '.fleet-tasks', 'cleanup-t1');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'task.pid'), String(child.pid));
+      const script = path.join(home, 'stop.ps1');
+      fs.writeFileSync(script, ps1Script(stopTaskStep('cleanup-t1', true).command));
+      spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { env: { ...process.env, USERPROFILE: home } });
+      await vi.waitFor(() => expect([child.pid!, inner].filter(alive)).toEqual([]), { timeout: 20_000 });
+    } finally {
+      child.kill();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
