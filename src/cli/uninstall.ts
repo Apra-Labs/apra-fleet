@@ -35,6 +35,7 @@ import {
   ProviderInstallConfig
 } from './config.js';
 import { getRunningApraFleetProcesses, type RunningApraFleetProcess } from './install-guard.js';
+import { removeRecordedUserPath } from './user-path.js';
 import { BUILTIN_WORKFLOW_NAMES } from './workflow-assets.js';
 import { RETIRED_WORKFLOW, removeRetiredPrAgents, removeRetiredPrWorkflow } from './retired-pr-reviewer.js';
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
@@ -957,6 +958,16 @@ Options:
     const workflowsCleanup = cleanupWorkflows(dryRun);
     if (workflowsCleanup.anythingRemoved) anythingRemoved = true;
     keptUserWorkflows = workflowsCleanup.keptUserWorkflows;
+  }
+
+  // What install added to the user's PATH. Read from install-config.json, so
+  // before that file goes; a failure is named but does not fail the uninstall.
+  if (isFullUninstall) {
+    const onPath = removeRecordedUserPath(dryRun);
+    if (onPath.removed.length + onPath.failed.length > 0) console.log('\nCleaning up PATH...');
+    for (const what of onPath.removed) console.log(`  - Removing ${what}`);
+    for (const why of onPath.failed) console.warn(`  [!] ${why}. Take it off by hand.`);
+    if (onPath.removed.length > 0) anythingRemoved = true;
   }
 
   const removalFailures: RemovalFailure[] = [];

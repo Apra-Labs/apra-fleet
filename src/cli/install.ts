@@ -6,7 +6,7 @@ import os from 'node:os';
 import { execSync, execFileSync } from 'node:child_process';
 import { serverVersion } from '../version.js';
 import type { LlmProvider } from '../types.js';
-import { BUILTIN_DEFAULT_PORT, DEFAULT_PORT, DEFAULT_HOST, LOG_FILE_PATH, recordedMemberInstallPort, resolveServerPort, validPort } from '../paths.js';
+import { BUILTIN_DEFAULT_PORT, DEFAULT_PORT, DEFAULT_HOST, LOG_FILE_PATH, isNonDefaultInstance, recordedMemberInstallPort, resolveServerPort, validPort } from '../paths.js';
 import { getServiceManager } from '../services/service-manager/index.js';
 import type { ServiceManager } from '../services/service-manager/types.js';
 import { awaitsLogin, LINUX_UNIT_NAME, MACOS_PLIST_LABEL, WINDOWS_TASK_NAME } from '../services/service-manager/types.js';
@@ -33,6 +33,7 @@ import { downloadAndExtractDolt, verifyDolt, probePathDolt } from './dolt-instal
 import { installBeads, beadsMismatchLines, beadsLinkLossWarning, type BeadsInstallDeps, type BeadsInstallResult } from './beads-install.js';
 import { DOLT_VERSION } from './dolt-install.js';
 import { checkPinnedVersion } from './version-pin.js';
+import { runUserPathStep } from './user-path.js';
 import {
   classifyRunningServer, relevantServerPids, getInstallDataDir, getProcessApraFleet, liveInstancePidForDataDir, memberForceMayStop, fullInstallRefusalText, selfInvocationLines,
   writeMemberInstallMarker, clearMemberInstallMarker, recordFullInstallPort, FORCE_STOP_FULL_INSTALL_FLAG,
@@ -1557,6 +1558,15 @@ export function parseInstallLlms(args: string[]): string[] {
   return unique.length > 0 ? unique : ['claude'];
 }
 
+/** How to run the installed binary: the bare name works in new terminals only, and only when PATH was changed. */
+function pathHint(added: boolean, binaryPath: string): string[] {
+  const full = selfInvocationLines({ platform: process.platform, execPath: binaryPath, sea: true, args: ['status'] });
+  if (!added) return full.length === 1 ? [`To check it, run: ${full[0]}`] : ['To check it, run:', ...full.map(l => `  ${l}`)];
+  return full.length === 1
+    ? [`Open a new terminal, then run: apra-fleet status   (in this one: ${full[0]})`]
+    : ['Open a new terminal, then run: apra-fleet status', 'In this one:', ...full.map(l => `  ${l}`)];
+}
+
 export async function runInstall(args: string[]): Promise<void> {
   // --help / -h guard - must come first, before any side effects (#142)
   if (args.includes('--help') || args.includes('-h')) {
@@ -1574,6 +1584,7 @@ Usage:
   apra-fleet install --workflows none  Skip installing the workflow runtime + built-in workflows
   apra-fleet install --member          Member install: server + user-mode auto-start only (see below)
   apra-fleet install --force           Stop a running server before installing
+  apra-fleet install --no-path         Do not put apra-fleet on PATH (see below)
   apra-fleet install --llm <provider>  Target LLM provider: claude (default), codex, copilot, agy, opencode
   apra-fleet install --llm claude --llm agy
                                        Configure several providers in one install
@@ -1601,6 +1612,12 @@ Options:
                           schemas), and /workflows/{fleet-sprint,hello-world,apra-pr-reviewer}
                           (built-in workflows).
                           fleet-se requires Node.js 22.16+ and npm.
+  --no-path               Leave PATH alone, now and at each later update, and take off what an
+                          earlier install added. Without it the standalone installer appends its
+                          bin folder to your user Path (Windows), or puts a link in ~/.local/bin
+                          and, when that folder is not on PATH, a marked block in your shell's
+                          start-up file (Linux, macOS). A --member install does this only with --path.
+  --path                  Put apra-fleet on PATH again after --no-path or after you took it off.
   --force                 Stop a running apra-fleet server before installing (SEA mode only).
                           With --member, only a server a previous member install left behind
                           is stopped; anything else is refused (E-FULL-INSTALL-RUNNING).
@@ -1737,7 +1754,7 @@ Options:
   }
 
   const knownFlagPrefixes = ['--llm=', '--skill=', '--transport=', '--workflows=', '--port='];
-  const knownFlagExact = new Set(['--member', '--llm', '--skill', '--no-skill', '--workflows', '--force', FORCE_STOP_FULL_INSTALL_FLAG, CONVERT_MEMBER_HOST_FLAG, IGNORE_RUNNING_SPRINTS_FLAG, '--transport', '--port', '--help', '-h']);
+  const knownFlagExact = new Set(['--member', '--llm', '--skill', '--no-skill', '--workflows', '--path', '--no-path', '--force', FORCE_STOP_FULL_INSTALL_FLAG, CONVERT_MEMBER_HOST_FLAG, IGNORE_RUNNING_SPRINTS_FLAG, '--transport', '--port', '--help', '-h']);
   for (const a of args) {
     if (knownFlagExact.has(a)) continue;
     if (knownFlagPrefixes.some(p => a.startsWith(p))) continue;
@@ -1745,6 +1762,12 @@ Options:
     console.error(`Error: Unknown option "${a}". Run apra-fleet install --help for usage.`);
     process.exit(1);
   }
+
+  if (args.includes('--path') && args.includes('--no-path')) {
+    console.error('Error: give either --path or --no-path, not both.');
+    process.exit(1);
+  }
+  const pathFlag = args.includes('--path') ? 'path' as const : args.includes('--no-path') ? 'no-path' as const : undefined;
 
   // The port a member install's server listens on, recorded in the marker
   // (the server reads it back at launch; the orchestrator reads it for the
@@ -2627,6 +2650,18 @@ ${manualStopHint(pidsAfterStop)}
     }
   }
 
+  // --- PATH (no numbered step; never fails the install) ---
+  // Before the service step, whose failure can end the install although the binary is in place.
+  const pathStep = runUserPathStep({ flag: pathFlag, packaged: isSea(), member: memberMode, nonDefaultInstance: isNonDefaultInstance() });
+  for (const note of pathStep.notes) console.warn(`  [PATH] ${note}`);
+  const runLines = isSea() && (!memberMode || pathFlag) ? pathHint(pathStep.added, binaryPath) : [];
+  // apra-fleet update runs install with no console: keep the news for the next
+  // status/start/stop. Called after the service step, which can clear notices.
+  const recordPathNotice = () => {
+    const lines = [...pathStep.notes, ...(pathStep.added ? runLines : [])];
+    if (lines.length > 0) appendServiceNotice(lines.join('\n'), undefined, new Date(), Boolean(process.stdout.isTTY));
+  };
+
   // --- Step N: Register and start service (SEA + HTTP mode only) ---
   let serviceRegistered = false;
   let serviceHealthy: boolean | null = null;
@@ -2655,6 +2690,7 @@ Error: ${conflict.message}
           // The registrations are already rewritten: keep the restart notice
           // pending (never shown inline on this exit) for the next verb.
           recordAccessRestartNotice(registrationChanged && !memberMode, false);
+          recordPathNotice();
           process.exitCode = 1;
           return;
         }
@@ -2725,6 +2761,7 @@ ${restartHint}
         // changed, so the restart notice must survive this exit. Not shown
         // inline here, so it stays pending for the next status/start/update.
         recordAccessRestartNotice(registrationChanged && !memberMode, false);
+        recordPathNotice();
         process.exit(1);
       }
     }
@@ -2755,6 +2792,7 @@ ${ACCESS_RESTART_NOTE}` : '';
   // apra-fleet update runs install detached with stdio ignored, so the note above
   // never reaches that user: persist it for the next status/start/update.
   recordAccessRestartNotice(registrationChanged && !memberMode, Boolean(process.stdout.isTTY));
+  recordPathNotice();
   // What was configured for each provider. One provider: the lines sit at the
   // top level; several: one indented block per provider.
   const providerLines = targets.map(({ paths }) => {
@@ -2802,4 +2840,5 @@ ${instructions}${forceNote}${accessNote}
     console.log('  /pm                            (provider-agnostic skill, fleet-ready)');
     console.log('');
   }
+  if (runLines.length > 0) console.log(runLines.join('\n'));
 }
