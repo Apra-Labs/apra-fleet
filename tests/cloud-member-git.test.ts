@@ -28,8 +28,9 @@ describe('no other sign-in of this computer is used', () => {
     const home = fs.mkdtempSync(path.join(root, 'home-'));
     const ran = path.join(home, 'ran');
     const helper = `!f() { echo ran >> '${ran.replace(/\\/g, '/')}'; echo username=other; echo password=other; }; f`;
+    const quoted = `"${helper.replace(/[\\"]/g, '\\$&')}"`;
     const cfg = (scope: string) => [
-      `[credential]\n\thelper = "${helper.replace(/"/g, '\\"')}"`, `[credential "${g.url}"]\n\thelper = "${helper.replace(/"/g, '\\"')}"\n\tusername = other`,
+      `[credential]\n\thelper = ${quoted}`, `[credential "${g.url}"]\n\thelper = ${quoted}\n\tusername = other`,
       `[http]\n\textraHeader = "Authorization: Basic ${scope}-general"`, `[http "${g.url}/"]\n\textraHeader = "Authorization: Basic ${scope}-host"`,
       `[http "${g.url}/shop.git"]\n\textraHeader = "Authorization: Basic ${scope}-repo"`,
       `[core]\n\taskPass = echo\n\thooksPath = ${path.join(home, 'template', 'hooks').replace(/\\/g, '/')}`,

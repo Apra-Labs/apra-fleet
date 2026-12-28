@@ -37,7 +37,7 @@ it.each(windows ? ['pwsh', 'gitbash'] as const : [undefined])('gives git exactly
   expect(await writeLocalSignIn(agent, 'github', 'github', TOKEN)).toBe(true);
   const [file] = homeFiles();
   const full = path.join(os.homedir(), file);
-  const out = windows ? execFileSync('cmd.exe', ['/d', '/s', '/c', full], { encoding: 'utf-8' }) : execFileSync(full, { encoding: 'utf-8' });
+  const out = windows ? execFileSync('cmd.exe', ['/d', '/s', '/c', '%SIGN_IN_FILE%'], { encoding: 'utf-8', env: { ...process.env, SIGN_IN_FILE: full } }) : execFileSync(full, { encoding: 'utf-8' });
   expect(out.split(/\r?\n/)).toEqual(['protocol=https', 'host=github.com', 'username=x-access-token', `password=${TOKEN}`, '']);
   expect(sent.join('\n')).not.toContain('tok%');
   expect(homeFiles()).toHaveLength(1);
