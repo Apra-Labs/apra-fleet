@@ -343,13 +343,14 @@ describe('a removal', () => {
     const unregister = rig.device.unregister;
     const o = rig.give('removeMember');
     await rig.list(m);
-    expect(rig.last(o)).toMatchObject({ state: 'begun', step: 'remove', waiting: { code: 'member_busy' } });
+    // No program holds it: not member_busy.
+    expect(rig.last(o)).toMatchObject({ state: 'begun', step: 'remove', waiting: { code: 'removal_blocked' } });
     expect(rig.last(o)!.waiting!.message).toContain(file);
     expect(rig.member()).toBeDefined();
     fs.rmSync(file, { recursive: true });
     rig.device.unregister = async () => false;
     await rig.list(m);
-    expect(rig.last(o)).toMatchObject({ state: 'begun', waiting: { code: 'member_busy', message: expect.stringContaining('could not be removed yet') } });
+    expect(rig.last(o)).toMatchObject({ state: 'begun', waiting: { code: 'removal_blocked', message: expect.stringContaining('could not be removed yet') } });
     expect(fs.existsSync(target())).toBe(true);
     rig.device.unregister = unregister;
     await rig.list(m);

@@ -17,6 +17,9 @@
  *    is sent, and nothing is changed before the cloud answered `begun` with 200.
  *  - From `applying` on, only the record counts: after a crash the order goes
  *    on from it, or what it made is undone. Never both, never twice.
+ *  - One order at a time. A creation that has begun keeps its turn until it
+ *    ends; a begun removal that has to wait gives it up, and is tried again after
+ *    the others.
  *  - Only one process of this data dir works (`cloud-member-orders.json.run`).
  *  - Sprint orders never wait for any of this, and a failure here never
  *    reaches them.
@@ -45,6 +48,8 @@ const MAX_ANSWER_BYTES = 256 * 1024;
 const RETRY_AFTER_MAX_MS = 60 * 60 * 1000;
 /** A git server that did not answer is asked again this soon at the earliest. */
 const ASK_SERVER_AGAIN_MS = 60_000;
+/** The pause between two tries of a removal that waits, at the least. It is tried when a list of orders comes, so in practice every few minutes. */
+const REMOVAL_AGAIN_MS = 60_000;
 /** After a restart the device has its secrets again within this time; an order that has begun waits no longer for one. */
 const SECRET_WAIT_MS = 10 * 60_000;
 /** The process that works says so this often; one that did not for as long as RUN_STALE_MS is gone. */
@@ -411,10 +416,21 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     }
     if (lost) { if (mine.joinedAt === null) mine.again = true; else await reportLost(s, orderId, body); return; }
     mine.ready.set(orderId, { body, hash: hashOf(payload as Obj) });
-    const holding = log.all().find((e) => e.state === 'applying' && e.memberId !== body.memberId);
-    if (!known?.told) await s.tell(orderId, { state: 'received', step: 'check', ...(holding ? { waiting: OTHER } : {}) });
+    const holding = log.all().some((e) => e.state === 'applying' && !e.waits && e.memberId !== body.memberId) ? OTHER : behind(log, body);
+    if (!known?.told) await s.tell(orderId, { state: 'received', step: 'check', ...(holding ? { waiting: holding } : {}) });
   }
   const OTHER = reason('other_order', 'an order for another member is being done');
+  /** Why an order stays behind a removal that waits: it is for the same member or the same folder. */
+  function behind(log: MemberOrderLog, body: MemberOrderBody): Reason | undefined {
+    for (const e of log.all()) {
+      if (e.state !== 'applying' || !e.waits) continue;
+      if (e.memberId === body.memberId) return reason('other_order', 'an earlier removal of this member has begun on the device and is not done yet; see what it waits for');
+      const here = body.cmd === 'removeMember' ? device.find(body.memberId, { workspaceId: st.c!.workspaceId, deviceId: st.c!.deviceId, joinedAt: st.joinedAt ?? NaN }) : null;
+      const folder = here && here.kind !== 'none' ? here.agent.workFolder : device.folderOf(body.args.folder);
+      if (folder !== null && e.workFolder && device.overlaps(folder, e.workFolder)) return reason('other_order', `the removal of another member from the folder ${e.workFolder} has begun on the device and is not done yet`);
+    }
+    return undefined;
+  }
   const s_c = (m: typeof st): DeviceCredentials => m.c!;
 
   /** The cloud says it began here, and this device has no record of it: nothing is done, only said what is there. */
@@ -461,7 +477,7 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
         const over = all.find((e) => e.state === 'applying' && e.cloudEnded !== undefined);
         if (over) { await endCreation(s, over.orderId, mayGoOn); continue; }
         const removalsFirst = (a: MemberOrderEntry, b: MemberOrderEntry): number => Number(b.cmd === 'removeMember') - Number(a.cmd === 'removeMember');
-        const begun = all.filter((e) => e.state === 'applying').sort(removalsFirst)[0];
+        const begun = all.filter((e) => e.state === 'applying' && !e.waits).sort(removalsFirst)[0];
         if (begun) {
           if (tried.has(begun.orderId)) {
             // It holds up the others (contract, "one member order at a time"): they say so.
@@ -473,9 +489,21 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
           continue;
         }
         const waiting = all.filter((e) => e.state === 'received' && mine.ready.has(e.orderId) && !tried.has(e.orderId)).sort(removalsFirst)[0];
-        if (!waiting) return;
-        // Tried again once in this run, after it has begun.
-        if (!await begin(s, waiting.orderId, mayGoOn)) tried.add(waiting.orderId);
+        if (waiting) {
+          const why = behind(log, mine.ready.get(waiting.orderId)!.body);
+          if (why) await waits(s, waiting.orderId, why);
+          // Tried again once in this run, after it has begun.
+          if (why || !await begin(s, waiting.orderId, mayGoOn)) tried.add(waiting.orderId);
+          continue;
+        }
+        // After the others the removals that gave up their turn: each once, the one that waits longest first.
+        const due = (e: MemberOrderEntry): number => mine.later.get(e.orderId) ?? -Infinity;
+        const again = all.filter((e) => e.state === 'applying' && e.waits && !tried.has(e.orderId) && due(e) <= mono()).sort((a, b) => (due(a) === due(b) ? 0 : due(a) - due(b)))[0];
+        if (!again) return;
+        tried.add(again.orderId);
+        await goOn(s, again.orderId, mayGoOn);
+        // It has ended: what was behind it has its turn now.
+        if (log.get(again.orderId)?.state !== 'applying') for (const e of log.all()) if (e.state === 'received') tried.delete(e.orderId);
       }
     } finally { lock.drop(); }
   }
@@ -490,11 +518,17 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
   async function begin(s: Session, orderId: string, mayGoOn: () => void): Promise<boolean> {
     const { body } = s.mine.ready.get(orderId)!;
     if (late.has(body.memberId)) { await waits(s, orderId, reason('member_busy', 'an earlier step for this member still runs on the device; if that stays so, restart the fleet server there')); return false; }
+    if (body.cmd === 'removeMember' && (s.mine.later.get(orderId) ?? -Infinity) > mono()) return false;
     try { return await checkAndBegin(s, orderId, mayGoOn); } catch (err) {
       if (!(err instanceof StepFailed)) throw err;
       mayGoOn();
+      if (body.cmd === 'removeMember') {
+        s.mine.later.set(orderId, mono() + REMOVAL_AGAIN_MS);
+        await waits(s, orderId, reason('removal_blocked', `the check before the removal did not end well: ${err.how}; the log of the fleet server on the device has more. It is tried again`));
+        return false;
+      }
       const made = device.find(body.memberId, s.join()).kind === 'made';
-      await s.refuse(orderId, [reason(body.cmd === 'removeMember' ? 'member_busy' : made ? 'register_failed' : 'checkout_failed', `the check on the device did not end well: ${err.how}; the log of the fleet server there has more. Then try again`)], 'check');
+      await s.refuse(orderId, [reason(made ? 'register_failed' : 'checkout_failed', `the check on the device did not end well: ${err.how}; the log of the fleet server there has more. Then try again`)], 'check');
       return true;
     }
   }
@@ -784,9 +818,9 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
   }
 
   /**
-   * Finished from its record, whatever the cloud says about it meanwhile. It
-   * holds up the orders for other members until it has ended, so whatever stops
-   * it before the member is gone is said as what it waits for; after that it ends.
+   * Finished from its record, whatever the cloud says about it meanwhile.
+   * Whatever stops it before the member is gone is said as what it waits for,
+   * and orders for other members pass it; after that it ends.
    */
   async function remove(s: Session, orderId: string, mayGoOn: () => void): Promise<void> {
     try { await takeAway(s, orderId, mayGoOn); } catch (err) {
@@ -794,22 +828,23 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       mayGoOn();
       const e = s.get(orderId);
       const here = device.find(e.memberId, s.join());
-      if (here.kind === 'made') await heldUp(s, orderId, `the member "${here.agent.friendlyName}" could not be removed yet: ${err.how}; end what runs on it or uses its files, and look at the log of the fleet server on the device`);
+      if (here.kind === 'made') await heldUp(s, orderId, 'removal_blocked', `the member "${here.agent.friendlyName}" could not be removed yet: ${err.how}; the log of the fleet server on the device has more`);
       else {
         if (e.registered && !e.unregistered) s.change(orderId, { unregistered: true });
         await s.refuse(orderId, [reason('folder_not_deleted', `the member is gone, but deleting the folder ${e.workFolder} did not end well: ${err.how}; close the programs that use it, then try again`)], 'remove');
       }
     }
   }
-  /** Something that a person can end holds a removal up: tried again with the next list, however long it takes. */
-  async function heldUp(s: Session, orderId: string, message: string): Promise<void> {
-    await s.tell(orderId, { state: 'begun', step: 'remove', waiting: reason('member_busy', message) });
+  /** A removal cannot go on: it gives up its turn, says why, and is tried again after a pause, however long it takes. */
+  async function heldUp(s: Session, orderId: string, code: 'member_busy' | 'removal_blocked', message: string): Promise<void> {
+    s.mine.later.set(orderId, mono() + REMOVAL_AGAIN_MS);
+    if (!s.get(orderId).waits) s.change(orderId, { waits: true });
+    await s.tell(orderId, { state: 'begun', step: 'remove', waiting: reason(code, message) });
     once(`remove:${orderId}:${message}`, `cloud member orders: ${nameOf(s.get(orderId))} waits: ${message}`);
   }
   async function takeAway(s: Session, orderId: string, mayGoOn: () => void): Promise<void> {
     let e = s.get(orderId);
     const here = device.find(e.memberId, s.join());
-    const waitFor = (message: string): Promise<void> => heldUp(s, orderId, message);
     const { memberId } = e;
     if (here.kind === 'made' && !e.unregistered) {
       const { agent } = here;
@@ -818,14 +853,22 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       mayGoOn();
       const lasting = against.filter((r) => r.code !== 'member_busy');
       if (lasting.length) { await s.refuse(orderId, lasting, 'remove'); return; }
-      if (against.length) { await waitFor(against[0].message!); return; }
+      if (against.length) { await heldUp(s, orderId, 'member_busy', against[0].message!); return; }
       // A reason that was said stays until it is over.
       if (e.told?.step !== 'remove') await s.tell(orderId, { state: 'begun', step: 'remove' });
       mayGoOn();
       const held = await limited(memberId, 'signOut', () => device.signOut(agent));
-      if (held.length) { await waitFor(`the git sign-in file ${held.join(', ')} of the member "${agent.friendlyName}" cannot be deleted; close the program that has it open (a git command, an editor or a terminal)`); return; }
+      if (held.length) {
+        const open = held.some((h) => h.held);
+        await heldUp(s, orderId, open ? 'member_busy' : 'removal_blocked', `the git sign-in file ${held.map((h) => h.file).join(', ')} of the member "${agent.friendlyName}" cannot be deleted; ${open ? 'close the program that has it open (a git command, an editor or a terminal)' : 'look at what is there and who may change it'}`);
+        return;
+      }
       mayGoOn();
-      if (!await limited(memberId, 'unregister', () => device.unregister(agent))) { await waitFor(`the member "${agent.friendlyName}" could not be removed yet; end the prompt or command that runs on it`); return; }
+      if (!await limited(memberId, 'unregister', () => device.unregister(agent))) {
+        const working = device.busy(agent);
+        await heldUp(s, orderId, working ? 'member_busy' : 'removal_blocked', `the member "${agent.friendlyName}" could not be removed yet; ${working ? 'end the prompt or command that runs on it' : 'the list of members on the device still has it, and the log of the fleet server there says why'}`);
+        return;
+      }
     }
     if (e.registered && !e.unregistered) e = s.change(orderId, { unregistered: true });
     mayGoOn();

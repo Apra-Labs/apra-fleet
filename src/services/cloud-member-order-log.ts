@@ -71,6 +71,8 @@ export interface MemberOrderEntry {
   reported: boolean;
   /** The cloud did not accept the last report (400): the same one is never sent again. */
   notTaken?: true;
+  /** A begun removal that could not go on: it gave up its turn, and orders for other members in other folders pass it. */
+  waits?: true;
 
   // Written with `applying`: all that is needed to go on without the order.
   /** SHA-256 of the canonical JSON of the verified {body, sig, kid}. */

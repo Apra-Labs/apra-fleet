@@ -26,7 +26,7 @@ import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { BEADS_COMMANDS, beadsMemberRunner } from './cloud-beads-sync.js';
 import { createCloneUseCheck, type CloneUse } from './cloud-clone-use.js';
 import { repositoryKey } from './cloud-device-upload.js';
-import { deleteFolder, folderId, lookAt, moveFolder, resolved, stillBelow } from './cloud-member-folder.js';
+import { deleteFolder, folderId, heldOpen, lookAt, moveFolder, overlaps, resolved, stillBelow } from './cloud-member-folder.js';
 import { createMemberGit, type GitSignIn, type GitTrouble, type MemberGit } from './cloud-member-git.js';
 import type { AddMemberArgs } from './cloud-member-order-args.js';
 import type { FolderId } from './cloud-member-order-log.js';
@@ -383,8 +383,10 @@ export function createMemberDevice(deps: MemberDeviceDeps) {
     signIn,
     backlog,
     backlogDone,
+    busy: (agent: Agent): boolean => busy(agent.id),
     folderId,
     resolved,
+    overlaps,
     moveFolder,
     deleteFolder: (folder: string, id: FolderId | undefined) => deleteFolder(folder, id),
     /** The full folder that a name leads to now; null without a main folder. */
@@ -392,10 +394,10 @@ export function createMemberDevice(deps: MemberDeviceDeps) {
     clone: (args: AddMemberArgs, dir: string, secret: OrderSecret | undefined, signal: AbortSignal) => git.clone(args.repository.url, dir, signInOf(args, secret), signal),
     largeFiles: (args: AddMemberArgs, dir: string, secret: OrderSecret | undefined, signal: AbortSignal) => git.largeFiles(dir, args.repository.url, signInOf(args, secret), signal),
     /** Takes the git sign-ins that came from the cloud off this computer. Returns the files that are still there. */
-    async signOut(agent: Agent): Promise<string[]> {
+    async signOut(agent: Agent): Promise<{ file: string; held: boolean }[]> {
       // The files are in the home folder. The commands run there too: the member's own folder may be gone.
       const atHome = { ...agent, workFolder: fs.existsSync(homedir()) ? homedir() : tmpdir() };
-      return Promise.all([...(await takeAwayCloudSignIns(atHome, true)).keys()].map((label) => signInFile(atHome, label)));
+      return Promise.all([...(await takeAwayCloudSignIns(atHome, true)).keys()].map(async (label) => { const file = await signInFile(atHome, label); return { file, held: heldOpen(file) }; }));
     },
     /** Out of the registry, with what fleet wrote for the member. Judged by the registry. */
     async unregister(agent: Agent): Promise<boolean> {

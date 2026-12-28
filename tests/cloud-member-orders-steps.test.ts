@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,8 +12,8 @@ afterEach(async () => { await rig.close(); });
 const target = () => path.join(rig.main, 'shop-builder');
 
 /**
- * Member orders are done one at a time, and one that has begun holds up the
- * others. So each step after `begun` ends the order, or says what it waits for.
+ * Member orders are done one at a time. So each step after `begun` ends the
+ * order, or says what it waits for; a removal that waits lets the others pass.
  */
 describe('a step after `begun` that does not work', () => {
   const OTHER = { memberId: 'mem-2', name: 'two', folder: 'two', git: undefined };
@@ -44,7 +45,7 @@ describe('a step after `begun` that does not work', () => {
     expect([rig.member(), fs.existsSync(file)]).toEqual([undefined, false]);
   }, 60_000);
 
-  it.each(['checkRemove', 'signOut', 'unregister'] as const)('a removal says that it waits while %s fails, also after a restart; the others say so too and then have their turn', async (what) => {
+  it.each(['checkRemove', 'signOut', 'unregister'] as const)('a removal says that it waits while %s fails, also after a restart, and lets another member pass', async (what) => {
     let m = await made();
     let begun = false;
     rig.fault = (_w, b) => { if (b?.state === 'begun') begun = true; return undefined; };
@@ -54,8 +55,8 @@ describe('a step after `begun` that does not work', () => {
     const o = rig.give('removeMember');
     const waits = async () => {
       await rig.list(m);
-      expect(rig.last(o)).toMatchObject({ state: 'begun', step: 'remove', waiting: { code: 'member_busy', message: expect.stringContaining('"builder" could not be removed yet: the device could not do it (EIO)') } });
-      expect(rig.last(p)).toMatchObject({ state: 'received', waiting: { code: 'other_order' } });
+      expect(rig.last(o)).toMatchObject({ state: 'begun', step: 'remove', waiting: { code: 'removal_blocked', message: expect.stringContaining('"builder" could not be removed yet: the device could not do it (EIO)') } });
+      expect(rig.state(p)).toBe('applied');
       expect(rig.member()).toBeDefined();
       expect(fs.existsSync(target())).toBe(true);
     };
@@ -73,6 +74,20 @@ describe('a step after `begun` that does not work', () => {
     expect([rig.last(o), rig.state(p)]).toEqual([{ state: 'applied' }, 'applied']);
   }, 90_000);
 
+  it('a removal whose check never ends well before `begun` waits too, and changes nothing', async () => {
+    const m = await made();
+    const real = rig.device.checkRemove;
+    rig.device.checkRemove = async () => { throw new Error('x'); };
+    const o = rig.give('removeMember');
+    const p = rig.give('addMember', OTHER);
+    await rig.list(m);
+    expect(rig.last(o)).toMatchObject({ state: 'received', waiting: { code: 'removal_blocked' } });
+    expect(rig.state(p)).toBe('applied');
+    rig.device.checkRemove = real;
+    await rig.list(m);
+    expect(rig.last(o)).toEqual({ state: 'applied' });
+  }, 60_000);
+
   it('a removal whose step never answers says so, and nothing else is done for the member until that ends', async () => {
     const m0 = await made();
     await crash(m0);
@@ -83,7 +98,7 @@ describe('a step after `begun` that does not work', () => {
     rig.device.signOut = async (a) => { calls++; await new Promise<void>((ok) => { go = ok; }); return real(a); };
     const o = rig.give('removeMember');
     await rig.list(m);
-    expect(rig.last(o)).toMatchObject({ state: 'begun', waiting: { code: 'member_busy', message: expect.stringContaining('no answer within') } });
+    expect(rig.last(o)).toMatchObject({ state: 'begun', waiting: { code: 'removal_blocked', message: expect.stringContaining('no answer within') } });
     await rig.list(m);
     expect(calls).toBe(1);
     expect(rig.last(o)!.waiting!.message).toContain('restart the fleet server');
@@ -155,4 +170,144 @@ describe('a step after `begun` that does not work', () => {
     expect(rig.last(o)).toMatchObject({ state: 'refused', code: 'git_sign_in_failed', onDevice: true });
     expect(rig.last(o)!.message).toContain('remove the member in the console');
   }, 60_000);
+});
+
+describe('whose turn it is while a removal waits', () => {
+  const plain = (n: string, over: Record<string, unknown> = {}) => ({ memberId: `mem-${n}`, name: n, folder: n, git: undefined, ...over });
+  /** Members made by orders, and removals of them that cannot go on while `blocked` has their id. */
+  const blocked = new Set<string>();
+  /** What was begun or tried, in order; and never two at once. */
+  let turns: string[];
+  let running = 0;
+  const start = () => {
+    const m = rig.start();
+    const { signOut, register } = rig.device;
+    const turn = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
+      expect(++running).toBe(1);
+      turns.push(name);
+      try { await new Promise((ok) => setTimeout(ok, 5)); return await fn(); } finally { running--; }
+    };
+    rig.device.signOut = (a) => turn(`remove ${a.friendlyName}`, async () => { if (blocked.has(a.friendlyName)) throw new Error('x'); return signOut(a); });
+    rig.device.register = (args, ...rest) => turn(`make ${args.name}`, () => register(args, ...rest));
+    return m;
+  };
+  const made = async (...names: string[]) => { const m = start(); for (const n of names) rig.give('addMember', plain(n)); await rig.list(m); for (const n of names) expect(rig.member(`mem-${n}`)).toBeDefined(); turns = []; return m; };
+  const removal = (n: string, orderNo = 2) => rig.give('removeMember', { memberId: `mem-${n}`, folder: n, orderNo });
+  beforeEach(() => { blocked.clear(); turns = []; running = 0; });
+
+  it('after a restart the others go first, and then the removal is tried again', async () => {
+    const m = await made('a');
+    blocked.add('a');
+    const o = removal('a');
+    await rig.list(m);
+    expect(turns).toEqual(['remove a']);
+    m.stop();
+    await m.idle();
+    const p = rig.give('addMember', plain('b'));
+    const n = start();
+    await rig.list(n);
+    expect(turns).toEqual(['remove a', 'make b', 'remove a']);
+    expect([rig.state(p), rig.state(o)]).toEqual(['applied', 'begun']);
+    expect(rig.last(o)).toMatchObject({ state: 'begun', waiting: { code: 'removal_blocked' } });
+    expect(n.open()).toBe(true);
+    blocked.clear();
+    await rig.list(n);
+    expect([rig.last(o), n.open()]).toEqual([{ state: 'applied' }, false]);
+  }, 60_000);
+
+  it.each([false, true])('an order for the same member, or for its folder in another spelling, waits for it; the server starts again: %s', async (again) => {
+    let m = await made('a');
+    blocked.add('a');
+    const o = removal('a');
+    await rig.list(m);
+    if (again) { m.stop(); await m.idle(); m = start(); }
+    const same = rig.give('addMember', plain('a', { orderNo: 3 }));
+    const folder = rig.give('addMember', plain('c', { folder: 'A' }));
+    const p = rig.give('addMember', plain('b'));
+    await rig.list(m);
+    await rig.list(m);
+    expect(rig.last(same)).toMatchObject({ state: 'received', waiting: { code: 'other_order', message: expect.stringContaining('removal of this member') } });
+    expect(rig.last(folder)).toMatchObject({ state: 'received', waiting: { code: 'other_order', message: expect.stringContaining('another member from the folder') } });
+    expect(rig.state(p)).toBe('applied');
+    expect(rig.member('mem-c')).toBeUndefined();
+    blocked.clear();
+    await rig.list(m);
+    expect([rig.last(o), rig.state(folder)]).toEqual([{ state: 'applied' }, 'applied']);
+    expect(rig.last(same)).toMatchObject({ state: 'refused', code: 'removed' });
+  }, 90_000);
+
+  it('two that wait hold up neither a new order nor each other, and are tried once after a pause', async () => {
+    const m = await made('a', 'b', 'c');
+    blocked.add('a').add('b');
+    const [a, b] = [removal('a'), removal('b')];
+    await rig.list(m);
+    expect([...turns].sort()).toEqual(['remove a', 'remove b']);
+    // Lists that come at once: no other try.
+    for (let i = 0; i < 3; i++) { rig.mono -= 61_000; await rig.list(m); }
+    expect(turns).toHaveLength(2);
+    turns = [];
+    const c = removal('c');
+    const d = rig.give('addMember', plain('d'));
+    await rig.list(m);
+    expect(turns.slice(0, 2)).toEqual(['remove c', 'make d']);
+    expect(turns.slice(2).sort()).toEqual(['remove a', 'remove b']);
+    expect([rig.state(c), rig.state(d)]).toEqual(['applied', 'applied']);
+    blocked.delete('b');
+    await rig.list(m);
+    expect([rig.state(a), rig.last(b)]).toEqual(['begun', { state: 'applied' }]);
+  }, 90_000);
+
+  it('gives up its turn also when the cloud takes no report of it any more', async () => {
+    const m = await made('a');
+    blocked.add('a');
+    const o = removal('a');
+    rig.fault = (_w, b) => { if (b?.step === 'remove') rig.orders.delete(o.orderId); return undefined; };
+    await rig.list(m);
+    const p = rig.give('addMember', plain('b'));
+    await rig.list(m);
+    expect(rig.state(p)).toBe('applied');
+    blocked.clear();
+    await rig.list(m);
+    expect(rig.member('mem-a')).toBeUndefined();
+  }, 60_000);
+
+  it('a creation that has begun keeps its turn until it ends', async () => {
+    const m = await made('a');
+    blocked.add('a');
+    const o = removal('a');
+    await rig.list(m);
+    turns = [];
+    const p = rig.give('addMember', plain('b'));
+    rig.fault = (_w, b) => { if (b?.state === 'begun' && b.workFolder) rig.probeTrouble = 'unreachable'; return undefined; };
+    await rig.list(m);
+    const q = rig.give('addMember', plain('c'));
+    await rig.list(m);
+    expect(rig.last(p)).toMatchObject({ state: 'begun', waiting: { code: 'server_unreachable' } });
+    expect(rig.last(q)).toMatchObject({ state: 'received', waiting: { code: 'other_order' } });
+    expect(turns).toEqual([]);
+    rig.fault = () => undefined;
+    rig.probeTrouble = null;
+    await rig.list(m);
+    expect(turns).toEqual(['make b', 'make c', 'remove a']);
+    expect([rig.state(p), rig.state(q), rig.state(o)]).toEqual(['applied', 'applied', 'begun']);
+  }, 60_000);
+
+  it.runIf(process.platform === 'win32')('a sign-in file that a program holds open is member_busy', async () => {
+    const m = rig.start();
+    rig.give('addMember');
+    await rig.list(m);
+    const file = await signInFile(rig.member()!, 'github');
+    const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$f = [IO.File]::Open('${file}', 'Open', 'Read', 'Read'); Write-Output held; [Console]::In.ReadLine() | Out-Null; $f.Close()`], { windowsHide: true });
+    const ended = new Promise((ok) => { holder.on('close', ok); });
+    try {
+      await new Promise<void>((ok, no) => { holder.stdout.on('data', () => ok()); holder.on('error', no); });
+      const o = rig.give('removeMember');
+      await rig.list(m);
+      expect(rig.last(o)).toMatchObject({ state: 'begun', waiting: { code: 'member_busy', message: expect.stringContaining('close the program') } });
+      holder.stdin.end('\n');
+      await ended;
+      await rig.list(m);
+      expect(rig.last(o)).toEqual({ state: 'applied' });
+    } finally { holder.kill(); }
+  }, 90_000);
 });

@@ -60,6 +60,27 @@ export function resolved(p: string): string {
   try { return fs.realpathSync.native(p); } catch { return path.resolve(p); }
 }
 
+/** Whether two folders are the same one, or one is in the other, however they are written; also when they are not there. */
+export function overlaps(a: string, b: string): boolean {
+  // Never two names that differ only in case: they are one folder on many disks.
+  const key = (p: string): string => {
+    const full = path.resolve(p);
+    const up = path.dirname(full);
+    return (fs.existsSync(full) || up === full ? resolved(full) : path.join(resolved(up), path.basename(full))).toLowerCase();
+  };
+  return isWithin(key(a), key(b)) || isWithin(key(b), key(a));
+}
+
+/** Whether a program holds this file open, so that it cannot be deleted. Only Windows knows that; changes nothing. */
+export function heldOpen(file: string): boolean {
+  if (process.platform !== 'win32') return false;
+  try {
+    if (!fs.lstatSync(file).isFile()) return false;
+    fs.renameSync(file, file);
+    return false;
+  } catch (err: any) { return ['EBUSY', 'EPERM', 'EACCES'].includes(err?.code); }
+}
+
 /**
  * Deletes a folder with everything in it. Links in it are deleted, never
  * followed. Only when it is the folder `id` names. True: it is gone.

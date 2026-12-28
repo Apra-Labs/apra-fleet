@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MemberOrderLog, OrderNumbers, type MemberOrderEntry } from '../src/services/cloud-member-order-log.js';
 import { OrderLogUnavailableError } from '../src/services/cloud-order-log.js';
-import { deleteFolder, folderId, lookAt, moveFolder, stillBelow } from '../src/services/cloud-member-folder.js';
+import { deleteFolder, folderId, lookAt, moveFolder, overlaps, stillBelow } from '../src/services/cloud-member-folder.js';
 import { addMemberArgs } from './helpers/signed-orders.js';
 
 const JOIN = { deviceId: 'dev-1', workspaceId: 'ws1' };
@@ -102,6 +102,13 @@ describe('the folders', () => {
     fs.mkdirSync(at('main-2'));
     fs.symlinkSync(at('main-2'), at('main', 'link'), 'junction');
     expect([['main', 'a'], ['main', 'a', 'b'], ['main'], ['main-2'], ['main', 'link'], ['main', 'none']].map((p) => stillBelow(at(...p), at('main')))).toEqual(['below', 'outside', 'outside', 'outside', 'outside', 'gone']);
+  });
+  it('the same folder in another spelling, and one in or above it, overlap', () => {
+    fs.mkdirSync(at('main', 'a', 'b'), { recursive: true });
+    fs.symlinkSync(at('main'), at('link'), 'junction');
+    const same = [[['main', 'a'], ['main', 'A']], [['main', 'a'], ['link', 'a']], [['main', 'gone'], ['link', 'GONE']], [['main', 'a'], ['main']], [['main', 'a'], ['main', 'a', 'b']], [['main', 'a'], ['main', 'x', '..', 'a']]];
+    for (const [a, b] of same) expect([a, b, overlaps(at(...a), at(...b)), overlaps(at(...b), at(...a))]).toEqual([a, b, true, true]);
+    for (const [a, b] of [[['main', 'a'], ['main', 'ab']], [['main', 'a'], ['main', 'c']]]) expect(overlaps(at(...a), at(...b))).toBe(false);
   });
   it('deletes only the folder it was told, with everything in it that cannot be written, and long paths', async () => {
     const deep = at('a', ...Array.from({ length: 8 }, () => 'd'.repeat(40)));
