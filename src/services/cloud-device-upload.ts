@@ -9,8 +9,9 @@
  *
  * Cloud contract (device write routes, Bearer device credential):
  *  - Every write answers 403 workspace_locked while the workspace is locked:
- *    the first 403 ends the pass, everything stays local, and the next pull
- *    tries again. A 429 ends the pass too and the sync backs off before the
+ *    a 403 ends the pass, everything stays local, and the next pull tries
+ *    again. That 403 is the protection; that nothing is asked while the lock
+ *    is known (below) is this device's courtesy. A 429 ends the pass too and the sync backs off before the
  *    next pull.
  *  - A secret VALUE never travels to a locked workspace, not even to be
  *    refused. GET /v1/ws/{id}/bootstrap carries workspace.deviceWrites
@@ -18,8 +19,12 @@
  *    has a value to send (POST or PATCH device/secrets) reads it first, once
  *    per pass, and sends the value only while it says unlocked and `until` has
  *    not passed. A missing or unreadable field counts as locked, so against a
- *    cloud that does not report the lock every value stays local. Names,
- *    folders and repository URLs still go up unasked; the cloud refuses them.
+ *    cloud that does not report the lock every value stays local.
+ *    Members, their new names and repository URLs are held back in the same way
+ *    while the cloud says locked (or `until` has passed). Against a cloud that
+ *    does not report the lock, or whose answer could not be read, they are sent
+ *    and the cloud decides. What was linked or renamed in the workspace is
+ *    still taken over while locked: that only reads.
  *  - POST /v1/ws/{id}/device/members MemberInput (no deviceId, projectId or
  *    repositoryId) -> 201 Member. 409 name_taken/folder_taken/
  *    name_taken_on_device: recorded, not sent again until the member's name
@@ -218,7 +223,7 @@ export interface DeviceUploadContext {
   throttled?(): boolean;
 }
 
-/** throttled: a 429 ended the pass; the sync backs off before the next pull. */
+/** locked: something waits for the unlock. throttled: a 429 ended the pass; the sync backs off before the next pull. */
 export type UploadOutcome = 'done' | 'locked' | 'stopped' | 'throttled';
 
 /** The device was joined again during the pass: nothing more is sent with the pass's credential, and nothing is deleted. */
@@ -418,6 +423,8 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
   /** The workspace lock as read in this pass; null until read. */
   let passLock: DeviceWriteLock | null = null;
   let lockReadAt = { mono: 0, wall: 0 };
+  /** Something of this pass was held back because the workspace is locked. */
+  let heldBack = false;
   /** This pass's DeviceUploadContext.isCurrent. */
   let isCurrent: () => boolean = () => true;
   const requireCurrent = () => { if (!isCurrent()) throw new JoinChangedError(); };
@@ -509,7 +516,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
    * answer ends the pass.
    */
   async function valueGate(c: DeviceCredentials): Promise<'send' | 'keep' | UploadOutcome> {
-    if (passLock === null || ((passLock as DeviceWriteLock).unlocked && !lockIsFresh(lockReadAt, performance.now(), Date.now()))) {
+    if (lockUnread()) {
       const r = await readBootstrap(c);
       if (r.kind === 'http' && r.status !== 200) {
         const end = passEnd(r, 'reading the workspace lock');
@@ -520,7 +527,27 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     if (lock && unlockHolds(lock, performance.now(), Date.now())) return 'send';
     if (lock && !lock.unlocked && lock.why === 'not_reported') once('lock:not_reported', 'cloud upload: the cloud does not say whether the workspace is unlocked, so no secret value is sent; local secrets stay local');
     else if (lock && !lock.unlocked && lock.why === 'unreadable') once('lock:unreadable', 'cloud upload: could not read whether the workspace is unlocked, so no secret value is sent; local secrets stay local until a later pull reads it');
-    else once('locked', LOCKED_LINE);
+    else { once('locked', LOCKED_LINE); heldBack = true; }
+    return 'keep';
+  }
+
+  function lockUnread(): boolean {
+    return passLock === null || (passLock.unlocked && !lockIsFresh(lockReadAt, performance.now(), Date.now()));
+  }
+
+  /**
+   * Asked before a member, a new member name or a repository is sent. 'keep'
+   * only when the cloud says that the workspace is locked (or its unlock has
+   * ended). A lock that is not reported or could not be read holds nothing back
+   * here: the cloud answers the request itself.
+   */
+  async function itemGate(c: DeviceCredentials): Promise<'send' | 'keep' | 'throttled'> {
+    if (lockUnread()) await readBootstrap(c);
+    if (throttledThisPass) return 'throttled';
+    const lock = passLock as DeviceWriteLock | null;
+    if (!lock || (lock.unlocked ? unlockHolds(lock, performance.now(), Date.now()) : lock.why !== 'locked')) return 'send';
+    once('locked', LOCKED_LINE);
+    heldBack = true;
     return 'keep';
   }
 
@@ -751,6 +778,10 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       }
       const mb = memberBody(a);
       if ('skip' in mb) { once(`member:${a.id}:${mb.skip}`, `cloud upload: member ${a.friendlyName} stays local: ${mb.skip}`); continue; }
+      const gate = await itemGate(c);
+      if (gate === 'throttled') return gate;
+      // Held back; the next member may still be the default one, which is only linked.
+      if (gate === 'keep') continue;
       const r = await send(c, 'POST', '/device/members', mb.body);
       const end = passEnd(r, `member ${a.friendlyName}`);
       if (end) return end;
@@ -793,7 +824,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
    *    re-reads `current` and retries (bounded); a concurrent dashboard rename
    *    in `current` wins. 409 name_taken or in_use keeps the local name and is
    *    reported, not sent again until the local name changes; never suffixed.
-   *    403 workspace_locked ends the pass; it is sent again at a later pass.
+   *    While the workspace is locked it waits for a later pass.
    * Unlinked members are never sent.
    */
   async function syncNames(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], pass: { read: boolean }): Promise<UploadOutcome> {
@@ -826,6 +857,9 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (rec.cloudName === undefined || rec.version === undefined || rec.cloudName === a.friendlyName) continue;
       if (rec.renameRefused && rec.renameRefused.name === a.friendlyName) continue;
       if (!MEMBER_NAME_RE.test(a.friendlyName)) { once(`rename:${a.id}:${a.friendlyName}:invalid`, `cloud upload: member ${a.friendlyName}: the new name has characters the workspace does not accept; the workspace keeps ${rec.cloudName}`); continue; }
+      const gate = await itemGate(c);
+      if (gate === 'throttled') return gate;
+      if (gate === 'keep') break;
       const out = await patchName(c, state, agents, a);
       if (out !== 'done') return out;
     }
@@ -945,6 +979,9 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
           continue;
         }
         if (state.repositories[rb.key]) continue;
+        const gate = await itemGate(c);
+        if (gate === 'throttled') return gate;
+        if (gate === 'keep') return 'done';
         const r = await send(c, 'POST', '/device/repositories', rb.body);
         const end = passEnd(r, `repository ${rb.key}`);
         if (end) return end;
@@ -1180,6 +1217,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     // Duplicate detection needs the manifest: no manifest, no write.
     if (!ctx.store.manifestKnown()) return 'stopped';
     throttledThisPass = false;
+    heldBack = false;
     passLock = null;
     isCurrent = () => ctx.isCurrent();
     // Members read for another join are not this workspace's.
@@ -1267,7 +1305,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
         // A 429 anywhere in this pass (a read-back, a refresh) ends it: the sync backs off.
         if (throttledThisPass || ctx.throttled?.()) { deps.log('cloud upload: the cloud answered 429; the rest waits for the backoff'); return 'throttled'; }
       }
-      return 'done';
+      return heldBack ? 'locked' : 'done';
     } catch (err: any) {
       if (err instanceof JoinChangedError) { deps.log('cloud upload: this device was joined again during the pass; stopped, nothing more is sent to the earlier workspace and the remaining local secrets stay'); return 'stopped'; }
       if (err instanceof UploadStateUnreadableError) { once(`state:${err.message}`, `cloud upload stopped: ${err.message}`); return 'stopped'; }
