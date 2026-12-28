@@ -1149,7 +1149,8 @@ describe('MCP disconnect cleanup (T10)', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(dispatchSignalSeen?.aborted).toBe(false);
-    expect(commands.some((c) => c.includes('4343') && !c.includes('kill -0'))).toBe(false);
+    // The launch command holds a random session id, which can contain these digits.
+    expect(commands.some((c) => /kill\b.*\b4343\b/.test(c) && !c.includes('kill -0'))).toBe(false);
     expect(inFlightAgents.has(memberId)).toBe(true);
     expect(runningDetached(memberId, 'execute_prompt')?.tool).toBe('execute_prompt');
 

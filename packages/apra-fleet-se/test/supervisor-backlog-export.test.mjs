@@ -353,6 +353,14 @@ describe('backlog export', () => {
         assert.equal(out.written, true, JSON.stringify(out));
         const file = path.join(cloudOutboxPaths(dataDir).kindDir(BACKLOG_EXPORT_KIND), backlogExportName(repoRoot));
         assert.equal(JSON.parse(fs.readFileSync(file, 'utf-8').split('\n')[0]).bdVersion, '1.3.5');
+        // A write that fails leaves the new version owed, also when nothing else asks for a write.
+        version = '1.3.6';
+        const runExport = runners.runExport;
+        runners.runExport = async () => ({ code: 1, stderr: 'disk full', timedOut: false });
+        assert.equal((await be.refreshNow()).written, false);
+        runners.runExport = runExport;
+        assert.equal((await be.refreshNow()).written, true, 'the new version is still written');
+        assert.equal(JSON.parse(fs.readFileSync(file, 'utf-8').split('\n')[0]).bdVersion, '1.3.6');
         await be.stop();
     });
 

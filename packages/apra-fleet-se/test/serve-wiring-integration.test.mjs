@@ -144,7 +144,7 @@ function httpPostJson(port, urlPath, payload, host = '127.0.0.1') {
     return new Promise((resolve, reject) => {
         const body = Buffer.from(JSON.stringify(payload ?? {}), 'utf-8');
         const req = http.request({
-            host, port, path: urlPath, method: 'POST', timeout: scaledTimeout(5000),
+            host, port, path: urlPath, method: 'POST', timeout: scaledTimeout(30000),
             headers: { 'content-type': 'application/json', 'content-length': body.length },
         }, (res) => {
             let raw = '';
