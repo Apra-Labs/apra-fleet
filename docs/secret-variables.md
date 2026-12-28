@@ -157,17 +157,28 @@ The `-y` flag bypasses OOB terminal launch entirely - the value is read from std
 ## Cloud secrets on a joined device
 
 A device joined to the cloud (`apra-fleet join`) can also resolve `{{secret.NAME}}` from the
-workspace secrets the cloud attaches to it. This is off unless the fleet `config.json` turns it on:
+workspace secrets the cloud attaches to it. The switch for this is in the fleet `config.json`:
 
 ```json
 { "cloud": { "deviceSync": true } }
 ```
 
-Both conditions are needed: joined AND `cloud.deviceSync` true. Otherwise the server opens no
-connection to the cloud and resolves secrets from the local store only. The switch is read at
-server start; restart the server after changing it.
+Both conditions are needed: joined AND `cloud.deviceSync` true. Otherwise the server gets no
+secrets from the cloud and resolves them from the local store only.
 
-If both conditions hold but the sync cannot load or start, the server runs without it and refuses
+- **`apra-fleet join` switches it on** when `config.json` does not say anything about it. `false` stays
+  `false`: somebody switched it off here, and join says so. A `config.json` that is damaged, has comments or
+  is write protected is not changed: the computer is joined, and join says that the sync is not on, and why.
+- **`apra-fleet cloud sync on`, `off` and `status`** switch it and show it. A computer that joined with
+  the switch absent stays without the sync until one of the two commands switches it on.
+- **On needs no restart.** A running server starts the sync at its next accepted heartbeat, within
+  about 2 minutes. Sprints go on: secrets are used as before until the server has the whole list from the
+  cloud with every value and its members are linked, and only then do the cloud's rules apply. If
+  that does not work, the server stays as it was without the sync, says so in the fleet log and to
+  the console (`device_sync_off` with the reason), and tries again at intervals that grow from 2 to 30 minutes.
+- **Off needs a restart** (`apra-fleet restart`, when no sprint runs).
+
+If both conditions hold when the server starts but the sync cannot load or start, the server runs without it and refuses
 every `{{secret.NAME}}`, local ones included, and every static secret used as the KB token: the
 policy the cloud sets for a name is then unknown, so it is never guessed. (A live secret used as
 the KB token, or to give a member its KB access with `provision_kb_auth`, still works: the cloud
@@ -422,8 +433,9 @@ the switch off, is not affected by any failure in the cloud code.
   secrets from the members.
 - **If the cloud credential of this computer cannot be read** when the server starts (`hub-credentials.json`
   is there but damaged or not readable), the sync cannot start and the cloud's rules are unknown: no secret
-  is used, local ones included, until a restart with a readable file (`apra-fleet join` with a new key writes
-  one) or with `cloud.deviceSync` off. The fleet log names the file.
+  is used, local ones included, until the file can be read and the sync has started with it, or until a restart
+  with `cloud.deviceSync` off. `apra-fleet join` with a new key writes a new file; no restart is needed then. The
+  fleet log names the file.
 - **When the cloud refuses this computer** (its own 401, for example after the computer was revoked),
   the cloud secrets are held back at once and the cloud is asked again after 5 minutes. If it refuses
   again, they are deleted and the git sign-ins made from them are removed. When a heartbeat is accepted
@@ -485,13 +497,20 @@ the switch off, is not affected by any failure in the cloud code.
 ### Upload to the workspace
 
 With the same two conditions, the server also uploads this device's local secrets, members and
-repositories to the workspace while the workspace owner has unlocked it in the cloud dashboard.
-It tries after each pull; while the workspace is locked everything stays local, and the next pull
-tries again. A secret value is never sent to a locked workspace: each pass that has one to send
-first reads from the workspace whether it is unlocked and until when, and reads it again before a
-value when the answer is older than 5 seconds. If the cloud does not say, or it cannot be read, that
-counts as locked and the fleet log says so once. A lock set in those few seconds is noticed by the
-cloud, which refuses the write and stores nothing.
+repositories to the workspace while it is unlocked in the cloud dashboard. A new workspace is
+unlocked until an owner or admin locks it. The upload runs after each pull. A secret, member or repository
+that is new or changed on this computer starts one within about a minute (not while the workspace is
+locked: an unlock starts one).
+
+**While the workspace is locked** no secret, no member, no new name of a member and no repository is
+sent; they stay local until the unlock. Each pass that has something to send first reads from the
+workspace whether it is unlocked and until when, and reads it again when the answer is older than 5
+seconds. If the cloud does not say, or it cannot be read, a secret value stays local (the fleet log says so
+once), while members, names and repositories are sent and the cloud decides. A lock set in those few
+seconds is noticed by the cloud, which refuses the write and stores nothing. The lock holds back
+nothing else: the heartbeat, the backlog, and the state, cost and results of sprints of a
+project supervised from here go up all the same, with the names of the members, and links and renames made in the
+workspace still arrive.
 
 - Persistent static secrets upload with their network policy, allowed members and expiry. The
   local copy is then removed, but only after the cloud copy was read back by its id and matched,
@@ -533,9 +552,9 @@ cloud, which refuses the write and stores nothing.
   to members are denied to it (reported once in the fleet log). Members linked before ids were
   stored on the member get the link from `cloud-upload-state.json` at the next pull, with no
   request; a cloud id that several local members claim links none of them (reported).
-- With `cloud.deviceSync` on, `apra-fleet join` links the workspace's default member to the one
-  local member in the default member folder right away (several there: none, said at join). Devices
-  joined earlier, or with the switch off, link it at the sync: before a local member is sent, it is
+- With `cloud.deviceSync` on and no server running, `apra-fleet join` links the workspace's default member to the one
+  local member in the default member folder right away (several there: none, said at join). Otherwise
+  it is linked at the sync: before a local member is sent, it is
   linked to this device's default member when that is the only cloud member of this device in its
   work folder and no other local member uses the folder. If the member list cannot be read, a
   member in the default member folder waits for the next pull instead of being sent.
@@ -628,7 +647,7 @@ the computer itself work the same with and without orders, and the cloud never e
   finding of the set-up check that may hold one is sent with a fixed text, and the fleet log has the
   whole of it. The same reason is told once.
 - **The heartbeat says what stands in the way** before anybody starts something (`problems`, at most 8, only
-  what holds now; a change is sent within 30 seconds after it was noticed): `device_sync_off`,
+  what holds now; a change is sent within 30 seconds after it was noticed): `device_sync_off` (with a text when the sync is on but could not start while the server runs),
   `supervisor_off`, `supervisor_other`, `backlog_member_not_ready`, `clock_wrong`, `order_log_unusable`,
   `work_record_damaged`, `order_record_damaged`, `orders_unchecked`, `order_left_open` (another version
   of apra-fleet began the order) and `sprint_lost` (the supervisor has no trace of the sprint).

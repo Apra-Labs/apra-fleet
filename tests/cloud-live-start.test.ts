@@ -178,7 +178,7 @@ describe('the start while the server runs fails', () => {
     ['it throws', () => failsWhile(async () => ({ startCloudSecretSyncIfEnabled: () => { throw new Error('boom'); } }))],
     ['the list does not arrive', () => ({}), () => { cloud.faults.push({ route: 'manifest', mode: 'status', status: 500, code: 'internal' }); }],
     ['a value does not arrive', () => ({}), () => { cloud.secrets.set('c1', { id: 'c1', name: NAME, kind: 'static', valueVersion: 1, value: 'fake-cloud', updatedAt: Date.now() + 60_000, expiresAt: null, refuse: 'temporary' }); }, () => { cloud.secrets.clear(); }],
-    ['the members cannot be linked', () => ({}), () => { cloud.faults.push({ route: 'bootstrap', mode: 'status', status: 500, code: 'internal' }, { route: 'bootstrap', mode: 'status', status: 500, code: 'internal' }, { route: 'members', mode: 'status', status: 500, code: 'internal' }); }],
+    ['the members cannot be linked', () => ({}), () => { cloud.faults.push({ route: 'bootstrap', mode: 'status', status: 500, code: 'internal' }, { route: 'members', mode: 'status', status: 409, code: 'name_taken' }); }],
   ])('%s: secrets resolve as before, the console is told, and it starts at a later try', async (_what, over, breakIt, mend) => {
     addAgent({ id: 'id-alice', friendlyName: 'alice', agentType: 'local', workFolder: path.join(FLEET_DIR, 'alice'), createdAt: new Date().toISOString() } as Agent);
     broken = true;
