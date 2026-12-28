@@ -499,7 +499,7 @@ export function keepKbRulesOff(): boolean {
   try {
     off = claudeKbRulesOff(getProviderInstallConfig('claude'));
     if (off && turnKbUsageRulesOff()) {
-      console.log(`    [!] KB usage rules stay off, as you had set for fleet-kb in Claude Code: wrote ${KB_USAGE_RULES_OFF_PATH}. Delete it to get them.`);
+      console.log(`    [!] KB usage rules stay off, as you had set for fleet-kb in Claude Code: wrote ${KB_USAGE_RULES_OFF_PATH}. To get them, first remove that setting, then delete the file.`);
     }
   } catch (err) {
     console.warn(`  [!] Could not check or keep the KB usage rules turned off (${err instanceof Error ? err.message : String(err)}); ` +

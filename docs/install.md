@@ -327,7 +327,9 @@ The rules the fleet-kb hook prints reach every provider, not only Claude Code:
    `src/services/knowledge/kb-usage-instructions.generated.ts`;
    `tests/kb-usage-instructions.test.ts` fails when it is stale.
    **To stop the rules** for every client, create an empty file `usage-rules-off` next to that
-   `config.json`; delete it to get them back. New sessions follow it (the stdio server reads it at
+   `config.json`. To get them back, first remove the switch that turned them off, if there is one
+   (`FLEET_KB_HOOK`, `APRA_FLEET_KB_RULES`, or a disabled `fleet-kb@apra`), then delete the file:
+   while the switch is set, the next install writes the file again. New sessions follow it (the stdio server reads it at
    start). The KB itself keeps working. The hook's switches, such as `FLEET_KB_HOOK`, do not reach
    the server on their own; the next `apra-fleet install` carries them over.
 2. **No duplicates in Claude Code.** When this build's fleet-kb plugin is installed, its hook

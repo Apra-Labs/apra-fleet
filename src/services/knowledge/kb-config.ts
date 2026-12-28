@@ -81,7 +81,7 @@ export function kbUsageRulesWanted(): boolean {
 export function turnKbUsageRulesOff(): boolean {
   if (fs.existsSync(KB_USAGE_RULES_OFF_PATH)) return false;
   fs.mkdirSync(path.dirname(KB_USAGE_RULES_OFF_PATH), { recursive: true });
-  fs.writeFileSync(KB_USAGE_RULES_OFF_PATH, 'The apra-fleet server sends no KB usage rules while this file exists. Delete it to get them again.\n');
+  fs.writeFileSync(KB_USAGE_RULES_OFF_PATH, 'The apra-fleet server sends no KB usage rules while this file exists. To get them again, first remove the setting that turned them off (FLEET_KB_HOOK, APRA_FLEET_KB_RULES or a disabled fleet-kb@apra), then delete this file; otherwise the next install writes it again.\n');
   return true;
 }
 

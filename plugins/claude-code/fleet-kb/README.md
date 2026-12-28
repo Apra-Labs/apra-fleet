@@ -119,8 +119,10 @@ Or disable the plugin: `/plugin disable fleet-kb@apra`.
 
 These switches are for this hook. Where the apra-fleet server sends the rules, stop them for every
 client by creating an empty file `<fleet data folder>/knowledge/usage-rules-off`; this hook then
-leaves them out too. Delete the file to get them back. `apra-fleet install` creates it when it finds
-switch 1, 2 or 3 set, or `fleet-kb@apra` disabled.
+leaves them out too. `apra-fleet install` creates it when it finds
+switch 1, 2 or 3 set, or `fleet-kb@apra` disabled. To get the rules back, first remove that switch
+(or enable or uninstall the disabled plugin), then delete the file: while the switch is set, the
+next install writes the file again.
 
 ## Coexisting with your CLAUDE.md
 
