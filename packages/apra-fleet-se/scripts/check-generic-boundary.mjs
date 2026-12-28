@@ -63,7 +63,7 @@ export const ENGINE_FILE_SET = [
  * must match docs/fleet-sprint-getting-started.md (the test enforces that).
  */
 export const TARGET_FILE_CONTRACT = {
-    'deploy.md': { required: ['Deploy', 'Smoke test'], optional: ['Permissions'] },
+    'deploy.md': { required: ['Deploy', 'Smoke test'], optional: ['Permissions', 'Teardown'] },
     'integ-test-playbook.md': { required: [], optional: ['Permissions', 'Setup', 'Reset', 'Teardown'] },
     'regression-test-playbook.md': { required: [], optional: ['Permissions', 'Setup', 'Teardown'] },
 };

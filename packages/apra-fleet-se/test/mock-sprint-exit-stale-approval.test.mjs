@@ -3,7 +3,7 @@ import { fileURLToPath } from 'url';
 import fs from 'fs/promises';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runCmd, runDevelopLoopScenario, withScenarioMarkers, withStagedBodies } from './helpers/mock-sprint-harness.mjs';
+import { runCmd, runDevelopLoopScenario, withScenarioMarkers, withStagedBodies, mockCmdResult } from './helpers/mock-sprint-harness.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,6 +30,9 @@ test('mock sprint: a stale APPROVED verdict must not back a later cycle\'s exit 
             ],
             maxCycles: 2,
             withRunbooks: true,
+            // deploy.md cannot be read on the base branch at sprint start: the
+            // sprint still passes, with a warning (asserted at the end).
+            onCommand: async ({ command }) => (command === 'git rev-parse --verify origin/main' ? mockCmdResult(128, '', 'fatal: Needed a single revision') : undefined),
             // Cycle 1: close A, but deliberately leave B `blocked` (an
             // out-of-scope/deferred condition) rather than closed or left
             // `open` -- `blocked` still counts toward the goal-priority open
@@ -78,7 +81,8 @@ test('mock sprint: a stale APPROVED verdict must not back a later cycle\'s exit 
         });
         check(!staleApproval.error, `Stale-approval scenario should not throw: ${staleApproval.error ? staleApproval.error.message : ''}`);
         check(
-            staleApproval.result && staleApproval.result.status === 'success',
+            staleApproval.result && staleApproval.result.status === 'success-with-warnings' && staleApproval.result.verdict === 'PASS'
+                && staleApproval.result.warnings.length === 1 && /deploy\.md could not be read at origin\/main at sprint start/.test(staleApproval.result.warnings[0]),
             `Expected the stale-approval scenario to eventually succeed (backed by a fresh re-review), got: ${JSON.stringify(staleApproval.result)}`
         );
         const staleReviewCalls = staleApproval.dispatched.filter((d) => d.agent === 'reviewer' && d.label !== 'Final Review');

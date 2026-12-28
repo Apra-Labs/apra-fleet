@@ -76,6 +76,7 @@
 // turns red instead of landing on an unguarded site.
 // =============================================================================
 
+import { renderCycleLedger, ledgerOf } from '../cycle-ledger.mjs';
 import { dispatchRole, secondaryMaxTurns } from '../dispatch-role.mjs';
 import { buildFinalVerdictPrompt } from '../prompts.mjs';
 import { resolveFinalReviewMergeBase } from '../git-topology.mjs';
@@ -409,6 +410,7 @@ export async function runFinalReviewPhase({
             rejectedNewTasks,
             unclosedVerifyIds: finalUnclosedVerifyIds,
             deferredAtGoalIds: finalDeferredAtGoalIds,
+            cycleLedger: renderCycleLedger(ledgerOf(sprintState)),
             kbCandidates: finalKbCandidates,
             kbDemoteCandidates: finalKbDemoteCandidates,
             kbKnowledge: kbInjection ? undefined : finalKbKnowledgeMinusOffered(kbPriming.knowledgeOf(getMemberForRole('reviewer'))),

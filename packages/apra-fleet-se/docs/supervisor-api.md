@@ -317,7 +317,7 @@ any other role goes to the default members, with a warning.
 | Registration and roles | `member_not_registered`, `role_without_member`, `kb_maintainer_not_in_members` |
 | Member state | `member_offline`, `member_busy`, `member_in_use`, `stale_reservation`, `llm_credential_missing` |
 | Repository | `origin_unreadable`, `origin_differs`, `base_branch_missing`, `base_not_a_branch`, `base_branch_unverified`, `git_provider_mismatch` |
-| Files on the base branch | `deploy_file_missing`, `playbook_missing`, `base_files_unverified` |
+| Files on the base branch | `deploy_file_missing`, `playbook_missing`, `base_files_unverified`, `teardown_missing`, `teardown_not_runnable`, `teardown_unchecked` (warnings only: deploy.md's Teardown) |
 | Tools and beads | `tool_missing`, `tool_version`, `beads_other_project`, `beads_setup_needed`, `beads_not_pushed`, `beads_push_unverified`, `beads_size` |
 | Items | `item_not_found`, `item_in_use`, `item_closed`, `items_all_closed`, `items_unverified` |
 | The check itself | `check_failed`, `check_not_finished` |
@@ -406,15 +406,16 @@ These are two different operator actions, easy to confuse:
 - **`POST /api/sprints/:id/stop`** is COOPERATIVE: it proxies to the still-
   live child's own `/stop` endpoint and asks it to wind down. The child ends
   the prompts of this sprint on its members (never a manual prompt or another
-  sprint's), gives its other open fleet calls 10 s to finish and cancels the
-  rest, releases its members and exits, without the failure grace. It
+  sprint's), runs `deploy.md`'s Teardown for a deploy whose teardown has not
+  run yet (up to 30 s), gives its other open fleet calls 10 s to finish and
+  cancels the rest, releases its members and exits, without the failure grace. It
   requires the reservation to still resolve to a reachable port (`409` if
   not); it does NOT release the ledger reservation itself -- that happens
   later, normally, once the child actually exits and the watchdog/spawner
   observe it.
 - **`POST /api/reservations/:sprintId/force-release`** is UNCONDITIONAL, and
   is what the dashboard's Stop and Restart buttons call. It first asks the
-  child to stop as above and waits up to 60 s for it to exit. If the child does
+  child to stop as above and waits up to 90 s for it to exit. If the child does
   not answer or exit, it is SIGKILLed (best effort) and the supervisor ends the
   sprint's prompts itself. Then it releases both ledger axes. The answer
   therefore can take over a minute; a second request for the same sprint
@@ -759,10 +760,19 @@ of the response, on both read paths: while the ledger reservation is still
 held (from the persisted terminal state's `result`), and after the watchdog
 has released it (from the durable `finished` history event, which carries
 `resultStatus` and `warnings`). `resultStatus` is `success` or
-`success-with-warnings`; the latter is returned when the branch was pushed but
-the PR was skipped (reason `auth-failure`, `pr-response-unmapped` or
-`create-failed`), and `warnings` then holds the
-reason (e.g. `PR not opened: VCS auth failure ... auth-failure`). The verdict
+`success-with-warnings`; the latter is returned for a PASS when
+1. the branch was pushed but the PR was skipped (reason `auth-failure`,
+   `pr-response-unmapped` or `create-failed`),
+2. the last beads changes did not reach the shared remote, or
+3. an instance may still be up (the PR was opened as usual): a `deploy.md`
+   Teardown failed, or was not run although `deploy.md` has a `Check:` line or
+   could not be read, or an instance an earlier sprint left could
+   not be torn down, or only the current Teardown passed for it, which may have
+   stopped something else.
+
+`warnings` holds each reason (e.g. `PR not opened: VCS auth failure ...
+auth-failure`, or `Teardown FAILED on <member> ...`); read it
+before reporting a missing PR. The verdict
 is unchanged (a PASS stays PASS) and `success-with-warnings` is a success, not
 a failure. `warnings` is omitted when empty. Terminal sprints are not listed
 by `GET /api/sprints` (live only); read them by id.

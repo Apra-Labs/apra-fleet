@@ -271,6 +271,9 @@ function buildTranscriptFleetApi(tempDir, epicBead, dispatchLog) {
             // non-hosted remote and this golden scenario silently diverts
             // onto the skip-PR/direct-close path instead of the `gh pr
             // create` path this fixture was recorded against.
+            // The Teardown read at sprint start: no deploy.md on the base branch.
+            if (/^git rev-parse --verify origin\/\S+\s*$/.test(opts.command)) return mockCmdResult(0, '0'.repeat(40), '');
+            if (/^git ls-tree --name-only \S+ -- deploy\.md\s*$/.test(opts.command)) return mockCmdResult(0, '', '');
             if (/^git remote get-url origin\b/.test(opts.command)) {
                 return mockCmdResult(0, 'https://github.com/mock-org/mock-repo.git', '');
             }

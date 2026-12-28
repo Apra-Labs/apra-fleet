@@ -28,6 +28,7 @@ import { getSeCommands } from '../../fleet-sprint/se-os-commands.mjs';
 import { assertPrMemberProviderMatchesRepo, redactUrlUserinfo, VCS_PROVIDER_MISMATCH } from '../../fleet-sprint/vcs-auth.mjs';
 import { fleetMembersUnavailableReason } from './fleet-members.mjs';
 import { createScopeGuard, formatMissingRoots, formatScopeConflict } from './scope-overlap.mjs';
+import { extractTeardownSection, parseTeardownSection, selectTeardown, teardownProblem, teardownShellOf } from '../../fleet-sprint/teardown.mjs';
 
 /** Total time for all member probes of one launch. */
 export const LAUNCH_CHECK_BUDGET_MS = 8_000;
@@ -165,6 +166,7 @@ function planMembers({ members, roleMap, rows, allowMissingMembers }) {
     return {
         findings, registered, canonical, backlog,
         harvester: canonical(getMemberForRole('harvester')),
+        deployer: canonical(getMemberForRole('deployer')),
         probed: [...known([...mustWork, ...roleOnly.keys()])].filter(has),
         mustWork, beadsMembers,
         identityMembers: known([...valid, backlog]),
@@ -205,6 +207,10 @@ async function readMember({ member, row, session, readGit, base, timeoutS, beads
         const sha = headSha(facts.refs, base);
         // The commit is only readable when this clone already has it.
         if (sha) facts.files = await run(`git ls-tree --name-only ${sha} -- ${DEPLOY_FILE} ${PLAYBOOK_FILE}`);
+        // Its Teardown section is checked only when deploy.md is there.
+        if (sha && facts.files.ok && facts.files.output.split(/\r?\n/).some((l) => l.trim() === DEPLOY_FILE)) {
+            facts.deployText = await run(`git show ${sha}:${DEPLOY_FILE}`);
+        }
     };
     const bdVersion = run(TOOL_VERSION_PROBES.bd);
     const tools = async () => {
@@ -385,7 +391,35 @@ function judgeFiles(plan, factsOf, base) {
         [DEPLOY_FILE, 'deploy_file_missing', 'Without it the sprint does not deploy and runs no integration test.'],
         [PLAYBOOK_FILE, 'playbook_missing', 'Without it the sprint runs no integration test.'],
     ].filter(([file]) => !present.has(file))
-        .map(([file, code, effect]) => finding('warning', code, `${file} is not on the base branch '${base}'. ${effect} Add it if you need that.`));
+        .map(([file, code, effect]) => finding('warning', code, `${file} is not on the base branch '${base}'. ${effect} Add it if you need that.`))
+        .concat(present.has(DEPLOY_FILE) ? judgeTeardown(plan, factsOf, base) : []);
+}
+
+/** deploy.md's Teardown on the base branch: missing or not runnable only warns, never refuses. */
+function judgeTeardown(plan, factsOf, base) {
+    const reads = plan.probed.map((m) => factsOf(m).deployText).filter(Boolean);
+    const text = reads.find((r) => r.ok);
+    if (!text) {
+        // deploy.md is on the base branch but could not be read in time: say
+        // the Teardown was not checked rather than skip it silently.
+        return reads.length === 0 ? [] : [finding('warning', 'teardown_unchecked', `${DEPLOY_FILE}'s Teardown on the base branch '${base}' was not checked: reading it failed (${String(reads[0].output || reads[0].error || 'no output').trim().slice(0, 200)}). The sprint checks it again at start.`)];
+    }
+    const section = extractTeardownSection(text.output);
+    if (section === null) {
+        return [finding('warning', 'teardown_missing', `${DEPLOY_FILE} on the base branch '${base}' has no Teardown section, so instances its deploys start are left running. Add one: commands plus a Check line.`)];
+    }
+    const problem = teardownProblem(section);
+    if (problem) {
+        return [finding('warning', 'teardown_not_runnable', `${DEPLOY_FILE} on the base branch '${base}': ${problem}.`)];
+    }
+    // Runnable somewhere, but on the member that deploys?
+    const detail = factsOf(plan.deployer)?.detail?.value;
+    const kind = teardownShellOf(detail);
+    if (kind !== null && !selectTeardown(parseTeardownSection(section), kind).runnable) {
+        const [tag, label] = kind === 'posix' ? ['sh', 'a sh shell'] : ['powershell', 'PowerShell'];
+        return [finding('warning', 'teardown_not_runnable', `${DEPLOY_FILE} on the base branch '${base}' has no Teardown commands and Check line for ${label}, which the deployer '${plan.deployer}' uses, so instances it deploys are not stopped by the sprint. Add a ${tag} block or an untagged one.`, plan.deployer)];
+    }
+    return [];
 }
 
 async function judgeProvider(plan, factsOf) {
