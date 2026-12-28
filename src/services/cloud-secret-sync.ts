@@ -60,6 +60,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { FLEET_DIR } from '../paths.js';
 import type { DeviceCredentials } from './cloud-device.js';
 import { readDeviceCredentials } from './cloud-device.js';
@@ -83,12 +84,14 @@ import { createHeartbeatChannel, readChannelAdvert, resolveChangeChannels, type 
 import { createWsChannel, realOpenSocket, type SocketHandle, type SocketHandlers } from './cloud-change-channel-ws.js';
 import { loadUserConfig } from './user-config.js';
 import { getAllAgents } from './registry.js';
+import { setSecretStoredListener } from '../utils/secret-stored.js';
 import type { CloudBeadsSync } from './cloud-beads-sync.js';
 import type { CloudSprintSync } from './cloud-sprint-sync.js';
 import type { CloudOrders } from './cloud-orders.js';
 import { getStrategy } from './strategy.js';
 import { cloudSyncEnded, sameJoin } from './cloud-joined.js';
 import { localSecretValuesForRedaction } from './credential-store.js';
+import { createTextsSwitch, type TextsSwitch } from './cloud-texts-switch.js';
 
 export { readJsonCapped };
 export {
@@ -146,6 +149,8 @@ const fingerprint = (credential: string): string => crypto.createHash('sha256').
 const REQUEST_TIMEOUT_MS = 30 * 1000;
 
 export interface CloudSecretSyncDeps {
+  /** The sprint texts switch (cloud-texts-switch.ts): the heartbeat's `sprintTexts` goes to it. */
+  sprintTexts?: TextsSwitch;
   fetch: typeof fetch;
   openSocket(url: string, headers: Record<string, string>, handlers: SocketHandlers): SocketHandle;
   readCredentials(): DeviceCredentials | null;
@@ -222,6 +227,8 @@ export interface CloudSecretSyncHandle {
    * pingIntervalSec): which channels run, the socket URL and the ping period.
    */
   applyAdvert(reply: { channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown } | null | undefined): void;
+  /** The authenticated heartbeat reply's `sprintTexts`, raw (null: the reply has none, which is off). */
+  sprintTexts?(raw: unknown): void;
 }
 
 /** Starts the sync. Never throws; see the module comment for the contract. */
@@ -358,6 +365,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     setComplete(false);
     deps.log(`cloud secret sync stopped: the device credential was refused again (${status}); the cloud secrets on this computer are deleted and the git sign-ins made from them are removed. They come back when the cloud accepts this computer again; if it was revoked or deleted, join again with a new key (apra-fleet join)`);
     try { deps.signIns?.endAll('refused'); } catch { /* the records are looked at again at the next start */ }
+    // Nothing more is recorded; the word of an accepted heartbeat turns it on again.
+    try { deps.sprintTexts?.learn(false); } catch { /* the next word */ }
     for (const ch of channels) ch.refresh?.();
   }
 
@@ -618,6 +627,8 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     store.wipe();
     setComplete(false);
     try { deps.signIns?.endAll('left'); } catch { /* the records are looked at again at the next start */ }
+    // Nothing more is recorded for a workspace this computer left.
+    try { deps.sprintTexts?.learn(false); } catch { /* the server start removes it */ }
     try { deps.onLeft?.(); } catch { /* removed at the next start */ }
   }
 
@@ -798,6 +809,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
     setCloudSignInsListener(null);
     store.onLocalChange = null;
     try { deps.signIns?.stop(); } catch { /* never blocks the stop */ }
+    try { deps.sprintTexts?.stop(); } catch { /* never blocks the stop */ }
     try { deps.beads?.stop(); } catch { /* never blocks the stop */ }
     try { deps.orders?.stop(); } catch { /* never blocks the stop */ }
     for (const ch of channels) { try { ch.stop(); } catch { /* a channel never blocks the stop */ } }
@@ -812,7 +824,7 @@ export function startCloudSecretSync(deps: CloudSecretSyncDeps): CloudSecretSync
   signInsNow();
   const firstPull = tracker.start();
   for (const ch of channels) ch.start();
-  return Object.assign(handle, { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, heartbeatAccepted, ...(heartbeatFeed ? { heartbeatFeed } : {}), ...(deps.orders ? { orders: deps.orders } : {}) });
+  return Object.assign(handle, { stop, pull: () => tracker.pullNow('manual'), announce, firstPull, applyAdvert, heartbeatAccepted, ...(heartbeatFeed ? { heartbeatFeed } : {}), ...(deps.orders ? { orders: deps.orders } : {}), ...(deps.sprintTexts ? { sprintTexts: (raw: unknown) => deps.sprintTexts!.fromHeartbeat(raw) } : {}) });
 }
 
 export interface MaybeStartDeps {
@@ -953,12 +965,18 @@ export function lazyOrders(load: () => Promise<CloudOrders>, log: (msg: string) 
   };
 }
 
-/** What a beads snapshot is stripped of, best effort: the local static secrets that read, the cloud values held, and the device credential. */
-export function beadsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => string[]): string[] {
+/**
+ * What a beads snapshot and a sprint view are stripped of, best effort: the local static secrets that
+ * read, the cloud values held, the device credential, and `more` (deviceSecrets) where all of it can be read.
+ */
+export function beadsSecretValues(store: CloudSecretStore, readCreds: () => DeviceCredentials | null, local: () => string[], more?: () => { value: string }[]): string[] {
   let values: string[] = [];
   try { values = local(); } catch { /* the token shapes still apply */ }
   const device = readCreds()?.credential;
-  return [...values, ...store.heldValues(), ...(device ? [device] : [])];
+  const all = new Set([...values, ...store.heldValues(), ...(device ? [device] : [])]);
+  // A short password would take ordinary words out of every title.
+  try { for (const { value } of more?.() ?? []) if (value.length >= 8) all.add(value); } catch { /* as without them */ }
+  return [...all];
 }
 
 /** The sprint orders of this device. Loaded at once only when it took one before. */
@@ -967,21 +985,86 @@ const deviceOrders = (log: (msg: string) => void): CloudOrders => lazyOrders(asy
   return createCloudOrders({ fetch: (...a) => globalThis.fetch(...a), readCredentials: readDeviceCredentials, log, runner: createDeviceOrderRunner(log) });
 }, log, fs.existsSync(path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, 'cloud-orders.json')));
 
-export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore({ secretsFile: cloudSecretsPath(), log }), secrets = { complete: false }, orders = deviceOrders(log)): CloudSecretSyncDeps => ({
+export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore({ secretsFile: cloudSecretsPath(), log }), secrets = { complete: false }, orders = deviceOrders(log), textsSwitch: TextsSwitch = createTextsSwitch({ log, binding: () => { const c = readDeviceCredentials(); return c ? { deviceId: c.deviceId, workspaceId: c.workspaceId } : null; } })): CloudSecretSyncDeps => ({
+  sprintTexts: textsSwitch,
   signIns: createCloudSignIns({ store, join: readDeviceCredentials, log, ...signInTimers }),
   hasLeft: () => cloudSyncEnded(() => false) === 'left',
   // The supervisor stops handing files over: the switch, then the outbox.
   onLeft: () => { void import('./cloud-outbox.js').then((m) => m.turnOutboxOff()).catch(() => { /* removed at the next start */ }); },
   onSecretsComplete: (v) => { secrets.complete = v; },
   beads: lazyBeadsSync(async () => {
-    const [{ beadsMemberRunner, createCloudBeadsSync }, { createCloneUseCheck }, outbox] = await Promise.all([import('./cloud-beads-sync.js'), import('./cloud-clone-use.js'), import('./cloud-outbox.js')]);
-    const secretValues = () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction);
+    const [{ beadsMemberRunner, createCloudBeadsSync }, { createCloneUseCheck }, outbox, { deviceSecrets }] = await Promise.all([import('./cloud-beads-sync.js'), import('./cloud-clone-use.js'), import('./cloud-outbox.js'), import('./cloud-texts-secrets.js')]);
+    const secretValues = () => beadsSecretValues(store, readDeviceCredentials, localSecretValuesForRedaction, () => deviceSecrets({ store, readCredentials: readDeviceCredentials }));
     // Cloud device sync runs: the supervisor of this user may hand its backlog export over.
     outbox.turnOutboxOn(log);
     const timers = { setTimeout: (fn: () => void, ms: number) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }, clearTimeout: (h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>) };
     return withOutbox(await withSprintViews(async (refreshProjects) => {
-      const [{ createCloudSprintSync }, { readSupervisorLiveness }] = await Promise.all([import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js')]);
+      const [{ createCloudSprintSync, readEndRecord }, { readSupervisorLiveness }, { createCloudSprintTexts, createRoleTextResolver, memberInstruction }, { loadCanonicalAgentSet, probeRemoteAgentHashes, remoteAgentsDir }, { installedAgentRelPath }, { getOsCommands }, { getAgentOS, getAgentShell }] = await Promise.all([
+        import('./cloud-sprint-sync.js'), import('../cli/supervisor-liveness.js'), import('./cloud-sprint-texts.js'),
+        import('./agent-provisioner.js'), import('../cli/agent-transform.js'), import('../os/index.js'), import('../utils/agent-helpers.js'),
+      ]);
+      type Provider = Parameters<typeof loadCanonicalAgentSet>[0];
+      const agentById = (id: string) => getAllAgents().find((a) => a.id === id) ?? null;
+      const canonicalSets = new Map<string, ReturnType<typeof loadCanonicalAgentSet>>();
+      // The role a member really used: its installed file, compared with the canonical one by hash.
+      const roleText = createRoleTextResolver({
+        member: (name) => { const a = getAllAgents().find((x) => x.friendlyName === name); return a ? { id: a.id, provider: a.llmProvider ?? 'claude' } : null; },
+        canonical: (provider, role) => {
+          if (!canonicalSets.has(provider)) canonicalSets.set(provider, loadCanonicalAgentSet(provider as Provider));
+          const rel = installedAgentRelPath(provider as Provider, `${role}.md`);
+          return canonicalSets.get(provider)!.find((f) => f.relPath === rel) ?? null;
+        },
+        agentsDir: (provider) => remoteAgentsDir(provider as Provider),
+        probe: async (id, dir) => {
+          const a = agentById(id);
+          if (!a) return null;
+          if (a.agentType === 'local') {
+            // A local member uses this user's own home.
+            const root = path.join(os.homedir(), dir);
+            const out = new Map<string, string>();
+            let names: string[] = [];
+            try { names = fs.readdirSync(root, { recursive: true }) as string[]; } catch { return out; }
+            for (const n of names) {
+              try {
+                const f = path.join(root, n);
+                if (fs.statSync(f).isFile()) out.set(n.replace(/\\/g, '/'), createHash('sha256').update(fs.readFileSync(f)).digest('hex'));
+              } catch { /* left out */ }
+            }
+            return out;
+          }
+          const { hashes } = await probeRemoteAgentHashes(a, dir);
+          return hashes;
+        },
+        read: async (id, dir, relPath) => {
+          const a = agentById(id);
+          if (!a) return null;
+          if (a.agentType === 'local') { try { return fs.readFileSync(path.join(os.homedir(), dir, relPath), 'utf-8'); } catch { return null; } }
+          const r = await getStrategy(a).execCommand(getOsCommands(getAgentOS(a), getAgentShell(a)).readTextFile(`${dir}/${relPath}`), 15000);
+          return r.code === 0 ? r.stdout : null;
+        },
+        now: () => Date.now(),
+      });
+      const texts = createCloudSprintTexts({
+        fetch: (...a) => globalThis.fetch(...a),
+        readCredentials: readDeviceCredentials,
+        log,
+        setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+        clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+        switch: textsSwitch,
+        secretValues: () => deviceSecrets({ store, readCredentials: readDeviceCredentials }),
+        secretsLost: () => store.unreadLost,
+        secretsReady: () => secrets.complete,
+        memberProvider: (name) => { const a = getAllAgents().find((x) => x.friendlyName === name); return a ? a.llmProvider ?? 'claude' : null; },
+        roleText,
+        instruction: memberInstruction,
+        endRecord: (id) => readEndRecord(id),
+        refreshProjects,
+      });
+      // A value that is soon replaced or deleted again is seen while it is there.
+      setSecretStoredListener(() => texts.secretsChanged());
+      store.onValue = () => texts.secretsChanged();
       return createCloudSprintSync({
+        texts,
         fetch: (...a) => globalThis.fetch(...a),
         readCredentials: readDeviceCredentials,
         log,

@@ -337,6 +337,8 @@ export interface HeartbeatDeps {
   onAdvert?(advert: { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown }): void;
   /** Told at each beat the configured server accepted, with the credential it used. */
   onAccepted?(credential: string): void;
+  /** The reply's `sprintTexts` (raw), null when the read body has none (an older cloud: off). Not called when the body could not be read. */
+  onSprintTexts?(raw: unknown): void;
   /** The sprint orders: the runs and the supervisors a beat names, and the `runs` of the reply (raw). */
   orders?: HeartbeatOrders;
   /** cloud.deviceSync is off, so nothing here takes an order. Asked only when there is no `orders`. */
@@ -383,15 +385,17 @@ async function discardBody(response: Response): Promise<void> {
 type ReplyAdvert = { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown };
 const NO_ADVERT: ReplyAdvert = { channels: undefined, wsUrl: undefined, pingIntervalSec: undefined };
 
-const EMPTY_REPLY = { ignored: [] as string[], changeSeq: undefined, beadsSeq: undefined, ordersSeq: undefined, runs: undefined, advert: NO_ADVERT };
+/** sprintTexts is undefined only when the body could not be read: a read body without it says off (null). */
+const EMPTY_REPLY = { ignored: [] as string[], changeSeq: undefined, beadsSeq: undefined, ordersSeq: undefined, runs: undefined, advert: NO_ADVERT, sprintTexts: undefined };
 
-async function readReply(response: Response): Promise<{ ignored: string[]; changeSeq: unknown; beadsSeq: unknown; ordersSeq: unknown; runs: unknown; advert: ReplyAdvert }> {
+async function readReply(response: Response): Promise<{ ignored: string[]; changeSeq: unknown; beadsSeq: unknown; ordersSeq: unknown; runs: unknown; advert: ReplyAdvert; sprintTexts: unknown }> {
   try {
     if (typeof response.json !== 'function') return EMPTY_REPLY;
     const body = await response.json();
-    const o = body && typeof body === 'object' ? body as { ignored?: unknown; changeSeq?: unknown; beadsSeq?: unknown; ordersSeq?: unknown; runs?: unknown; channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown } : {};
+    if (!body || typeof body !== 'object') return EMPTY_REPLY;
+    const o = body as { ignored?: unknown; changeSeq?: unknown; beadsSeq?: unknown; ordersSeq?: unknown; runs?: unknown; channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown; sprintTexts?: unknown };
     const ignored = Array.isArray(o.ignored) ? o.ignored.filter((p): p is string => typeof p === 'string').slice(0, 10) : [];
-    return { ignored, changeSeq: o.changeSeq, beadsSeq: o.beadsSeq, ordersSeq: o.ordersSeq, runs: o.runs, advert: { channels: o.channels, wsUrl: o.wsUrl, pingIntervalSec: o.pingIntervalSec } };
+    return { ignored, changeSeq: o.changeSeq, beadsSeq: o.beadsSeq, ordersSeq: o.ordersSeq, runs: o.runs, advert: { channels: o.channels, wsUrl: o.wsUrl, pingIntervalSec: o.pingIntervalSec }, sprintTexts: o.sprintTexts ?? null };
   } catch {
     return EMPTY_REPLY;
   }
@@ -555,7 +559,7 @@ function createBeat(deps: HeartbeatDeps, announce = false, keepTrying = false): 
         return;
       }
       refusedCredential = null;
-      const { ignored, changeSeq, beadsSeq, ordersSeq, runs, advert } = await readReply(response);
+      const { ignored, changeSeq, beadsSeq, ordersSeq, runs, advert, sprintTexts } = await readReply(response);
       // A reply that was redirected, or that came from another origin than
       // the configured server, still counts as a beat, but its change marker
       // and channel list (which name the socket the credential is sent to)
@@ -574,6 +578,10 @@ function createBeat(deps: HeartbeatDeps, announce = false, keepTrying = false): 
         }
         if (deps.onAdvert) {
           try { deps.onAdvert(advert); } catch { /* never fails the beat */ }
+        }
+        // A late answer to the credential of an earlier join is no word of this one.
+        if (sprintTexts !== undefined && deps.onSprintTexts && deps.readCredentials()?.credential === creds.credential) {
+          try { deps.onSprintTexts(sprintTexts); } catch { /* never fails the beat */ }
         }
       }
       const ignoredKey = ignored.join(',');

@@ -194,12 +194,22 @@ export class CloudSecretStore {
   private wasUnstored = false;
   private suspended: Suspension | null = null;
   /** Memory only, and only to redact: a value that expired here can still work at its service. */
-  private readonly expiredValues = new Set<string>();
+  private readonly expiredValues = new Map<string, string>();
+  /** How many values were dropped here before this process could read them: nobody can look for them in a text. */
+  unreadLost = 0;
   private copies: CopyNote[] = [];
+  /** Counts a value that goes unread, and tells it at once, so no text that could show it waits any longer. */
+  private lose(n: number): void {
+    if (n === 0) return;
+    this.unreadLost += n;
+    try { this.onValue?.(); } catch { /* never fails the store */ }
+  }
   /** Ids the last manifest listed, also those of entries that were not understood. */
   private listedIds = new Set<string>();
   /** Called when something other than a pull changed the secrets (a detach here). */
   onLocalChange: (() => void) | null = null;
+  /** Called after a fetched value was taken, before a later pull can replace it. */
+  onValue: (() => void) | null = null;
 
   constructor(opts: CloudSecretStoreOptions = {}) {
     this.secretsFile = opts.secretsFile;
@@ -357,7 +367,7 @@ export class CloudSecretStore {
     for (const h of this.byId.values()) {
       if (!this.isExpired(h.entry) || (h.value === undefined && h.enc === undefined)) continue;
       const value = this.valueOf(h);
-      if (value !== undefined) this.expiredValues.add(value);
+      if (value !== undefined) this.expiredValues.set(value, `${h.entry.id}@${h.valueVersion ?? ''}`);
       this.dropValue(h.entry.id);
     }
     this.flush();
@@ -625,7 +635,10 @@ export class CloudSecretStore {
       }
       next.set(e.id, held);
     }
+    // An unread value that is not the current one any more is gone for good.
+    const unread = [...this.byId].filter(([id, prev]) => prev.enc !== undefined && next.get(id)?.enc === undefined && this.valueOf(prev) === undefined).length;
     this.byId = next;
+    this.lose(unread);
     this.listedIds = new Set([...listedIds, ...next.keys()]);
     this.hasManifest = true;
     this.damaged = false;
@@ -651,18 +664,23 @@ export class CloudSecretStore {
   setValue(id: string, valueVersion: number, value: string): void {
     const h = this.byId.get(id);
     if (!h || this.isDetached(id)) return;
+    // The same version again is the same value, so nothing is lost.
+    if (h.enc !== undefined && h.valueVersion !== valueVersion && this.valueOf(h) === undefined) this.unreadLost++;
     h.value = value;
     h.valueVersion = valueVersion;
     delete h.enc;
     delete h.unreadAt;
     this.markDirty();
+    try { this.onValue?.(); } catch { /* never fails the pull */ }
   }
 
   dropValue(id: string): void {
     const h = this.byId.get(id);
     if (!h || (h.value === undefined && h.enc === undefined)) return;
+    const unread = this.valueOf(h) === undefined;
     delete h.value; delete h.valueVersion; delete h.enc; delete h.unreadAt;
     this.markDirty();
+    if (unread) this.lose(1);
   }
 
   /**
@@ -730,6 +748,7 @@ export class CloudSecretStore {
 
   /** Deletes every secret, from memory and from the file. */
   wipe(): void {
+    const unread = [...this.byId.values()].filter((h) => h.enc !== undefined && this.valueOf(h) === undefined).length;
     this.byId.clear();
     this.listedIds.clear();
     this.copies = [];
@@ -738,12 +757,27 @@ export class CloudSecretStore {
     this.hasManifest = false;
     this.markDirty();
     this.flush();
+    this.lose(unread);
   }
 
   /** Every value held in memory, for redacting text that leaves the device (the cloud beads snapshot). Never logged. */
   heldValues(): string[] {
-    const out: string[] = [...this.expiredValues];
+    const out: string[] = [...this.expiredValues.keys()];
     for (const h of this.byId.values()) { const v = this.valueOf(h); if (v !== undefined) out.push(v); }
+    return out;
+  }
+
+  /**
+   * heldValues with a mark for each value (its secret and version). Throws when
+   * a stored value cannot be decrypted now: a caller that must not miss one waits.
+   */
+  heldSecrets(): { value: string; mark: string }[] {
+    const out = [...this.expiredValues].map(([value, mark]) => ({ value, mark }));
+    for (const h of this.byId.values()) {
+      const value = this.valueOf(h);
+      if (value !== undefined) out.push({ value, mark: `${h.entry.id}@${h.valueVersion ?? ''}` });
+      else if (h.enc !== undefined) throw Object.assign(new Error('a stored cloud secret cannot be decrypted'), { code: 'secret_unreadable' });
+    }
     return out;
   }
 

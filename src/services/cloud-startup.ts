@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import { cloudSyncEnded, deviceCredentialsUnusable, deviceUsesCloud } from './cloud-joined.js';
 import { blockSecretsWithoutCloudStore, cloudSecretsPath } from './cloud-secret-gate.js';
 import { anyCloudSignIn } from './vcs-credential-record.js';
+import { removeAllSprintTexts } from './sprint-texts-files.js';
 
 export interface CloudServicesHandle {
   stop(): void;
@@ -76,6 +77,11 @@ export async function startCloudServices(
     syncFailure = `secret sync (${reason(err)})`;
   }
 
+  // Sprint texts are recorded only while the sync runs (and the cloud keeps
+  // them): without it, the switch and whatever was recorded go. Two stats when
+  // there is nothing, which is every computer that never used the cloud.
+  if (!sync) removeAllSprintTexts();
+
   // The use of cloud secrets has ended for certain and something of them is left.
   let leftovers: { stop(): void } | null = null;
   try {
@@ -113,6 +119,7 @@ export async function startCloudServices(
     const beatDeps = realHeartbeatDeps(log, sync?.heartbeatFeed, sync?.applyAdvert, ...(sync?.orders ? [sync.orders] : []));
     // Each tells the other when the cloud accepts the credential.
     if (sync) beatDeps.onAccepted = sync.heartbeatAccepted;
+    if (sync?.sprintTexts) beatDeps.onSprintTexts = sync.sprintTexts;
     heartbeat = startDeviceHeartbeat(beatDeps, sync !== null);
     if (sync) sync.onAccepted = (credential) => heartbeat?.accepted?.(credential);
   } catch (err) {

@@ -78,7 +78,7 @@ const fakeFetch = (async (input: string | URL, init: RequestInit = {}) => {
   const [status, reply] = answers.row.shift() ?? [200];
   if (status !== 200) return json(status, reply ?? {});
   stored.rows.push(body);
-  return json(200, { seq: body.seq, texts: false });
+  return json(200, { seq: body.seq, texts: false, ...(reply ?? {}) });
 }) as typeof fetch;
 
 const make = (over: Partial<CloudSprintSyncDeps> = {}): CloudSprintSync => createCloudSprintSync({
@@ -785,5 +785,86 @@ describe('a sprint that an order of the cloud started', () => {
     sync.projects([SHOP], 1);
     await advance(sync, 0);
     expect(calls.find((c) => c.what === 'PUT row')!.body.cloudRunId).toBe('run-1');
+  });
+});
+
+describe('sprint texts', () => {
+  it('the texts hear of a new sprint before its first run file, that its row is taken only after the row, the row answer\'s switch, and their log parts go into the run file', async () => {
+    const heard: Obj[] = [];
+    const said: boolean[] = [];
+    const texts = {
+      sprint: (t: Obj) => heard.push({ rowTaken: t.rowTaken, viewId: t.viewId, projectId: t.projectId, generation: t.generation, ended: t.ended, hasRun: !!t.run }),
+      rowSaid: (on: boolean) => said.push(on),
+      // As the real one: 0 for a sprint it has not heard of.
+      logParts: () => (heard.length ? 3 : 0), mark: () => '', generations: () => {},
+      stop: () => {}, idle: async () => {},
+    };
+    runs();
+    answers.row.push([200, { texts: true }]);
+    const sync = make({ texts });
+    sync.projects([SHOP], 1);
+    await advance(sync, 0);
+    expect(cloudCalls()).toEqual(['POST link', 'PUT bucket', 'PUT row']);
+    const one = { viewId: expect.stringMatching(/^[0-9]{13}-[0-9a-f]{24}$/), projectId: 'proj-shop', generation: 3, ended: false, hasRun: true };
+    expect(heard).toEqual([{ ...one, rowTaken: false }, { ...one, rowTaken: true }]);
+    expect(said).toEqual([true]);
+    expect(stored.files[0].logParts).toBe(3);
+  });
+
+  it('the switch in a late row answer to an earlier join is not passed on', async () => {
+    const said: boolean[] = [];
+    let now_ = creds;
+    const texts = { sprint: () => {}, rowSaid: (on: boolean) => { said.push(on); }, logParts: () => 0, mark: () => '', generations: () => {}, stop: () => {}, idle: async () => {} };
+    runs();
+    answers.row.push([200, { texts: true }]);
+    const sync = make({
+      texts, readCredentials: () => now_,
+      fetch: (async (u: any, i: any) => { const r = await fakeFetch(u, i); if (i?.method === 'PUT' && String(u).includes('/device/projects/')) now_ = { ...creds, workspaceId: 'ws2', credential: 'other' }; return r; }) as typeof fetch,
+    });
+    sync.projects([SHOP], 1);
+    await advance(sync, 0);
+    expect(stored.rows).toHaveLength(1);
+    expect(said).toEqual([]);
+  });
+
+  it('a texts part that throws never holds up the view', async () => {
+    const texts = { sprint: () => { throw new Error('boom'); }, rowSaid: () => { throw new Error('boom'); }, logParts: () => 0, mark: () => { throw new Error('boom'); }, generations: () => { throw new Error('boom'); }, stop: () => {}, idle: async () => {} };
+    runs();
+    answers.row.push([200, { texts: false }]);
+    const sync = make({ texts });
+    sync.projects([SHOP], 1);
+    await advance(sync, 0);
+    expect(stored.rows).toHaveLength(1);
+    expect('logParts' in stored.files[0]).toBe(false);
+  });
+
+  it('a new prompt number or log line is news: the full state is read again within a minute, not after 5', async () => {
+    let mark = '';
+    const fake = { sprint: () => {}, rowSaid: () => {}, logParts: () => 0, mark: () => mark, generations: () => {}, stop: () => {}, idle: async () => {} };
+    const sync = await begun({ texts: fake });
+    await advance(sync, 2 * 60_000);
+    const before = localCalls(`/api/sprints/${ID}`);
+    mark = '1|0';
+    await advance(sync, 75_000);
+    expect(localCalls(`/api/sprints/${ID}`)).toBeGreaterThan(before);
+  });
+
+  it('logParts once named stays in the run file, also when the texts no longer tell it (off, restart, finished)', async () => {
+    let parts = 2;
+    const fake = { sprint: () => {}, rowSaid: () => {}, logParts: () => parts, mark: () => String(parts), generations: () => {}, stop: () => {}, idle: async () => {} };
+    runs();
+    const sync = make({ texts: fake });
+    sync.projects([SHOP], 1);
+    await advance(sync, 0);
+    expect(stored.files.at(-1)!.logParts).toBe(2);
+    sync.stop();
+    parts = 0;
+    const run = runs(sampleRun(), { cost: 9 });
+    run.extensions.beads.sprintTasks[2].title = 'changed';
+    const again = make({ texts: fake });
+    again.projects([SHOP], 1);
+    await advance(again, 5 * 60_000);
+    expect(stored.files.length).toBeGreaterThan(1);
+    expect(stored.files.at(-1)!.logParts).toBe(2);
   });
 });
