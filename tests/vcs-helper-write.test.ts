@@ -86,9 +86,10 @@ describe.each(shells)('%s', (shell, cmds) => {
   it.runIf(win)('the batch file prints every character as it is, also where delayed expansion is on', async () => {
     for (const token of EACH_SPECIAL) {
       expect(await write(token)).toMatchObject({ code: 0, stderr: '' });
-      const file = path.join(dir, helper()[0]);
+      // A copy with a fixed name, run from its own folder: no path or listed file name is shell text.
+      fs.copyFileSync(path.join(dir, helper()[0]), path.join(dir, 'helper.bat'));
       for (const v of ['/v:off', '/v:on']) {
-        expect(execFileSync('cmd.exe', ['/d', v, '/c', file], { encoding: 'utf-8' }), token).toBe(`protocol=https\r\nhost=github.com\r\nusername=x-access-token\r\npassword=${token}\r\n`);
+        expect(execFileSync('cmd.exe', ['/d', v, '/c', '.\\helper.bat'], { encoding: 'utf-8', cwd: dir }), token).toBe(`protocol=https\r\nhost=github.com\r\nusername=x-access-token\r\npassword=${token}\r\n`);
       }
     }
   }, 120_000);

@@ -26,7 +26,7 @@ import { verifyBeadsIdentity } from '../fleet-sprint/beads-identity-check.mjs';
 import { invalidateSyncRemoteCache, clearLastSyncedTip, clearTipProbeFailures, clearDegradedSyncRecords } from '../fleet-sprint/dolt-sync.mjs';
 import { getSeCommands } from '../fleet-sprint/se-os-commands.mjs';
 import { bdChildEnv } from './helpers/bd-replay.mjs';
-import { run, runOrThrow } from './helpers/real-bd-run.mjs';
+import { envRef, run, runOrThrow } from './helpers/real-bd-run.mjs';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 
@@ -77,22 +77,22 @@ async function buildScenario() {
     await runOrThrow(sb, 'git config --global user.email git-origin@test.local', sb.root);
     await runOrThrow(sb, 'git config --global commit.gpgsign false', sb.root);
     if (process.platform === 'win32') await runOrThrow(sb, 'git config --global core.longpaths true', sb.root);
-    await runOrThrow(sb, `git init -q --bare -b main "${sb.remote}"`, sb.root);
+    await runOrThrow(sb, `git init -q --bare -b main ${envRef('SB_REMOTE')}`, sb.root, { SB_REMOTE: sb.remote });
     const url = `file://${sb.remote.split(path.sep).join('/')}`;
     const beadsRemote = `git+${url}`;
     fs.mkdirSync(A);
     await runOrThrow(sb, 'git init -q -b main', A);
-    await runOrThrow(sb, `git remote add origin "${url}"`, A);
+    await runOrThrow(sb, `git remote add origin ${envRef('SB_URL')}`, A, { SB_URL: url });
     await runOrThrow(sb, 'git commit -q --allow-empty -m init', A);
     await runOrThrow(sb, 'git push -q origin main', A);
     await runOrThrow(sb, 'bd init --prefix go', A);
     // The backlog accepts the git-origin beads remote (the standard layout).
-    await runOrThrow(sb, `bd config set sync.remote ${beadsRemote}`, A);
+    await runOrThrow(sb, `bd config set sync.remote ${envRef('SB_URL')}`, A, { SB_URL: beadsRemote });
     await runOrThrow(sb, 'bd create "from A" -t task --silent', A);
     await runOrThrow(sb, 'bd dolt push', A);
 
     fs.mkdirSync(B);
-    await runOrThrow(sb, `git clone -q "${url}" .`, B);
+    await runOrThrow(sb, `git clone -q ${envRef('SB_URL')} .`, B, { SB_URL: url });
     fs.mkdirSync(path.join(B, '.beads'));
     fs.writeFileSync(path.join(B, '.beads', 'config.yaml'), `sync.remote: "${beadsRemote}"
 `);
@@ -103,7 +103,7 @@ async function buildScenario() {
     fs.rmSync(path.join(B, '.beads', 'config.local.yaml'), { force: true });
 
     fs.mkdirSync(C);
-    await runOrThrow(sb, `git clone -q "${url}" .`, C);
+    await runOrThrow(sb, `git clone -q ${envRef('SB_URL')} .`, C, { SB_URL: url });
     return { sb, url, beadsRemote };
 }
 
