@@ -72,8 +72,14 @@ export function takePendingServiceNotice(file = SERVICE_NOTICE_PATH, now = new D
   return n.text;
 }
 
-/** Print a pending notice once, on stderr (stdout of service verbs may be parsed), and the pending KB rules notes, which have a file of their own. */
+/**
+ * Print a pending notice once, on stderr (stdout of service verbs may be parsed).
+ * The pending KB rules notes are taken only when a person sees them: programs run
+ * these verbs too (a client's auto-start, a sprint's `status` on a remote member,
+ * whose answer holds stderr as well), so without a console they stay, unprinted.
+ */
 export function showPendingServiceNotice(file = SERVICE_NOTICE_PATH): void {
-  const text = [takePendingServiceNotice(file), file === SERVICE_NOTICE_PATH ? takeKbRulesNotes() : null].filter(Boolean).join('\n\n');
+  const seen = file === SERVICE_NOTICE_PATH && process.stderr.isTTY && process.env.APRA_FLEET_AUTOSTART !== '1';
+  const text = [takePendingServiceNotice(file), seen ? takeKbRulesNotes() : null].filter(Boolean).join('\n\n');
   if (text) console.error(`Note from the last apra-fleet install:\n${text}\n`);
 }

@@ -2,7 +2,7 @@
  * What install did about the KB usage rules, kept until a person has seen it.
  * `apra-fleet update` runs install with its output ignored, and an install can
  * stop before its summary; the next install then has nothing left to say. The
- * next service verb (status/start/stop/update) prints a pending note once, via
+ * next service verb (status/start/stop/update) on a console prints it once, via
  * showPendingServiceNotice. Not in service-notice.json: service registration
  * replaces and clears that file, partly later in the same install.
  */

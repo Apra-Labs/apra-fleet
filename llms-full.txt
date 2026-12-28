@@ -1476,8 +1476,8 @@ Code, at about 500 tokens per session. A `[!] Your KB usage rules ... are kept`
 note at the end of the install output says so, with the full path of the empty
 file that stops them in every client (`usage-rules-off`, see below). When
 the install had no console (`apra-fleet update`) or stopped early, the next
-`apra-fleet status`, `start`, `stop` or `update` prints that note once, if it
-is still true. An existing config is never changed. When `FLEET_KB_HOOK` or
+`apra-fleet status`, `start`, `stop` or `update` on a console prints that note
+once, if it is still true. An existing config is never changed. When `FLEET_KB_HOOK` or
 `APRA_FLEET_KB_RULES` had turned the rules off (in the environment, or in the
 `env` block of Claude's settings), or `fleet-kb@apra` was disabled, install
 turns them off in the server too. The two copies are kept identical

@@ -451,20 +451,21 @@ describe('install --llm claude: fleet-kb', () => {
     describe('the note reaches a person', () => {
       const NOTICE = () => path.join(FLEET_BASE, 'data', 'kb-rules-notice.json');
       const POINTER = "see the note at the end of this output. If the install stops early, 'apra-fleet status' shows it.";
-      /** What `apra-fleet status` prints on stderr first, before it asks for the server. */
-      async function status(): Promise<string> {
+      /** What `apra-fleet status` prints on stderr, by default on a console. */
+      async function status(isTTY = true): Promise<string> {
         const err = vi.spyOn(console, 'error').mockImplementation(() => {});
         err.mockClear();
         vi.spyOn(console, 'log').mockImplementation(() => {});
         const { runStatus } = await import('../src/cli/status.js');
-        await runStatus([]).catch(() => {});
+        await onConsole(isTTY, () => runStatus([]).catch(() => {}));
         return err.mock.calls.map((c) => c.join(' ')).join('\n');
       }
       async function onConsole<T>(isTTY: boolean, fn: () => Promise<T>): Promise<T> {
-        const had = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
-        Object.defineProperty(process.stdout, 'isTTY', { value: isTTY, configurable: true });
+        const streams = [process.stdout, process.stderr];
+        const had = streams.map((s) => Object.getOwnPropertyDescriptor(s, 'isTTY'));
+        for (const s of streams) Object.defineProperty(s, 'isTTY', { value: isTTY, configurable: true });
         try { return await fn(); } finally {
-          if (had) Object.defineProperty(process.stdout, 'isTTY', had); else delete (process.stdout as any).isTTY;
+          streams.forEach((s, i) => { if (had[i]) Object.defineProperty(s, 'isTTY', had[i]!); else delete (s as any).isTTY; });
         }
       }
       async function upgrade(isTTY = false): Promise<string> {
@@ -479,6 +480,20 @@ describe('install --llm claude: fleet-kb', () => {
         expect((await status()).split(RULES_KEPT)).toHaveLength(2);
         expect(await status()).not.toContain('KB usage rules');
         expect(fs.existsSync(NOTICE())).toBe(false);
+      });
+
+      it('a program that runs status without a console neither gets the note nor uses it up', async () => {
+        await upgrade();
+        expect(await status(false)).not.toContain('KB usage rules');
+        expect((await status()).split(RULES_KEPT)).toHaveLength(2);
+        expect(await status()).not.toContain('KB usage rules');
+      });
+
+      it('a client auto-start (APRA_FLEET_AUTOSTART=1) leaves it for a person, also on a console', async () => {
+        await upgrade();
+        vi.stubEnv('APRA_FLEET_AUTOSTART', '1');
+        try { expect(await status()).not.toContain('KB usage rules'); } finally { vi.unstubAllEnvs(); }
+        expect((await status()).split(RULES_KEPT)).toHaveLength(2);
       });
 
       it('install on a console printed it: status does not repeat it', async () => {
