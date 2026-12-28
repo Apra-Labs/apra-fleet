@@ -9,6 +9,10 @@
  * nothing can carry it out, is answered so: a start `refused`
  * (start_not_supported), a stop open (stop_not_supported), never `applied`.
  *
+ * Member orders come in the same list (entries with a memberId in place of a
+ * projectId). They are handed to cloud-member-orders.ts, which works beside the
+ * rounds: nothing here waits for it.
+ *
  * Rules:
  *  - No timer and no poller. A round runs when a heartbeat or a pong carries
  *    an ordersSeq: when it differs from the last fetch, after a restart, and
@@ -29,6 +33,7 @@ import path from 'node:path';
 import { captureCommandKeys, commandKeysPath, readCommandKeys } from './cloud-command-state.js';
 import { CLOCK_SKEW_MS, KEY_REFRESH_INTERVAL_MS, verifyOrder, type OrderBody, type OrderCmd, type OrderVerifyResult, type RefusalCode } from './cloud-command-verify.js';
 import { isCredentialRefusal, logSafe, readJsonCapped } from './cloud-http.js';
+import type { MemberOrders } from './cloud-member-orders.js';
 import { sameJoin, type DeviceCredentials } from './cloud-joined.js';
 import { reason, reasonText, sameReason, type Problem, type Reason } from './cloud-order-reasons.js';
 import type { OrderRound, OrderRunner, SupervisorFact } from './cloud-order-run.js';
@@ -69,6 +74,8 @@ const FINAL_ANSWERS: ReadonlySet<string> = new Set(['409 order.replaced', '409 o
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** An entry for a member, not for a project. */
+const forMember = (o: Obj): boolean => typeof o.memberId === 'string' && o.projectId === undefined;
 const readSeq = (v: unknown): number | null => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null);
 
 export interface CloudOrdersDeps {
@@ -87,6 +94,8 @@ export interface CloudOrdersDeps {
   dir?: string;
   /** Carries the orders out. Without it none is taken. */
   runner?: OrderRunner;
+  /** The member orders. `load` runs with the first one, or when `there` says that this device took one before. */
+  members?: { there(): boolean; load(): Promise<MemberOrders> };
 }
 
 export interface CloudOrders {
@@ -139,6 +148,25 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
   let tell: () => void = () => {};
 
   /** What is known of the current join; another join starts from nothing. */
+  let members: MemberOrders | null = null;
+  let loadingMembers: Promise<void> | null = null;
+  let membersFailed = false;
+  /** Never waited for, and nothing of it ends a round. */
+  function handMembers(c: DeviceCredentials, listed: Obj[], complete: boolean): void {
+    if (!deps.members || membersFailed || stopped) return;
+    if (members) { members.take(c, listed, complete); return; }
+    if (loadingMembers || (!listed.length && !deps.members.there())) return;
+    loadingMembers = deps.members.load().then((m) => {
+      if (stopped) { m.stop(); return; }
+      members = m;
+      m.take(c, listed, complete);
+    }).catch((err: any) => {
+      membersFailed = true;
+      deps.log(`cloud orders: member orders could not load (${logSafe(err?.message ?? err)}); none is taken until the server restarts with them working. Sprint orders are not affected.`);
+    }).finally(() => { loadingMembers = null; });
+  }
+  const membersOpen = (): boolean => loadingMembers !== null || (members?.open() ?? false);
+
   const fresh = (creds: DeviceCredentials | null) => ({
     creds,
     /** ordersSeq of the last good fetch; null after a restart, so the first marker always asks. */
@@ -415,7 +443,10 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
     /** The log cannot be read, so nobody can say what runs. A person who waits for a stop sees that. */
     async function tellStopsWait(why: OrderLogUnavailableError): Promise<void> {
       const r = await call('GET', '/device/orders', MAX_ORDERS_BYTES);
-      const orders = r?.status === 200 && isObj(r.body) && Array.isArray(r.body.orders) ? r.body.orders : [];
+      const both = r?.status === 200 && isObj(r.body) && Array.isArray(r.body.orders) ? r.body.orders : null;
+      // They have a log of their own.
+      if (both) handMembers(c, both.filter((o) => isObj(o) && forMember(o)), (r!.body as Obj).more !== true);
+      const orders = (both ?? []).filter((o) => !isObj(o) || !forMember(o));
       if (st.supervised === null && orders.length) await readBootstrap();
       for (const o of orders.slice(0, 50)) {
         if (!isObj(o) || typeof o.orderId !== 'string' || !ORDER_ID_RE.test(o.orderId) || said.has(`unknown:${o.orderId}`)) continue;
@@ -458,7 +489,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       }
       // After the list: what is looked after never holds up a stop.
       const tend = async () => { await runner?.tend(roundOf(undefined)); };
-      if (!fetchOrders) { await tend(); return { seq: null, open: open || leftOpen.size > 0, failed, problems }; }
+      if (!fetchOrders) { await tend(); return { seq: null, open: open || leftOpen.size > 0 || membersOpen(), failed, problems }; }
       const r = await call('GET', '/device/orders', MAX_ORDERS_BYTES);
       if (!r) { await tend(); throw new RoundFailed(); }
       const seq = r.status === 200 && isObj(r.body) ? readSeq(r.body.ordersSeq) : null;
@@ -468,7 +499,9 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
         throw new RoundFailed();
       }
       // Stop orders come first; the cloud's order is kept.
-      const listed = ((r.body as Obj).orders as unknown[]).slice(0, 50).filter(isObj);
+      const both = ((r.body as Obj).orders as unknown[]).slice(0, 50).filter(isObj);
+      const listed = both.filter((o) => !forMember(o));
+      handMembers(c, both.filter(forMember), (r.body as Obj).more !== true);
       for (const o of listed) await take(o);
       if (runner && (r.body as Obj).more !== true) {
         for (const e of log.all()) {
@@ -482,7 +515,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       // What ended here and the cloud does not know yet.
       const late = log.all().filter((e) => (e.state === 'applied' || e.state === 'refused') && !e.reported && !reportedNow.has(e.orderId));
       for (const e of late.slice(0, MAX_LATE_REPORTS)) await reportEnd(e);
-      return { seq, open: open || leftOpen.size > 0 || (r.body as Obj).more === true || late.length > MAX_LATE_REPORTS, failed, problems };
+      return { seq, open: open || leftOpen.size > 0 || membersOpen() || (r.body as Obj).more === true || late.length > MAX_LATE_REPORTS, failed, problems };
     }
   }
 
@@ -565,7 +598,7 @@ export function createCloudOrders(deps: CloudOrdersDeps): CloudOrders {
       st.again = true;
     },
     subscribe(fn) { tell = fn; },
-    stop() { stopped = true; },
-    async idle() { while (running) await running; },
+    stop() { stopped = true; members?.stop(); },
+    async idle() { while (running || loadingMembers) { await running; await loadingMembers; } await members?.idle(); },
   };
 }

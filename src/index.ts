@@ -55,6 +55,11 @@ if (arg === 'install') {
   import('./cli/join.js')
     .then(m => m.runJoin(process.argv.slice(3)))
     .catch(err => { logError('cli', `Join failed: ${err.message}`); process.exit(1); });
+} else if (arg === 'cloud') {
+  import('./cli/cloud.js')
+    .then(m => m.runCloud(process.argv.slice(3)))
+    .then(code => { process.exitCode = code; })
+    .catch(err => { logError('cli', `Cloud settings failed: ${err.message}`); process.exit(1); });
 } else if (arg === 'spoke') {
   import('./cli/spoke.js')
     .then(m => m.runSpokeCli(process.argv.slice(3)))
@@ -191,6 +196,11 @@ ${m.KB_SERVER_USAGE}`);
     console.error(`Error: unknown kb subcommand '${subCmd}'`);
     process.exit(1);
   }
+} else if (arg === 'git-credential' && process.argv[3] === '--from-server') {
+  // git on a member order of the cloud: the fleet server that started it has the sign-in.
+  import('./cli/git-credential-ask.js')
+    .then(m => m.askServerForSignIn(process.argv[4]))
+    .catch(() => { process.exit(1); });
 } else if (arg === 'git-credential') {
   // git credential helper: stdout carries ONLY the protocol lines.
   import('./cli/operator-auth.js')

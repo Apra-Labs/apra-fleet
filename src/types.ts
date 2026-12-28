@@ -154,6 +154,11 @@ export interface Agent {
    *  provisioned by the fleet) means nothing is removed -- the files and vars
    *  may be the machine owner's own CLI login. */
   llmAuthDelivered?: { files: string[]; envVars: string[] };
+  /** The order of the cloud console that made this member on this device
+   *  (src/services/cloud-member-orders.ts), written in the same write as the
+   *  member itself. Only a member with the mark of the present join can be
+   *  removed from the console; cloudMember alone never says that an order made it. */
+  cloudOrder?: { memberId: string; workspaceId: string; deviceId: string; joinedAt: number; folder: string };
   lastBranch?: string;
   tokenUsage?: { input: number; output: number };
   unattended?: false | 'auto' | 'dangerous';

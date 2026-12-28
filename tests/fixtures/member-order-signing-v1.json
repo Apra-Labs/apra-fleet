@@ -1,0 +1,997 @@
+{
+  "description": "Golden vector for signed member orders (docs/api-contract.md Member orders). A throwaway P-256 key; its private half was discarded. Device dev_vector of workspace ws_vector, with no nonce used so far, takes all of `orders` at `now`, and refuses each of `refused` with its code, at its own `now` if it has one. With `highestOrderNo` the device has kept that number for mem_vector, and its order log has no record of the order.",
+  "now": 1766016000000,
+  "key": {
+    "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0",
+    "alg": "ES256",
+    "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEH0nu/N0mKvxBRV+bkgx4ka0DtqwpaIZDll1h3G0B2m3H9KpSoA9IamVVj8c/r6r0tD/pBwQ3BIL4ZquttQX3iQ=="
+  },
+  "orders": [
+    {
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEQCIGBV3uANJResjbROtyXxeJhUnHrrXF5cx/YibHSx8icXAiASTZlpeTFNqk5JosikI6P7pgj4CucI7wVDLooXAMC+vQ==",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      },
+      "canonical": "{\"args\":{\"backlog\":{\"prefix\":\"acme\"},\"folder\":\"shop-builder\",\"git\":{\"provider\":\"github\",\"secretId\":\"sec_vector\",\"username\":\"acme-bot\"},\"memberId\":\"mem_vector\",\"name\":\"builder\",\"orderNo\":1,\"projectId\":\"proj_vector\",\"repository\":{\"id\":\"repo_vector\",\"url\":\"https://github.com/acme/shop.git\"},\"settings\":{\"category\":\"Gr\u00fcn \ud83d\ude00\",\"gitAccess\":\"push+pr\",\"llmProvider\":\"claude\",\"modelTiers\":{\"cheap\":\"small-1\",\"premium\":\"vendor/large-2[1m]\"},\"tags\":[\"doer\"],\"unattended\":\"auto\"}},\"cmd\":\"addMember\",\"expiresAt\":1766275200000,\"issuedAt\":1766016000000,\"issuedBy\":{\"type\":\"user\"},\"kid\":\"TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0\",\"memberId\":\"mem_vector\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODw\",\"requestId\":\"req_vector_0001\",\"targetDeviceId\":\"dev_vector\",\"v\":1,\"workspaceId\":\"ws_vector\"}"
+    },
+    {
+      "orderId": "34BFZ7FFEFQ1W886B9383GDMR9",
+      "payload": {
+        "body": {
+          "cmd": "removeMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 2,
+            "folder": "shop-builder",
+            "deleteFolder": true
+          },
+          "requestId": "req_vector_0002",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766102400000,
+          "nonce": "EBESExQVFhcYGRobHB0eHw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEQCIAYJzBJlBv0ur19F94rgM4iNUC1oEJ4Q7cTipxi+BtvkAiAJsXIw2qiH68lQBN1ukcCy7vLvgtU88mB6CKWGPBPd3w==",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      },
+      "canonical": "{\"args\":{\"deleteFolder\":true,\"folder\":\"shop-builder\",\"memberId\":\"mem_vector\",\"orderNo\":2},\"cmd\":\"removeMember\",\"expiresAt\":1766102400000,\"issuedAt\":1766016000000,\"issuedBy\":{\"type\":\"user\"},\"kid\":\"TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0\",\"memberId\":\"mem_vector\",\"nonce\":\"EBESExQVFhcYGRobHB0eHw\",\"requestId\":\"req_vector_0002\",\"targetDeviceId\":\"dev_vector\",\"v\":1,\"workspaceId\":\"ws_vector\"}"
+    }
+  ],
+  "refused": [
+    {
+      "what": "given by a device",
+      "code": "malformed",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "device",
+            "deviceId": "dev_other"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEUCIQDefeYFF1dYt5Eqx+z1kGhHsaUC7jgcWGvryzemvaZ/FQIgfophOuJNi6F6HYeRjUeJg6XubyvHc+0oEFLzdOA4EbM=",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "its args name another member",
+      "code": "malformed",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_other",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEYCIQCA7pY7iUuFuwBrEitTERC3RezY/n2EE2qY19eoDsSKAgIhANmezs1zd4LC/UE+U2MEjg5Q49mknOg4CnDE+ffptU4d",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "changed after the signature",
+      "code": "bad_signature",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_other",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEQCIGBV3uANJResjbROtyXxeJhUnHrrXF5cx/YibHSx8icXAiASTZlpeTFNqk5JosikI6P7pgj4CucI7wVDLooXAMC+vQ==",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "listed under the id of a command",
+      "code": "wrong_command_id",
+      "orderId": "06NX5PFDHZ4T1E6TEN6N7JJ0RW",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEQCIGBV3uANJResjbROtyXxeJhUnHrrXF5cx/YibHSx8icXAiASTZlpeTFNqk5JosikI6P7pgj4CucI7wVDLooXAMC+vQ==",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "for another workspace",
+      "code": "wrong_workspace",
+      "orderId": "40AYP8R5XGN4JBG6Y79KF3YYQR",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_other",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEUCIBTF575kVhX3ByTJ4Dp9jOOaCMzwI302L1fO9HXjs7rzAiEAlrxjD2TGYXzVmNkMKQq9JOJvjWmN7fOL16TQuZw6bNo=",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "for another device",
+      "code": "wrong_device",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_other",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEUCID8Gsg290Wcl/Nj7AocErun1TXBRMgpmGrwpft8a+8MlAiEAmd7vKECj/nV0oem547mcRQRSq0/9WMhhXphNAwj60jc=",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "not begun in time",
+      "code": "expired",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEQCIGBV3uANJResjbROtyXxeJhUnHrrXF5cx/YibHSx8icXAiASTZlpeTFNqk5JosikI6P7pgj4CucI7wVDLooXAMC+vQ==",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      },
+      "now": 1766275260001
+    },
+    {
+      "what": "valid for longer than its kind",
+      "code": "expiry_too_long",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200001,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEQCIFxNiWoJF6Fw8ZtOVYggU1k/9+qDikc45/ousqkpJa47AiBeaCJrpnklRPYJakn8WwqbuX/TG4T4nMcx0TMs7swczg==",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "of a later version",
+      "code": "unsupported_version",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 2,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEYCIQDOMR89iUbYi8oig1JyFFttRtLv+JGcgvQaIWq18tGQWAIhAMlSwRRlopq3tm2TYpHVcT1XnmA9Xw/9tWHwz/vRiqzW",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "a path in place of the folder name",
+      "code": "bad_args",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "../elsewhere",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEUCIQD09/TA+F39vUCW7zg/E5/ke9a/xF7ruj7GzUl+CynYnAIgRtJQCF58LX8vgonM6Uneduvy/UeWvgVEnZjAd21lCOI=",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "an address with a login",
+      "code": "bad_args",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://user@github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEUCIQCXwh/MIupzXpb430FTYrPMsg4cYOd+X+gOtwgg5e3EwAIgKXJaPG+QR0/8FAXmaS7eVi63nj/xFFRp3t3ANucNLEs=",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "a model that looks like an option",
+      "code": "bad_args",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "--model"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEQCIAVt7C1n2jr1lWtKiUB1WSNTWvOFq4mSJ3EbNPEk+lweAiB8l/RLcGO2Iqf7dLhk6uCHVtc8LLQ91hVjghfF/mQMzg==",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "without permission checks",
+      "code": "bad_args",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "dangerous",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEUCIBGag6WwHwBKYXZEGsMpuldGLMlUtFa5At4fVGKtKnaOAiEA/7ZCw3OFQcfMScfbRnVuVHXIkUdcmI7DCYJO4cWKyUI=",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "a field that is not known",
+      "code": "bad_args",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            },
+            "command": "whoami"
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEYCIQCwdzgVkbjqkB67YkAsMgGsCKK2n+WI01ud6bmTvenBnQIhANlVzmQaQj0E4rU1+wq3c8ZxvskNR8Jk3q7vZbzYyZIE",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      }
+    },
+    {
+      "what": "older than one that has begun",
+      "code": "order_superseded",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEQCIGBV3uANJResjbROtyXxeJhUnHrrXF5cx/YibHSx8icXAiASTZlpeTFNqk5JosikI6P7pgj4CucI7wVDLooXAMC+vQ==",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      },
+      "highestOrderNo": 2
+    },
+    {
+      "what": "the last one that has begun, without its record",
+      "code": "order_superseded",
+      "orderId": "00MQ2G9AT4BQZZCHV8GWHQRJ7M",
+      "payload": {
+        "body": {
+          "cmd": "addMember",
+          "v": 1,
+          "args": {
+            "memberId": "mem_vector",
+            "orderNo": 1,
+            "name": "builder",
+            "folder": "shop-builder",
+            "projectId": "proj_vector",
+            "repository": {
+              "id": "repo_vector",
+              "url": "https://github.com/acme/shop.git"
+            },
+            "git": {
+              "provider": "github",
+              "secretId": "sec_vector",
+              "username": "acme-bot"
+            },
+            "backlog": {
+              "prefix": "acme"
+            },
+            "settings": {
+              "llmProvider": "claude",
+              "modelTiers": {
+                "cheap": "small-1",
+                "premium": "vendor/large-2[1m]"
+              },
+              "unattended": "auto",
+              "category": "Gr\u00fcn \ud83d\ude00",
+              "tags": [
+                "doer"
+              ],
+              "gitAccess": "push+pr"
+            }
+          },
+          "requestId": "req_vector_0001",
+          "workspaceId": "ws_vector",
+          "memberId": "mem_vector",
+          "targetDeviceId": "dev_vector",
+          "issuedAt": 1766016000000,
+          "expiresAt": 1766275200000,
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedBy": {
+            "type": "user"
+          },
+          "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+        },
+        "sig": "MEQCIGBV3uANJResjbROtyXxeJhUnHrrXF5cx/YibHSx8icXAiASTZlpeTFNqk5JosikI6P7pgj4CucI7wVDLooXAMC+vQ==",
+        "kid": "TsF2q8EcUbakEfHfyrAF3GzpQhrJIW_5CsGJ8EGdgP0"
+      },
+      "highestOrderNo": 1
+    }
+  ]
+}

@@ -88,6 +88,7 @@ import { setSecretStoredListener } from '../utils/secret-stored.js';
 import type { CloudBeadsSync } from './cloud-beads-sync.js';
 import type { CloudSprintSync } from './cloud-sprint-sync.js';
 import type { CloudOrders } from './cloud-orders.js';
+import type { MemberOrders } from './cloud-member-orders.js';
 import { getStrategy } from './strategy.js';
 import { cloudSyncEnded, sameJoin } from './cloud-joined.js';
 import { localSecretValuesForRedaction } from './credential-store.js';
@@ -979,13 +980,24 @@ export function beadsSecretValues(store: CloudSecretStore, readCreds: () => Devi
   return [...all];
 }
 
-/** The sprint orders of this device. Loaded at once only when it took one before. */
-const deviceOrders = (log: (msg: string) => void): CloudOrders => lazyOrders(async () => {
+/** The sprint and member orders of this device. Loaded at once only when it took one before. */
+const deviceOrders = (log: (msg: string) => void, store: CloudSecretStore): CloudOrders => lazyOrders(async () => {
   const [{ createCloudOrders }, { createDeviceOrderRunner }] = await Promise.all([import('./cloud-orders.js'), import('./cloud-order-device.js')]);
-  return createCloudOrders({ fetch: (...a) => globalThis.fetch(...a), readCredentials: readDeviceCredentials, log, runner: createDeviceOrderRunner(log) });
-}, log, fs.existsSync(path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, 'cloud-orders.json')));
+  const orders: CloudOrders = createCloudOrders({ fetch: (...a) => globalThis.fetch(...a), readCredentials: readDeviceCredentials, log, runner: createDeviceOrderRunner(log), members: { there: memberOrdersThere, load: () => loadMemberOrders(log, store, orders) } });
+  return orders;
+}, log, memberOrdersThere() || fs.existsSync(path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, 'cloud-orders.json')));
+const memberOrdersThere = (): boolean => fs.existsSync(path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, 'cloud-member-orders.json'));
 
-export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore({ secretsFile: cloudSecretsPath(), log }), secrets = { complete: false }, orders = deviceOrders(log), textsSwitch: TextsSwitch = createTextsSwitch({ log, binding: () => { const c = readDeviceCredentials(); return c ? { deviceId: c.deviceId, workspaceId: c.workspaceId } : null; } })): CloudSecretSyncDeps => ({
+async function loadMemberOrders(log: (msg: string) => void, store: CloudSecretStore, orders: CloudOrders): Promise<MemberOrders> {
+  const [{ createMemberOrders }, { createMemberDevice }, { realHeartbeatDeps, sendHeartbeatOnce }] = await Promise.all([import('./cloud-member-orders.js'), import('./cloud-member-device.js'), import('./cloud-device.js')]);
+  return createMemberOrders({
+    fetch: (...a) => globalThis.fetch(...a), readCredentials: readDeviceCredentials, log, device: createMemberDevice({ log }), secrets: store,
+    registered: (cloudId, localId) => store.rememberMember(cloudId, localId),
+    heartbeat: () => sendHeartbeatOnce(realHeartbeatDeps(log, undefined, undefined, orders)),
+  });
+}
+
+export const realCloudSecretSyncDeps = (log: (msg: string) => void, store: CloudSecretStore = new CloudSecretStore({ secretsFile: cloudSecretsPath(), log }), secrets = { complete: false }, orders = deviceOrders(log, store), textsSwitch: TextsSwitch = createTextsSwitch({ log, binding: () => { const c = readDeviceCredentials(); return c ? { deviceId: c.deviceId, workspaceId: c.workspaceId } : null; } })): CloudSecretSyncDeps => ({
   sprintTexts: textsSwitch,
   signIns: createCloudSignIns({ store, join: readDeviceCredentials, log, ...signInTimers }),
   hasLeft: () => cloudSyncEnded(() => false) === 'left',

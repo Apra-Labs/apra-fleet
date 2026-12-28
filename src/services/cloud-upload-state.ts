@@ -84,6 +84,8 @@ export interface UploadedMember {
   sig: string;
   cloudId?: string;
   refused?: string;
+  /** The cloud member of a member order that had the name or folder at the refusal: once it is gone, sent again. */
+  takenBy?: string;
   /** The member's name in the cloud as last seen or set by this device. A local name that differs is a local rename to send. */
   cloudName?: string;
   /** The cloud row's version that cloudName belongs to (last write wins on it). */
@@ -190,6 +192,7 @@ export function readUploadState(file: string = cloudUploadStatePath()): CloudUpl
         name: m.name, sig: m.sig,
         ...(typeof m.cloudId === 'string' ? { cloudId: m.cloudId } : {}),
         ...(typeof m.refused === 'string' ? { refused: m.refused } : {}),
+        ...(typeof m.takenBy === 'string' ? { takenBy: m.takenBy } : {}),
         ...(typeof m.cloudName === 'string' ? { cloudName: m.cloudName } : {}),
         ...(typeof m.version === 'number' && Number.isFinite(m.version) ? { version: m.version } : {}),
         ...(typeof rr.name === 'string' && typeof rr.code === 'string' && rr.code !== BARE_403 ? { renameRefused: { name: rr.name, code: rr.code } } : {}),

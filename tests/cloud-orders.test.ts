@@ -492,3 +492,82 @@ describe('the log', () => {
     expect(lines).toHaveLength(3);
   });
 });
+
+describe('member orders in the same list', () => {
+  const entry = { orderId: '1'.repeat(26), memberId: 'mem-new', state: 'sent', payload: {} };
+  /** `list`: what the cloud lists beside the sprint orders. */
+  const withMembers = (list: object[]) => {
+    const seen: { taken: { listed: any[]; complete: boolean }[]; loads: number; open: boolean; stopped: boolean } = { taken: [], loads: 0, open: false, stopped: false };
+    const fetch: typeof globalThis.fetch = async (...a) => {
+      const r = await cloud.fetch(...a);
+      if (!String(a[0]).endsWith('/device/orders')) return r;
+      const b: any = await r.json();
+      return json(200, { ...b, orders: [...list, ...b.orders] });
+    };
+    let hold: Promise<void> | null = null;
+    const over = (there = false): Partial<CloudOrdersDeps> => ({
+      fetch, taken: ['startSprint', 'stopSprint'],
+      members: { there: () => there, load: async () => { seen.loads++; await hold; return { take: (_c, listed, complete) => { seen.taken.push({ listed, complete }); }, open: () => seen.open, stop: () => { seen.stopped = true; }, idle: async () => {} }; } },
+    });
+    return { seen, over, list, block: () => { let go!: () => void; hold = new Promise((ok) => { go = ok; }); return go; } };
+  };
+
+  it('nothing is loaded, asked more often or written while there is none', async () => {
+    const m = withMembers([]);
+    boot(m.over());
+    expect(await ping()).toEqual([FETCH]);
+    for (let i = 0; i < 5; i++) expect(await ping()).toEqual([]);
+    expect(m.seen.loads).toBe(0);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('they go to their own part, never to the sprint orders, and the list is asked for while one is open', async () => {
+    const m = withMembers([entry]);
+    boot(m.over());
+    const o = cloud.give(stop());
+    await ping();
+    expect(m.seen.taken).toEqual([{ listed: [entry], complete: true }]);
+    expect(cloud.state(o)).toBe('received');
+    expect(log().all().map((e) => e.orderId)).toEqual([o.orderId]);
+    cloud.orders.clear();
+    m.list.length = 0;
+    m.seen.open = true;
+    await ping();
+    expect(await ping()).toEqual([FETCH]);
+    expect(m.seen.taken.at(-1)).toEqual({ listed: [], complete: true });
+    m.seen.open = false;
+    await ping();
+    expect(await ping()).toEqual([]);
+    device.stop();
+    expect(m.seen.stopped).toBe(true);
+  });
+
+  it('a stop order does not wait for them, also not while they load', async () => {
+    const m = withMembers([entry]);
+    const go = m.block();
+    boot(m.over());
+    const o = cloud.give(stop());
+    clock += MIN;
+    device.marker(cloud.seq);
+    const until = Date.now() + 5000;
+    while (cloud.state(o) !== 'received' && Date.now() < until) await new Promise((r) => setTimeout(r, 5));
+    expect(cloud.state(o)).toBe('received');
+    expect(m.seen.taken).toEqual([]);
+    go();
+    await device.idle();
+    expect(m.seen.taken).toHaveLength(1);
+  });
+
+  it('a log of earlier ones is reason enough, and a part that does not load costs only these orders', async () => {
+    const m = withMembers([]);
+    boot(m.over(true));
+    await ping();
+    expect(m.seen.taken).toEqual([{ listed: [], complete: true }]);
+    boot({ ...withMembers([entry]).over(), members: { there: () => false, load: async () => { throw new Error('broken'); } } });
+    const o = cloud.give(stop());
+    await ping();
+    await ping();
+    expect(cloud.state(o)).toBe('received');
+    expect(lines.filter((l) => l.includes('member orders could not load (broken)'))).toHaveLength(1);
+  });
+});

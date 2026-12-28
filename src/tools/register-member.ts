@@ -196,6 +196,11 @@ export interface RegisterMemberOptions {
    * registerMemberSchema (the MCP tool input), so the tool surface is unchanged.
    */
   id?: string;
+  /**
+   * Fields for the registry entry that no caller of the tool can give, written
+   * in the same write as the member (an order of the cloud console).
+   */
+  record?: Pick<Agent, 'cloudMember' | 'cloudOrder' | 'gitAccess'>;
   /** Set by the shell CLI: it IS the member-side self-registration (or a manual
    *  shell registration), so it never installs/probes fleetMcp (that would recurse). */
   skipFleetMcp?: boolean;
@@ -418,6 +423,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     codeIntelProvider: input.code_intel_provider,
     unreservable: input.unreservable ?? false,
     shell: input.shell,
+    ...opts.record,
   };
 
   // --- SSH-dependent steps (skipped for stopped cloud instances) ---

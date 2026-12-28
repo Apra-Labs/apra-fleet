@@ -114,7 +114,31 @@ export class OrderLogUnavailableError extends Error {
   constructor(readonly code: string, readonly why: string) { super(`order log unavailable: ${why} (${code})`); this.name = 'OrderLogUnavailableError'; }
 }
 
-/** The states that may follow each one. An entry this version does not know the state of is never changed. */
+/** What the logs of all kinds of orders need of an entry. */
+export interface SignedOrderEntry<S extends string = string> {
+  orderId: string;
+  state: S;
+  nonce?: string;
+  nonceUsedAt?: number;
+  receivedAt: number;
+  endedAt?: number;
+}
+
+/** What is different between the log of sprint orders and that of member orders. */
+export interface OrderLogKind<E extends SignedOrderEntry> {
+  /** The states that may follow each one. An entry this version does not know the state of is never changed. */
+  next: Readonly<Record<string, readonly string[]>>;
+  /** The states a new entry may have. */
+  first: readonly string[];
+  /** The states that stay: written with `endedAt`. */
+  ends: readonly string[];
+  /** Only the shape that the rules here rest on; unknown fields and states of a later version stay. */
+  readEntry(id: string, v: unknown): E | null;
+  /** Long past any use. An order whose effect may exist never is. */
+  old(e: E, now: number): boolean;
+  damaged(file: string): string;
+}
+
 const NEXT: Readonly<Record<OrderState, readonly OrderState[]>> = {
   received: ['received', 'claiming', 'applying', 'refused', 'over'],
   claiming: ['claiming', 'received', 'claimed', 'refused', 'over'],
@@ -124,24 +148,22 @@ const NEXT: Readonly<Record<OrderState, readonly OrderState[]>> = {
   refused: ['refused'],
   over: ['over'],
 };
-const isKnownState = (s: string): s is OrderState => Object.prototype.hasOwnProperty.call(NEXT, s);
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const FORMAT = 1;
 
-interface LogFile {
+interface LogFile<E> {
   version: 1;
   binding: { deviceId: string; workspaceId: string };
   lostBefore?: number;
-  orders: Record<string, OrderLogEntry>;
+  orders: Record<string, E>;
 }
 
 export function cloudOrderLogPath(): string {
   return path.join(process.env.APRA_FLEET_DATA_DIR ?? FLEET_DIR, CLOUD_ORDER_LOG_FILE);
 }
 
-/** Only the shape that the rules here rest on; unknown fields and states of a later version stay. */
 function readEntry(id: string, v: unknown): OrderLogEntry | null {
   if (!ORDER_ID_RE.test(id) || !isObj(v) || v.orderId !== id || typeof v.projectId !== 'string' || typeof v.state !== 'string' || typeof v.reported !== 'boolean') return null;
   for (const f of ['cmd', 'runId', 'nonce'] as const) if (v[f] !== undefined && typeof v[f] !== 'string') return null;
@@ -182,20 +204,20 @@ function dropStaleLock(lock: string): boolean {
   } catch { return false; }
 }
 
-/** The log of one join. Read from the file at every use, replaced as a whole. */
-export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
+/** The log of one kind of order and one join. Read from the file at every use, replaced as a whole. */
+export class SignedOrderLog<E extends SignedOrderEntry> implements Pick<NonceStore, 'available' | 'has'> {
   private readonly file: string;
   private readonly now: () => number;
   private readonly write: (file: string, data: unknown) => void;
   private locked = false;
 
-  constructor(private readonly creds: Pick<DeviceCredentials, 'deviceId' | 'workspaceId'>, private readonly deps: OrderLogDeps = {}) {
-    this.file = deps.file ?? cloudOrderLogPath();
+  constructor(private readonly kind: OrderLogKind<E>, file: string, private readonly creds: Pick<DeviceCredentials, 'deviceId' | 'workspaceId'>, private readonly deps: OrderLogDeps = {}) {
+    this.file = file;
     this.now = deps.now ?? Date.now;
     this.write = deps.write ?? ((file, data) => writeAtomic(file, data, { flush: true }));
   }
 
-  private empty(lostBefore?: number): LogFile {
+  private empty(lostBefore?: number): LogFile<E> {
     return { version: FORMAT, binding: { deviceId: this.creds.deviceId, workspaceId: this.creds.workspaceId }, ...(lostBefore !== undefined ? { lostBefore } : {}), orders: {} };
   }
 
@@ -244,7 +266,7 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
     } catch { /* they do no harm */ }
   }
 
-  private save(data: LogFile): void {
+  private save(data: LogFile<E>): void {
     try { this.write(this.file, data); } catch (err: any) { throw new OrderLogUnavailableError(String(err?.code ?? 'error'), 'it cannot be written'); }
     this.deps.written?.();
   }
@@ -254,7 +276,7 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
   }
 
   /** Throws OrderLogUnavailableError when nothing may rest on the log now. */
-  private load(): { data: LogFile; foreign: boolean } {
+  private load(): { data: LogFile<E>; foreign: boolean } {
     let text: string;
     try {
       text = fs.readFileSync(this.file, 'utf-8');
@@ -269,31 +291,31 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
     if (b && typeof b.deviceId === 'string' && typeof b.workspaceId === 'string' && (b.deviceId !== this.creds.deviceId || b.workspaceId !== this.creds.workspaceId)) {
       return { data: this.empty(), foreign: true };
     }
-    const orders: Record<string, OrderLogEntry> = {};
+    const orders: Record<string, E> = {};
     let damaged = !isObj(raw) || raw.version !== FORMAT || !b || !isObj(raw.orders) || (raw.lostBefore !== undefined && !Number.isFinite(raw.lostBefore));
     if (b && isObj(raw) && isObj(raw.orders)) {
       for (const [id, v] of Object.entries(raw.orders)) {
-        const e = readEntry(id, v);
+        const e = this.kind.readEntry(id, v);
         if (e) orders[id] = e; else damaged = true;
       }
     }
-    if (!damaged) return { data: { ...this.empty(), ...(raw as unknown as LogFile), orders }, foreign: false };
+    if (!damaged) return { data: { ...this.empty(), ...(raw as unknown as LogFile<E>), orders }, foreign: false };
     // Repaired by one process: the other reads what the first one wrote.
     if (!this.locked) return this.exclusively(() => this.load());
     // The copy first, then the new file in one step: a crash between the two finds the damage again.
     this.keepAside('damaged');
     const data = { ...this.empty(this.now()), orders };
     this.save(data);
-    this.deps.log?.(`cloud orders: the order log ${this.file} was damaged; a copy is kept beside it. A sprint start ordered before now is not carried out here.`);
+    this.deps.log?.(this.kind.damaged(this.file));
     return { data, foreign: false };
   }
 
   /** Every entry, oldest first. */
-  all(): OrderLogEntry[] {
+  all(): E[] {
     return Object.values(this.load().data.orders).sort((a, b) => a.receivedAt - b.receivedAt);
   }
 
-  get(orderId: string): OrderLogEntry | undefined {
+  get(orderId: string): E | undefined {
     const { orders } = this.load().data;
     return Object.prototype.hasOwnProperty.call(orders, orderId) ? orders[orderId] : undefined;
   }
@@ -318,43 +340,63 @@ export class OrderLog implements Pick<NonceStore, 'available' | 'has'> {
    * rules forbid. `from`: the state it must still have in the file, for a step
    * that only one process may take.
    */
-  put(entry: OrderLogEntry, from?: OrderState): OrderLogEntry {
+  put(entry: E, from?: E['state']): E {
     return this.exclusively(() => this.putLocked(entry, from));
   }
 
-  private putLocked(entry: OrderLogEntry, from?: OrderState): OrderLogEntry {
+  private putLocked(entry: E, from?: E['state']): E {
     const { data, foreign } = this.load();
     if (!ORDER_ID_RE.test(entry.orderId)) throw new Error('not an order id');
     const before = Object.prototype.hasOwnProperty.call(data.orders, entry.orderId) ? data.orders[entry.orderId] : undefined;
-    const allowed = before === undefined ? ['received', 'refused'] : isKnownState(before.state) ? NEXT[before.state] : [];
+    const { next: steps, first, ends } = this.kind;
+    const allowed = before === undefined ? first : Object.prototype.hasOwnProperty.call(steps, before.state) ? steps[before.state] : [];
     if (from !== undefined && before?.state !== from) throw new Error(`order log: the order is ${before?.state ?? 'not there'}, not ${from}`);
     if (!allowed.includes(entry.state)) throw new Error(`order log: ${before?.state ?? 'a new order'} -> ${entry.state} is not a step`);
     if (before?.nonce !== undefined && entry.nonce !== before.nonce) throw new Error('order log: the nonce of an order never changes');
     const now = this.now();
-    const next: OrderLogEntry = { ...entry };
+    const next: E = { ...entry };
     // A used nonce stays used, whatever the caller leaves out.
     if (before?.nonceUsedAt !== undefined) next.nonceUsedAt = before.nonceUsedAt;
     if (next.state === 'applying' && next.nonceUsedAt === undefined) {
       if (next.nonce === undefined || Object.values(data.orders).some((e) => e.orderId !== next.orderId && e.nonce === next.nonce && e.nonceUsedAt !== undefined)) throw new Error('order log: the nonce was used before');
       next.nonceUsedAt = now;
     }
-    if (['applied', 'refused', 'over'].includes(next.state)) next.endedAt ??= now;
-    const orders: Record<string, OrderLogEntry> = {};
-    for (const e of Object.values(data.orders)) if (!this.old(e, now)) orders[e.orderId] = e;
+    if (ends.includes(next.state)) next.endedAt ??= now;
+    const orders: Record<string, E> = {};
+    for (const e of Object.values(data.orders)) if (!this.kind.old(e, now)) orders[e.orderId] = e;
     orders[next.orderId] = next;
     if (foreign) this.keepAside('other-join');
     this.save({ ...data, orders });
     return next;
   }
+}
 
-  /** Long past any use. An order whose effect may exist never is. */
-  private old(e: OrderLogEntry, now: number): boolean {
+const ENDS = ['applied', 'refused', 'over'];
+/** Past its keep time after its end, or after the expiry of an order that only waited. */
+export function orderPast(e: SignedOrderEntry & { expiresAt?: number }, now: number): boolean {
+  if (e.endedAt !== undefined && ENDS.includes(e.state)) return now - e.endedAt > ORDER_KEEP_MS;
+  return e.state === 'received' && e.expiresAt !== undefined && now - e.expiresAt > ORDER_KEEP_MS;
+}
+
+const SPRINT_ORDERS: OrderLogKind<OrderLogEntry> = {
+  next: NEXT,
+  first: ['received', 'refused'],
+  ends: ENDS,
+  readEntry,
+  old(e, now) {
     // Work that was not seen to end is still looked after.
     if (e.open?.length) return false;
     // A sprint that was started and whose end the cloud does not know yet.
     if (e.cmd === 'startSprint' && e.state === 'applied' && !e.lost && !e.runEnd?.reported) return false;
-    if (e.endedAt !== undefined && ['applied', 'refused', 'over'].includes(e.state)) return now - e.endedAt > ORDER_KEEP_MS;
-    return e.state === 'received' && e.expiresAt !== undefined && now - e.expiresAt > ORDER_KEEP_MS;
+    return orderPast(e, now);
+  },
+  damaged: (file) => `cloud orders: the order log ${file} was damaged; a copy is kept beside it. A sprint start ordered before now is not carried out here.`,
+};
+
+/** The log of the sprint orders. */
+export class OrderLog extends SignedOrderLog<OrderLogEntry> {
+  constructor(creds: Pick<DeviceCredentials, 'deviceId' | 'workspaceId'>, deps: OrderLogDeps = {}) {
+    super(SPRINT_ORDERS, deps.file ?? cloudOrderLogPath(), creds, deps);
   }
 }
 

@@ -51,6 +51,7 @@ export interface UserConfig {
      * validates it (cloud-beads-snapshot.ts resolveMinUploadIntervalMs).
      */
     beadsMinUploadIntervalSec?: unknown;
+    // mainFolder and allowedGit: read fresh at each use, see cloud-member-settings.ts.
   };
 }
 
