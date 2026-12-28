@@ -365,7 +365,7 @@ export function win32ShortPath(p: string): string | null {
   try {
     // Node runs this as cmd.exe /d /s /c "<command>"; the path never holds a quote.
     const out = execSync(`for %I in ("${p}") do @echo %~sI`, {
-      shell: 'cmd.exe', encoding: 'utf-8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'],
+      shell: 'cmd.exe', encoding: 'utf-8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     return out && !/\s/.test(out) ? out : null;
   } catch {
