@@ -26,6 +26,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DeviceCredentials } from './cloud-device.js';
+import type { CloudSprintTexts } from './cloud-sprint-texts.js';
 import { repositoryKey } from './cloud-device-upload.js';
 import { FLEET_DIR } from '../paths.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
@@ -90,6 +91,8 @@ interface SprintRecord {
   row?: SentRow;
   /** The final row waits for its 200. */
   final?: boolean;
+  /** The most log parts a run file named (Sprint texts): parts in the cloud stay named, also while texts are off. */
+  logParts?: number;
 }
 
 interface SprintState { version: 1; binding: { deviceId: string; workspaceId: string }; sprints: Record<string, SprintRecord> }
@@ -111,6 +114,7 @@ export function readSprintState(file: string, c: DeviceCredentials): SprintState
       viewId: r.viewId, projectId: r.projectId, generation: r.generation as number, seq: r.seq as number,
       ...(isObj(r.row) && typeof r.row.startedAt === 'string' ? { row: r.row as unknown as SentRow } : {}),
       ...(r.final === true ? { final: true } : {}),
+      ...(Number.isInteger(r.logParts) && (r.logParts as number) > 0 ? { logParts: Math.min(r.logParts as number, 100) } : {}),
     };
   }
   return out;
@@ -164,6 +168,8 @@ export interface CloudSprintSyncDeps {
   cloudRunOf?(sprintId: string): string | null;
   endRecord?(runId: string): Obj | null;
   stateFile?: string;
+  /** The prompts, replies and log of the sprints (cloud-sprint-texts.ts); absent: none is sent. */
+  texts?: CloudSprintTexts;
 }
 
 export interface CloudSprintSync {
@@ -341,8 +347,15 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     // After a restart the row on disk may be old: it is sent again only once its end is known.
     if (l.run === null && (!begun.row || (!l.ended && !begun.final))) return;
     if (row) await readReplies(row, l);
+    const tellTexts = (rowTaken: boolean, ended: boolean): void => {
+      try { deps.texts?.sprint({ runId: id, viewId: begun.viewId, projectId: begun.projectId, generation: begun.generation, rowTaken, run: l.run, ended }); } catch { /* the texts never hold up the view */ }
+    };
+    // Known to the texts before the first run file is built: it can be the last, and names the log parts.
+    if (!rec) tellTexts(false, false);
     build(id, l, begun);
     await send(c, st, id, l, begun);
+    // After the row: texts are only taken for a sprint whose state row the cloud has.
+    tellTexts(begun.seq >= 1, begun.final === true || l.ended !== null);
   }
 
   /** Reads the newest state of one sprint, as rarely as the paces allow. */
@@ -360,7 +373,10 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     // Not live, yet with a status: the supervisor has it from the end record.
     const over = row.live !== true && row.status != null;
     if (row.live === true) l.silent = row.status == null ? l.silent + 1 : 0;
-    const signature = JSON.stringify([row.status, row.phase, row.pause, row.cost, row.tokens]);
+    // A new prompt number or log line (Sprint texts) is news too; '' without texts.
+    let textsMark = '';
+    try { textsMark = deps.texts?.mark(id) ?? ''; } catch { textsMark = ''; }
+    const signature = JSON.stringify([row.status, row.phase, row.pause, row.cost, row.tokens, textsMark]);
     const age = now() - l.readAt;
     if (!over && l.run !== null && (age < RUN_MIN_MS || (signature === l.signature && age < ROW_REPEAT_MS))) return;
     if ((!over && row.status == null) || now() < l.nextReadAt) return;
@@ -475,12 +491,14 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       const run = withSummary(l.run, l.row, l.ended !== null);
       // Cleaning every text of a large backlog takes a while: only when something it is built from changed.
       const cloudRunId = deps.cloudRunOf?.(id) ?? null;
-      const from = JSON.stringify([cloudRunId, l.readAt, l.ended, l.silent >= SILENT_POLLS, l.replies.size, run.status, run.pause, run.stats, l.row?.name]);
+      const logParts = Math.max(rec.logParts ?? 0, deps.texts ? deps.texts.logParts(id, l.run) : 0);
+      if (logParts > 0) rec.logParts = logParts;
+      const from = JSON.stringify([cloudRunId, l.readAt, l.ended, l.silent >= SILENT_POLLS, l.replies.size, run.status, run.pause, run.stats, l.row?.name, logParts]);
       if (l.view && rec.row && from === l.built) return;
       l.built = from;
       l.view = buildSprintView({
         sprintId: id, viewId: rec.viewId, cloudRunId, row: l.row, run, ended: l.ended,
-        unresponsive: l.silent >= SILENT_POLLS, replies: l.replies, clean: cleaner(),
+        unresponsive: l.silent >= SILENT_POLLS, replies: l.replies, clean: cleaner(), logParts,
       });
       if (l.view) rec.row = { ...l.view.row, ...(rec.row?.run ? { run: rec.row.run } : {}) };
     } else if (rec.row && l.ended && !ENDED.has(rec.row.state)) {
@@ -616,7 +634,12 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
     if (l.short) { row.reason = null; row.goal = null; if (typeof row.name === 'string') row.name = [...row.name].slice(0, 100).join(''); }
     const seq = rec.seq + 1;
     const r = await cloud(c, 'PUT', `/device/projects/${rec.projectId}/sprints/${rec.viewId}`, { generation: rec.generation, seq, ...row });
-    if (r?.status === 200) { rec.seq = seq; return { kind: 'done' }; }
+    if (r?.status === 200) {
+      rec.seq = seq;
+      // Not the late answer to an earlier join.
+      if (typeof r.body?.texts === 'boolean' && deps.readCredentials()?.credential === c.credential) { try { deps.texts?.rowSaid(r.body.texts); } catch { /* the heartbeat tells again */ } }
+      return { kind: 'done' };
+    }
     const err = isObj(r?.body?.error) ? r.body.error : {};
     if (r?.status === 409 && err.code === 'stale_seq') {
       const stored = [err.seq, r.body?.seq].find((v): v is number => Number.isInteger(v));
@@ -665,6 +688,7 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
       try {
         projects = listNow.map((p) => ({ projectId: p.projectId, generation: p.generation, prefix: p.prefix, ...(p.beadsRepositoryId ? { beadsRepositoryId: p.beadsRepositoryId } : {}) }));
         beadsSeq = seq;
+        try { deps.texts?.generations(projects); } catch { /* the texts never hold up the view */ }
         if (state) for (const [id, rec] of Object.entries(state.sprints)) {
           const p = projects.find((x) => x.projectId === rec.projectId);
           if (p) rec.generation = p.generation;
@@ -676,7 +700,7 @@ export function createCloudSprintSync(deps: CloudSprintSyncDeps): CloudSprintSyn
         once('projects', `cloud sprints: the project list could not be used (${logSafe(err?.code ?? err?.name ?? 'error')})`);
       }
     },
-    stop() { stopped = true; if (timer !== null) deps.clearTimeout(timer); timer = null; },
+    stop() { stopped = true; if (timer !== null) deps.clearTimeout(timer); timer = null; try { deps.texts?.stop(); } catch { /* stopped either way */ } },
     async idle() { while (running) await running; },
   };
 }

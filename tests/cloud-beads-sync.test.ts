@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
@@ -26,8 +26,11 @@ import { BEADS_COMMANDS, beadsMemberRunner, createCloudBeadsSync, readBeadsState
 import { removeSpillFiles } from '../src/services/spill-files.js';
 import { createHeartbeatChannel, type ChangeChannel } from '../src/services/cloud-change-channel.js';
 import { beadsSecretValues, startCloudSecretSync } from '../src/services/cloud-secret-sync.js';
+import { setSecretStoredListener } from '../src/utils/secret-stored.js';
+import { deviceSecrets, type DeviceSecretSources } from '../src/services/cloud-texts-secrets.js';
 import { CloudSecretStore, setActiveCloudSecretStore } from '../src/services/cloud-secret-store.js';
-import { credentialDelete, credentialSet, localSecretValuesForRedaction } from '../src/services/credential-store.js';
+import { credentialDelete, credentialSet, localSecretsForRedaction, localSecretValuesForRedaction } from '../src/services/credential-store.js';
+import { encryptPassword } from '../src/utils/crypto.js';
 import type { DeviceCredentials } from '../src/services/cloud-device.js';
 import { createCloneUseCheck, readCommandLine, LEFT_BEHIND_MS, RESERVATION_ALONE_MS, type CloneUseDeps } from '../src/services/cloud-clone-use.js';
 import type { SupervisorLiveness } from '../src/cli/supervisor-liveness.js';
@@ -67,26 +70,26 @@ describe('snapshot builder', () => {
     expect(parseExport(`${issue('foo-a1')}\n{"id": "broken`).ok).toBe(false);
   });
 
-  it('keeps one project, reduces edges out of it to ids and type, sorts by id', () => {
+  it('keeps one project, reduces edges out of it to ids and type, sorts by id', async () => {
     const rows = parseExport([
       issue('foo-b2', { dependencies: [{ issue_id: 'foo-b2', depends_on_id: 'bar-z9', type: 'blocks', created_by: 'x', metadata: '{}' }, { issue_id: 'foo-b2', depends_on_id: 'foo-a1', type: 'parent-child', created_by: 'x' }] }),
       issue('foo-a1'),
       issue('bar-z9'),
     ].join('\n'));
     if (!rows.ok) throw new Error('parse');
-    const b = projectBacklog(rows.rows, 'foo', [], []);
+    const b = await projectBacklog(rows.rows, 'foo', [], []);
     expect(b.issues.map((i) => i.id)).toEqual(['foo-a1', 'foo-b2']);
     expect((b.issues[1].dependencies as unknown[])[0]).toEqual({ issue_id: 'foo-b2', depends_on_id: 'bar-z9', type: 'blocks' });
     expect((b.issues[1].dependencies as Record<string, unknown>[])[1].created_by).toBe('x');
     expect(prefixesFound(rows.rows)).toEqual([{ prefix: 'foo', count: 2 }, { prefix: 'bar', count: 1 }]);
   });
 
-  it('never carries a secret: known secret values and token shapes are replaced', () => {
+  it('never carries a secret: known secret values and token shapes are replaced', async () => {
     const planted = 'planted-secret-value-123456';
     const token = `ghp_${'a'.repeat(36)}`;
     const rows = parseExport(issue('foo-a1', { description: `use ${planted} and ${token}`, comments: [{ text: `key -----BEGIN PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY----- end` }] }));
     if (!rows.ok) throw new Error('parse');
-    const b = projectBacklog(rows.rows, 'foo', [], [planted, 'short']);
+    const b = await projectBacklog(rows.rows, 'foo', [], [planted, 'short']);
     const text = JSON.stringify(b.issues);
     expect(text).not.toContain(planted);
     expect(text).not.toContain(token);
@@ -752,13 +755,13 @@ describe('the real member runner and secret set', () => {
     expect(seen).toContain('bd export');
   });
 
-  it('the values of real session and persistent secrets are both replaced in the snapshot', () => {
+  it('the values of real session and persistent secrets are both replaced in the snapshot', async () => {
     credentialSet('BEADS_SESSION', 'fake-session-value-123', false, 'allow');
     credentialSet('BEADS_PERSISTENT', 'fake-persistent-value-456', true, 'allow');
     try {
       const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd4.json') });
       const values = beadsSecretValues(store, () => null, localSecretValuesForRedaction);
-      const b = projectBacklog([{ id: 'foo-a1', description: 'x fake-session-value-123 y fake-persistent-value-456' }], 'foo', [], values);
+      const b = await projectBacklog([{ id: 'foo-a1', description: 'x fake-session-value-123 y fake-persistent-value-456' }], 'foo', [], values);
       expect(b.issues[0].description).toBe(`x ${SNAPSHOT_REDACTION} y ${SNAPSHOT_REDACTION}`);
     } finally {
       credentialDelete('BEADS_SESSION');
@@ -772,6 +775,148 @@ describe('the real member runner and secret set', () => {
     expect(vals).toContain(creds.credential);
     expect(vals).toContain('local-value-1234');
     expect(beadsSecretValues(store, () => creds, () => { throw new Error('locked'); })).toEqual([creds.credential]);
+    // With all that this install keeps, but no short word; as before when that cannot be read.
+    const more = () => [{ value: 'ssh-password-1' }, { value: 'test' }, { value: creds.credential }];
+    expect(beadsSecretValues(store, () => creds, () => ['pin-1'], more)).toEqual(['pin-1', creds.credential, 'ssh-password-1']);
+    expect(beadsSecretValues(store, () => creds, () => ['pin-1'], () => { throw new Error('locked'); })).toEqual(['pin-1', creds.credential]);
+  });
+
+  /** The list with only what a test names; files are looked for in an empty folder. */
+  const secretsOf = (store: CloudSecretStore, over: Partial<DeviceSecretSources> = {}) => {
+    const dataDir = path.join(tmp, 'secret-files');
+    const hub = path.join(tmp, 'hub.json');
+    fs.writeFileSync(hub, '{}');
+    return deviceSecrets({ store, readCredentials: () => creds, local: () => [], live: () => [], agents: () => [], env: {}, dataDir, fleetKeyPath: path.join(dataDir, 'fleet.key'), envDir: path.join(dataDir, 'env'), hubCredentialsPath: hub, ...over });
+  };
+
+  it('the secret set of sprint texts has every place this install keeps one, each with its own mark', () => {
+    const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd8.json') });
+    const dataDir = path.join(tmp, 'all-files');
+    const put = (f: string, v: string) => { fs.mkdirSync(path.dirname(path.join(dataDir, f)), { recursive: true }); fs.writeFileSync(path.join(dataDir, f), v); };
+    put('member-access.key', 'access-key-of-install\n');
+    put('fleet.key', 'signing-key-of-install');
+    put('salt', 'encryption-key-of-install');
+    put('github-app.pem', 'app-key-of-install\n');
+    put('keys/m1_rsa', 'ssh-key-of-member\n');
+    put('keys/m1_rsa.pub', 'public-half-of-it');
+    put('knowledge/config.json', JSON.stringify({ token_encrypted: encryptPassword('kb-client-token') }));
+    put('knowledge/kb-server.token', encryptPassword('kb-server-token'));
+    put('env/SOME_API_KEY', 'export SOME_API_KEY="stored-\\$key\\\\1" # apra-fleet\n');
+    // A folder there holds no value and stops nothing.
+    fs.mkdirSync(path.join(dataDir, 'env', 'old'), { recursive: true });
+    // Nor does a link to nothing ('junction': also on Windows without rights for links).
+    fs.symlinkSync(path.join(dataDir, 'gone'), path.join(dataDir, 'env', 'dead'), 'junction');
+    const env = { MAX_OUTPUT_TOKENS: '32000', TOKENIZERS_PARALLELISM: 'false', SOME_API_KEY: 'env-api-key-1', STORED_API_KEY: 'stored-$key\\1', DEVICE_TOKEN: creds.credential, PATH: 'not-a-secret-name', KEY_FILE_TOKEN: path.join(dataDir, 'salt') };
+    const over = { dataDir, envDir: path.join(dataDir, 'env'), fleetKeyPath: path.join(dataDir, 'fleet.key'), env, live: () => [{ value: 'live-token-1', mark: 'live@x@1' }] };
+    const got = secretsOf(store, over);
+    expect(got.map((s) => s.value).sort()).toEqual(['access-key-of-install', 'signing-key-of-install', 'encryption-key-of-install', 'app-key-of-install', 'ssh-key-of-member', 'kb-client-token', 'kb-server-token', 'env-api-key-1', 'stored-$key\\1', 'live-token-1', creds.credential].sort());
+    expect(new Set(got.map((s) => s.mark)).size).toBe(got.length);
+    // Stored and in the environment: only the mark that is the same after a restart.
+    expect(got.find((s) => s.value === 'stored-$key\\1')!.mark).toMatch(/^SOME_API_KEY@\d/);
+    for (const g of got) for (const o of got) expect(g.mark).not.toContain(o.value);
+    // There but unreadable is not the same as missing.
+    fs.rmSync(path.join(dataDir, 'member-access.key'));
+    expect(secretsOf(store, over)).toHaveLength(got.length - 1);
+    fs.mkdirSync(path.join(dataDir, 'member-access.key'));
+    expect(() => secretsOf(store, over)).toThrow();
+    fs.rmdirSync(path.join(dataDir, 'member-access.key'));
+    put('knowledge/config.json', '{');
+    expect(() => secretsOf(store, over)).toThrow();
+  });
+
+  it('an environment value has the same mark as long as it and the key are the same, and the mark does not show it', () => {
+    const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd9.json') });
+    const look = (env: Record<string, string>) => secretsOf(store, { env }).filter((s) => s.value !== creds.credential).map((s) => s.mark);
+    const salt = path.join(process.env.APRA_FLEET_DATA_DIR!, 'salt');
+    encryptPassword('makes the key');
+    const old = fs.readFileSync(salt);
+    const [a, b] = look({ FORGE_TOKEN: 'forge-token-1', OTHER_API_KEY: 'forge-token-1' });
+    expect(a).toMatch(/^env@FORGE_TOKEN@[0-9a-f]{32}$/);
+    expect(b.split('@')[2]).not.toBe(a.split('@')[2]);
+    expect(look({ FORGE_TOKEN: 'forge-token-1' })).toEqual([a]);
+    expect(look({ FORGE_TOKEN: 'forge-token-2' })).not.toEqual([a]);
+    // Neither the bare hash nor one with the raw key.
+    const text = JSON.stringify(['FORGE_TOKEN', 'forge-token-1']);
+    expect(a).not.toContain(createHmac('sha256', Buffer.from(old.toString().trim(), 'hex')).update(text).digest('hex').slice(0, 32));
+    try {
+      fs.writeFileSync(salt, 'partial');
+      expect(() => look({ FORGE_TOKEN: 'forge-token-1' })).toThrow('key');
+      fs.rmSync(salt);
+      // No key yet: good for this process only, and none is made.
+      expect(look({ FORGE_TOKEN: 'forge-token-1' })).toEqual([expect.stringMatching(/^env@FORGE_TOKEN@[0-9]{13}$/)]);
+      expect(fs.existsSync(salt)).toBe(false);
+      fs.writeFileSync(salt, 'ab'.repeat(32));
+      expect(look({ FORGE_TOKEN: 'forge-token-1' })).not.toEqual([a]);
+    } finally { fs.writeFileSync(salt, old); }
+    expect(look({ FORGE_TOKEN: 'forge-token-1' })).toEqual([a]);
+  });
+
+  it('every source file that encrypts a value to store it is known: a new one belongs in cloud-texts-secrets.ts too', () => {
+    const src = path.resolve(__dirname, '../src');
+    const users = (fs.readdirSync(src, { recursive: true }) as string[]).map((f) => f.replaceAll('\\', '/'))
+      .filter((f) => f.endsWith('.ts') && f !== 'utils/crypto.ts' && /encryptPassword\(/.test(fs.readFileSync(path.join(src, f), 'utf-8'))).sort();
+    expect(users).toEqual(['cli/auth.ts', 'commands/kb-server.ts', 'services/auth-socket.ts', 'services/cloud-secret-store.ts', 'services/credential-store.ts', 'services/member-fleet-install.ts', 'smoke-test.ts', 'tools/kb-setup.ts', 'tools/provision-auth.ts', 'tools/provision-vcs-auth.ts', 'tools/register-member.ts', 'tools/update-member.ts']);
+  });
+
+  it('the secret set of sprint texts also has what the member registry holds, and throws when a store cannot be read', () => {
+    const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd5.json') });
+    const agent = { encryptedPassword: encryptPassword('ssh-password-1'), encryptedEnvVars: { SOME_KEY: encryptPassword('provider-key-2') }, encryptedMemberMcpSecret: encryptPassword('access-secret-3') };
+    const got = secretsOf(store, { local: () => [{ value: 'local-value-1234', mark: 'a' }], agents: () => [agent] });
+    expect(got.at(-1)).toEqual({ value: creds.credential, mark: expect.stringMatching(/^device@\d/) });
+    expect(got.map((s) => s.value)).toEqual(['local-value-1234', 'ssh-password-1', 'access-secret-3', 'provider-key-2', creds.credential]);
+    expect(new Set(got.map((s) => s.mark)).size).toBe(5);
+    expect(() => secretsOf(store, { local: () => { throw new Error('locked'); } })).toThrow('locked');
+    expect(() => secretsOf(store, { agents: () => { throw new Error('registry'); } })).toThrow('registry');
+  });
+
+  it.each([['stored secrets', () => credentialSet('TEXTS_KEY', 'local-value-1234', true, 'allow'), []], ['the member registry', () => {}, [1]]] as const)('the encryption key cannot be read (%s): sprint texts get no list, at once; a snapshot goes on as before', (_n, prepare, agents) => {
+    prepare();
+    const list = agents.map(() => ({ encryptedPassword: encryptPassword('ssh-password-1') }));
+    const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd6.json') });
+    const get = () => secretsOf(store, { local: localSecretsForRedaction, agents: () => list });
+    const salt = path.join(process.env.APRA_FLEET_DATA_DIR!, 'salt');
+    const old = fs.readFileSync(salt);
+    try {
+      expect(get().length).toBe(2);
+      fs.writeFileSync(salt, 'partial');
+      const t0 = Date.now();
+      expect(get).toThrow('key');
+      fs.rmSync(salt);
+      expect(get).toThrow();
+      // Looking makes no new key.
+      expect(fs.existsSync(salt)).toBe(false);
+      expect(Date.now() - t0).toBeLessThan(400);
+      fs.writeFileSync(salt, 'partial');
+      if (agents.length === 0) expect(beadsSecretValues(store, () => creds, localSecretValuesForRedaction)).toEqual([creds.credential]);
+    } finally {
+      fs.writeFileSync(salt, old);
+      credentialDelete('TEXTS_KEY');
+    }
+    expect(get().map((s) => s.value)).toContain(creds.credential);
+  });
+
+  it('one damaged record is skipped, the others are still in the list', () => {
+    const store = new CloudSecretStore({ detachFile: path.join(tmp, 'd7.json') });
+    const list = [{ encryptedPassword: '00:00:00' }, { encryptedPassword: encryptPassword('ssh-password-1') }];
+    expect(secretsOf(store, { agents: () => list }).map((s) => s.value)).toEqual(['ssh-password-1', creds.credential]);
+  });
+
+  it('a stored secret is told at once, and its mark changes with its value and names no part of it', () => {
+    const seen: string[][] = [];
+    setSecretStoredListener(() => { seen.push(localSecretsForRedaction().map((s) => s.value)); });
+    try {
+      credentialSet('TEXTS_SHORT', 'short-lived-value-1', false, 'allow');
+      const a = localSecretsForRedaction().find((s) => s.value === 'short-lived-value-1')!;
+      credentialSet('TEXTS_SHORT', 'short-lived-value-1', true, 'allow');
+      const b = localSecretsForRedaction().find((s) => s.value === 'short-lived-value-1')!;
+      expect(seen).toEqual([expect.arrayContaining(['short-lived-value-1']), expect.arrayContaining(['short-lived-value-1'])]);
+      expect(a.mark).toMatch(/^[0-9a-f]{32}$/);
+      expect(b.mark).not.toBe(a.mark);
+      expect(localSecretsForRedaction().find((s) => s.value === 'short-lived-value-1')!.mark).toBe(b.mark);
+    } finally {
+      setSecretStoredListener(null);
+      credentialDelete('TEXTS_SHORT');
+    }
   });
 });
 

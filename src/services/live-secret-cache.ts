@@ -21,6 +21,7 @@ import {
 import { getLiveSecretRefreshConfig } from './user-config.js';
 import { jwtExpiry } from '../utils/jwt-expiry.js';
 import { appendLogRecord } from '../utils/log-helpers.js';
+import { secretStored } from '../utils/secret-stored.js';
 
 /**
  * The orchestrator's in-memory cache of live secret tokens, keyed by name.
@@ -211,6 +212,7 @@ function startMint(name: string, record: LiveSecretRecord, entry: CacheEntry): P
       entry.lastMintedAtMs = obtainedAtMs;
       entry.consecutiveFailures = 0;
       entry.backoffUntilMs = undefined;
+      secretStored();
       return { token: minted.token, expiresAt: minted.expiresAt };
     }, (err: unknown) => {
       const failedAtMs = Date.now();
@@ -254,6 +256,11 @@ export function getLiveTokenDetail(name: string, record: LiveSecretRecord): Prom
 /** The token alone: see getLiveTokenDetail. */
 export function getLiveToken(name: string, record: LiveSecretRecord): Promise<string> {
   return getLiveTokenDetail(name, record).then((detail) => detail.token);
+}
+
+/** The cached tokens, for redacting text that leaves this computer, each with a mark that says nothing about it. */
+export function liveTokensForRedaction(): { value: string; mark: string }[] {
+  return [..._entries].flatMap(([name, e]) => (e.token === undefined ? [] : [{ value: e.token, mark: `live@${name}@${e.lastMintedAtMs ?? ''}` }]));
 }
 
 /** What dropLiveToken did with a rejected token. */

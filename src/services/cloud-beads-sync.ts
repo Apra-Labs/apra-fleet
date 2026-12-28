@@ -652,7 +652,7 @@ export function createCloudBeadsSync(deps: CloudBeadsDeps): CloudBeadsSync {
     // The secret values can go incomplete mid-pass (a re-join clears them): checked again right before use.
     // Nothing is reported or uploaded: the pass ends here and the next one tries again.
     if (deps.secretsReady && !deps.secretsReady()) throw Object.assign(new Error('the cloud secret values are not complete'), { code: 'secrets_incomplete' });
-    const backlog = projectBacklog(parsed.rows, p.prefix, p.siblingPrefixes, deps.secretValues());
+    const backlog = await projectBacklog(parsed.rows, p.prefix, p.siblingPrefixes, deps.secretValues());
     if (backlog.redacted > 0) deps.log(`cloud beads: project ${logSafe(p.projectId)}: ${backlog.redacted} text fields had a secret replaced before upload`);
     const tip = await src.tip();
     const built = buildSnapshot(backlog.issues, {

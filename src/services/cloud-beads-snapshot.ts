@@ -10,7 +10,7 @@
  */
 import crypto from 'node:crypto';
 import { gzipSync } from 'node:zlib';
-import { redactSecretValues, redactTokenShapes } from '../utils/redact-known-secrets.js';
+import { knownSecretForms, redactTokenShapes } from '../utils/redact-known-secrets.js';
 
 export const SNAPSHOT_SCHEMA = 'fleet-beads-snapshot/1';
 /** The cloud's limits: over any of them nothing is uploaded and the state is too_large (never truncated). */
@@ -23,6 +23,9 @@ export const BEADS_PREFIX_RE = /^[A-Za-z0-9._-]{1,32}$/;
 export const SNAPSHOT_REDACTION = '[redacted]';
 /** Shorter values are not redacted by value (they would mangle ordinary text); token shapes still are. */
 const MIN_REDACT_LENGTH = 8;
+
+/** How long the redaction holds the server at a stretch; one issue is not divided. */
+const SLICE_MS = 20;
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -86,21 +89,22 @@ export function prefixesFound(rows: Record<string, unknown>[]): { prefix: string
 
 /**
  * Every string inside `v` with secrets replaced: the given secret values
- * (each at least 8 characters, in every encoded form redactSecretValues
- * knows) and the known token shapes (redactTokenShapes). Returns the new
+ * (`forms`: every encoded form of each, longest first, worked out once for
+ * the whole backlog) and the known token shapes (redactTokenShapes). Returns the new
  * value and how many strings changed.
  */
-function redactDeep(v: unknown, values: string[], counter: { n: number }): unknown {
+function redactDeep(v: unknown, forms: string[], counter: { n: number }): unknown {
   if (typeof v === 'string') {
-    let out = values.length ? redactSecretValues(v, values, SNAPSHOT_REDACTION) : v;
+    let out = v;
+    for (const f of forms) if (out.includes(f)) out = out.split(f).join(SNAPSHOT_REDACTION);
     out = redactTokenShapes(out, SNAPSHOT_REDACTION);
     if (out !== v) counter.n++;
     return out;
   }
-  if (Array.isArray(v)) return v.map((x) => redactDeep(x, values, counter));
+  if (Array.isArray(v)) return v.map((x) => redactDeep(x, forms, counter));
   if (v && typeof v === 'object') {
     const o: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v as Record<string, unknown>)) o[k] = redactDeep(x, values, counter);
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) o[k] = redactDeep(x, forms, counter);
     return o;
   }
   return v;
@@ -117,15 +121,18 @@ export interface FilteredBacklog {
  * (idMatcher), each dependency edge to an issue outside them reduced to the
  * ids and its type, and known secrets replaced in every string. Sorted by id in
  * code point order (deterministic on every machine; the cloud treats the
- * hash as opaque).
+ * hash as opaque). A large backlog takes seconds: between two issues the
+ * server gets to its other work.
  */
-export function projectBacklog(rows: Record<string, unknown>[], prefix: string, siblingPrefixes: readonly string[], secretValues: readonly string[]): FilteredBacklog {
+export async function projectBacklog(rows: Record<string, unknown>[], prefix: string, siblingPrefixes: readonly string[], secretValues: readonly string[]): Promise<FilteredBacklog> {
   const mine = idMatcher(prefix, siblingPrefixes);
-  const values = [...new Set(secretValues.filter((s) => typeof s === 'string' && s.length >= MIN_REDACT_LENGTH))];
+  const forms = knownSecretForms(secretValues.filter((s) => typeof s === 'string' && s.length >= MIN_REDACT_LENGTH));
   const counter = { n: 0 };
+  let since = performance.now();
   const issues: Record<string, unknown>[] = [];
   for (const row of rows) {
     if (!mine(row.id)) continue;
+    if (performance.now() - since > SLICE_MS) { await new Promise<void>((go) => { setImmediate(go); }); since = performance.now(); }
     const copy: Record<string, unknown> = { ...row };
     if (Array.isArray(copy.dependencies)) {
       copy.dependencies = copy.dependencies.map((d) => {
@@ -136,7 +143,7 @@ export function projectBacklog(rows: Record<string, unknown>[], prefix: string, 
         return { issue_id: e.issue_id, depends_on_id: e.depends_on_id, ...(typeof e.type === 'string' ? { type: e.type } : {}) };
       });
     }
-    issues.push(redactDeep(copy, values, counter) as Record<string, unknown>);
+    issues.push(redactDeep(copy, forms, counter) as Record<string, unknown>);
   }
   issues.sort((a, b) => (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0));
   return { issues, redacted: counter.n };

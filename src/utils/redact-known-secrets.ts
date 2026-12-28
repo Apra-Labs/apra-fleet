@@ -132,9 +132,14 @@ const KNOWN_TOKEN_FORMATS: ReadonlyArray<{ label: string; re: RegExp }> = [
  */
 export function redactTokenShapes(text: string, mask = MASK): string {
   let out = text.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, mask);
-  for (const { re } of KNOWN_TOKEN_FORMATS) out = out.replace(new RegExp(re.source, 'g'), mask);
+  for (const { label, re } of KNOWN_TOKEN_FORMATS) {
+    // A JWT start without the rest is taken whole: trying again from each `eyJ` in it takes the square of its length.
+    if (label === 'JWT') out = out.replace(/\beyJ(?:[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)?|[A-Za-z0-9_-]{0,7})/g, (m, rest) => (rest ? mask : m));
+    else out = out.replace(new RegExp(re.source, 'g'), mask);
+  }
   // A password in a URL (scheme://user:password@host) and live/test API keys.
-  out = out.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, `$1${mask}@`);
+  // Only the last letter of the scheme: a longer look back takes the square of a run of letters.
+  out = out.replace(/([a-z0-9+.-]:\/\/)[^\s/:@]+:[^\s/@]+@/gi, `$1${mask}@`);
   out = out.replace(/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}/g, mask);
   return out;
 }

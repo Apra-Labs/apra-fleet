@@ -197,7 +197,7 @@ describe('a 403 on the manifest or a value', () => {
     await handle.pull();
     await handle.pull();
     expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
-    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: manifest pull failed (HTTP 403); tried again at the next change hint or periodic pull']);
+    expect(logs.filter((l) => l.includes('HTTP 403'))).toEqual(['cloud secret sync: manifest pull failed (HTTP 403); tried again at the next change hint or periodic pull']);
     expect(logs.join('\n')).not.toContain('RAW-BODY');
     down = false;
     addSecret('s1', 'DB_PASS', `v2-${MARK}`, { valueVersion: 2 });
@@ -216,7 +216,7 @@ describe('a 403 on the manifest or a value', () => {
     expect(valueOf('DB_PASS')).toBe(`v1-${MARK}`);
     expect(store.missingValues().map((e) => e.id)).toEqual(['s2']);
     expect(complete).not.toContain(true);
-    expect(logs.filter((l) => l.includes('403'))).toEqual(['cloud secret sync: 1 secret value could not be fetched (HTTP 403): API_KEY; tried again at the next change hint or periodic pull']);
+    expect(logs.filter((l) => l.includes('HTTP 403'))).toEqual(['cloud secret sync: 1 secret value could not be fetched (HTTP 403): API_KEY; tried again at the next change hint or periodic pull']);
     expect(logs.join('\n')).not.toContain('RAW-BODY');
     down = false;
     await handle.pull();

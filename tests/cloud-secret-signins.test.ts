@@ -34,6 +34,7 @@ import { WindowsGitBashCommands } from '../src/os/windows-gitbash.js';
 import { GIT_HELPER_GONE, GIT_HELPER_NO_PASSWORD, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_THERE } from '../src/os/os-commands.js';
 import { CONFIRM_REFUSAL_MS, startCloudSecretSync, type CloudSecretSyncHandle } from '../src/services/cloud-secret-sync.js';
 import { FAKE_CREDENTIAL, FAKE_WS, startFakeCloud, type FakeCloud } from './helpers/fake-cloud-device-sync.js';
+import { createTextsSwitch, type TextsSwitch } from '../src/services/cloud-texts-switch.js';
 import type { Agent } from '../src/types.js';
 
 const joined = vi.hoisted(() => ({ ended: null as null | 'left' | 'off' }));
@@ -918,12 +919,15 @@ describe('with the running sync and a local fake cloud', () => {
   let creds: { server: string; workspaceId: string; deviceId: string; installId: string; credential: string };
   let refuse: (() => Response) | null;
   let left: boolean;
+  let textsSwitch: TextsSwitch;
   const pull = async () => { await sync.pull(); await signIns.idle(); };
   const revoked = () => new Response('{"error":{"code":"revoked"}}', { status: 401 });
 
   beforeEach(async () => {
     cloud = await startFakeCloud();
     refuse = null; left = false;
+    textsSwitch = createTextsSwitch({ log: () => {}, dataDir: fs.mkdtempSync(path.join(dir, 'texts-')) });
+    textsSwitch.learn(true);
     creds = { server: cloud.server, workspaceId: FAKE_WS, deviceId: 'dev-1', installId: 'i', credential: FAKE_CREDENTIAL };
     cloud.secrets.set('s1', { ...entry(), value: `v1-${MARK}` } as never);
     signIns.stop();
@@ -935,6 +939,7 @@ describe('with the running sync and a local fake cloud', () => {
       fetch: (async (u: string, i?: RequestInit) => refuse?.() ?? globalThis.fetch(u, i)) as typeof fetch,
       openSocket: () => ({ send: () => {}, close: () => {} }), readCredentials: () => (left ? null : creds), hasLeft: () => left,
       store, signIns, log: (m) => logs.push(m), now: () => clock, random: () => 0, setInterval: () => 0, clearInterval: () => {}, channels: [], ...timerDeps,
+      sprintTexts: textsSwitch,
     });
     await sync.firstPull;
     await github();
@@ -972,9 +977,12 @@ describe('with the running sync and a local fake cloud', () => {
     refuse = revoked;
     await pull();
     expect(fileOf()).toBeDefined();
+    // A passing refusal deletes no recorded sprint text; a lasting one ends the recording.
+    expect(textsSwitch.on()).toBe(true);
     clock += CONFIRM_REFUSAL_MS;
     await pull();
     expect(fileOf()).toBeUndefined();
+    expect(textsSwitch.on()).toBe(false);
   });
 
   it('joined to another workspace: removed before the new one has answered', async () => {
@@ -984,10 +992,12 @@ describe('with the running sync and a local fake cloud', () => {
     expect(fileOf()).toBeUndefined();
   });
 
-  it('left the workspace: removed', async () => {
+  it('left the workspace: removed, and sprint texts are recorded no more', async () => {
+    expect(textsSwitch.on()).toBe(true);
     left = true;
     await pull();
     expect(fileOf()).toBeUndefined();
+    expect(textsSwitch.on()).toBe(false);
   });
 });
 

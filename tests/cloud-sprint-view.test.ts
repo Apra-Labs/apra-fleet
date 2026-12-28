@@ -147,6 +147,21 @@ describe('run file', () => {
     expect(activity[3].text.received).toBe(REPLIES.r1.length);
   });
 
+  it('sprint texts: a row lists the numbers of its prompts, a repeated prompt joins them; logParts only when begun', () => {
+    const plain = view().run;
+    expect(plain.activity.some((a) => 'prompts' in a)).toBe(false);
+    expect('logParts' in plain).toBe(false);
+    const run = sampleRun();
+    const develop = run.tree[0].phases[3].events;
+    develop[0].data.textN = 12;
+    develop[1].data.textN = 13;
+    run.tree[0].phases[2].events[0].data.textN = 7;
+    const withTexts = view({ run, logParts: 2 }).run;
+    expect(withTexts.activity.map((a) => [a.id, a.prompts])).toEqual([['p1', [7]], ['p2', undefined], ['d1', [12, 13]], ['r1', undefined], ['d2', undefined]]);
+    expect(withTexts.logParts).toBe(2);
+    expect(view({ run: sampleRun(), logParts: 0 }).run).toEqual(plain);
+  });
+
   it('questions, problems and details', () => {
     const { run } = view();
     expect(run.questions).toEqual([{ id: 'dec-1', item: 'shop-a2', question: 'Which colour? ask [e-mail]', options: ['red', 'blue'], recommendation: 'red', raisedAt: at(12), answer: null }]);
@@ -304,13 +319,13 @@ describe('the state that the engine itself serves', () => {
     try {
       if (!server.listening) await new Promise((done) => server.once('listening', done));
       const { port } = server.address();
-      const meta = (id: string, label: string) => ({ id, type: 'agent', label, member: 'oak', model: 'standard', startTime: Date.now() });
+      const meta = (id: string, label: string, textN: number) => ({ id, type: 'agent', label, member: 'oak', model: 'standard', startTime: Date.now(), textN });
       workflow.emit('group:start', { title: 'Cycle 1' });
       workflow.emit('phase', 'Plan C1 R1');
-      workflow.emit('activity:start', meta('p2', 'plan'));
-      workflow.emit('activity:end', { ...meta('p2', 'plan'), duration: 10, success: true, cost: null, output: REPLIES.p2 + ' '.repeat(300) });
+      workflow.emit('activity:start', meta('p2', 'plan', 4));
+      workflow.emit('activity:end', { ...meta('p2', 'plan', 4), duration: 10, success: true, cost: null, output: REPLIES.p2 + ' '.repeat(300) });
       workflow.emit('phase', 'Develop C1 R1');
-      workflow.emit('activity:start', meta('d1', 'Streak [shop-b1, shop-b2]'));
+      workflow.emit('activity:start', meta('d1', 'Streak [shop-b1, shop-b2]', 5));
       workflow.emit('state', { namespace: 'beads', data: sampleRun().extensions.beads });
       const base = `http://127.0.0.1:${port}`;
       const run = resolveChildState(await (await fetch(`${base}/state`)).json());
@@ -319,6 +334,8 @@ describe('the state that the engine itself serves', () => {
       expect(v.row).toMatchObject({ state: 'running', cost: { usd: null, unknownPrompts: 1 }, now: { step: 'develop', streak: { name: 'basket', member: 'oak', items: 2 } } });
       expect(v.run.steps.map((s) => [s.kind, s.result])).toEqual([['plan', 'approved'], ['develop', null]]);
       expect(v.run.activity.map((a) => [a.role, a.outcome])).toEqual([['plan-reviewer', 'approved'], ['doer', null]]);
+      // The prompt numbers (Sprint texts) come through the stored and the lean state.
+      expect(v.run.activity.map((a) => a.prompts)).toEqual([[4], [5]]);
       expect(v.run.items.find((i) => i.id === 'shop-b1')?.state).toBe('given_out');
       expect(JSON.stringify(v)).not.toContain(PRIVATE);
     } finally {

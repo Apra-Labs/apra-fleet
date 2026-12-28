@@ -359,12 +359,45 @@ describe('stored on the computer', () => {
     fs.writeFileSync(file, onDisk().replace(c.content.entries[0].enc!, '00:00:00'));
     online = offline;
     await start();
+    // The value is not known, so a sprint text could not be cleaned of it.
+    expect(() => store.heldSecrets()).toThrow('cannot be decrypted');
     expect(credentialResolve(NAME)).toMatchObject({ plaintext: 'older-local', meta: { network_policy: 'deny', allowedMembers: [] } });
     expect(lookupServerSecret(NAME)).toMatchObject({ value: 'older-local', meta: { network_policy: 'deny', allowedMembers: [] } });
     online = null;
+    const told: string[] = [];
+    store.onValue = () => { told.push(...store.heldSecrets().map((s) => s.value)); };
     await handle!.pull();
     expect(valueOf()).toBe(`v1-${MARK}`);
+    // The same version again: no value was lost, so no text has to go.
+    expect(store.unreadLost).toBe(0);
+    expect(told).toEqual([`v1-${MARK}`]);
+    expect(store.heldSecrets()).toEqual([{ value: `v1-${MARK}`, mark: 's1@1' }]);
   });
+
+  it.each([
+    ['it expires', () => { clock += 120_000; store.dropExpired(); }],
+    ['the cloud has another version', () => { store.applyManifest([{ ...entryNow(), valueVersion: 2 }], []); }],
+    ['the cloud does not list it any more', () => { store.applyManifest([], []); }],
+    ['all go', () => { store.wipe(); }],
+  ])('a value that was never decrypted goes (%s): that is counted and told at once', async (_n, go) => {
+    secret({ expiresAt: clock + 60_000 });
+    await start();
+    const c = readSecretFile(file);
+    if (c.state !== 'ok') throw new Error('no file');
+    fs.writeFileSync(file, onDisk().replace(c.content.entries[0].enc!, '00:00:00'));
+    online = offline;
+    await start();
+    entryNow = () => ({ ...store.secretById('s1').entry! });
+    expect(() => store.heldSecrets()).toThrow('cannot be decrypted');
+    const before = store.unreadLost;
+    const told: number[] = [];
+    store.onValue = () => { told.push(store.unreadLost); };
+    go();
+    expect(store.unreadLost).toBe(before + 1);
+    expect(told).toEqual([before + 1]);
+    expect(store.heldSecrets()).toEqual([]);
+  });
+  let entryNow: () => any;
 
   it('two of one name are refused, also from the file; the KB does not get the local one of that name', async () => {
     credentialSet(NAME, 'older-local', true, 'allow');

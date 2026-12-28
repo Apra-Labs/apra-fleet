@@ -205,7 +205,8 @@ the switch off, is not affected by any failure in the cloud code.
   server asks which projects this device supervises (by cloud project id), runs `bd export` in the
   work folder of the local member linked to that project's supervisor member (through the member's
   own shell, after `bd dolt pull`), keeps only the project's prefix, replaces known secret values
-  and token shapes with `[redacted]` on a best-effort basis, and uploads the gzipped snapshot
+  (also member passwords, provider keys and environment values; one that is an ordinary word of 8 letters or more, such as
+  a database password `postgres`, hides that word everywhere) and token shapes with `[redacted]` on a best-effort basis, and uploads the gzipped snapshot
   through a short-lived upload link. Secrets do not belong in beads: the replacement can miss one
   (for example a value the server cannot read, a value under 8 characters, or one stored or
   changed around the time of the export), and what it misses is uploaded in clear text. It uploads only when the content changed AND at least `cloud.beadsMinUploadIntervalSec` seconds
@@ -292,7 +293,8 @@ the switch off, is not affected by any failure in the cloud code.
     with their options, recommendation and recorded answer; member names (also of members on other
     machines), their LLM provider and what to fix on them; how often knowledge and code tools were
     used.
-  - The final review is the one reply whose own texts are sent: the newest final review of a run,
+  - In the state row and the run details the final review is the one reply whose own texts are sent (sprint texts,
+    below, hold every reply): the newest final review of a run,
     as `finalReview` in the run details (never in the state row or a push message). It holds
     `result` (approved or failed, by the engine's verdict only; null when the sprint ended before the
     engine decided, with `forced` saying so), `at`, the reviewer's `notes`, `reopened` (item id and reason),
@@ -316,13 +318,82 @@ the switch off, is not affected by any failure in the cloud code.
     addresses, home folders, private network addresses and this OS user's name are replaced too. Of a
     text that was cut, the last word is left out, and so is an end that is the beginning of a known
     secret (from 6 characters on).
-  - Never sent: prompts, any other reply or note, commands, logs, error texts, bead descriptions, file
-    contents and work folders (apart from what the final review's own texts quote, above). A streak is shown as given out as a whole, never which bead in it is being
+  - Never sent in the state row or the run details: prompts, any other reply or note, commands, logs,
+    error texts, bead descriptions, file contents and work folders (apart from what the final review's
+    own texts quote, above). Prompts, replies and the log go only as sprint texts, below. A streak is shown as given out as a whole, never which bead in it is being
     worked on.
   - The last state of an ended sprint is kept in `cloud-sprint-views.json` in the data dir until the
     cloud took it, for at most 30 days. It is sent also after a restart of the server and when no
     supervisor runs any more. A sprint and the supervisor never wait for this, and a failure of it
     costs the sprint views only.
+- Sprint texts: the complete prompt of every fleet-sprint dispatch (of a text over 10 MB the beginning and the end; the task text and, filled in by
+  the server, the text of the role and the sentence the member's agent is started with), its raw reply
+  before it is parsed, and the sprint's own log (of a line over 4,000
+  characters the beginning and the end). Recorded only while all three hold: this computer is
+  joined, `cloud.deviceSync` is on, and the workspace's owner turned sprint texts on in the cloud
+  (`sprintTexts` in the heartbeat answer; missing means off). Otherwise there is no switch file, no
+  recorded text and no upload, and a sprint does no extra work but one cached file check a second.
+  - The server keeps the cloud's word as `cloud-sprint-texts.on` in the data dir. While it exists, a
+    sprint launched by the supervisor appends to `cloud-sprint-texts/<sprint>/`: one file per prompt
+    (`<n>.jsonl`, a line when it is sent and one when it ended, also on a failure, stop or timeout),
+    `log.jsonl` and `seq`, the last number given. Readable by this user only: the folder is
+    0700 on Linux and macOS, and on Windows its ACL grants only this user (inherited by its files). When that can not be
+    set, nothing is recorded. The file stays while the fleet server is stopped, so sprints go on recording then; the
+    server sends or deletes that at its next start. A text that cannot be written is left out, and the sprint's output says so once. A direct command-line launch records nothing.
+  - Each prompt has a number from 1, unique in its sprint; a retry or a schema repair is a new prompt.
+    The numbers are in the run details (`prompts` of an activity row), with `logParts`, the count of
+    log parts begun; one that was dropped (below) is counted but not in the cloud.
+  - Before a text leaves, the secret values of 8 characters or more that this computer knows and the usual shapes of keys and tokens become
+    `[removed]`. A value is found as it is and in any mix of backslash escapes (as in JSON, five deep),
+    percent escapes and HTML entities (three deep each, at most six in all), broken over lines, quoted for a shell, and in base64 or hex.
+    Known are: the secrets stored here, those of the cloud and the tokens of live secrets; SSH passwords,
+    provider keys and access secrets kept for members; this computer's cloud credential, its own access
+    secret, signing key and encryption key; the KB tokens kept in the data dir; the SSH keys and the GitHub App key in the
+    data dir; the provider keys in `~/.apra-fleet/env`; and the server's environment variables of 8 characters or more
+    with the name of a secret (`*TOKEN*`, `*API_KEY*`, `*SECRET*`, `*PASSWORD*` and the like). When they, or the key
+    they are encrypted with, cannot be read, no text is sent until they can. A value that is replaced or deleted is still looked for while
+    recorded texts wait. After a server restart it no longer can be, nor can a value that was only in
+    memory (a session secret, a live token: with one, each restart during
+    a sprint costs this): the texts of the sprints that waited while it was known are then deleted, with a log line
+    for each sprint, and a reply that was still to come is not sent. Other sprints keep theirs. When `cloud-sprint-texts.json`, which
+    records this, is missing or cannot be read at the start, all texts that waited are deleted. Environment
+    values are never stored: `cloud-sprint-texts.json` holds a keyed one-way fingerprint of each, to tell after a
+    restart whether it is still the same. Texts are recorded before
+    secrets are filled in, so a prompt holds `{{secret.NAME}}`, not the value.
+  - This is best effort. Sent in clear text, unless it has the shape of a known key or token: a value
+    under 8 characters; a stored value of this computer other than a cloud secret that is damaged;
+    one that another process stored and removed again within a minute; a value in another form (encrypted,
+    compressed, reversed, octal escapes, or cut in pieces);
+    and any secret this server does not keep: the sign-ins
+    of provider command lines and of git on this computer or a member, tokens given to a tool as plain
+    text, a KB token file outside the data dir, the gateway's own secrets, and what nobody declared.
+    When a cloud secret goes before this computer could decrypt it, the texts that wait are deleted.
+    A text that would take too much work to check (source code or HTML of more than about 2 MB, or many kinds of escapes in each other) is not
+    sent: a short note stands in its place, and the server logs it once for each sprint. **Names, e-mail addresses, folder names and the
+    project's source code that prompts and replies quote are sent as they are.**
+  - The text of the role is the one the member has installed: the server compares the hash of the
+    member's role file with its own (one look per member and version an hour, local members in this
+    user's home, remote ones over their connection) and sends its own text when they match, the
+    member's file when not, and none when it cannot tell. This never delays a dispatch.
+  - When the cloud answers that the project's supervisor generation changed, the server reads the
+    project list again and sends with the new one; when this computer no longer supervises the
+    project, that sprint's recorded texts are deleted at once.
+  - A prompt is uploaded when it is sent and again when it ended, then its file is deleted. The log
+    goes in numbered parts: a part is closed at 5,000 lines or 2,000,000 bytes and never changes again;
+    the open part is sent at most every 60 seconds and at the end; at most 100 parts. Lines written
+    within a minute after the end still go. Upload
+    state is kept in `cloud-sprint-texts.json`.
+  - Failures never touch the sprint: a text that cannot be uploaded is tried again with growing waits
+    and dropped, with one log line, 7 days after the sprint ended. Over the cloud's daily allowance a
+    text is dropped (one log line a day). When the cloud turns texts off, or refuses texts of a sprint,
+    the recorded texts are deleted (on every off word, and again before texts turn back on, so what a
+    sprint wrote in the second before it saw the switch go is never sent), and so they are when this
+    computer leaves the workspace, its
+    credential is refused for good, or it is joined to another one (the switch file names the device and workspace it is for). When the server
+    starts without cloud device sync, the switch and every recorded text are removed. Recorded files
+    never stay longer than 7 days after a sprint's last write, uploaded or not: they are looked over
+    when the server starts and every 10 minutes, also while no sprint is shown in the cloud. Only the
+    number counter of a sprint stays up to 30 days.
 - The cloud's policy applies only in a running HTTP server, and only after its first pull. The
   stdio server and the CLI never contact the cloud for secrets: a local secret resolves there with
   its own local policy, even where the cloud's is stricter, and a cloud-only secret is not found.
