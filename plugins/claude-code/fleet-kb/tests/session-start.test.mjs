@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import {
   normaliseRepositoryRemote, resolveScope, renderContext, buildOutput, runGit, findGit, hookMode,
   isBuiltinCopy, builtinInstalled, interimNotice, builtinPluginsDir, builtinEnabled, claudeSettingsFile, serverSendsRules, kbConfigured,
-  kbRules, serverInstructions, SERVER_INSTRUCTIONS_MAX, skipHeadless, parseFleetVersion, fleetTooOld, pidAlive, readStdin,
+  kbRules, serverInstructions, SERVER_INSTRUCTIONS_MAX, skipHeadless, mayHoldRepository, parseFleetVersion, fleetTooOld, pidAlive, readStdin,
   PLUGIN_VERSION, RULES_VERSION, MAX_CHARS, INTERIM_NOTICE, STDIN_TIMEOUT_MS, BUILTIN_ID,
 } from '../hooks/session-start.mjs';
 
@@ -625,6 +625,13 @@ describe('Antigravity CLI format (installed by apra-fleet as an agy SessionStart
     assert.match(asked[0].systemMessage.systemMessage, /^KB scope for this session: /m);
   });
 
+  test('a parent folder of repositories gets the repo_folder line when the server takes it', () => {
+    const data = withKbConfig(mkdir('fleet-data-agy-repo-folder'));
+    fs.writeFileSync(path.join(data, 'server.json'), JSON.stringify({ pid: process.pid, version: 'v0.4.7', kb_repo_folder: true }));
+    const text = steps(build({ cwd: parentOfRepos('agy-parent') }, cleanEnv({ APRA_FLEET_DATA_DIR: data }), {}, 'agy'))[0].systemMessage.systemMessage;
+    assert.match(text, /pass repo_folder with the repository's folder/);
+  });
+
   test('says nothing in a session apra-fleet dispatched, unless FLEET_KB_HEADLESS=on', () => {
     const marked = { APRA_FLEET_DISPATCHED: '1' };
     assert.equal(build({ cwd: dirs.repo }, cleanEnv(marked), {}, 'agy'), '');
@@ -652,6 +659,61 @@ describe('Antigravity CLI format (installed by apra-fleet as an agy SessionStart
   });
 });
 
+// A folder in no repository, with a repository `depth` folders below it (a .git entry is what counts).
+function parentOfRepos(name, depth = 1) {
+  const dir = mkdir(name);
+  mkdir(name, 'notes');
+  mkdir(name, ...Array(depth - 1).fill('group'), 'widgets', '.git');
+  return dir;
+}
+
+describe('repo_folder: a session opened in a parent folder of repositories', () => {
+  const line = (cwd, info, env = {}) => {
+    const data = withKbConfig(fs.mkdtempSync(path.join(tmp, 'fleet-data-rf-')));
+    if (info) fs.writeFileSync(path.join(data, 'server.json'), JSON.stringify({ pid: process.pid, version: 'v0.4.7', ...info }));
+    return contextOf(build({ cwd }, cleanEnv({ APRA_FLEET_DATA_DIR: data, ...env })));
+  };
+  const takesIt = { kb_repo_folder: true };
+  const HINT = /pass repo_folder with the repository's folder/;
+
+  test('says to pass repo_folder, in one short line, also when scope-only', () => {
+    for (const [cwd, env] of [[parentOfRepos('rf-one')], [parentOfRepos('rf-two', 2)], [parentOfRepos('rf-scope'), { FLEET_KB_HOOK: 'scope-only' }]]) {
+      const text = line(cwd, takesIt, env);
+      assert.match(text, HINT);
+      assert.doesNotMatch(text, /skip them/);
+      assert.equal(text.split('\n').length, 1);
+      assert.ok(text.length < 200, `${text.length} chars`);
+    }
+  });
+
+  test('keeps the old line for a server that does not say so, or is not running', () => {
+    const cwd = parentOfRepos('rf-old');
+    for (const info of [undefined, {}, { kb_repo_folder: 'yes' }, { ...takesIt, pid: deadPid() }]) {
+      const text = line(cwd, info);
+      assert.doesNotMatch(text, /repo_folder/);
+      assert.match(text, /skip them, never git init\. For the KB, open Claude Code in a repository/);
+    }
+  });
+
+  test('keeps the old line when no repository is below, and the scope line inside one', () => {
+    const none = mkdir('rf-none');
+    mkdir('rf-none', 'a', 'b');
+    mkdir('rf-none', 'node_modules', '.git');
+    assert.match(line(none, takesIt), /skip them/);
+    assert.match(line(dirs.repo, takesIt), /^KB scope for this session: /m);
+    assert.doesNotMatch(line(dirs.repo, takesIt), /repo_folder/);
+  });
+
+  test('the search stops at its limits and then does not claim there is none', () => {
+    const wide = mkdir('rf-wide');
+    for (let i = 0; i < 4; i++) mkdir('rf-wide', `d${i}`);
+    assert.equal(mayHoldRepository(wide), false);
+    assert.equal(mayHoldRepository(wide, { maxFolders: 3, maxMs: 5000 }), true);
+    assert.equal(mayHoldRepository(wide, { maxFolders: 300, maxMs: -1 }), true);
+    assert.equal(mayHoldRepository(path.join(tmp, 'absent')), false);
+  });
+});
+
 describe('server instructions (sent by apra-fleet to every interactive session)', () => {
   test('stay under the cap with every rule, and name no client or plugin command', () => {
     const text = serverInstructions();
@@ -661,6 +723,7 @@ describe('server instructions (sent by apra-fleet to every interactive session)'
     assert.doesNotMatch(text, /shortened/);
     assert.doesNotMatch(text, /claude|codex|copilot|gemini|antigravity|opencode|mcp__|\/fleet-kb:/i);
     assert.match(text, /the fleet-kb skill/);
+    assert.match(text, /In a folder of repositories, pass repo_folder on each call/);
   });
 
   test('carry the same rules as the hook: only the instructions file and skill names differ', () => {

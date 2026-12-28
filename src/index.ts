@@ -55,6 +55,11 @@ if (arg === 'install') {
   import('./cli/join.js')
     .then(m => m.runJoin(process.argv.slice(3)))
     .catch(err => { logError('cli', `Join failed: ${err.message}`); process.exit(1); });
+} else if (arg === 'cloud') {
+  import('./cli/cloud.js')
+    .then(m => m.runCloud(process.argv.slice(3)))
+    .then(code => { process.exitCode = code; })
+    .catch(err => { logError('cli', `Cloud settings failed: ${err.message}`); process.exit(1); });
 } else if (arg === 'spoke') {
   import('./cli/spoke.js')
     .then(m => m.runSpokeCli(process.argv.slice(3)))
@@ -191,6 +196,11 @@ ${m.KB_SERVER_USAGE}`);
     console.error(`Error: unknown kb subcommand '${subCmd}'`);
     process.exit(1);
   }
+} else if (arg === 'git-credential' && process.argv[3] === '--from-server') {
+  // git on a member order of the cloud: the fleet server that started it has the sign-in.
+  import('./cli/git-credential-ask.js')
+    .then(m => m.askServerForSignIn(process.argv[4]))
+    .catch(() => { process.exit(1); });
 } else if (arg === 'git-credential') {
   // git credential helper: stdout carries ONLY the protocol lines.
   import('./cli/operator-auth.js')
@@ -549,6 +559,9 @@ async function startHttpServer() {
       startedAt: new Date().toISOString(),
       // This build can send the KB usage rules: the fleet-kb hook then leaves them to it.
       sendsKbRules: true,
+      // kb_* and code_* tools accept repo_folder (kb-repo-folder-input.ts);
+      // a session plugin reads this instead of guessing from the version.
+      kb_repo_folder: true,
     }),
   );
 

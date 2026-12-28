@@ -33,6 +33,8 @@
 // of the KB config and usage-rules-off it checks only that the file exists),
 // and never prints a raw remote URL (only the normalised `host/path`, which
 // carries no credentials). It always exits 0 and prints nothing on any failure.
+// In a folder that is no repository it may look for one, one or two folders below,
+// at most 300 folders or 0.3 s.
 // It waits at most 2 s for stdin and runs at most two git calls of 1.5 s each,
 // under the 10 s hook timeout.
 
@@ -220,6 +222,32 @@ export function resolveScope(dir, git) {
   return { kind: 'repo', folder, repository: normaliseRepositoryRemote(origin.out) };
 }
 
+export const REPO_SEARCH = { maxFolders: 300, maxMs: 300 };
+
+/**
+ * False only when no repository was found one or two folders below `dir`. True
+ * when one was, and also when the search hit a limit: then it is not known.
+ * Links are not followed (fleet refuses one that leaves the opened folder).
+ */
+export function mayHoldRepository(dir, { maxFolders, maxMs } = REPO_SEARCH) {
+  const deadline = Date.now() + maxMs;
+  const queue = [{ folder: dir, depth: 0 }];
+  let seen = 0;
+  for (let at = 0; at < queue.length; at++) {
+    const { folder, depth } = queue[at];
+    let entries;
+    try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name === 'node_modules') continue;
+      if (++seen > maxFolders || Date.now() > deadline) return true;
+      const child = path.join(folder, entry.name);
+      if (fs.existsSync(path.join(child, '.git'))) return true;
+      if (depth === 0) queue.push({ folder: child, depth: 1 });
+    }
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------------------
 // Text
 // ---------------------------------------------------------------------------
@@ -270,7 +298,7 @@ export const SERVER_INSTRUCTIONS_RULES = kbRules({
 });
 const SERVER_HEAD = [
   `[apra-fleet KB rules v${RULES_VERSION}] For the apra-fleet kb_* tools; ignore if this session has none.`,
-  'KB scope: the git repository (with origin) the session was opened in; cd does not change it. Elsewhere kb_* calls fail (E-SELF-NOT-A-REPO, E-SELF-NO-REMOTE): skip them; never git init or add a remote to fix that.',
+  'KB scope: the git repository (with origin) the session was opened in; cd does not change it. In a folder of repositories, pass repo_folder on each call. Else kb_* calls fail (E-SELF-*): skip; never git init or add a remote.',
 ];
 
 export function serverInstructions(cap = SERVER_INSTRUCTIONS_MAX) {
@@ -301,6 +329,7 @@ export function scopeLines(scope, client = CLIENTS.claude) {
         ? `KB scope for this session: ${scope.repository} (repository folder ${where(scope.folder)}). It is fixed for the session: cd does not change it.`
         : `KB scope for this session: the repository at ${where(scope.folder)}. Its origin is not a network remote, so a remote HTTP KB provider gets no repository identity for it; a local KB works. It is fixed for the session: cd does not change it.`];
     case 'not-a-repo':
+      if (scope.repoFolder) return ["[fleet-kb] KB scope: none, not a git repository: on kb_* and code_* calls pass repo_folder with the repository's folder; without it they fail (E-SELF-NOT-A-REPO). Never git init."];
       return [`[fleet-kb] KB scope: none, not a git repository: kb_* calls fail (E-SELF-NOT-A-REPO); skip them, never git init. For the KB, open ${client.opener} in a repository.`];
     case 'no-remote':
       return [`KB scope: none. The repository at ${where(scope.folder)} has no origin remote, so every kb_* call in this session will fail with E-SELF-NO-REMOTE. Do not call kb_* tools, and do not add a remote to get past it. Code tools still work. If the user asks about the knowledge bank, tell them to open ${client.opener} inside a repository that has an origin remote.`];
@@ -410,14 +439,26 @@ function readServerInfo(dataDir) {
   return JSON.parse(fs.readFileSync(path.join(dataDir, 'server.json'), 'utf8'));
 }
 
-/** True when the running apra-fleet server says it sends the rules. */
-export function runningServerSendsRules(dataDir) {
+function runningServerSays(dataDir, key) {
   try {
     const info = readServerInfo(dataDir);
-    return info?.sendsKbRules === true && pidAlive(info.pid);
+    return info?.[key] === true && pidAlive(info.pid);
   } catch {
     return false;
   }
+}
+
+/** True when the running apra-fleet server says it sends the rules. */
+export const runningServerSendsRules = (dataDir) => runningServerSays(dataDir, 'sendsKbRules');
+
+/**
+ * The scope the note names. In a folder that is no repository, `repoFolder` is
+ * set when the running server takes repo_folder and a repository may be below.
+ */
+function sessionScope(dir, git, dataDir) {
+  const scope = resolveScope(dir, git);
+  if (scope.kind !== 'not-a-repo' || !runningServerSays(dataDir, 'kb_repo_folder')) return scope;
+  return { ...scope, repoFolder: mayHoldRepository(dir) };
 }
 
 /**
@@ -543,7 +584,7 @@ export function buildOutput(input, env = process.env, deps = {}, format = 'claud
       (Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === 'string' && input.workspacePaths[0]) || process.cwd();
     const gitPath = deps.gitPath !== undefined ? deps.gitPath : findGit(env);
     const git = deps.git || ((folder, args, opts) => runGit(gitPath, folder, args, opts));
-    const context = renderContext(resolveScope(dir, git), { mode: mode === 'full' && kbRulesOff(dataDir) ? 'scope-only' : mode, client: CLIENTS.agy });
+    const context = renderContext(sessionScope(dir, git, dataDir), { mode: mode === 'full' && kbRulesOff(dataDir) ? 'scope-only' : mode, client: CLIENTS.agy });
     return context ? JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: context } }] }) : '';
   }
 
@@ -567,7 +608,7 @@ export function buildOutput(input, env = process.env, deps = {}, format = 'claud
   const git = deps.git || ((folder, args, opts) => runGit(gitPath, folder, args, opts));
   // The server already sends the rules, or the user turned them off: say only the scope.
   const effective = mode === 'full' && noRulesHere ? 'scope-only' : mode;
-  return say(renderContext(resolveScope(dir, git), { mode: effective }));
+  return say(renderContext(sessionScope(dir, git, dataDir), { mode: effective }));
 }
 
 /**

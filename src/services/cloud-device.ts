@@ -28,6 +28,7 @@ import { FLEET_DIR } from '../paths.js';
 import { serverVersion } from '../version.js';
 import { restrictToOwner, type OwnerOnlyDeps } from '../utils/owner-only-fs.js';
 import { readInstallConfig } from '../cli/config.js';
+import { memberOrdersFact } from './cloud-member-settings.js';
 import { cloudDeviceSyncSwitchOn } from './user-config.js';
 import { HUB_CREDENTIALS_PATH, INSTALL_ID_PATH, readDeviceCredentials, type DeviceCredentials } from './cloud-joined.js';
 import { logSafe, readRefusal } from './cloud-http.js';
@@ -62,6 +63,8 @@ export interface DeviceFacts {
   attributes?: Record<string, string>;
   /** The supervisors on this device and the sprint orders each takes (cloud-orders.ts). */
   supervisors?: unknown[];
+  /** The member orders this device takes, and where it makes members (cloud-member-orders.ts). */
+  memberOrders?: { orders: string[]; mainFolder?: string };
 }
 
 /** This device reads a project's beads prefix (cloud-beads-sync.ts). */
@@ -190,9 +193,9 @@ export function installedLlmProviders(readConfig: () => { providers: Record<stri
   }
 }
 
-/** Facts for a heartbeat: the join facts plus the installed LLM providers. */
+/** Facts for a heartbeat: the join facts plus the installed LLM providers and the member orders it takes. */
 export function collectHeartbeatFacts(): DeviceFacts {
-  return { ...collectDeviceFacts(), llmProviders: installedLlmProviders() };
+  return { ...collectDeviceFacts(), llmProviders: installedLlmProviders(), memberOrders: memberOrdersFact() };
 }
 
 export interface DeviceHealth {
@@ -386,16 +389,16 @@ type ReplyAdvert = { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown
 const NO_ADVERT: ReplyAdvert = { channels: undefined, wsUrl: undefined, pingIntervalSec: undefined };
 
 /** sprintTexts is undefined only when the body could not be read: a read body without it says off (null). */
-const EMPTY_REPLY = { ignored: [] as string[], changeSeq: undefined, beadsSeq: undefined, ordersSeq: undefined, runs: undefined, advert: NO_ADVERT, sprintTexts: undefined };
+const EMPTY_REPLY = { ignored: [] as string[], memberOrdersIgnored: false, changeSeq: undefined, beadsSeq: undefined, ordersSeq: undefined, runs: undefined, advert: NO_ADVERT, sprintTexts: undefined };
 
-async function readReply(response: Response): Promise<{ ignored: string[]; changeSeq: unknown; beadsSeq: unknown; ordersSeq: unknown; runs: unknown; advert: ReplyAdvert; sprintTexts: unknown }> {
+async function readReply(response: Response): Promise<{ ignored: string[]; memberOrdersIgnored: boolean; changeSeq: unknown; beadsSeq: unknown; ordersSeq: unknown; runs: unknown; advert: ReplyAdvert; sprintTexts: unknown }> {
   try {
     if (typeof response.json !== 'function') return EMPTY_REPLY;
     const body = await response.json();
     if (!body || typeof body !== 'object') return EMPTY_REPLY;
     const o = body as { ignored?: unknown; changeSeq?: unknown; beadsSeq?: unknown; ordersSeq?: unknown; runs?: unknown; channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown; sprintTexts?: unknown };
     const ignored = Array.isArray(o.ignored) ? o.ignored.filter((p): p is string => typeof p === 'string').slice(0, 10) : [];
-    return { ignored, changeSeq: o.changeSeq, beadsSeq: o.beadsSeq, ordersSeq: o.ordersSeq, runs: o.runs, advert: { channels: o.channels, wsUrl: o.wsUrl, pingIntervalSec: o.pingIntervalSec }, sprintTexts: o.sprintTexts ?? null };
+    return { ignored, memberOrdersIgnored: Array.isArray(o.ignored) && o.ignored.includes('facts.memberOrders'), changeSeq: o.changeSeq, beadsSeq: o.beadsSeq, ordersSeq: o.ordersSeq, runs: o.runs, advert: { channels: o.channels, wsUrl: o.wsUrl, pingIntervalSec: o.pingIntervalSec }, sprintTexts: o.sprintTexts ?? null };
   } catch {
     return EMPTY_REPLY;
   }
@@ -481,8 +484,8 @@ function createBeat(deps: HeartbeatDeps, announce = false, keepTrying = false): 
       let memberStatus: Record<string, CloudMemberStatus> | undefined;
       try { memberStatus = deps.collectMemberStatus?.(creds.deviceId); } catch { memberStatus = undefined; }
 
-      // The shape an older, strict cloud accepts: facts with no provider list and no attributes, nothing else.
-      const { attributes: _attributes, ...basicFacts } = facts ?? {} as DeviceFacts;
+      // The shape an older, strict cloud accepts: facts with no provider list, no attributes and no member orders, nothing else.
+      const { attributes: _attributes, memberOrders: _memberOrders, ...basicFacts } = facts ?? {} as DeviceFacts;
       const legacyFacts = facts ? { ...basicFacts, llmProviders: [] } : undefined;
       const legacyJson = legacyFacts ? JSON.stringify(legacyFacts) : null;
       const legacyBody = () => (legacyJson !== null && legacyJson !== lastSentFacts ? { facts: legacyFacts } : {});
@@ -559,7 +562,7 @@ function createBeat(deps: HeartbeatDeps, announce = false, keepTrying = false): 
         return;
       }
       refusedCredential = null;
-      const { ignored, changeSeq, beadsSeq, ordersSeq, runs, advert, sprintTexts } = await readReply(response);
+      const { ignored, memberOrdersIgnored, changeSeq, beadsSeq, ordersSeq, runs, advert, sprintTexts } = await readReply(response);
       // A reply that was redirected, or that came from another origin than
       // the configured server, still counts as a beat, but its change marker
       // and channel list (which name the socket the credential is sent to)
@@ -588,7 +591,9 @@ function createBeat(deps: HeartbeatDeps, announce = false, keepTrying = false): 
       if (!legacy) fallbackLogged = false;
       if (ignoredKey && ignoredKey !== lastIgnored) info(`cloud heartbeat: the cloud ignored ${ignored.map(logSafe).join(', ')}`);
       lastIgnored = ignoredKey;
-      if (sentFacts !== null) lastSentFacts = sentFacts;
+      // Facts without them do not count as sent: they go with every beat until the cloud takes them.
+      if (memberOrdersIgnored) lastSentFacts = null;
+      else if (sentFacts !== null) lastSentFacts = sentFacts;
       if (failing) deps.log('cloud heartbeat recovered');
       else if (announceNext) info(HEARTBEAT_CONNECTED_LINE);
       failing = false;

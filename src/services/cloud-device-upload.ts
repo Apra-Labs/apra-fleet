@@ -155,7 +155,7 @@ const CLOUD_GIT_ACCESS = new Set(['read', 'push', 'push+pr', 'admin', 'issues', 
 const CLOUD_VCS = new Set(['github', 'bitbucket', 'azure-devops']);
 
 /** A member of THIS device as the cloud's bootstrap lists it. */
-interface CloudMemberRow { id: string; name: string | null; folder: string | null; version: number | null; isDefault: boolean }
+interface CloudMemberRow { id: string; name: string | null; folder: string | null; version: number | null; isDefault: boolean; /** Only a member order links it with a member here. */ ordered: boolean }
 
 const TAKEN_CODES = new Set(['name_taken', 'folder_taken', 'name_taken_on_device']);
 
@@ -236,6 +236,10 @@ export interface DeviceUploadDeps {
   renameLocal?(localId: string, name: string): void;
   /** Writes a member's cloud link onto its local record (default: the member registry). */
   linkMember?(localId: string, link: { id: string; deviceId: string }): void;
+  /** Whether a member order is being carried out for this cloud member (default: the log of the member orders). */
+  orderRuns?(cloudId: string, c: DeviceCredentials): boolean | Promise<boolean>;
+  /** Takes the link and the mark of a member order off a local member (default: the member registry). */
+  releaseMember?(localId: string): void;
   /** Default cloud-upload-state.json in the data dir. */
   stateFile?: string;
   /**
@@ -540,7 +544,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       if (o.deviceId !== c.deviceId || typeof o.id !== 'string') continue;
       const name = typeof o.friendlyName === 'string' ? o.friendlyName : typeof o.name === 'string' ? o.name : null;
       const folder = typeof o.workFolder === 'string' ? o.workFolder : typeof o.folder === 'string' ? o.folder : null;
-      mine.push({ id: o.id, name, folder, version: typeof o.version === 'number' && Number.isFinite(o.version) ? o.version : null, isDefault: o.isDefault === true });
+      mine.push({ id: o.id, name, folder, version: typeof o.version === 'number' && Number.isFinite(o.version) ? o.version : null, isDefault: o.isDefault === true, ordered: o.ordered === true });
     }
     cloudMembers = mine;
     cloudMembersStale = false;
@@ -615,7 +619,7 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       once(`unmapped:${a.id}:${code}:shared`, `cloud upload: member ${a.friendlyName} is NOT linked to the workspace (${code}): its work folder is shared by local members ${sharing.map((o) => o.friendlyName).join(', ')}, so a folder match would be a guess. It stays unlinked, so member-scoped cloud secrets stay denied to it`);
       return false;
     }
-    const hits = cloudMembers.filter((m) => m.folder !== null && folderKey(m.folder) === want);
+    const hits = cloudMembers.filter((m) => !m.ordered && m.folder !== null && folderKey(m.folder) === want);
     const holder = hits.length === 1 ? agents.find((o) => o.id !== a.id && claimOf(c, state, o) === hits[0].id) : undefined;
     if (hits.length !== 1 || holder) {
       const why = hits.length === 0 ? 'no member of this device in the workspace has its work folder'
@@ -642,12 +646,51 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
     const want = folderKey(a.workFolder);
     if (agents.some((o) => o.id !== a.id && o.agentType === 'local' && o.workFolder && folderKey(o.workFolder) === want)) return null;
     const hits = (cloudMembers ?? []).filter((m) => m.folder !== null && folderKey(m.folder) === want);
-    if (hits.length !== 1 || !hits[0].isDefault || agents.some((o) => o.id !== a.id && claimOf(c, state, o) === hits[0].id)) return null;
+    if (hits.length !== 1 || !hits[0].isDefault || hits[0].ordered || agents.some((o) => o.id !== a.id && claimOf(c, state, o) === hits[0].id)) return null;
     return hits[0];
+  }
+
+  const orderRuns = deps.orderRuns ?? (async (cloudId: string, c: DeviceCredentials): Promise<boolean> => {
+    // One that cannot be read may hold a removal that has begun.
+    try { const { MemberOrderLog } = await import('./cloud-member-order-log.js'); return new MemberOrderLog(c).ofMember(cloudId).some((e) => e.state === 'applying'); } catch { return true; }
+  });
+  const releaseMember = deps.releaseMember ?? ((localId: string) => { updateAgent(localId, { cloudMember: undefined, cloudOrder: undefined }); });
+
+  /**
+   * Members that an order of the console made, and whose row is gone from the
+   * workspace while no order is carried out for them: they were removed there
+   * only. From now on they are ordinary members of this device.
+   */
+  async function releaseOrdered(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], pass: { read: boolean }): Promise<boolean> {
+    const gone = (a: Agent): boolean => {
+      const o = a.cloudOrder;
+      return !!o && o.workspaceId === c.workspaceId && o.deviceId === c.deviceId && cloudMembers !== null && !cloudMembers.some((m) => m.id === o.memberId);
+    };
+    if (!agents.some((a) => a.cloudOrder)) return true;
+    // The list may be from before the order: only one read now counts.
+    if ((cloudMembers === null || cloudMembersStale || agents.some(gone)) && !pass.read) {
+      pass.read = true;
+      if (await readCloudMembers(c) === null) return true;
+    }
+    if (cloudMembersStale) return true;
+    for (const a of agents.filter(gone)) {
+      if (await orderRuns(a.cloudOrder!.memberId, c)) continue;
+      delete state.members[a.id];
+      if (!save(state)) return false;
+      try { releaseMember(a.id); } catch (err: any) {
+        once(`release:${a.id}`, `cloud upload: member ${a.friendlyName}: its link to the workspace could not be taken off (${err?.code ?? 'error'}); tried again later`);
+        continue;
+      }
+      delete a.cloudMember;
+      delete a.cloudOrder;
+      deps.log(`cloud upload: member ${a.friendlyName} was removed in the workspace only; it stays on this device as an ordinary member`);
+    }
+    return true;
   }
 
   async function uploadMembers(c: DeviceCredentials, state: CloudUploadState, agents: Agent[], memberAdded: (cloudId: string, localId: string) => void): Promise<UploadOutcome> {
     const pass = { read: false };
+    if (!await releaseOrdered(c, state, agents, pass)) return 'stopped';
     findConflicts(c, state, agents);
     // One-time link for members an older version mapped: the upload state
     // already holds the cloud id (keyed by the local id), so it goes onto the
@@ -675,7 +718,12 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
       const rec = state.members[a.id];
       const code = takenCode(rec);
       if (!code || rec!.sig !== sig) continue;
-      if (await resolveTaken(c, state, agents, a, sig, code, pass, false, memberAdded) && !save(state)) return 'stopped';
+      if (await resolveTaken(c, state, agents, a, sig, code, pass, false, memberAdded)) { if (!save(state)) return 'stopped'; continue; }
+      // The row that had the folder or the name is gone: sent again below.
+      if (rec!.takenBy !== undefined && cloudMembers !== null && !cloudMembersStale && !cloudMembers.some((m) => m.id === rec!.takenBy)) {
+        delete state.members[a.id];
+        if (!save(state)) return 'stopped';
+      }
     }
     for (const a of agents) {
       const sig = `${a.friendlyName}\n${a.workFolder}`;
@@ -718,7 +766,10 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
         state.members[a.id] = { name: a.friendlyName, sig, refused: e.field ? `${e.code}:${e.field}` : e.code };
         deps.log(`cloud upload: member ${a.friendlyName} was not added (${e.code}${e.field ? `, field ${e.field}` : ''}); it stays local`);
         const code = r.status === 409 ? takenCode(state.members[a.id]) : null;
-        if (code) await resolveTaken(c, state, agents, a, sig, code, pass, true, memberAdded);
+        if (code && !await resolveTaken(c, state, agents, a, sig, code, pass, true, memberAdded)) {
+          const by = cloudMembers?.find((m) => m.ordered && ((m.folder !== null && folderKey(m.folder) === folderKey(a.workFolder)) || m.name?.toLowerCase() === a.friendlyName.toLowerCase()));
+          if (by) state.members[a.id].takenBy = by.id;
+        }
       }
       if (!save(state)) return 'stopped';
     }
@@ -868,6 +919,8 @@ export function createDeviceUploader(deps: DeviceUploadDeps): DeviceUploader {
         if (cur.friendlyName === a.friendlyName) { rec.cloudName = cur.friendlyName; return save(state) ? 'done' : 'stopped'; }
         continue;
       }
+      // An order for this member is open: it passes, and the name is sent at a later pull.
+      if (r.status === 409 && e.code === 'member.order-open') return 'done';
       if (r.status === 409 && (e.code === 'name_taken' || e.code === 'in_use')) {
         rec.renameRefused = { name: a.friendlyName, code: e.code };
         save(state);

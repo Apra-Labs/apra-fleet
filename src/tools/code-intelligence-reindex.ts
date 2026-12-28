@@ -7,10 +7,10 @@
 import { execFileSync, spawn, type ChildProcess } from 'child_process';
 import { planEnv, windowsCommand, type WindowsCommandPlan } from '../os/windows-command.js';
 import {
-  closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync,
 } from 'fs';
 import { homedir } from 'os';
-import { dirname, isAbsolute, join } from 'path';
+import { dirname, isAbsolute, join, resolve } from 'path';
 import { logWarn, logError } from '../utils/log-helpers.js';
 import { findExecutableOnPath, missingOnServerPathMessage, npxUnavailableReason } from '../utils/find-on-path.js';
 import { FLEET_DIR } from '../paths.js';
@@ -19,12 +19,17 @@ import { indexInconsistency, isPidAlive, readGitNexusIndexState, type RecordedIn
 import { excludeLineFor } from '../services/member-config-io.js';
 import type { CodeIndexNotReadyState, CodeIndexReadiness } from './code-intelligence-readiness.js';
 import { gitExecutable } from '../os/git-executable.js';
+import { getRequestedRepoFolder } from '../services/tool-scope.js';
 
 /** Why automatic rebuilds of a repo are paused: the automatic run that failed. */
 export interface AutoReindexPause {
   /** Result of that run ('failed', 'incomplete', or 'up-to-date' that still left no ready index). */
   result: AnalyzeResult;
   lastLine: string;
+  /**
+   * analyze.log of that run; '' when reported to a repo_folder call after a
+   * run of another checkout of the same origin has since rewritten the log.
+   */
   logPath: string;
   finished: string;
 }
@@ -33,6 +38,14 @@ interface ReindexEntry {
   runningChild?: ChildProcess;
   /** The running child was started automatically (pre-flight heal / freshness), not by code_reindex. */
   runningAuto?: boolean;
+  /**
+   * codeIndexDir of the running child's folder. Linked worktrees of one origin
+   * share it, so a repo_folder call can tell from memory alone (no git call)
+   * that another checkout sharing its status folder is building.
+   */
+  runningIndexDir?: string;
+  /** The running child was started by a call that passed repo_folder (its folder is a real path). */
+  runningForRepoFolder?: boolean;
   lastFinishedAt?: number;
   /**
    * Set when an AUTOMATIC run ends without a ready index. While set, no
@@ -52,6 +65,55 @@ interface ReindexEntry {
 // Module-level per-repo state (design D3): in-memory is acceptable -- the
 // server is long-lived, and a restart just means one extra reindex.
 const state = new Map<string, ReindexEntry>();
+
+/** True while the running tool call passed repo_folder. */
+function isRepoFolderCall(): boolean {
+  return getRequestedRepoFolder() !== undefined;
+}
+
+/** `p` as a comparable real path (case-folded on win32); the resolved path when it cannot be read. */
+function realPathKey(p: string): string {
+  let real: string;
+  try { real = realpathSync.native(p); } catch { real = resolve(p); }
+  return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
+/**
+ * True when `a` and `b` name the same folder. For a call that passed
+ * repo_folder that is the same real path (one checkout can be spelled through
+ * a link, a short name or another drive letter case); every other call keeps
+ * the exact string comparison.
+ */
+function sameFolder(a: string, b: string): boolean {
+  if (a === b) return true;
+  return isRepoFolderCall() && realPathKey(a) === realPathKey(b);
+}
+
+/**
+ * The run state key for `repo`. For a repo_folder call, an entry kept under
+ * another spelling of the same folder counts, preferring one with a running
+ * analyze; every other call uses `repo` itself.
+ */
+function stateKeyOf(repo: string): string {
+  if (!isRepoFolderCall()) return repo;
+  const keys = [...state.keys()].filter((k) => sameFolder(k, repo));
+  return keys.find((k) => state.get(k)?.runningChild) ?? (state.has(repo) ? repo : keys[0] ?? repo);
+}
+
+/**
+ * Every key the run state of `repo` is kept under. A repo_folder call records
+ * it under `repo` itself (so an exact-string lookup of that path finds it) and
+ * under each other spelling already known, so the copies never disagree. Every
+ * other call uses `repo` alone.
+ */
+function stateKeysOf(repo: string): string[] {
+  if (!isRepoFolderCall()) return [repo];
+  return [...new Set([repo, ...[...state.keys()].filter((k) => sameFolder(k, repo))])];
+}
+
+function setState(keys: readonly string[], entry: ReindexEntry): void {
+  for (const k of keys) state.set(k, entry);
+}
 
 const CONFIG_PATH = join(homedir(), '.apra-fleet', 'data', 'code-intelligence', 'config.json');
 
@@ -96,7 +158,7 @@ function readAutoReindexConfig(): AutoReindexConfig {
 
 /** True while a background reindex this server started for `repoPath` is still running. */
 export function isReindexRunning(repoPath: string): boolean {
-  return !!state.get(repoPath)?.runningChild;
+  return !!state.get(stateKeyOf(repoPath))?.runningChild;
 }
 
 // ---------------------------------------------------------------------------
@@ -160,6 +222,23 @@ function readStatusFile(dir: string): AnalyzeStatus | null {
   try { return JSON.parse(readFileSync(statusPath(dir), 'utf8')) as AnalyzeStatus; } catch { return null; }
 }
 
+/**
+ * True when a status.json record belongs to `repo`. codeIndexDir is keyed by
+ * origin, so linked worktrees (and any folders sharing a slug) share it.
+ */
+function recordIsFor(status: AnalyzeStatus, repo: string): boolean {
+  return typeof status.repo !== 'string' || sameFolder(status.repo, repo);
+}
+
+/**
+ * For a call that passed repo_folder, a record naming another folder is no
+ * record for the folder asked about. Calls without repo_folder keep the
+ * shared record.
+ */
+function recordIsForeign(status: AnalyzeStatus | null, repo: string): boolean {
+  return isRepoFolderCall() && status !== null && !recordIsFor(status, repo);
+}
+
 /** Last up-to-LOG_TAIL_MAX_BYTES of analyze.log, split into non-empty lines. */
 function readLogLines(dir: string): string[] {
   try {
@@ -201,7 +280,7 @@ export function recordedIndexBuild(repo: string): RecordedIndexBuild | null {
   try {
     const status = readStatusFile(codeIndexDir(repo));
     if (!status || status.phase !== 'done' || !status.finished) return null;
-    if (typeof status.repo === 'string' && status.repo !== repo) return null;
+    if (!recordIsFor(status, repo)) return null;
     if (status.result !== 'indexed' && status.result !== 'up-to-date') return null;
     if (typeof status.indexedCommit !== 'string' || status.indexedCommit === '') return null;
     return { indexedCommit: status.indexedCommit, finished: status.finished };
@@ -331,7 +410,7 @@ export function injectedBlockWarning(files: readonly string[]): string | null {
 
 export type SpawnAnalyzeOutcome =
   | { started: true; child: ChildProcess; dir: string }
-  | { started: false; reason: NotStartedReason; detail?: string };
+  | { started: false; reason: NotStartedReason; detail?: string; otherCheckout?: string };
 
 /**
  * Synchronously start `npx -y gitnexus analyze --index-only --force` in `repoPath` (detached off win32), with
@@ -344,8 +423,27 @@ export type SpawnAnalyzeOutcome =
  */
 export function spawnAnalyze(repoPath: string, opts: { auto?: boolean } = {}): SpawnAnalyzeOutcome {
   const auto = opts.auto === true;
-  const existing = state.get(repoPath);
+  const keys = stateKeysOf(repoPath);
+  const existing = state.get(stateKeyOf(repoPath));
   if (existing?.runningChild) return { started: false, reason: 'already-running' };
+  const linked = repoFolderRunOfSameFolder(repoPath);
+  if (linked !== null) {
+    return {
+      started: false, reason: 'already-running',
+      detail: `an analyze of this same folder is running under its real path (${linked}); retry when that build has ended`,
+    };
+  }
+  // Checked before the log is opened: opening it truncates the other run's log.
+  // Everything from here to setState below is synchronous, so two calls in
+  // this process can never both pass this check and both start.
+  const indexDir = codeIndexDirOrNull(repoPath);
+  const other = otherCheckoutRunningHere(repoPath, indexDir) ?? otherCheckoutLiveRun(repoPath);
+  if (other !== null) {
+    return {
+      started: false, reason: 'already-running', otherCheckout: other,
+      detail: `an analyze of another folder (${other}) is running and shares this folder's status and log; retry when that build has ended`,
+    };
+  }
   if (readGitNexusIndexState(repoPath).lockHeld) {
     return { started: false, reason: 'already-running', detail: 'a gitnexus analyze lock is held for this folder' };
   }
@@ -414,16 +512,18 @@ export function spawnAnalyze(repoPath: string, opts: { auto?: boolean } = {}): S
   try { closeSync(fd); } catch { /* the child holds its own copy */ }
 
   const startedIso = new Date().toISOString();
-  const previousBuildMs = lastBuildDurationMs(dir);
+  const previousBuildMs = lastBuildDurationMs(dir, repoPath);
   const status: AnalyzeStatus = {
     repo: repoPath, pid: child.pid ?? null, started: startedIso, lockHeld: false,
     lastLine: '', lineCount: 0, phase: 'starting', result: null, exitCode: null,
     ...(previousBuildMs !== null ? { previousBuildMs } : {}),
   };
   writeStatus(dir, status);
-  state.set(repoPath, {
+  setState(keys, {
     runningChild: child,
     runningAuto: auto,
+    runningIndexDir: dir,
+    runningForRepoFolder: isRepoFolderCall(),
     lastFinishedAt: existing?.lastFinishedAt,
     autoPaused: auto ? existing?.autoPaused : undefined,
     gitnexusTooOld: auto ? existing?.gitnexusTooOld : undefined,
@@ -458,14 +558,14 @@ export function spawnAnalyze(repoPath: string, opts: { auto?: boolean } = {}): S
     // An index whose metadata disagrees with itself is not ready either: an
     // automatic run that leaves one pauses automatic rebuilds like any other.
     const indexReady = idx.metaPresent && idx.lastCommit !== '' && !idx.incrementalInProgress && !indexInconsistency(repoPath, idx);
-    const prev = state.get(repoPath);
+    const prev = state.get(keys[0]);
     let autoPaused: AutoReindexPause | undefined;
     if (!indexReady && auto) {
       autoPaused = { result: status.result, lastLine: status.lastLine, logPath: logPath(dir), finished: status.finished };
     } else if (!indexReady) {
       autoPaused = prev?.autoPaused;
     }
-    state.set(repoPath, { lastFinishedAt: Date.now(), autoPaused, gitnexusTooOld: failureCause === 'gitnexus-too-old' ? true : undefined });
+    setState(keys, { lastFinishedAt: Date.now(), autoPaused, gitnexusTooOld: failureCause === 'gitnexus-too-old' ? true : undefined });
     // One warning per finished run: the failure detail and, for an automatic
     // run, that automatic rebuilds are now paused.
     const pausedNote = autoPaused && auto
@@ -493,17 +593,20 @@ export type ScheduleNotStartedReason = 'disabled' | 'cooldown' | 'paused' | NotS
 export type ScheduleReindexOutcome =
   | { started: true }
   | { started: false; reason: 'paused'; pause: AutoReindexPause; detail?: string }
-  | { started: false; reason: Exclude<ScheduleNotStartedReason, 'paused'>; detail?: string };
+  | { started: false; reason: Exclude<ScheduleNotStartedReason, 'paused'>; detail?: string; otherCheckout?: string };
 
 /** The pause on automatic rebuilds of `repoPath`, or null when they are armed. */
 export function autoReindexPause(repoPath: string): AutoReindexPause | null {
-  return state.get(repoPath)?.autoPaused ?? null;
+  const pause = state.get(stateKeyOf(repoPath))?.autoPaused ?? null;
+  if (!pause || !recordIsForeign(readStatusFile(codeIndexDir(repoPath)), repoPath)) return pause;
+  // A run of another checkout has rewritten the shared analyze.log since.
+  return { ...pause, logPath: '' };
 }
 
 /** Re-arm automatic rebuilds of `repoPath` (an explicit code_reindex does this). */
 export function clearAutoReindexPause(repoPath: string): void {
-  const entry = state.get(repoPath);
-  if (entry?.autoPaused || entry?.gitnexusTooOld) state.set(repoPath, { ...entry, autoPaused: undefined, gitnexusTooOld: undefined });
+  const entry = state.get(stateKeyOf(repoPath));
+  if (entry?.autoPaused || entry?.gitnexusTooOld) setState(stateKeysOf(repoPath), { ...entry, autoPaused: undefined, gitnexusTooOld: undefined });
 }
 
 // Consults config + the decision function, then starts the shared analyze
@@ -517,17 +620,18 @@ export function scheduleReindex(repoPath: string): ScheduleReindexOutcome {
     if (config.enabled === false) return { started: false, reason: 'disabled' };
     const cooldownMs = typeof config.cooldownMs === 'number' ? config.cooldownMs : DEFAULT_COOLDOWN_MS;
 
-    const existing = state.get(repoPath);
+    const existing = state.get(stateKeyOf(repoPath));
     if (existing?.runningChild) return { started: false, reason: 'already-running' };
     if (existing?.gitnexusTooOld) return { started: false, reason: 'gitnexus-too-old', detail: GITNEXUS_TOO_OLD_DETAIL };
-    if (existing?.autoPaused) return { started: false, reason: 'paused', pause: existing.autoPaused };
+    const pause = existing?.autoPaused ? autoReindexPause(repoPath) : null;
+    if (pause) return { started: false, reason: 'paused', pause };
     const decisionEntry = existing ? { running: false, lastFinishedAt: existing.lastFinishedAt } : undefined;
     if (!shouldStartReindex(decisionEntry, Date.now(), cooldownMs)) {
       return { started: false, reason: 'cooldown', detail: `an index build finished less than ${Math.round(cooldownMs / 1000)}s ago` };
     }
 
     const out = spawnAnalyze(repoPath, { auto: true });
-    return out.started ? { started: true } : { started: false, reason: out.reason, detail: out.detail };
+    return out.started ? { started: true } : { started: false, reason: out.reason, detail: out.detail, otherCheckout: out.otherCheckout };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     try {
@@ -559,9 +663,76 @@ export const RECORDED_ANALYZE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 export function isRecordedAnalyzeAlive(repoPath: string, now: number = Date.now()): boolean {
   try {
     const status = readStatusFile(codeIndexDir(repoPath));
-    if (!status || status.phase === 'done') return false;
     // codeIndexDir is keyed by project slug, which two folders can share.
-    if (typeof status.repo === 'string' && status.repo !== repoPath) return false;
+    if (!status || !recordIsFor(status, repoPath)) return false;
+    return recordedRunIsLive(status, repoPath, now, isRepoFolderCall());
+  } catch {
+    return false;
+  }
+}
+
+/** codeIndexDir(repo), or null when it cannot be resolved. Never throws. */
+function codeIndexDirOrNull(repo: string): string | null {
+  try { return codeIndexDir(repo); } catch { return null; }
+}
+
+/**
+ * For a call WITHOUT repo_folder: the real path of `repoPath` when a call that
+ * passed repo_folder has an analyze running there. Such a run is kept under
+ * the real path, which a client opened through a link does not spell, so
+ * without this a second analyze would start in the same folder.
+ */
+function repoFolderRunOfSameFolder(repoPath: string): string | null {
+  if (isRepoFolderCall()) return null;
+  for (const [folder, entry] of state) {
+    if (entry.runningChild && entry.runningForRepoFolder && realPathKey(folder) === realPathKey(repoPath)) return folder;
+  }
+  return null;
+}
+
+/**
+ * For a call that passed repo_folder: the folder of ANOTHER checkout for which
+ * THIS server has a running analyze in the status folder `indexDir`; null when
+ * there is none, and for every call without repo_folder. Read from the run
+ * state only: while that child runs, the other checkout's metadata, status and
+ * log do not matter.
+ */
+function otherCheckoutRunningHere(repoPath: string, indexDir: string | null): string | null {
+  if (!isRepoFolderCall() || indexDir === null) return null;
+  for (const [folder, entry] of state) {
+    if (entry.runningChild && entry.runningIndexDir === indexDir && !sameFolder(folder, repoPath)) return folder;
+  }
+  return null;
+}
+
+/**
+ * For a call that passed repo_folder: the folder of ANOTHER checkout whose
+ * live analyze is recorded in the status folder `repoPath` shares (linked
+ * worktrees of one origin share it); null when there is none, when the
+ * recorded run is dead or done, and for every call without repo_folder.
+ * Never throws.
+ */
+function otherCheckoutLiveRun(repoPath: string, now: number = Date.now()): string | null {
+  if (!isRepoFolderCall()) return null;
+  try {
+    const status = readStatusFile(codeIndexDir(repoPath));
+    if (!status || typeof status.repo !== 'string' || recordIsFor(status, repoPath)) return null;
+    return recordedRunIsLive(status, status.repo, now, true) ? status.repo : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when `status`, the record of an analyze in `folder`, has not finished
+ * and its process is alive. `strictMeta` (repo_folder calls) counts the index
+ * metadata as that run's final write only when it also names a commit: the
+ * gitnexus builder writes meta.json early in a build with an empty lastCommit.
+ * Without it the b8d98508 reading is kept (calls without repo_folder).
+ */
+function recordedRunIsLive(status: AnalyzeStatus, folder: string, now: number, strictMeta: boolean): boolean {
+  try {
+    if (status.phase === 'done') return false;
     if (typeof status.pid !== 'number' || !Number.isInteger(status.pid) || status.pid <= 0) return false;
     const started = Date.parse(status.started);
     if (Number.isFinite(started) && now - started > RECORDED_ANALYZE_MAX_AGE_MS) return false;
@@ -569,9 +740,10 @@ export function isRecordedAnalyzeAlive(repoPath: string, now: number = Date.now(
     // write: the index is no longer being rewritten, whatever the pid (which
     // may have been reused) says. Readiness fences a complete index on a live
     // recorded run, so this keeps a stale record from fencing it for hours.
-    const idx = readGitNexusIndexState(repoPath);
+    const idx = readGitNexusIndexState(folder);
     const indexedAt = Date.parse(idx.indexedAt);
-    if (idx.metaPresent && !idx.incrementalInProgress && Number.isFinite(started) && Number.isFinite(indexedAt) && indexedAt > started) return false;
+    const metaNamesCommit = !strictMeta || idx.lastCommit !== '';
+    if (idx.metaPresent && metaNamesCommit && !idx.incrementalInProgress && Number.isFinite(started) && Number.isFinite(indexedAt) && indexedAt > started) return false;
     return isPidAlive(status.pid);
   } catch {
     return false;
@@ -599,7 +771,7 @@ export function analyzeProgress(repoPath: string, now: number = Date.now()): Ana
     const dir = codeIndexDir(repoPath);
     const status = readStatusFile(dir);
     if (!status || status.phase === 'done') return null;
-    if (typeof status.repo === 'string' && status.repo !== repoPath) return null;
+    if (!recordIsFor(status, repoPath)) return null;
     const started = Date.parse(status.started);
     const lines = readLogLines(dir);
     return {
@@ -613,10 +785,14 @@ export function analyzeProgress(repoPath: string, now: number = Date.now()): Ana
   }
 }
 
-/** Duration of the last run that built this folder's index, read before a new run overwrites status.json. */
-function lastBuildDurationMs(dir: string): number | null {
+/**
+ * Duration of the last run that built this folder's index, read before a new
+ * run overwrites status.json. For a call that passed repo_folder, a record of
+ * another checkout sharing the status folder gives none.
+ */
+function lastBuildDurationMs(dir: string, repo: string): number | null {
   const status = readStatusFile(dir);
-  if (!status) return null;
+  if (!status || recordIsForeign(status, repo)) return null;
   if (status.phase === 'done' && status.result === 'indexed' && status.finished) {
     const ms = Date.parse(status.finished) - Date.parse(status.started);
     if (Number.isFinite(ms) && ms > 0) return ms;
@@ -636,7 +812,7 @@ export function expectedBuildRemainingMs(repoPath: string, now: number = Date.no
   try {
     const status = readStatusFile(codeIndexDir(repoPath));
     if (!status || status.phase === 'done' || typeof status.previousBuildMs !== 'number') return null;
-    if (typeof status.repo === 'string' && status.repo !== repoPath) return null;
+    if (!recordIsFor(status, repoPath)) return null;
     const started = Date.parse(status.started);
     const elapsed = Number.isFinite(started) ? Math.max(0, now - started) : 0;
     const remaining = Math.round(status.previousBuildMs * 1.2) - elapsed;
@@ -691,6 +867,7 @@ async function codeReindexOutcome(repo: string, boundMs: number): Promise<CodeRe
     if (out.reason === 'already-running') {
       let status: AnalyzeStatus | null = null;
       try { status = readStatusFile(codeIndexDir(repo)); } catch { /* ignore */ }
+      if (recordIsForeign(status, repo)) status = null;
       return { outcome: 'already-running', reason: 'already-running', detail: out.detail, status };
     }
     return { outcome: 'not-started', reason: out.reason, detail: out.detail };
@@ -773,9 +950,11 @@ export interface CodeStatusResult {
 export function codeStatus(repo: string, readiness: CodeIndexReadiness): CodeStatusResult {
   const dir = codeIndexDir(repo);
   let analyze = readStatusFile(dir);
+  const foreign = recordIsForeign(analyze, repo);
+  if (foreign) analyze = null;
   // A run recorded as in-flight whose process is gone (server restarted mid-run)
   // is reconciled from the log + index instead of reporting 'running' forever.
-  if (analyze && analyze.phase !== 'done' && !state.get(repo)?.runningChild && !(analyze.pid && isPidAlive(analyze.pid))) {
+  if (analyze && analyze.phase !== 'done' && !state.get(stateKeyOf(repo))?.runningChild && !(analyze.pid && isPidAlive(analyze.pid))) {
     const lines = readLogLines(dir);
     analyze = {
       ...analyze,
@@ -797,7 +976,7 @@ export function codeStatus(repo: string, readiness: CodeIndexReadiness): CodeSta
     indexedCommit: idx.lastCommit || null,
     incrementalInProgress: idx.incrementalInProgress,
     lockHeld: idx.lockHeld,
-    logPath: existsSync(log) ? log : null,
+    logPath: !foreign && existsSync(log) ? log : null,
     autoReindexPaused: autoReindexPause(repo),
     injectedBlockFiles: injected,
     injectedBlockWarning: injectedBlockWarning(injected),

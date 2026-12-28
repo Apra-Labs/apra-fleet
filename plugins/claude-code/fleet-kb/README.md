@@ -99,10 +99,10 @@ The hook reproduces apra-fleet's rule (unchanged since 0.4.6) for an interactive
 |---|---|---|
 | 1 | Inside a git repository with an `origin` remote (a subfolder is fine) | `KB scope for this session: <host/path>`, the origin with scheme, credentials, port and `.git` removed, exactly as fleet sends it to a remote KB provider |
 | 2 | Inside a repository whose `origin` is a local path | scope is the repository; a remote KB provider gets no repository identity for it |
-| 3 | In no git repository | `KB scope: none`, kb_* calls will fail with `E-SELF-NOT-A-REPO`; open Claude Code inside the repository (one session per repository) |
+| 3 | In no git repository | `KB scope: none`, kb_* calls will fail with `E-SELF-NOT-A-REPO`; open Claude Code inside a repository. When the running server takes `repo_folder` (`kb_repo_folder` in its `server.json`) and a repository may lie one or two folders below: pass `repo_folder` on the calls instead |
 | 4 | In a repository with no `origin` | `KB scope: none`, kb_* calls will fail with `E-SELF-NO-REMOTE` |
 
-The rules are left out in cases 3 and 4, since they could only lead to failing calls. Fleet scopes
+The rules are left out in cases 3 and 4. Fleet scopes
 by the folders Claude Code offers it; if you add more directories to a session, fleet uses the first
 one that is a repository with an origin, which the hook cannot see. The first kb_* call's answer is
 authoritative.

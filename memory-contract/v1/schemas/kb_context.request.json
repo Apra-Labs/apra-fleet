@@ -38,6 +38,11 @@
         },
         "repo_remote_url": {
           "description": "REMOVED -- do not pass. A call carrying it fails with E-SCOPE-KEY-REMOVED; the KB is always the calling session's own."
+        },
+        "repo_folder": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Pass on every call when the opened folder holds several repositories: the folder of the one to use, absolute or relative to the opened folder. Other paths are then relative to that repository. Not for member sessions."
         }
       },
       "required": [

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
 // Hoist mock references so they are available inside vi.mock factories, which
@@ -67,6 +67,9 @@ interface FakeChild {
   listeners: Record<string, Array<(...args: unknown[]) => void>>;
 }
 
+/** Every pretend child of the current test, so none outlives it. */
+const children: FakeChild[] = [];
+
 function makeFakeChild(): FakeChild {
   const listeners: Record<string, Array<(...args: unknown[]) => void>> = {};
   const child: FakeChild = {
@@ -79,6 +82,7 @@ function makeFakeChild(): FakeChild {
     unref: vi.fn(),
     listeners,
   };
+  children.push(child);
   return child;
 }
 
@@ -131,6 +135,12 @@ describe('maybeScheduleReindex()', () => {
     mockLogWarn.mockReset();
     mockLogError.mockReset();
     configAbsent();
+  });
+
+  // A run that never ends keeps a timer that rewrites the shared status.json,
+  // also while a later test reads it.
+  afterEach(() => {
+    for (const child of children.splice(0)) child.listeners['exit']?.[0](0);
   });
 
   it('spawns npx gitnexus analyze --index-only (no AGENTS.md/CLAUDE.md/skills writes) when no reindex is running', async () => {

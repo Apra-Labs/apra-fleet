@@ -94,6 +94,107 @@ The comparison is recorded here rather than in source: the rejected Joern
 provider was never registered in `PROVIDERS`, so keeping a second, unused
 implementation in the tree only invited the question of why it was there.
 
+## Code-scoped repository selection with `repo_folder`
+
+A FULL session opened in a folder holding several git repositories cannot use
+the `code_*` tools without specifying which repository to index. All nine code
+tools accept an optional `repo_folder` input (the same input kb tools accept)
+to choose the repository per call.
+
+**When to use:** when the client is opened in a folder that is not itself a git
+repository, or when multiple repositories exist under opened folders. The input
+names a folder (absolute or relative to an opened folder); fleet resolves it and
+scopes the call to that repository's top level.
+
+**Supported tools** (9 total): `code_graph`, `code_impact`, `code_query`,
+`code_context`, `code_map`, `code_flow`, `code_tests`, `code_reindex`,
+`code_status`.
+
+**What it accepts:** a folder path, absolute or relative to a folder the client
+opened (via `roots/list`). Relative paths are resolved against each opened root
+in turn; a path that exists under exactly one root is accepted; ambiguity
+(found under two roots) or resolution failure returns `E-REPO-FOLDER-INVALID`.
+Links that lead outside the root are refused.
+
+**Result table:**
+
+| Case | Result |
+|---|---|
+| Omitted | Exactly today's behaviour |
+| A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
+| The opened folder itself, in a repository with an origin | Allowed; the same repository as omitting it when only that folder is open |
+| Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
+| A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
+| In no git repository | `E-SELF-NOT-A-REPO` |
+| Repository without an origin | kb tools: `E-SELF-NO-REMOTE`. code tools: allowed |
+| Member session, or any other kb tool | `E-REPO-FOLDER-UNSUPPORTED` |
+| The client offers no usable roots (none, or none on this host) | `E-REPO-FOLDER-UNSUPPORTED`; the server's working folder is never used instead |
+
+Code tools allow repositories without an origin remote; `code_reindex` and
+`code_status` work there. Only `kb_*` tools require an origin.
+
+**How paths are resolved:** all file paths in the same call (`files`, `source_files`,
+`source_file`, `session_files`, `file_path`) are resolved relative to the chosen repository's top level, not
+the opened folder.
+
+**Reply line:** a successful call that passed `repo_folder` gains one extra text
+item: `Repository: <host/path> (<folder>)`, showing the repository's remote URL
+(if present) and the resolved folder.
+
+**What is not forwarded:** fleet removes `repo_folder` before the handler runs, so
+it never reaches the code index provider. The provider only sees the repository
+resolved from it and the other call fields.
+
+**Background:** The old `repo_path` and `repo_remote_url` keys were removed
+for two reasons. (1) Scope should come from who is calling, not from
+untrusted input, so a sprint member cannot read another repository's code index.
+(2) An MCP server built from a schema drops undeclared keys silently, so an old
+caller using removed keys would switch repositories without knowing. The new
+`repo_folder` key works differently: it is scoped (only inside folders the
+session opened, never for member sessions), validated out loud, and optional
+(the base rule applies when omitted). The old keys stay refused with
+`E-SCOPE-KEY-REMOVED`.
+
+**Remaining risk:** if Claude Code offers folders added with `--add-dir` as roots,
+a session in a plain parent folder that forgets `repo_folder` indexes the added
+repository, because code tools take the first root with an origin remote, else the first
+root in a git repository. The
+`Repository` line does not appear then (the input was left out), so a wrong pick
+is silent. This is today's behaviour and stays, since nothing changes without the
+input. Fleet cannot detect it, so a session in a parent folder should pass
+`repo_folder` on every call.
+
+**Multiple repositories from one parent folder:** when several repositories exist
+under opened folders, code calls in each repository can start index builds in
+parallel. Each worktree has its own index, but worktrees of one origin build one
+at a time (next paragraph).
+
+**Builds across worktrees of one origin.** Linked worktrees of one origin share
+one status folder (run log and status record). A `repo_folder` call for one of
+them answers `already-running`, names the other checkout, and starts nothing
+while another checkout sharing that folder has a live analyze, so the shared log
+and record are never overwritten. Until that build ends, `code_status` for the
+waiting checkout shows `analyze` and `logPath` as null: the record is not its own.
+Two rules decide "live":
+
+1. When this server runs an analyze for another folder with the same status
+   folder, that run is live until its process has ended, whatever the other
+   checkout's index metadata, status record or log say. The check and the start
+   happen without a pause in between, so two calls arriving together never both
+   start.
+2. Otherwise (the server restarted, or another server started the run) the
+   shared status record decides: the run is live when it is not done, younger
+   than six hours, its process is alive, and the index metadata does not show it
+   finished. The metadata shows a finished run only when it names a commit AND
+   was stamped after the run started, because gitnexus writes its metadata early
+   in a build with an empty commit.
+
+The second worktree can build as soon as the first process has ended. After a
+server restart, a dead process whose id another program has since taken can still
+count as running, for at most six hours after the run started. The same stricter metadata reading applies to a
+`repo_folder` call's own recorded run. Calls without `repo_folder` keep the
+earlier behaviour.
+
 ## Current status
 
 `GitNexusProvider` is the default. `apra-fleet install` writes

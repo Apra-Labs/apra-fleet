@@ -579,6 +579,7 @@ export const SCENARIO = [
   // -- PASS 2: taxonomy-coded refusals + non-error outcomes -----------------
   { tool: 'kb_query', case: 'refusal-no-selector' },
   { tool: 'kb_query', case: 'refusal-scope-key-removed' },
+  { tool: 'kb_query', case: 'refusal-repo-folder-unsupported' },
   { tool: 'kb_capture', case: 'refusal-scope-key-removed' },
   { tool: 'kb_export', case: 'refusal-scope-key-removed' },
   { tool: 'kb_freshness_sweep', case: 'refusal-scope-key-removed' },
@@ -1091,6 +1092,7 @@ function assertProviderIdentity(provider) {
 export const FIXTURES_OUTSIDE_SCENARIO = new Map([
   ['kb_feedback/refusal-unreachable', 'needs an unreachable HTTP KB server; tests/knowledge/kb-feedback-http.test.ts compares it with the real tool error'],
   ['kb_query/refusal-kb-off', 'needs a KB-off dispatch running on the member for that one call; tests/member-kb-off-scope.test.ts compares it with the real refusal'],
+  ['kb_query/refusal-repo-folder-invalid', 'needs a client that offers MCP roots and a folder outside them, which the harness full session does not offer; tests/knowledge/kb-repo-folder-http.test.ts compares it with the real error'],
 ]);
 
 function coverageFailures(rosterTools) {

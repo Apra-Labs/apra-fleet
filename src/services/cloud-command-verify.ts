@@ -44,11 +44,16 @@
  * applied. The two registries never mix, so a live command is never taken as
  * an order, nor an order as a live command.
  *
+ * Member orders (contract "Member orders") are verified by verifyMemberOrder:
+ * the checks of a sprint order without a project, with an id text of their own,
+ * and last of all the order number (order_superseded).
+ *
  * Logging: never the args or the signature; only the refusal code, the
  * requestId and the cmd (sanitised, since they are untrusted until verified).
  */
 import { createHash, createPublicKey, verify as cryptoVerify, type KeyObject } from 'node:crypto';
 import { logSafe } from './cloud-http.js';
+import { addMemberV1Args, removeMemberV1Args, type AddMemberArgs, type MemberOrderCmd, type RemoveMemberArgs } from './cloud-member-order-args.js';
 
 export const CLOCK_SKEW_MS = 60_000;
 export const MAX_LIFETIME_MS = 5 * 60_000;
@@ -99,7 +104,8 @@ export type RefusalCode =
   | 'replay'
   | 'unknown_command'
   | 'unsupported_version'
-  | 'bad_args';
+  | 'bad_args'
+  | 'order_superseded';
 
 export type VerifyResult = { ok: true; command: CommandBody } | { ok: false; code: RefusalCode };
 
@@ -215,22 +221,30 @@ export function validCommandKeys(keys: unknown): CommandKey[] {
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 /**
- * The id the cloud gives a command: the first 128 bits of SHA-256 over
- * "supervisor-command", workspaceId, projectId and requestId joined by line
+ * The first 128 bits of SHA-256 over `kind` and the parts joined by line
  * feeds, as 26 Crockford base32 digits. null when a part is not a string or
  * holds a line feed (two bodies could then share one id).
  */
-export function commandIdOf(body: { workspaceId?: unknown; projectId?: unknown; requestId?: unknown }): string | null {
-  const parts = [body.workspaceId, body.projectId, body.requestId];
+function signedIdOf(kind: string, parts: unknown[]): string | null {
   if (!parts.every((x) => typeof x === 'string' && !x.includes('\n'))) return null;
-  const digest = createHash('sha256').update(['supervisor-command', ...parts].join('\n'), 'utf8').digest('hex');
+  const digest = createHash('sha256').update([kind, ...parts].join('\n'), 'utf8').digest('hex');
   let n = BigInt(`0x${digest.slice(0, 32)}`);
   let out = '';
   for (let i = 0; i < 26; i++) { out = CROCKFORD[Number(n & 31n)] + out; n >>= 5n; }
   return out;
 }
 
-/** What both kinds of signed payload are checked against. */
+/** The id the cloud gives a command or a sprint order. */
+export function commandIdOf(body: { workspaceId?: unknown; projectId?: unknown; requestId?: unknown }): string | null {
+  return signedIdOf('supervisor-command', [body.workspaceId, body.projectId, body.requestId]);
+}
+
+/** The id the cloud gives a member order: never one of a command or a sprint order. */
+export function memberOrderIdOf(body: { workspaceId?: unknown; memberId?: unknown; requestId?: unknown }): string | null {
+  return signedIdOf('member-order', [body.workspaceId, body.memberId, body.requestId]);
+}
+
+/** What every kind of signed payload is checked against. */
 interface VerifyBase {
   /** The device's current key set (pinned at join, replaced by bootstrap). Read on every verify. */
   keys(): CommandKey[];
@@ -248,6 +262,8 @@ interface VerifySpec {
   maxLifetimeMs(cmd: unknown): number;
   /** An order names who gave it. */
   issuer: boolean;
+  /** Takes member orders: for a payload whose cmd is one, there is no project, and the order number is checked last. */
+  member?: { highestOrderNo(memberId: string): number | undefined };
 }
 
 type Inner = { ok: true; command: CommandBody } | { ok: false; code: RefusalCode; refreshable?: boolean; field?: string };
@@ -269,6 +285,9 @@ function verifySigned(payload: unknown, msgId: unknown, deps: VerifyBase, spec: 
     || (spec.issuer && !isIssuer(raw.issuedBy))) {
     return refuse('malformed');
   }
+  const member = spec.member !== undefined && isMemberOrderCmd(raw.cmd) ? spec.member : undefined;
+  if (member && ((raw.issuedBy as OrderIssuer).type !== 'user' || typeof raw.memberId !== 'string'
+    || !isObj(raw.args) || raw.args.memberId !== raw.memberId)) return refuse('malformed');
   let bytes: Buffer;
   try {
     bytes = Buffer.from(canonicalJson(raw), 'utf8');
@@ -287,13 +306,15 @@ function verifySigned(payload: unknown, msgId: unknown, deps: VerifyBase, spec: 
     good = false;
   }
   if (!good) return refuse('bad_signature');
-  const commandId = commandIdOf(raw);
+  const commandId = member ? memberOrderIdOf(raw) : commandIdOf(raw);
   if (commandId === null || msgId !== commandId) return refuse('wrong_command_id');
   if (body.workspaceId !== deps.workspaceId) return refuse('wrong_workspace');
   if (body.targetDeviceId !== deps.deviceId) return refuse('wrong_device');
-  const supervised = deps.supervised();
-  if (typeof body.projectId !== 'string' || !own(supervised, body.projectId)) return refuse('unknown_project');
-  if (body.generation !== supervised[body.projectId]) return refuse('stale_generation');
+  if (!member) {
+    const supervised = deps.supervised();
+    if (typeof body.projectId !== 'string' || !own(supervised, body.projectId)) return refuse('unknown_project');
+    if (body.generation !== supervised[body.projectId]) return refuse('stale_generation');
+  }
   const now = deps.now();
   if (body.issuedAt > now + CLOCK_SKEW_MS) return refuse('clock_skew');
   if (body.expiresAt + CLOCK_SKEW_MS < now) return refuse('expired');
@@ -306,6 +327,11 @@ function verifySigned(payload: unknown, msgId: unknown, deps: VerifyBase, spec: 
   if (!entry) return refuse('unsupported_version');
   const field = entry.validate(body.args);
   if (field !== undefined) return { ok: false, code: 'bad_args', field };
+  if (member) {
+    let highest: number;
+    try { highest = member.highestOrderNo(raw.memberId as string) ?? 0; } catch { return refuse('replay_store_unavailable'); }
+    if ((body.args as { orderNo: number }).orderNo <= highest) return refuse('order_superseded');
+  }
   return { ok: true, command: body };
 }
 
@@ -550,5 +576,54 @@ export function verifyOrder(payload: unknown, orderId: unknown, ctx: OrderVerify
     issuer: true,
   });
   if (r.ok) return { ok: true, order: r.command as OrderBody };
+  return { ok: false, code: r.code, ...(r.field !== undefined ? { field: r.field } : {}) };
+}
+
+// ---------------------------------------------------------------------------
+// Member orders
+// ---------------------------------------------------------------------------
+
+/** How long each member order may wait before the device begins it. */
+export const MEMBER_ORDER_LIFETIME_MS: Readonly<Record<MemberOrderCmd, number>> = Object.freeze({ addMember: 72 * HOUR_MS, removeMember: 24 * HOUR_MS });
+
+export function isMemberOrderCmd(v: unknown): v is MemberOrderCmd {
+  return v === 'addMember' || v === 'removeMember';
+}
+
+/** The member orders this device knows, apart from sprint orders and live commands. */
+export const MEMBER_ORDER_REGISTRY: CommandRegistry = Object.freeze({
+  addMember: { 1: { validate: addMemberV1Args } },
+  removeMember: { 1: { validate: removeMemberV1Args } },
+});
+
+type MemberOrderBodyOf<C extends MemberOrderCmd, A> = Omit<CommandBody, 'projectId' | 'generation' | 'cmd' | 'args'>
+  & { cmd: C; args: A; memberId: string; issuedBy: { type: 'user' } };
+export type MemberOrderBody = MemberOrderBodyOf<'addMember', AddMemberArgs> | MemberOrderBodyOf<'removeMember', RemoveMemberArgs>;
+
+export interface MemberOrderVerifyContext extends Omit<VerifyBase, 'supervised'> {
+  /** The nonces of the member orders begun here. Looked up only, never written. */
+  nonces: Pick<NonceStore, 'available' | 'has'>;
+  /** The highest order number this device has begun for a member. Throws when it cannot be read. */
+  highestOrderNo(memberId: string): number | undefined;
+}
+
+export type MemberOrderVerifyResult =
+  | { ok: true; order: MemberOrderBody }
+  | { ok: false; code: RefusalCode; field?: string };
+
+/**
+ * Verifies one signed member order that the cloud listed as `orderId` and that
+ * has not begun here (one that has goes on from its own record and is never
+ * verified again). Changes nothing and logs nothing.
+ */
+export function verifyMemberOrder(payload: unknown, orderId: unknown, ctx: MemberOrderVerifyContext): MemberOrderVerifyResult {
+  const r = verifySigned(payload, orderId, { ...ctx, supervised: () => ({}) }, {
+    nonces: ctx.nonces,
+    commands: MEMBER_ORDER_REGISTRY,
+    maxLifetimeMs: (cmd) => (isMemberOrderCmd(cmd) ? MEMBER_ORDER_LIFETIME_MS[cmd] : 0),
+    issuer: true,
+    member: { highestOrderNo: ctx.highestOrderNo },
+  });
+  if (r.ok) return { ok: true, order: r.command as unknown as MemberOrderBody };
   return { ok: false, code: r.code, ...(r.field !== undefined ? { field: r.field } : {}) };
 }

@@ -39,8 +39,8 @@ fleet-kb@apra` in their terminal). The session-start note says the same. Never r
 
 ## Scope: which KB a call uses
 
-No kb_* tool takes a repository or path argument. Passing `repo`, `repo_path` or
-`repo_remote_url` is refused with `E-SCOPE-KEY-REMOVED`. Fleet decides the scope from the session:
+Fleet decides the scope from the session, or per call from `repo_folder` (below). Passing `repo`, `repo_path` or
+`repo_remote_url` is refused with `E-SCOPE-KEY-REMOVED`.
 
 1. An interactive session is scoped to the folder the agent CLI was opened in: the git repository
    that folder sits in, at its top level, which must have an `origin` remote. A subfolder of a
@@ -48,14 +48,23 @@ No kb_* tool takes a repository or path argument. Passing `repo`, `repo_path` or
 2. A folder that is in no git repository fails every kb_* call with `E-SELF-NOT-A-REPO`. A
    repository without `origin` fails with `E-SELF-NO-REMOTE`. A parent folder that is itself
    inside a repository is scoped, without any error, to that outer repository.
-3. `cd` inside the session does not change the scope. One session serves one repository; to work
-   on several, open one session per repository (in Claude Code, `claude agents` manages your
-   sessions from one view).
+3. `cd` inside the session does not change the scope. To work on several repositories, use
+   `repo_folder` where the tools have it; otherwise open one session per repository (in Claude
+   Code, `claude agents` manages your sessions from one view).
 4. Over a remote HTTP KB provider, fleet sends the repository as its normalised origin
    (`host/path`, no credentials), plus the current commit and branch. Reads are usually limited to
    that repository by the provider.
 5. Sessions that fleet dispatches to members (`execute_prompt`) are scoped to the member's work
    folder and read differently: an INFERRED read there returns only that member's own captures.
+
+### Several repositories under the opened folder: `repo_folder`
+
+Only when `kb_query` lists a `repo_folder` input. When the session was opened in a parent folder,
+pass the repository's folder, absolute or relative to the opened folder, on every call:
+`kb_query {query: "retry backoff", repo_folder: "widgets", ...}`. Paths in the call
+(`source_files`, `files`) are then relative to that repository. `kb_query`, `kb_context`,
+`kb_session_prime`, `kb_capture`, `kb_feedback`, `kb_capabilities` and every code_* tool take it.
+Leave it out in a session opened inside the repository. Its two error codes are 15 and 16 below.
 
 Never "fix" a scope error by running `git init` or adding a remote. Tell the user.
 
@@ -158,7 +167,7 @@ rejected`); treat those the same way.
 
 | # | Code | Meaning | What to do |
 |---|---|---|---|
-| 1 | `E-SELF-NOT-A-REPO` | The session's folder is in no git repository | Stop using kb_* here; the user opens the agent CLI inside the repository |
+| 1 | `E-SELF-NOT-A-REPO` | The session's folder is in no git repository | Pass `repo_folder` if a repository is below that folder and the tool takes it; otherwise stop using kb_* here, and the user opens the agent CLI inside the repository |
 | 2 | `E-SELF-NO-REMOTE` | The repository has no `origin` remote | Stop using kb_* here; tell the user. Code tools still work |
 | 3 | `E-SELF-NO-WORKFOLDER` | Fleet could not read the session's folders, or none is on this machine | If the message says asking the client failed, retry once; otherwise tell the user |
 | 4 | `E-SCOPE-KEY-REMOVED` | A call passed `repo`, `repo_path` or `repo_remote_url` | Drop the key; scope comes from the session |
@@ -172,6 +181,8 @@ rejected`); treat those the same way.
 | 12 | `E-KB-HTTP-PROJECT-MISMATCH` | The remote KB serves a different project | Tell the user; their KB setup points at the wrong server |
 | 13 | `E-MEMBER-VIEW-READ-ONLY` | `kb_feedback` in a member session | Tell the user the id and correction |
 | 14 | `E-KB-OFF` | Member sessions only, on fleet builds that have it: the member runs a sprint dispatched with the knowledge bank off. Nothing was read or changed | Do the task without the KB; do not retry kb_* in this session |
+| 15 | `E-REPO-FOLDER-INVALID` | `repo_folder` is missing on disk, outside the opened folder, ambiguous, or not a repository of its own | Pass the folder of a repository inside the opened folder |
+| 16 | `E-REPO-FOLDER-UNSUPPORTED` | This tool or a member session does not take `repo_folder`, or the client offers no folders | Drop it; in an interactive session the user opens the agent CLI inside that repository |
 
 ### E-KB-HTTP-AUTH reasons
 

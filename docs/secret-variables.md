@@ -176,7 +176,8 @@ never overrides those.) The refusal and one fleet log line say so. Fix the cause
 the switch off, is not affected by any failure in the cloud code.
 
 - The heartbeat of a joined device (with or without `cloud.deviceSync`) carries facts about the
-  computer, its health, and `memberStatus`: for each member of this device that is linked to a cloud
+  computer, its health, the member orders that it takes and, when one is set, the full path of the main
+  folder (see **Member orders** below), and `memberStatus`: for each member of this device that is linked to a cloud
   member, `busy`, `idle` or `unknown` under the cloud's member id. It is read from what the server
   already holds; no member is asked. `idle` is said only when this server saw a command or a file
   transfer of its own on the member end and nothing runs there; a member that it ran none on since
@@ -673,6 +674,45 @@ the computer itself work the same with and without orders, and the cloud never e
 - An order that does not prove genuine is written to the fleet log and not answered.
 - Without a joined workspace, or with `cloud.deviceSync` off, no order is asked for and there are no
   such files. A joined computer with `cloud.deviceSync` off says so in its heartbeat.
+
+**Member orders.** An owner or admin of the workspace can create a member on this computer from the
+cloud console, and remove one that was created so. It takes three things, all set on this computer:
+
+| Needed | How |
+|---|---|
+| The computer is joined and `cloud.deviceSync` is on | as for sprint orders |
+| The main folder: every ordered member gets its folder directly below it | `apra-fleet cloud main-folder <path>`; without a path it shows it |
+| The git server and account, unless another local member already has a checkout from it | `apra-fleet cloud allow-git <host>/<account>` |
+
+- **Create.** Everything is checked first and nothing is written; what is wrong is reported in one
+  answer. Then the repository is checked out beside its place, moved there when complete, the member
+  is registered, gets its git sign-in from the cloud secret of the order, and its backlog when the
+  project has one. A checkout of the same repository that is there already is used as it is.
+- **Unattended.** The console can ask for `auto` at most, never for `dangerous`.
+- **Git.** The check and the checkout use only the secret of the order: no other sign-in, helper,
+  hook or prompt of this computer. The token is on no command line and in no log, report or address.
+- **Failure.** What an order made is taken away again when it fails before the member is registered.
+  After that the member stays, and a new order goes on with the step that is missing. A crash in
+  between is finished or undone at the next start.
+- **A secret deleted on this computer** (`apra-fleet secret --delete`) is not used by an order: it is
+  refused. Take the secret away from this device and its members in the console and link it again, or
+  choose another one.
+- **Remove.** Only a member that an order created during the present join. Its folder is deleted only
+  when the order says so, and never when it is not directly below the main folder, another member
+  works in it, or a running sprint uses it. Links in it are deleted, not followed. A folder that was
+  made anew under the same name is kept, and so is every folder on a file system that does not tell when
+  a folder was made: delete it by hand. While a deletion still runs, no order for that folder, one in it
+  or one above it begins.
+  While something works on the member the order is refused; when that starts, or a program holds the file
+  of its git sign-in, after the removal has begun, the removal waits, says what to close, and goes on by itself.
+  It is tried again at least a minute later, when the computer next asks for its orders. Meanwhile orders for
+  other members in other folders go on; one for the same member or folder waits for it. A folder that was
+  deleted by hand is no problem. End `long_running` tasks of the member first: the server cannot see whether one still runs, and its
+  folder can be deleted under it.
+- Members that were registered on this computer are never changed or removed by an order.
+- The orders are written to `cloud-member-orders.json`, and the highest order number of each member to
+  `cloud-order-numbers.json`, both in the data dir and only once there was such an order. While one of
+  them cannot be read, no member order is carried out. Sprint orders do not depend on them.
 
 ---
 

@@ -90,7 +90,10 @@ describe('sprint orders in the server', () => {
       expect([beats[0].facts, beats[0].problems]).toEqual([expect.not.objectContaining({ supervisors: expect.anything() }), undefined]);
       for (const b of beats) {
         expect(b.facts?.supervisors ?? []).toEqual([]);
-        expect(JSON.stringify(b)).not.toMatch(/orders|startSprint|stopSprint/i);
+        // Member orders are another thing: exactly this, and no main folder is set here.
+        if (b.facts) expect(b.facts.memberOrders).toEqual({ orders: ['addMember', 'removeMember'] });
+        const { memberOrders: _m, ...facts } = b.facts ?? {};
+        expect(JSON.stringify({ ...b, facts })).not.toMatch(/orders|startSprint|stopSprint/i);
       }
       expect(asked.filter((a) => a.includes('claim'))).toEqual([]);
       expect(asked.filter((a) => a === 'GET /device/orders')).toHaveLength(1);
