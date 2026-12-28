@@ -27,7 +27,7 @@ import {
 } from './config.js';
 import { transformAgentForOpenCode, transformAgentForAgy, transformAgentForClaude, transformAgentForCodex, installedAgentRelPath } from './agent-transform.js';
 import { FLEET_DIR } from '../paths.js';
-import { KB_CONFIG_PATH, kbConfigPresent, writeEmptyKbConfigIfAbsent } from '../services/knowledge/kb-config.js';
+import { KB_CONFIG_PATH, KB_USAGE_RULES_OFF_PATH, kbConfigPresent, turnKbUsageRulesOff, writeEmptyKbConfigIfAbsent } from '../services/knowledge/kb-config.js';
 import { extractWorkflowSubsystemAssets, extractGatewayAssets } from './workflow-assets.js';
 import { isRetiredPrAgent, removeRetiredPrAgents } from './retired-pr-reviewer.js';
 import { downloadAndExtractDolt, verifyDolt, probePathDolt } from './dolt-install.js';
@@ -49,7 +49,7 @@ import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
 import {
   CLAUDE_KB_INTERIM_ID, CLAUDE_KB_PLUGIN, claudePluginsDir, nodeOnPath, CLAUDE_LOCAL_PLUGINS, CLAUDE_MOD_PLUGIN, claudeKbInterimInstalled, claudeModRegistered,
-  claudeKbBuiltinOnDisk, claudeKbInterimEnabled, claudeKbRulesOff, claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
+  claudeKbBuiltinOnDisk, claudeKbEnabled, claudeKbInterimEnabled, claudeKbRulesOff, claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
   isClaudeModRuntimeFile, removeApraFleetStatusLine, type ClaudeModResult,
 } from './claude-mod.js';
 
@@ -365,7 +365,7 @@ export function win32ShortPath(p: string): string | null {
   try {
     // Node runs this as cmd.exe /d /s /c "<command>"; the path never holds a quote.
     const out = execSync(`for %I in ("${p}") do @echo %~sI`, {
-      shell: 'cmd.exe', encoding: 'utf-8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+      shell: 'cmd.exe', encoding: 'utf-8', timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     return out && !/\s/.test(out) ? out : null;
   } catch {
@@ -391,15 +391,29 @@ export function kbHookNodeWord(
   runtime: string, platform: NodeJS.Platform = process.platform,
   shortPath: (p: string) => string | null = _shortPathOverride ?? win32ShortPath,
 ): string | null {
-  if (platform !== 'win32') return `"${runtime}"`;
-  const unquotable = (p: string | null): p is string => !!p && !/[\s"&|<>^%()';`$]/.test(p);
+  if (platform !== 'win32') return `"${runtime.replace(/[\\"$`]/g, '\\$&')}"`;
+  const unquotable = (p: string | null): p is string => !!p && /^[\p{L}\p{N}_:\\/.~+-]+$/u.test(p);
   const word = unquotable(runtime) ? runtime : shortPath(runtime);
   return unquotable(word) ? word.replace(/\\/g, '/') : null;
 }
 
-/** The agy SessionStart command running the hook script at `script` with `word` (kbHookNodeWord, or 'node'). */
-export function agyKbHookCommand(word: string, script: string): string {
-  return `${word} "${script.replace(/\\/g, '/')}" --format=agy`;
+/**
+ * A fleet-kb hook command: `word` (kbHookNodeWord, or 'node') running `args`.
+ * The path in `word` goes stale when node moves, and a hook that cannot start
+ * must not show an error in every session. On POSIX (sh) it then tries the node
+ * on PATH, and exits 0 when there is none either; the script itself always
+ * exits 0, so it never runs twice. On Windows no fallback is written the same
+ * way for Git Bash and PowerShell 5.1, so there the command only exits 0: the
+ * session has no scope line until the next install.
+ */
+export function kbHookCommand(word: string, args: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') return `${word} ${args} ; exit 0`;
+  return word === 'node' ? `node ${args} || exit 0` : `${word} ${args} || node ${args} || exit 0`;
+}
+
+/** The agy SessionStart command running the hook script at `script` with `word`. */
+export function agyKbHookCommand(word: string, script: string, platform: NodeJS.Platform = process.platform): string {
+  return kbHookCommand(word, `"${script.replace(/\\/g, '/')}" --format=agy`, platform);
 }
 
 /**
@@ -408,14 +422,14 @@ export function agyKbHookCommand(word: string, script: string): string {
  * the same file as the marketplace copy. Throws when no command starts with
  * `node `, so a drifted hooks.json cannot ship with a bare node unnoticed.
  */
-export function withKbHookRuntime(hooksJson: string, word: string): string {
+export function withKbHookRuntime(hooksJson: string, word: string, platform: NodeJS.Platform = process.platform): string {
   const parsed = JSON.parse(hooksJson);
   let rewritten = 0;
   for (const entries of Object.values(parsed?.hooks ?? {})) {
     for (const entry of Array.isArray(entries) ? entries : []) {
       for (const hook of Array.isArray(entry?.hooks) ? entry.hooks : []) {
         if (typeof hook?.command === 'string' && hook.command.startsWith('node ')) {
-          hook.command = `${word} ${hook.command.slice('node '.length)}`;
+          hook.command = kbHookCommand(word, hook.command.slice('node '.length), platform);
           rewritten++;
         }
       }
@@ -460,7 +474,7 @@ const BARE_NODE_NOTE = "no space-free path to node (no 8.3 short name), so it ru
  * user of the interim copy with no config would lose them on this upgrade, so
  * an empty config is written for them (it sets nothing: they keep the local KB
  * they already use) and install says so. Not for a user who had turned the
- * rules off (claudeKbRulesOff): the server does not read that switch. Never throws.
+ * rules off (claudeKbRulesOff). Never throws.
  */
 export function keepKbRulesForInterimUser(interimEnabled: boolean, rulesOff = false): void {
   if (!interimEnabled || rulesOff || !claudeKbBuiltinOnDisk() || kbConfigPresent()) return;
@@ -473,6 +487,25 @@ export function keepKbRulesForInterimUser(interimEnabled: boolean, rulesOff = fa
     console.warn(`  [!] Could not write ${KB_CONFIG_PATH} (${err instanceof Error ? err.message : String(err)}): ` +
       `the KB usage rules the ${CLAUDE_KB_INTERIM_ID} plugin printed stop until a KB config exists (run kb_setup).`);
   }
+}
+
+/**
+ * A user who turned the fleet-kb hook's rules off (claudeKbRulesOff) must not
+ * get them from the server instead, which cannot see that switch: turn them off
+ * there too. Returns whether the rules are off. Never throws.
+ */
+export function keepKbRulesOff(): boolean {
+  let off = false;
+  try {
+    off = claudeKbRulesOff(getProviderInstallConfig('claude'));
+    if (off && turnKbUsageRulesOff()) {
+      console.log(`    [!] KB usage rules stay off, as you had set for fleet-kb in Claude Code: wrote ${KB_USAGE_RULES_OFF_PATH}. Delete it to get them.`);
+    }
+  } catch (err) {
+    console.warn(`  [!] Could not check or keep the KB usage rules turned off (${err instanceof Error ? err.message : String(err)}); ` +
+      `to stop them, create the file ${KB_USAGE_RULES_OFF_PATH}.`);
+  }
+  return off;
 }
 
 /** Install (or refresh) the agy KB scope hook. Returns a reason when skipped, else null. */
@@ -2266,6 +2299,8 @@ ${manualStopHint(pidsAfterStop)}
 
   // --- Step 4: Configure hooks + statusline in settings.json ---
   let claudeModResult: ClaudeModResult | null = null;
+  // For every provider: the server's rules reach Claude Code whichever client this install is for.
+  const rulesOff = memberMode ? false : keepKbRulesOff();
   for (const { llm, paths } of targets) {
     console.log(`  [4/${totalSteps}] Configuring ${paths.name} settings...`);
     // OpenCode has a strict config schema -- hooks/statusLine/defaultModel are not valid keys
@@ -2308,11 +2343,10 @@ ${manualStopHint(pidsAfterStop)}
         }
         // Read before the interim copy is uninstalled below.
         const interimEnabled = claudeKbInterimEnabled(paths);
-        const rulesOff = claudeKbRulesOff(paths);
         modResult = installClaudeMod(modFiles, {
           alreadyRegistered: claudeModRegistered(paths), kbFiles, kbInterimInstalled: claudeKbInterimInstalled(paths), kbHookRuntime: kbRuntime,
+          onFilesWritten: () => keepKbRulesForInterimUser(interimEnabled, rulesOff),
         });
-        keepKbRulesForInterimUser(interimEnabled, rulesOff);
         claudeModResult = modResult;
         const kb = modResult.status === 'installed' ? modResult.kb : undefined;
         if (kb?.status === 'installed' && kb.interim === 'removed') {
@@ -2586,7 +2620,8 @@ ${manualStopHint(pidsAfterStop)}
     // install there is removed so the guide is not listed twice.
     if (installFleet || installPm) {
       const kbSkillDest = path.join(paths.configDir, 'skills', FLEET_KB_SKILL_NAME);
-      const viaPlugin = llm === 'claude' && claudeModResult?.status === 'installed' && claudeModResult.kb?.status === 'installed';
+      const viaPlugin = llm === 'claude' && claudeModResult?.status === 'installed' &&
+        (claudeModResult.kb ? claudeModResult.kb.status === 'installed' : claudeKbBuiltinOnDisk() && claudeKbEnabled(paths)); // no kb: files refreshed without the claude CLI
       let kbSkill: string | null = null;
       try { kbSkill = viaPlugin ? null : fleetKbSkillContent(manifest); } catch (err) {
         console.warn(`  [!] ${FLEET_KB_SKILL_NAME} skill not installed: ${err instanceof Error ? err.message : String(err)}`);

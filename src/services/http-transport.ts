@@ -15,7 +15,7 @@ import { logLine, shortSid } from '../utils/log-helpers.js';
 import { recordShutdown } from './server-lifecycle.js';
 import { getOrCreateMemberAccessSecret, memberAccessSecretMatches, secretsEqual, memberAccessSecretPath, readMemberAccessSecret, MEMBER_SECRET_HEADER } from './member-access-secret.js';
 import { sessionInstructions } from './knowledge/kb-session-instructions.js';
-import { kbConfigPresent } from './knowledge/kb-config.js';
+import { kbUsageRulesWanted } from './knowledge/kb-config.js';
 
 interface Session {
   server: McpServer;
@@ -561,7 +561,7 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
           {
             capabilities: { logging: {}, experimental: { 'claude/channel': {} } },
             // Checked per session, so a KB set up with kb_setup reaches the next session.
-            instructions: sessionInstructions({ memberSession: sessionMemberId !== null, kbConfigured: kbConfigPresent() }),
+            instructions: sessionInstructions({ memberSession: sessionMemberId !== null, rulesWanted: kbUsageRulesWanted() }),
           }
         );
         // Everything this session holds, released exactly once: by an HTTP

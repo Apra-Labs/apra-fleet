@@ -1448,9 +1448,11 @@ install, the node found on PATH for a single-executable build), so a session
 whose PATH has no node still runs it. On Windows the path is written unquoted,
 as its 8.3 short form when it has a space, so sh, Git Bash, PowerShell and
 cmd.exe all run it; with no short form install says so and writes a bare
-`node`. A single-executable build skips fleet-kb when Node.js is not on PATH
-(an update keeps the path an earlier install wrote). Reinstall after moving
-node to a new path.
+`node`. When the stored path is gone because node moved, the hook uses the
+`node` on PATH on Linux and macOS; on Windows it prints nothing. Either way it
+exits 0, so sessions show no hook error; reinstall to store the new path.
+A single-executable build skips fleet-kb when Node.js is not on PATH
+(an update keeps the path an earlier install wrote).
 Its outcome is its own: a failure never affects the mod or the statusLine. The
 summary shows `Claude KB: fleet-kb installed` or `skipped: <reason>`.
 
@@ -1466,10 +1468,11 @@ config exists (see below). So when `fleet-kb@apra` was enabled and there is no
 KB config, install writes an empty one (`{}`, mode 0600) and prints a
 `[!] KB usage rules kept ...` line. It sets nothing: the local KB stays in
 use, and `kb-setup --keep` treats it as no config. From then on every client
-connected to this install gets the rules, not only Claude Code. Nothing is
-written when `FLEET_KB_HOOK` or `APRA_FLEET_KB_RULES` had turned the rules off
-(in the environment, or in the `env` block of Claude's settings), and an
-existing config is never changed. The two copies are kept identical
+connected to this install gets the rules, not only Claude Code (to stop them,
+see below). An existing config is never changed. When `FLEET_KB_HOOK` or
+`APRA_FLEET_KB_RULES` had turned the rules off (in the environment, or in the
+`env` block of Claude's settings), or `fleet-kb@apra` was disabled, install
+turns them off in the server too. The two copies are kept identical
 apart from the interim note. A fingerprint test in the plugin pins this copy's
 content, so any change to it must update the pin, and the same change (and pin)
 goes to the marketplace copy; the test does not read the other copy.
@@ -1492,6 +1495,10 @@ The rules the fleet-kb hook prints reach every provider, not only Claude Code:
    `node scripts/gen-kb-usage-instructions.mjs` into
    `src/services/knowledge/kb-usage-instructions.generated.ts`;
    `tests/kb-usage-instructions.test.ts` fails when it is stale.
+   **To stop the rules** for every client, create an empty file `usage-rules-off` next to that
+   `config.json`; delete it to get them back. New sessions follow it (the stdio server reads it at
+   start). The KB itself keeps working. The hook's switches, such as `FLEET_KB_HOOK`, do not reach
+   the server on their own; the next `apra-fleet install` carries them over.
 2. **No duplicates in Claude Code.** When this build's fleet-kb plugin is installed, its hook
    prints the session's KB scope (and any interim-copy notice) but not the rules, which the
    server already sent.

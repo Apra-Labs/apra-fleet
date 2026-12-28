@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 const PLUGIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SELF = 'tests/sync-fingerprint.test.mjs';
 export const INTERIM_SENTENCE = ' Interim, until apra-fleet ships it built in.';
-const PINNED = '0ff4190e2bf7cc93';
+const PINNED = '7e77f3f820c72973';
 
 function files(dir, base = '') {
   const out = [];

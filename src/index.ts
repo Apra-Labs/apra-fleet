@@ -341,7 +341,7 @@ async function startStdioServer() {
   const { loadOnboardingState, resetSessionFlags } = await import('./services/onboarding.js');
   const { VERBATIM_INSTRUCTIONS } = await import('./onboarding/text.js');
   const { sessionInstructions } = await import('./services/knowledge/kb-session-instructions.js');
-  const { kbConfigPresent } = await import('./services/knowledge/kb-config.js');
+  const { kbUsageRulesWanted } = await import('./services/knowledge/kb-config.js');
   const { getAllAgents: getAgentsForStartup } = await import('./services/registry.js');
   // Pass current member count so upgrade detection works: existing registry + no onboarding.json -> skip banner
   loadOnboardingState(getAgentsForStartup().length);
@@ -364,7 +364,7 @@ async function startStdioServer() {
       capabilities: { logging: {} },
       // The stdio server is only ever the operator's own (member sessions connect over HTTP).
       // Read once: a KB set up later reaches this process on its next start.
-      instructions: sessionInstructions({ memberSession: false, kbConfigured: kbConfigPresent(), base: VERBATIM_INSTRUCTIONS }),
+      instructions: sessionInstructions({ memberSession: false, rulesWanted: kbUsageRulesWanted(), base: VERBATIM_INSTRUCTIONS }),
     },
   );
 
@@ -547,6 +547,8 @@ async function startHttpServer() {
       url: handle.url,
       version: serverVersion,
       startedAt: new Date().toISOString(),
+      // This build can send the KB usage rules: the fleet-kb hook then leaves them to it.
+      sendsKbRules: true,
     }),
   );
 

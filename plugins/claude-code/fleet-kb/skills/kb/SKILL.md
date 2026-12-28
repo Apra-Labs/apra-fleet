@@ -1,6 +1,6 @@
 ---
 name: kb
-description: "How to use apra-fleet's knowledge bank (its kb_* MCP tools) well in an interactive session: when to kb_query, kb_query versus kb_session_prime, how to write a good kb_capture and what never to capture, what to do when an entry is wrong, and what each kb_* error means (E-SELF-NOT-A-REPO, E-SELF-NO-REMOTE, E-KB-HTTP-AUTH and its reasons, E-KB-HTTP-UNREACHABLE, E-KB-HTTP-UNSUPPORTED, E-KB-OFF, E-NO-BASIS, E-BASIS-MISSING-FILES and others). Also explains KB setup and KB scope. Use when the user asks about the knowledge bank, KB recall or capture, a kb_* tool fails, or before capturing an entry."
+description: "Use for apra-fleet knowledge bank work: kb_* recall (kb_query) or capture, KB scope or setup, and any kb_* tool error."
 ---
 
 # Using the apra-fleet knowledge bank

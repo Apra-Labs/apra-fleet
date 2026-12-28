@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 // The KB usage rules apra-fleet sends as MCP server `instructions`: generated
 // from the fleet-kb plugin's rule source (the same rules its Claude Code
@@ -9,6 +9,8 @@ import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 
 import fs, { readFileSync } from 'node:fs';
 import os from 'node:os';
+import net from 'node:net';
+import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -21,7 +23,7 @@ import { sessionRegistry } from '../src/services/session-registry.js';
 import { addAgent } from '../src/services/registry.js';
 import { KB_USAGE_INSTRUCTIONS, KB_USAGE_RULES_VERSION } from '../src/services/knowledge/kb-usage-instructions.generated.js';
 import { sessionInstructions } from '../src/services/knowledge/kb-session-instructions.js';
-import { KB_CONFIG_PATH } from '../src/services/knowledge/kb-config.js';
+import { KB_CONFIG_PATH, KB_USAGE_RULES_OFF_PATH } from '../src/services/knowledge/kb-config.js';
 import { makeTestAgent, backupAndResetRegistry, restoreRegistry, memberSecretRequestInit } from './test-helpers.js';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -47,24 +49,29 @@ describe('KB usage instructions text', () => {
   });
 
   it('sessionInstructions: base then the rules for a full-scope session with a KB config; the base alone, or nothing, otherwise', () => {
-    expect(sessionInstructions({ memberSession: false, kbConfigured: true })).toBe(KB_USAGE_INSTRUCTIONS);
-    expect(sessionInstructions({ memberSession: false, kbConfigured: true, base: 'B' })).toBe(`B\n\n${KB_USAGE_INSTRUCTIONS}`);
-    expect(sessionInstructions({ memberSession: false, kbConfigured: false, base: 'B' })).toBe('B');
-    expect(sessionInstructions({ memberSession: false, kbConfigured: false })).toBeUndefined();
-    expect(sessionInstructions({ memberSession: true, kbConfigured: true, base: 'B' })).toBe('B');
-    expect(sessionInstructions({ memberSession: true, kbConfigured: true })).toBeUndefined();
+    expect(sessionInstructions({ memberSession: false, rulesWanted: true })).toBe(KB_USAGE_INSTRUCTIONS);
+    expect(sessionInstructions({ memberSession: false, rulesWanted: true, base: 'B' })).toBe(`B\n\n${KB_USAGE_INSTRUCTIONS}`);
+    expect(sessionInstructions({ memberSession: false, rulesWanted: false, base: 'B' })).toBe('B');
+    expect(sessionInstructions({ memberSession: false, rulesWanted: false })).toBeUndefined();
+    expect(sessionInstructions({ memberSession: true, rulesWanted: true, base: 'B' })).toBe('B');
+    expect(sessionInstructions({ memberSession: true, rulesWanted: true })).toBeUndefined();
   });
 });
 
 // The built stdio server as a client starts it: its gate is wired in src/index.ts.
 describe('KB usage instructions over stdio', { timeout: 60_000 }, () => {
-  it.each([[false], [true]])('KB config present: %s decides whether the rules follow the server text', async (configured) => {
+  it.each([
+    ['no KB config', false, false, false],
+    ['a KB config', true, false, true],
+    ['a KB config, rules turned off', true, true, false],
+  ])('%s: the rules follow the server text only when wanted', async (_case, configured, off, sent) => {
     const entry = path.join(ROOT, 'dist', 'index.js');
     expect(fs.existsSync(entry), 'dist/ missing -- run npm run build first').toBe(true);
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-kb-stdio-'));
     const data = path.join(home, '.apra-fleet', 'data');
     fs.mkdirSync(path.join(data, 'knowledge'), { recursive: true });
     if (configured) fs.writeFileSync(path.join(data, 'knowledge', 'config.json'), '{}');
+    if (off) fs.writeFileSync(path.join(data, 'knowledge', 'usage-rules-off'), '');
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
     Object.assign(env, { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, APRA_FLEET_DATA_DIR: data, NODE_ENV: 'test' });
@@ -73,10 +80,32 @@ describe('KB usage instructions over stdio', { timeout: 60_000 }, () => {
       await client.connect(new StdioClientTransport({ command: process.execPath, args: [entry, 'run', '--transport', 'stdio'], env, stderr: 'ignore' }));
       const text = client.getInstructions() ?? '';
       expect(text).not.toBe('');
-      expect(text.endsWith(KB_USAGE_INSTRUCTIONS)).toBe(configured);
-      if (!configured) expect(text).not.toContain('kb_query');
+      expect(text.endsWith(KB_USAGE_INSTRUCTIONS)).toBe(sent);
+      if (!sent) expect(text).not.toContain('kb_query');
     } finally {
       await client.close().catch(() => {});
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+});
+
+describe('the running HTTP server tells the fleet-kb hook that it sends the rules', { timeout: 60_000 }, () => {
+  it('in server.json, read by the hook\'s own check', async () => {
+    const hook = await import(pathToFileURL(path.join(ROOT, 'plugins', 'claude-code', 'fleet-kb', 'hooks', 'session-start.mjs')).href);
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-kb-http-'));
+    const data = path.join(home, 'data');
+    const port = await new Promise<number>((resolve) => {
+      const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => resolve(p)); });
+    });
+    const child = spawn(process.execPath, [path.join(ROOT, 'dist', 'index.js'), 'run'], {
+      env: { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, APRA_FLEET_DATA_DIR: data, APRA_FLEET_PORT: String(port), NODE_ENV: 'test' },
+      stdio: 'ignore', windowsHide: true,
+    });
+    try {
+      expect(hook.runningServerSendsRules(data)).toBe(false);
+      await vi.waitFor(() => expect(hook.runningServerSendsRules(data)).toBe(true), { timeout: 40_000, interval: 100 });
+    } finally {
+      if (child.exitCode === null) { child.kill('SIGKILL'); await new Promise((r) => child.once('exit', r)); }
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
@@ -151,6 +180,16 @@ describe('KB usage instructions over HTTP', { timeout: 30_000 }, () => {
     expect(await connect()).toBeUndefined();
     setKbConfig(true);
     expect(await connect()).toBe(KB_USAGE_INSTRUCTIONS);
+  });
+
+  it('a full-scope session receives none while the rules are turned off, and gets them again after', async () => {
+    fs.writeFileSync(KB_USAGE_RULES_OFF_PATH, '');
+    try {
+      expect(await instructionsFor()).toBeUndefined();
+    } finally {
+      fs.rmSync(KB_USAGE_RULES_OFF_PATH, { force: true });
+    }
+    expect(await instructionsFor()).toBe(KB_USAGE_INSTRUCTIONS);
   });
 
   it('a ?member= session receives none', async () => {

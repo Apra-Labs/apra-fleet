@@ -221,6 +221,11 @@ export function claudeModRegistered(paths: ProviderInstallConfig): boolean {
   return hasKey(readConfig(paths).enabledPlugins, CLAUDE_MOD_ID);
 }
 
+/** True when Claude's user settings have the built-in fleet-kb enabled. */
+export function claudeKbEnabled(paths: ProviderInstallConfig): boolean {
+  return readConfig(paths).enabledPlugins?.[CLAUDE_KB_ID] === true;
+}
+
 /** True when Claude's user settings list the interim marketplace copy of fleet-kb. */
 export function claudeKbInterimInstalled(paths: ProviderInstallConfig): boolean {
   return hasKey(readConfig(paths).enabledPlugins, CLAUDE_KB_INTERIM_ID);
@@ -235,10 +240,13 @@ export function claudeKbInterimEnabled(paths: ProviderInstallConfig): boolean {
 /**
  * True when the user turned the fleet-kb hook's rules off, in this environment
  * or in the env block of Claude's user settings: the switches of hookMode in
- * the plugin's hooks/session-start.mjs (FLEET_KB_HOOK, APRA_FLEET_KB_RULES).
+ * the plugin's hooks/session-start.mjs (FLEET_KB_HOOK, APRA_FLEET_KB_RULES), or
+ * the interim plugin disabled.
  */
 export function claudeKbRulesOff(paths: ProviderInstallConfig, env: NodeJS.ProcessEnv = process.env): boolean {
-  const settingsEnv = readConfig(paths).env as Record<string, unknown> | undefined;
+  const settings = readConfig(paths);
+  if (settings.enabledPlugins?.[CLAUDE_KB_INTERIM_ID] === false) return true;
+  const settingsEnv = settings.env as Record<string, unknown> | undefined;
   return [env, settingsEnv ?? {}].some((e) =>
     /^off$/i.test(String(e.APRA_FLEET_KB_RULES ?? '')) ||
     ['off', '0', 'false', 'no', 'scope-only'].includes(String(e.FLEET_KB_HOOK ?? '').trim().toLowerCase()));
@@ -285,6 +293,8 @@ export function installClaudeMod(
     alreadyRegistered?: boolean; kbFiles?: Array<{ relPath: string; content: Buffer | string }>; kbInterimInstalled?: boolean;
     /** The node the fleet-kb hook runs with (install's kbHookRuntime); undefined: the node on PATH. */
     kbHookRuntime?: string | null;
+    /** Runs once the files are on disk, before any claude CLI step (so before the interim copy is removed). */
+    onFilesWritten?: () => void;
   } = {},
 ): ClaudeModResult {
   const runtime = files.filter((f) => isClaudeModRuntimeFile(f.relPath));
@@ -308,13 +318,15 @@ export function installClaudeMod(
     writePluginFolder(path.join(dir, CLAUDE_MOD_PLUGIN), runtime);
     // A build without fleet-kb leaves no stale copy behind.
     if (kbPackaged) writePluginFolder(path.join(dir, CLAUDE_KB_PLUGIN), kbRuntime);
-    else fs.rmSync(path.join(dir, CLAUDE_KB_PLUGIN), { recursive: true, force: true });
+    else removePluginFolder(path.join(dir, CLAUDE_KB_PLUGIN));
     fs.mkdirSync(path.join(dir, '.claude-plugin'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.claude-plugin', 'marketplace.json'),
       claudeModMarketplaceJson(kbPackaged ? [CLAUDE_MOD_PLUGIN, CLAUDE_KB_PLUGIN] : [CLAUDE_MOD_PLUGIN]));
   } catch (err) {
     return { status: 'skipped', reason: `could not write ${dir}: ${(err as Error).message}` };
   }
+
+  opts.onFilesWritten?.();
 
   if (!claude) {
     return { status: 'installed', dir, note: "already registered; files refreshed (the 'claude' CLI was not found on PATH)" };
@@ -341,9 +353,17 @@ function hasManifest(files: Array<{ relPath: string }>): boolean {
   return files.some((f) => f.relPath.replace(/\\/g, '/') === '.claude-plugin/plugin.json');
 }
 
+/**
+ * Delete a plugin folder, retrying for up to about 5 s: a scanner or indexer can
+ * hold a file open for a moment on Windows, and giving up leaves it half deleted.
+ */
+function removePluginFolder(dir: string): void {
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
 /** Replace one plugin folder with `files`; clearing first drops files a newer version no longer ships. */
 function writePluginFolder(pluginDir: string, files: Array<{ relPath: string; content: Buffer | string }>): void {
-  fs.rmSync(pluginDir, { recursive: true, force: true });
+  removePluginFolder(pluginDir);
   for (const f of files) {
     const dest = path.join(pluginDir, ...f.relPath.replace(/\\/g, '/').split('/'));
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -410,7 +430,7 @@ export function uninstallClaudeMod(paths: ProviderInstallConfig, dryRun: boolean
     }
   }
 
-  if (onDisk) fs.rmSync(dir, { recursive: true, force: true });
+  if (onDisk) removePluginFolder(dir);
 
   // Re-read: the claude CLI above edits the same settings file.
   const after = readConfig(paths);

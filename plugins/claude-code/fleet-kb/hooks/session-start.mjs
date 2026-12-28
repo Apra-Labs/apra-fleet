@@ -21,10 +21,14 @@
 // Code's user settings, the marketplace copy then prints only the notice (3);
 // when its files are there but it is not enabled, the scope only. Without a KB
 // config the server sends no rules, so the marketplace copy prints them itself.
+// A running server that sends the rules also says so in server.json
+// (sendsKbRules), for when the built-in copy was never laid out. While the file
+// <data dir>/knowledge/usage-rules-off exists, neither the server nor this hook
+// gives the rules.
 //
 // It makes no network call, reads no fleet config or secret (only the fleet
 // server's server.json and the enabledPlugins of Claude Code's settings.json;
-// of the KB config it checks only that the file exists),
+// of the KB config and usage-rules-off it checks only that the file exists),
 // and never prints a raw remote URL (only the normalised `host/path`, which
 // carries no credentials). It always exits 0 and prints nothing on any failure.
 // It waits at most 2 s for stdin and runs at most two git calls of 1.5 s each,
@@ -355,6 +359,11 @@ export function kbConfigured(dataDir) {
   return fs.existsSync(path.join(dataDir, 'knowledge', 'config.json'));
 }
 
+/** True when the user turned the rules off for every client (the server checks the same file). */
+export function kbRulesOff(dataDir) {
+  return fs.existsSync(path.join(dataDir, 'knowledge', 'usage-rules-off'));
+}
+
 /** [major, minor, patch] of an apra-fleet version such as v0.4.6_abc123, or undefined. */
 export function parseFleetVersion(value) {
   const m = /^v?(\d+)\.(\d+)\.(\d+)(?:_[0-9A-Za-z]+)?$/.exec(String(value ?? '').trim());
@@ -378,6 +387,20 @@ export function pidAlive(pid) {
   }
 }
 
+function readServerInfo(dataDir) {
+  return JSON.parse(fs.readFileSync(path.join(dataDir, 'server.json'), 'utf8'));
+}
+
+/** True when the running apra-fleet server says it sends the rules. */
+export function runningServerSendsRules(dataDir) {
+  try {
+    const info = readServerInfo(dataDir);
+    return info?.sendsKbRules === true && pidAlive(info.pid);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The version of the running apra-fleet server when it is below 0.4.6, else
  * undefined. Every apra-fleet server from 0.4.4 on records its pid and version
@@ -387,7 +410,7 @@ export function pidAlive(pid) {
  */
 export function fleetTooOld(dataDir) {
   try {
-    const info = JSON.parse(fs.readFileSync(path.join(dataDir, 'server.json'), 'utf8'));
+    const info = readServerInfo(dataDir);
     if (!pidAlive(info?.pid)) return undefined;
     const v = parseFleetVersion(info.version);
     return v && below(v, MIN_FLEET_VERSION) ? String(info.version) : undefined;
@@ -456,10 +479,10 @@ export function builtinEnabled(env = process.env, home = os.homedir()) {
 /**
  * True when the apra-fleet install here sends the rules as MCP server
  * instructions: it has a KB config, and its build is one that sends them (only
- * such a build lays out the built-in copy, enabled or not).
+ * such a build lays out the built-in copy, enabled or not, or says so in server.json).
  */
 export function serverSendsRules(pluginRoot, home, dataDir) {
-  return kbConfigured(dataDir) && (isBuiltinCopy(pluginRoot, home) || builtinInstalled(home));
+  return kbConfigured(dataDir) && (isBuiltinCopy(pluginRoot, home) || builtinInstalled(home) || runningServerSendsRules(dataDir));
 }
 
 /**
@@ -507,9 +530,9 @@ export function buildOutput(input, env = process.env, deps = {}, format = 'claud
   const say = (context) => (context
     ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } })
     : '');
-  const serverRules = serverSendsRules(pluginRoot, home, dataDir);
-  // apra-fleet's own copy is installed and enabled, and the server sends the rules: this copy only says it can go.
-  const notice = serverRules ? interimNotice(pluginRoot, home, env) : undefined;
+  const noRulesHere = kbRulesOff(dataDir) || serverSendsRules(pluginRoot, home, dataDir);
+  // apra-fleet's own copy is installed and enabled, and the rules are not this copy's to give: it only says it can go.
+  const notice = noRulesHere ? interimNotice(pluginRoot, home, env) : undefined;
   if (notice) return say(notice);
   const old = fleetTooOld(dataDir);
   if (old) {
@@ -521,8 +544,8 @@ export function buildOutput(input, env = process.env, deps = {}, format = 'claud
   const dir = env.CLAUDE_PROJECT_DIR || (typeof input?.cwd === 'string' ? input.cwd : '') || process.cwd();
   const gitPath = deps.gitPath !== undefined ? deps.gitPath : findGit(env);
   const git = deps.git || ((folder, args, opts) => runGit(gitPath, folder, args, opts));
-  // The server already sends the rules: say only the scope, never the rules twice.
-  const effective = mode === 'full' && serverRules ? 'scope-only' : mode;
+  // The server already sends the rules, or the user turned them off: say only the scope.
+  const effective = mode === 'full' && noRulesHere ? 'scope-only' : mode;
   return say(renderContext(resolveScope(dir, git), { mode: effective }));
 }
 

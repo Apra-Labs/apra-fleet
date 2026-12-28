@@ -69,11 +69,27 @@ export function kbConfigPresent(): boolean {
   return fs.existsSync(KB_CONFIG_PATH);
 }
 
+/** While this file exists, the server sends no KB usage rules, to any client. Its content is not read. */
+export const KB_USAGE_RULES_OFF_PATH = path.join(FLEET_DIR, 'knowledge', 'usage-rules-off');
+
+/** Whether sessions get the KB usage rules: this install has a KB config and nobody turned the rules off. */
+export function kbUsageRulesWanted(): boolean {
+  return kbConfigPresent() && !fs.existsSync(KB_USAGE_RULES_OFF_PATH);
+}
+
+/** Turn the KB usage rules off. Returns false when they already were. Throws when the file cannot be written. */
+export function turnKbUsageRulesOff(): boolean {
+  if (fs.existsSync(KB_USAGE_RULES_OFF_PATH)) return false;
+  fs.mkdirSync(path.dirname(KB_USAGE_RULES_OFF_PATH), { recursive: true });
+  fs.writeFileSync(KB_USAGE_RULES_OFF_PATH, 'The apra-fleet server sends no KB usage rules while this file exists. Delete it to get them again.\n');
+  return true;
+}
+
 /**
  * Write an empty KB config ({}, mode 0600) when there is none; never touches an
  * existing one. It sets nothing, so every reader answers as for no config (the
  * local sqlite KB; kbConfigMatch: 'missing'); it only marks this install as
- * using the KB, which is what kbConfigPresent() gates the KB usage rules on.
+ * using the KB, which kbUsageRulesWanted() needs before the rules are sent.
  * Returns false when a config was already there. Throws when
  * the file cannot be written.
  */

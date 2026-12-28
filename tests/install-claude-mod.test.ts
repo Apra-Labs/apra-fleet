@@ -12,6 +12,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { applyIsolatedHome } from './helpers/isolated-home.mjs';
 
 const iso = await applyIsolatedHome('apra-fleet-claude-mod-');
@@ -214,6 +215,27 @@ describe('install --llm claude: fleet-status mod', () => {
     expect(out).toContain('already registered; files refreshed');
   });
 
+  // A scanner or indexer can hold a file for a moment; Windows refuses the delete meanwhile.
+  it.runIf(process.platform === 'win32')('a plugin file locked for a moment does not stop the refresh', async () => {
+    fakeClaude();
+    await runClaudeInstall();
+    const held = path.join(PLUGINS_DIR, 'fleet-status', 'hooks', 'register.tsx');
+    const files = Object.entries(testManifest().claudePlugins).filter(([k]) => k.startsWith('fleet-status/'))
+      .map(([k, v]) => ({ relPath: k.slice('fleet-status/'.length), content: fs.readFileSync(path.resolve(__dirname, '..', v as string)) }));
+    const holder = spawn('powershell.exe', ['-NoProfile', '-Command',
+      `$f=[IO.File]::Open('${held}','Open','Read','None'); [Console]::Out.WriteLine('held'); Start-Sleep -Milliseconds 700; $f.Close()`],
+    { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      await new Promise((r) => holder.stdout!.once('data', r));
+      expect(() => fs.openSync(held, 'r')).toThrow(); // really held
+      // Called directly: a whole install takes long enough for the lock to be gone.
+      expect(mod.installClaudeMod(files)).toMatchObject({ status: 'installed' });
+      expect(fs.existsSync(held)).toBe(true);
+    } finally {
+      holder.kill();
+    }
+  });
+
   it('old claude (plugin subcommand fails): keeps the statusLine and reports the failing command', async () => {
     writeSettings({ statusLine: OUR_STATUSLINE() });
     const calls = fakeClaude({ fail: (a) => a[0] === 'plugin' });
@@ -295,7 +317,7 @@ describe('install --llm claude: fleet-kb', () => {
     const installed = JSON.parse(fs.readFileSync(path.join(PLUGINS_DIR, 'fleet-kb', 'hooks', 'hooks.json'), 'utf-8'));
     const commands = installed.hooks.SessionStart.flatMap((e: any) => e.hooks.map((h: any) => h.command));
     const word = install.kbHookNodeWord(process.execPath)!;
-    expect(commands).toEqual([`${word} "\${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs"`]);
+    expect(commands).toEqual([install.kbHookCommand(word, '"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs"')]);
     for (const c of commands) expect(c).not.toMatch(/^node\b/);
     if (process.platform === 'win32') expect(commands[0]).not.toMatch(/^"/); // PowerShell would read a string
     // An update run with no node to resolve keeps the installed word, never a bare node.
@@ -307,6 +329,27 @@ describe('install --llm claude: fleet-kb', () => {
 
   describe('interim fleet-kb@apra enabled, no KB config: the KB rules survive the upgrade', () => {
     const KB_CONFIG = () => path.join(FLEET_BASE, 'data', 'knowledge', 'config.json');
+    const RULES_OFF = () => path.join(FLEET_BASE, 'data', 'knowledge', 'usage-rules-off');
+
+    it('the config is written before the interim copy is uninstalled, so a stopped install loses nothing', async () => {
+      writeSettings({ enabledPlugins: { 'fleet-kb@apra': true } });
+      let atUninstall: boolean | undefined;
+      fakeClaude({ fail: (a) => { if (a[2] === 'fleet-kb@apra') atUninstall = fs.existsSync(KB_CONFIG()); return false; } });
+      await runClaudeInstall();
+      expect(atUninstall).toBe(true);
+      expect(fs.existsSync(RULES_OFF())).toBe(false);
+    });
+
+    it('rules turned off with a KB config present: the server sends none after the upgrade, also when only codex is installed', async () => {
+      fs.mkdirSync(path.dirname(KB_CONFIG()), { recursive: true });
+      fs.writeFileSync(KB_CONFIG(), JSON.stringify({ provider: 'sqlite' }));
+      for (const settings of [{ env: { FLEET_KB_HOOK: 'scope-only' } }, { enabledPlugins: { 'fleet-kb@apra': false } }]) {
+        fs.rmSync(RULES_OFF(), { force: true });
+        writeSettings(settings);
+        expect(install.keepKbRulesOff()).toBe(true);
+        expect(await fullScopeInstructions()).toBeUndefined();
+      }
+    });
 
     async function fullScopeInstructions(): Promise<string | undefined> {
       const { createHttpTransport } = await import('../src/services/http-transport.js');
@@ -357,6 +400,10 @@ describe('install --llm claude: fleet-kb', () => {
         const out = await runClaudeInstall();
         expect(fs.existsSync(KB_CONFIG())).toBe(false);
         expect(out).not.toContain('KB usage rules kept');
+        expect(out).toContain(`[!] KB usage rules stay off, as you had set for fleet-kb in Claude Code: wrote ${RULES_OFF()}`);
+        // A KB set up later does not bring them either.
+        fs.writeFileSync(KB_CONFIG(), '{}');
+        expect(await fullScopeInstructions()).toBeUndefined();
       } finally {
         vi.unstubAllEnvs();
       }

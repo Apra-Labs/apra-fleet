@@ -502,6 +502,13 @@ describe('packaging', () => {
 describe('skill (version-neutral)', () => {
   const skill = fs.readFileSync(path.join(PLUGIN, 'skills', 'kb', 'SKILL.md'), 'utf8');
 
+  test('the description, which every session carries, stays one short sentence', () => {
+    const description = /^description: "(.*)"$/m.exec(skill)[1];
+    assert.ok(description.length <= 150, `${description.length} chars`);
+    assert.match(description, /knowledge bank/);
+    assert.match(description, /kb_\*/);
+  });
+
   // The reason words of E-KB-HTTP-AUTH: four from fleet 0.4.6, three added later
   // (KbHttpAuthReason in src/services/knowledge/http-provider.ts).
   const AUTH_REASONS = ['missing', 'expired', 'unreadable', 'rejected', 'policy-deny', 'member-not-allowed', 'live-secret-failed'];
@@ -728,6 +735,34 @@ describe('marketplace copy beside the copy apra-fleet installs', () => {
     fullRules('built-in copy enabled');
     setEnabled(home, false);
     fullRules('built-in copy not enabled');
+  });
+
+  test('no built-in copy, but a running server that sends the rules: the marketplace copy says the scope only', () => {
+    const home = mkdir('home-server-only');
+    const data = withKbConfig(mkdir('fleet-data-server-only'));
+    const text = () => contextOf(build({ cwd: dirs.repo }, cleanEnv({ APRA_FLEET_DATA_DIR: data }), { pluginRoot: interimRoot(), home }));
+    const server = (info) => fs.writeFileSync(path.join(data, 'server.json'), JSON.stringify(info));
+    server({ pid: process.pid, version: 'v0.4.7', sendsKbRules: true });
+    assert.match(text(), /^KB scope for this session: /m);
+    assert.doesNotMatch(text(), /^[1-6]\. /m);
+    server({ pid: process.pid, version: 'v0.4.6' }); // a build that sends none
+    assert.match(text(), /^2\. Recall/m);
+    server({ pid: deadPid(), version: 'v0.4.7', sendsKbRules: true }); // left behind by a crash
+    assert.match(text(), /^2\. Recall/m);
+  });
+
+  test('knowledge/usage-rules-off: no copy prints the rules, with or without a KB config', () => {
+    const home = mkdir('home-rules-off');
+    const builtinRoot = path.join(builtinPluginsDir(home), 'fleet-kb');
+    for (const data of [withKbConfig(mkdir('fleet-data-off')), mkdir('fleet-data-off-no-kb')]) {
+      fs.mkdirSync(path.join(data, 'knowledge'), { recursive: true });
+      fs.writeFileSync(path.join(data, 'knowledge', 'usage-rules-off'), '');
+      const env = cleanEnv({ APRA_FLEET_DATA_DIR: data });
+      const text = contextOf(build({ cwd: dirs.repo }, env, { pluginRoot: interimRoot(), home }));
+      assert.match(text, /^KB scope for this session: /m);
+      assert.doesNotMatch(text, /^[1-6]\. /m);
+      assert.doesNotMatch(build({ cwd: dirs.repo }, env, { pluginRoot: builtinRoot, home }), /Recall/);
+    }
   });
 
   test('built-in files present but not enabled: the interim copy says the scope, and no rules since the server sends them', () => {

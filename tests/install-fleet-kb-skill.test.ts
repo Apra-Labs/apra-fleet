@@ -15,6 +15,8 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { applyIsolatedHome } from './helpers/isolated-home.mjs';
 
 const iso = await applyIsolatedHome('apra-fleet-kb-skill-');
@@ -134,6 +136,19 @@ describe('install: fleet-kb skill for every provider', () => {
     expect(fs.existsSync(path.join(config.FLEET_BASE, 'claude-plugins', 'fleet-kb', 'skills', 'kb', 'SKILL.md'))).toBe(true);
   });
 
+  it('claude refreshed without its CLI on PATH: the enabled plugin still counts, no second copy', async () => {
+    process.env.APRA_FLEET_ENABLE_CLAUDE_MOD_STEP = '1';
+    fakeClaude();
+    await runInstall('claude');
+    const settingsFile = config.getProviderInstallConfig('claude').settingsFile;
+    const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf-8'));
+    settings.enabledPlugins = { 'fleet-status@apra-fleet-local': true, 'fleet-kb@apra-fleet-local': true };
+    fs.writeFileSync(settingsFile, JSON.stringify(settings));
+    mod._setClaudeModDeps({ resolveClaude: () => null });
+    await runInstall('claude');
+    expect(fs.existsSync(path.dirname(skillFile('claude')))).toBe(false);
+  });
+
   it('claude and codex in one install: the plugin replaces only claude\'s copy, codex still gets its own', async () => {
     process.env.APRA_FLEET_ENABLE_CLAUDE_MOD_STEP = '1';
     fakeClaude();
@@ -175,19 +190,51 @@ describe('agy: fleet-kb SessionStart hook', () => {
   it('the command runs the resolved node, never a bare one: npm install -> process.execPath, single executable -> node from PATH', () => {
     const script = '/h/.apra-fleet/hooks/fleet-kb-session-start.mjs';
     expect(install.agyKbHookCommand(install.kbHookNodeWord('/usr/local/bin/node', 'linux')!, script))
-      .toBe(`"/usr/local/bin/node" "${script}" --format=agy`);
+      .toMatch(new RegExp(`^"/usr/local/bin/node" "${script}" --format=agy `));
     // Windows: never a quoted first word (PowerShell, cmd /c); a path with a space goes as its 8.3 short form.
     const short = (p: string) => (p === 'C:\\Program Files\\nodejs\\node.exe' ? 'C:\\PROGRA~1\\nodejs\\node.exe' : null);
     expect(install.kbHookNodeWord('C:\\Program Files\\nodejs\\node.exe', 'win32', short)).toBe('C:/PROGRA~1/nodejs/node.exe');
     expect(install.kbHookNodeWord('C:\\nodejs\\node.exe', 'win32', () => { throw new Error('not called'); })).toBe('C:/nodejs/node.exe');
     expect(install.kbHookNodeWord('C:\\Program Files\\nodejs\\node.exe', 'win32', () => null)).toBeNull();
     expect(install.kbHookNodeWord('C:\\Program Files\\nodejs\\node.exe', 'win32', () => 'C:\\Program Files\\x')).toBeNull();
-    expect(install.agyKbHookCommand('C:/PROGRA~1/nodejs/node.exe', 'C:\\h\\hook.mjs')).toBe('C:/PROGRA~1/nodejs/node.exe "C:/h/hook.mjs" --format=agy');
+    expect(install.kbHookNodeWord('C:\\a,b\\node.exe', 'win32', () => null)).toBeNull(); // a comma splits the word in cmd and PowerShell
+    expect(install.kbHookNodeWord('/opt/$x/node', 'linux')).toBe('"/opt/\\$x/node"');
+    expect(install.agyKbHookCommand('C:/PROGRA~1/nodejs/node.exe', 'C:\\h\\hook.mjs', 'win32')).toBe('C:/PROGRA~1/nodejs/node.exe "C:/h/hook.mjs" --format=agy ; exit 0');
+    expect(install.agyKbHookCommand('"/n"', '/h.mjs', 'linux')).toBe('"/n" "/h.mjs" --format=agy || node "/h.mjs" --format=agy || exit 0');
     install._setSeaOverride(false);
     expect(install.kbHookRuntime()).toBe(process.execPath);
     install._setSeaOverride(true);
     mod._setClaudeModDeps({ resolveNode: () => '/opt/node/bin/node' });
     expect(install.kbHookRuntime()).toBe('/opt/node/bin/node');
+  });
+
+  it('node moved after install: the command exits 0 in every shell, and on POSIX runs the node on PATH', () => {
+    const probe = path.join(os.tmpdir(), `kb hook probe ${process.pid}.mjs`);
+    fs.writeFileSync(probe, "process.stdout.write('ran')");
+    const args = `"${probe.replace(/\\/g, '/')}"`;
+    const run = (file: string, argv: string[], extra = {}) => spawnSync(file, argv, { encoding: 'utf8', windowsHide: true, timeout: 30_000, ...extra });
+    try {
+      if (process.platform === 'win32') {
+        const shells = (cmd: string) => [
+          run('powershell.exe', ['-NoProfile', '-Command', cmd]),
+          run('cmd.exe', ['/d', '/s', '/c', `"${cmd}"`], { windowsVerbatimArguments: true }),
+        ];
+        const here = install.kbHookNodeWord(process.execPath) ?? 'node';
+        for (const r of shells(install.kbHookCommand(here, args))) expect([r.status, r.stdout.trim()]).toEqual([0, 'ran']);
+        const [ps] = shells(install.kbHookCommand('C:/gone/node.exe', args));
+        expect([ps.status, ps.stdout.trim()]).toEqual([0, '']);
+      } else {
+        const PATH = `${path.dirname(process.execPath)}:${process.env.PATH}`;
+        const sh = (cmd: string, env: Record<string, string>) => run('/bin/sh', ['-c', cmd], { env });
+        expect(sh(install.kbHookCommand(`"${process.execPath}"`, args), { PATH }).stdout).toBe('ran'); // once
+        const moved = sh(install.kbHookCommand('"/gone/node"', args), { PATH });
+        expect([moved.status, moved.stdout]).toEqual([0, 'ran']);
+        const none = sh(install.kbHookCommand('"/gone/node"', args), { PATH: '/nowhere' });
+        expect([none.status, none.stdout]).toEqual([0, '']);
+      }
+    } finally {
+      fs.rmSync(probe, { force: true });
+    }
   });
 
   it('npm install without node on PATH: still installed, run by the node install runs on', async () => {
