@@ -453,13 +453,45 @@ describe('the start while the server runs fails', () => {
     expect(cloud.writes).toEqual([]);
   });
 
+  it.each([['the switch goes off', true], ['the credential file is busy once', false]])('%s right at the take-over: no take-over, and nothing goes up after it', async (_what, off) => {
+    const detach = path.join(FLEET_DIR, 'cloud-detached-secrets.json');
+    fs.writeFileSync(detach, '{"version":1,"detached":[]}');
+    addAgent({ id: 'id-alice', friendlyName: 'alice', agentType: 'local', workFolder: path.join(FLEET_DIR, 'alice'), createdAt: new Date().toISOString(), gitRepos: ['https://github.com/acme/shop'] } as Agent);
+    await start();
+    join();
+    switchOnInFile();
+    // The take-over looks at this file first; the member went up before that.
+    const real = fs.readFileSync;
+    let hit = 0;
+    let fail = false;
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((f: never, ...a: never[]) => {
+      if (String(f) === detach && cloud.writes.some((w) => w.route === 'members') && hit++ === 0) {
+        if (off) fs.writeFileSync(CONFIG, JSON.stringify({ cloud: { deviceSync: false } })); else fail = true;
+      }
+      if (fail && String(f) === HUB_CREDENTIALS_PATH) { fail = false; throw Object.assign(new Error('busy'), { code: 'EBUSY' }); }
+      return (real as (...x: never[]) => unknown)(f, ...a);
+    }) as typeof fs.readFileSync);
+    await beat();
+    await until(() => logs.some((l) => /could not start|switched off while|started while/.test(l)));
+    expect(hit).toBeGreaterThan(0);
+    expect(running()).toBe(false);
+    expect(logs.some((l) => l.includes('not started this time'))).toBe(true);
+    expect(cloud.writes.map((w) => w.route)).toEqual(['members']);
+    expect(valueNow()).toBe('fake-local');
+  });
+
   it('a detached secret stays detached when its file cannot be read for a moment', () => {
     const file = path.join(FLEET_DIR, 'cloud-detached-secrets.json');
     fs.writeFileSync(file, JSON.stringify({ version: 1, detached: [{ name: NAME, id: 'c1', at: 1 }] }));
     busy('cloud-detached-secrets.json', 1);
+    const entry = { id: 'c1', name: NAME, kind: 'static', valueVersion: 1, updatedAt: 1, expiresAt: null, networkPolicy: 'allow', deviceLinked: true, members: [] } as never;
     const store = new CloudSecretStore();
-    store.applyManifest([{ id: 'c1', name: NAME, kind: 'static', valueVersion: 1, updatedAt: 1, expiresAt: null, networkPolicy: 'allow', deviceLinked: true, members: [] } as never]);
+    store.applyManifest([entry]);
     expect(store.lookup(NAME).status).toBe('none');
+    // Known already: its value is not even asked for while the file cannot be read.
+    vi.mocked(fs.readFileSync).mockRestore();
+    busy('cloud-detached-secrets.json', 1);
+    expect(store.applyManifest([entry])).toEqual([]);
     expect(JSON.parse(fs.readFileSync(file, 'utf-8')).detached).toHaveLength(1);
   });
 
