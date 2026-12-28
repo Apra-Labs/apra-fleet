@@ -6,11 +6,9 @@ import { logLine } from '../utils/log-helpers.js';
 
 /** A caller passing `confirm` is told the rule, not given a bare enum error. */
 export const networkPolicySchema = z.enum(['allow', 'deny'], {
-  errorMap: (_issue, ctx) => ({
-    message: ctx.data === 'confirm'
-      ? 'network_policy is allow or deny; a stored confirm reads as allow.'
-      : ctx.defaultError,
-  }),
+  error: (issue) => issue.input === 'confirm'
+    ? 'network_policy is allow or deny; a stored confirm reads as allow.'
+    : undefined, // zod's own wording
 });
 
 export const credentialStoreSetSchema = z.object({

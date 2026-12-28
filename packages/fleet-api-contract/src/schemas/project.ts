@@ -24,7 +24,14 @@ export const CreateProjectRequestSchema = z.object({
 });
 export type CreateProjectRequest = z.infer<typeof CreateProjectRequestSchema>;
 
-export const UpdateProjectRequestSchema = CreateProjectRequestSchema.partial();
+// No defaults here: an omitted field means "leave it as it is", and zod 4 fills
+// in the default of an omitted optional field, so partial() of the create
+// schema would clear desc and members.
+export const UpdateProjectRequestSchema = z.object({
+  name: z.string().min(1).optional(),
+  desc: z.string().optional(),
+  members: z.array(z.string()).optional(),
+});
 export type UpdateProjectRequest = z.infer<typeof UpdateProjectRequestSchema>;
 
 export const AddProjectMemberRequestSchema = z.object({

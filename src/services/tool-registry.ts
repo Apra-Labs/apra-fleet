@@ -10,6 +10,7 @@ import { readKbToolProfileFromDisk } from './knowledge/kb-config.js';
 import { FULL_KB_TOOL_PROFILE, kbToolAllowedByProfile, type KbToolProfile } from './kb-tool-profile.js';
 import { logWarn } from '../utils/log-helpers.js';
 import { createToolLoader } from './tool-loader.js';
+import { advertiseToolSchema } from './tool-json-schema.js';
 import { deviceUsesCloud } from './cloud-joined.js';
 import { getAllAgents } from './registry.js';
 import { recordToolError } from './error-registry.js';
@@ -61,6 +62,25 @@ function scopeGatedServer(base: McpServer, scope: ToolScope): McpServer {
 }
 
 /**
+ * Wrap the server so tools/list shows every tool registered below with this
+ * repo's JSON Schema rules (src/services/tool-json-schema.ts). Registration
+ * itself is forwarded unchanged; test doubles that return nothing are left alone.
+ */
+function schemaAdvertisingServer(base: McpServer): McpServer {
+  return new Proxy(base, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if ((prop !== 'tool' && prop !== 'registerTool') || typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        const registered = value.apply(target, args) as { inputSchema?: unknown } | undefined;
+        advertiseToolSchema(registered?.inputSchema);
+        return registered;
+      };
+    },
+  });
+}
+
+/**
  * The KB tool profile a FULL session registers under, read when the session
  * registers its tools (so a change takes effect on reconnect). An unreadable
  * or invalid profile setting falls back to full with a logged warning rather
@@ -106,7 +126,7 @@ function createRootsCache(baseServer: McpServer): SessionRootsCache {
  * FULL (every tool), which is also what the stdio path uses.
  */
 export async function registerAllTools(baseServer: McpServer, scope: ToolScope = FULL_TOOL_SCOPE): Promise<void> {
-  const server = scopeGatedServer(baseServer, scope);
+  const server = schemaAdvertisingServer(scopeGatedServer(baseServer, scope));
   const sessionMemberId = scopeMemberId(scope);
   const engineOrigin = scopeIsEngineOrigin(scope);
   // Recorded on each error-registry entry, so execute_prompt's toolErrors can
