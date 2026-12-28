@@ -38,21 +38,23 @@ also give the rules to every client, not only Claude Code:
    them to member sessions, which is how every session fleet dispatches connects. The text is
    generated from `serverInstructions()` in `hooks/session-start.mjs`, the same source as this
    hook's rules.
-2. Because the session already has the rules, apra-fleet's copy of the hook prints the scope
-   line and no rules. When this marketplace copy finds apra-fleet's copy installed
+2. With a KB config the session already has the rules, so apra-fleet's copy of the hook prints the
+   scope line and no rules. Without one it prints nothing, unless `FLEET_KB_HOOK=scope-only` asks
+   for the scope line, and the marketplace copy goes on printing the scope and the rules itself.
+   With a KB config, when the marketplace copy finds apra-fleet's copy installed
    (`~/.apra-fleet/claude-plugins/fleet-kb`) and enabled (`fleet-kb@apra-fleet-local` set to
    `true` in `enabledPlugins` of Claude Code's user `settings.json`), it prints only one line,
    "apra-fleet's built-in fleet-kb is active; you can uninstall fleet-kb@apra", and no scope or
    rules. When that copy's files are there but it is not enabled, or the settings cannot be
-   read, this copy prints the scope line and no rules, since that apra-fleet build already sends
-   them.
+   read, the marketplace copy prints the scope line and no rules, since that apra-fleet build
+   already sends them.
 3. `apra-fleet install` also installs this skill for every provider as `fleet-kb`
    (`<config>/skills/fleet-kb`), with the frontmatter name changed and the section about this
    plugin's own copies left out. In Claude Code it does so only when this plugin could not be
    installed.
 4. For the Antigravity CLI, `apra-fleet install --llm agy` runs this hook as a SessionStart hook
    (`node <script> --format=agy`), which prints the scope line only, as an `injectSteps` system
-   message.
+   message, and nothing without a KB config.
 
 ## Requirements
 
@@ -130,8 +132,8 @@ local policy in `CLAUDE.md` (who to ask, which repositories are accepted, data r
    with a 1.5 s timeout, checks that the fleet data folder exists, reads the fleet server's
    `server.json` there for its version and checks that its recorded process runs, and reads
    `enabledPlugins` from Claude Code's user `settings.json` (`$CLAUDE_CONFIG_DIR` or `~/.claude`).
-2. **No tokens.** It never reads the fleet KB config, the secret store or any credential file, and
-   never prints a raw remote URL: only the normalised `host/path`, which carries no credentials.
+2. **No tokens.** It never reads the fleet KB config (it checks only that the file exists), the
+   secret store or any credential file, and never prints a raw remote URL: only the normalised `host/path`, which carries no credentials.
 3. **Never blocks.** On any failure (git missing or slow, bad input, no fleet on this machine) it
    prints nothing and exits 0. It waits at most 2 s for its input; if stdin is not closed by then
    it goes on without it. The note is capped at 2,200 characters; whole rules are dropped

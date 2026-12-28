@@ -327,17 +327,39 @@ describe('install --llm claude: fleet-kb', () => {
       }
     }
 
-    it('install writes the stock config, says so, and a full-scope session then receives the rules', async () => {
+    it('install writes an empty config, says so, and a full-scope session then receives the rules', async () => {
       const { KB_USAGE_INSTRUCTIONS } = await import('../src/services/knowledge/kb-usage-instructions.generated.js');
       writeSettings({ enabledPlugins: { 'fleet-kb@apra': true } });
       expect(fs.existsSync(KB_CONFIG())).toBe(false);
       expect(await fullScopeInstructions()).toBeUndefined(); // the regression: no config, no rules
       fakeClaude();
       const out = await runClaudeInstall();
-      expect(JSON.parse(fs.readFileSync(KB_CONFIG(), 'utf-8'))).toEqual({ provider: 'sqlite' });
+      expect(JSON.parse(fs.readFileSync(KB_CONFIG(), 'utf-8'))).toEqual({});
       if (process.platform !== 'win32') expect(fs.statSync(KB_CONFIG()).mode & 0o777).toBe(0o600);
       expect(out).toContain(`[!] KB usage rules kept for the fleet-kb@apra plugin you had enabled: wrote ${KB_CONFIG()}`);
       expect(await fullScopeInstructions()).toBe(KB_USAGE_INSTRUCTIONS);
+      // It chooses no KB: a later `kb-setup --keep` toward a remote KB still goes ahead.
+      const { kbConfigMatch, readKbConfigFromDisk } = await import('../src/services/knowledge/kb-config.js');
+      expect(kbConfigMatch('https://kb.example.test', 'KB')).toBe('missing');
+      expect(readKbConfigFromDisk()).toEqual({ provider: 'sqlite' });
+    });
+
+    it.each([
+      ['settings env FLEET_KB_HOOK=scope-only', { FLEET_KB_HOOK: 'scope-only' }, {}],
+      ['settings env FLEET_KB_HOOK=off', { FLEET_KB_HOOK: 'off' }, {}],
+      ['settings env APRA_FLEET_KB_RULES=off', { APRA_FLEET_KB_RULES: 'off' }, {}],
+      ['shell env FLEET_KB_HOOK=0', {}, { FLEET_KB_HOOK: '0' }],
+    ])('not written for a user who had turned the rules off (%s)', async (_case, settingsEnv, shellEnv) => {
+      for (const [k, v] of Object.entries(shellEnv)) vi.stubEnv(k, v as string);
+      try {
+        writeSettings({ env: settingsEnv, enabledPlugins: { 'fleet-kb@apra': true } });
+        fakeClaude();
+        const out = await runClaudeInstall();
+        expect(fs.existsSync(KB_CONFIG())).toBe(false);
+        expect(out).not.toContain('KB usage rules kept');
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it.each([

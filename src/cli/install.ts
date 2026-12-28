@@ -27,7 +27,7 @@ import {
 } from './config.js';
 import { transformAgentForOpenCode, transformAgentForAgy, transformAgentForClaude, transformAgentForCodex, installedAgentRelPath } from './agent-transform.js';
 import { FLEET_DIR } from '../paths.js';
-import { KB_CONFIG_PATH, kbConfigPresent, writeStockKbConfigIfAbsent } from '../services/knowledge/kb-config.js';
+import { KB_CONFIG_PATH, kbConfigPresent, writeEmptyKbConfigIfAbsent } from '../services/knowledge/kb-config.js';
 import { extractWorkflowSubsystemAssets, extractGatewayAssets } from './workflow-assets.js';
 import { isRetiredPrAgent, removeRetiredPrAgents } from './retired-pr-reviewer.js';
 import { downloadAndExtractDolt, verifyDolt, probePathDolt } from './dolt-install.js';
@@ -49,7 +49,7 @@ import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm
 import { gitBashCandidates } from '../os/git-bash-candidates.js';
 import {
   CLAUDE_KB_INTERIM_ID, CLAUDE_KB_PLUGIN, claudePluginsDir, nodeOnPath, CLAUDE_LOCAL_PLUGINS, CLAUDE_MOD_PLUGIN, claudeKbInterimInstalled, claudeModRegistered,
-  claudeKbBuiltinOnDisk, claudeKbInterimEnabled, claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
+  claudeKbBuiltinOnDisk, claudeKbInterimEnabled, claudeKbRulesOff, claudeModStepEnabled, installClaudeMod, isApraFleetStatusLine,
   isClaudeModRuntimeFile, removeApraFleetStatusLine, type ClaudeModResult,
 } from './claude-mod.js';
 
@@ -458,15 +458,16 @@ const BARE_NODE_NOTE = "no space-free path to node (no 8.3 short name), so it ru
  * Once the built-in copy is on disk, both copies leave the rules to the
  * apra-fleet server, which sends them only on an install with a KB config. A
  * user of the interim copy with no config would lose them on this upgrade, so
- * the stock config is written for them (it selects the local KB they already
- * use; nothing else changes) and install says so. Never throws.
+ * an empty config is written for them (it sets nothing: they keep the local KB
+ * they already use) and install says so. Not for a user who had turned the
+ * rules off (claudeKbRulesOff): the server does not read that switch. Never throws.
  */
-export function keepKbRulesForInterimUser(interimEnabled: boolean): void {
-  if (!interimEnabled || !claudeKbBuiltinOnDisk() || kbConfigPresent()) return;
+export function keepKbRulesForInterimUser(interimEnabled: boolean, rulesOff = false): void {
+  if (!interimEnabled || rulesOff || !claudeKbBuiltinOnDisk() || kbConfigPresent()) return;
   try {
-    if (writeStockKbConfigIfAbsent()) {
+    if (writeEmptyKbConfigIfAbsent()) {
       console.log(`    [!] KB usage rules kept for the ${CLAUDE_KB_INTERIM_ID} plugin you had enabled: wrote ${KB_CONFIG_PATH} ` +
-        '(local KB, as before). apra-fleet now sends the rules only to an install with a KB config.');
+        '(empty: local KB, as before). apra-fleet now sends the rules only to an install with a KB config.');
     }
   } catch (err) {
     console.warn(`  [!] Could not write ${KB_CONFIG_PATH} (${err instanceof Error ? err.message : String(err)}): ` +
@@ -2307,10 +2308,11 @@ ${manualStopHint(pidsAfterStop)}
         }
         // Read before the interim copy is uninstalled below.
         const interimEnabled = claudeKbInterimEnabled(paths);
+        const rulesOff = claudeKbRulesOff(paths);
         modResult = installClaudeMod(modFiles, {
           alreadyRegistered: claudeModRegistered(paths), kbFiles, kbInterimInstalled: claudeKbInterimInstalled(paths), kbHookRuntime: kbRuntime,
         });
-        keepKbRulesForInterimUser(interimEnabled);
+        keepKbRulesForInterimUser(interimEnabled, rulesOff);
         claudeModResult = modResult;
         const kb = modResult.status === 'installed' ? modResult.kb : undefined;
         if (kb?.status === 'installed' && kb.interim === 'removed') {

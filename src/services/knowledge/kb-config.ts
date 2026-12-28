@@ -70,17 +70,17 @@ export function kbConfigPresent(): boolean {
 }
 
 /**
- * Write the stock KB config ({"provider":"sqlite"}, mode 0600) when there is
- * none; never touches an existing one. It selects what no config selects
- * already (the local sqlite KB), so it changes no KB behaviour; it only marks
- * this install as using the KB, which is what kbConfigPresent() gates the KB
- * usage rules on. Returns false when a config was already there. Throws when
+ * Write an empty KB config ({}, mode 0600) when there is none; never touches an
+ * existing one. It sets nothing, so every reader answers as for no config (the
+ * local sqlite KB; kbConfigMatch: 'missing'); it only marks this install as
+ * using the KB, which is what kbConfigPresent() gates the KB usage rules on.
+ * Returns false when a config was already there. Throws when
  * the file cannot be written.
  */
-export function writeStockKbConfigIfAbsent(): boolean {
+export function writeEmptyKbConfigIfAbsent(): boolean {
   fs.mkdirSync(path.dirname(KB_CONFIG_PATH), { recursive: true });
   try {
-    fs.writeFileSync(KB_CONFIG_PATH, JSON.stringify({ provider: 'sqlite' }, null, 2), { mode: 0o600, flag: 'wx' });
+    fs.writeFileSync(KB_CONFIG_PATH, '{}\n', { mode: 0o600, flag: 'wx' });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw err;
@@ -345,17 +345,21 @@ export type KbConfigMatch = 'match' | 'missing' | 'not-http' | 'other-remote' | 
 /**
  * Whether the KB config selects provider http at `remote` (a trailing slash is
  * ignored) with its token from secret `secretName`. Read only. `missing`: no
- * config file. `not-http`: sqlite. `other-token`: the right remote with a literal token or
+ * config file, or an empty one (writeEmptyKbConfigIfAbsent), which chooses no
+ * KB either. `not-http`: sqlite. `other-token`: the right remote with a literal token or
  * another secret.
  */
 export function kbConfigMatch(remote: string, secretName: string): KbConfigMatch {
   if (!fs.existsSync(KB_CONFIG_PATH)) return 'missing';
   let config: KbConfigResult;
+  let empty: boolean;
   try {
     config = readKbConfigFromDisk();
+    empty = Object.keys(readKbConfigForMerge()).length === 0;
   } catch {
     return 'unreadable';
   }
+  if (empty) return 'missing';
   if (config.provider !== 'http' || !config.url) return 'not-http';
   const norm = (u: string) => u.replace(/\/+$/, '');
   if (norm(config.url) !== norm(remote)) return 'other-remote';

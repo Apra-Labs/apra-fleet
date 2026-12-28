@@ -8,10 +8,12 @@ import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 // included) connects.
 
 import fs, { readFileSync } from 'node:fs';
+import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createHttpTransport, type HttpTransportHandle } from '../src/services/http-transport.js';
 import { registerAllTools } from '../src/services/tool-registry.js';
 import { getTokenIssuer, localWorkspaceId } from '../src/services/token-issuer.js';
@@ -51,6 +53,32 @@ describe('KB usage instructions text', () => {
     expect(sessionInstructions({ memberSession: false, kbConfigured: false })).toBeUndefined();
     expect(sessionInstructions({ memberSession: true, kbConfigured: true, base: 'B' })).toBe('B');
     expect(sessionInstructions({ memberSession: true, kbConfigured: true })).toBeUndefined();
+  });
+});
+
+// The built stdio server as a client starts it: its gate is wired in src/index.ts.
+describe('KB usage instructions over stdio', { timeout: 60_000 }, () => {
+  it.each([[false], [true]])('KB config present: %s decides whether the rules follow the server text', async (configured) => {
+    const entry = path.join(ROOT, 'dist', 'index.js');
+    expect(fs.existsSync(entry), 'dist/ missing -- run npm run build first').toBe(true);
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-kb-stdio-'));
+    const data = path.join(home, '.apra-fleet', 'data');
+    fs.mkdirSync(path.join(data, 'knowledge'), { recursive: true });
+    if (configured) fs.writeFileSync(path.join(data, 'knowledge', 'config.json'), '{}');
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+    Object.assign(env, { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, APRA_FLEET_DATA_DIR: data, NODE_ENV: 'test' });
+    const client = new Client({ name: 'kb-rules-stdio', version: '1.0.0' }, { capabilities: {} });
+    try {
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [entry, 'run', '--transport', 'stdio'], env, stderr: 'ignore' }));
+      const text = client.getInstructions() ?? '';
+      expect(text).not.toBe('');
+      expect(text.endsWith(KB_USAGE_INSTRUCTIONS)).toBe(configured);
+      if (!configured) expect(text).not.toContain('kb_query');
+    } finally {
+      await client.close().catch(() => {});
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
   });
 });
 

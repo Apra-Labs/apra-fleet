@@ -17,7 +17,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   normaliseRepositoryRemote, resolveScope, renderContext, buildOutput, runGit, findGit, hookMode,
-  isBuiltinCopy, builtinInstalled, interimNotice, builtinPluginsDir, builtinEnabled, claudeSettingsFile, serverSendsRules,
+  isBuiltinCopy, builtinInstalled, interimNotice, builtinPluginsDir, builtinEnabled, claudeSettingsFile, serverSendsRules, kbConfigured,
   kbRules, serverInstructions, SERVER_INSTRUCTIONS_MAX, skipHeadless, parseFleetVersion, fleetTooOld, pidAlive, readStdin,
   PLUGIN_VERSION, RULES_VERSION, MAX_CHARS, INTERIM_NOTICE, STDIN_TIMEOUT_MS, BUILTIN_ID,
 } from '../hooks/session-start.mjs';
@@ -29,7 +29,8 @@ const FAKE_SECRET = 'NOT_A_REAL_KEY';
 const GIT = findGit();
 
 let tmp;
-let dataDir;
+let dataDir; // has a KB config
+let noKbData; // a fleet install where nobody set up a KB
 let fakeHome;
 const dirs = {};
 
@@ -42,6 +43,11 @@ function mkdir(...parts) {
   const p = path.join(tmp, ...parts);
   fs.mkdirSync(p, { recursive: true });
   return p;
+}
+function withKbConfig(dir) {
+  fs.mkdirSync(path.join(dir, 'knowledge'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'knowledge', 'config.json'), '{}');
+  return dir;
 }
 const realGit = (folder, args, opts) => runGit(GIT, folder, args, opts);
 
@@ -77,7 +83,8 @@ before(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-kb-test-'));
   // The scope rule depends on no ancestor of tmp being a git repository.
   assert.equal(runGit(GIT, tmp, ['rev-parse', '--show-toplevel']).ok, false, `${tmp} must not be inside a git repository`);
-  dataDir = mkdir('fleet-data');
+  dataDir = withKbConfig(mkdir('fleet-data'));
+  noKbData = mkdir('fleet-data-no-kb');
   fakeHome = mkdir('home');
 
   dirs.plain = mkdir('plain');
@@ -267,6 +274,8 @@ describe('renderContext', () => {
   test('scope-only mode prints the header and scope line only', () => {
     const text = renderContext(repoScope, { mode: 'scope-only' });
     assert.equal(text.split('\n').length, 2);
+    assert.ok(text.startsWith(`[fleet-kb scope | plugin ${PLUGIN_VERSION} | needs apra-fleet 0.4.6+]`));
+    assert.doesNotMatch(text, /rules/); // it names no rules when none follow
     assert.match(text, /KB scope for this session/);
   });
 
@@ -577,8 +586,15 @@ describe('Antigravity CLI format (installed by apra-fleet as an agy SessionStart
     assert.equal(build({ cwd: dirs.repo }, cleanEnv({ APRA_FLEET_DATA_DIR: path.join(tmp, 'absent') }), {}, 'agy'), '');
   });
 
+  test('says nothing on an install with no KB config, unless scope-only asks for the line', () => {
+    const env = cleanEnv({ APRA_FLEET_DATA_DIR: noKbData });
+    for (const cwd of [dirs.repo, dirs.plain, dirs.noOrigin]) assert.equal(build({ cwd }, env, {}, 'agy'), '', cwd);
+    const asked = steps(build({ cwd: dirs.repo }, { ...env, FLEET_KB_HOOK: 'scope-only' }, {}, 'agy'));
+    assert.match(asked[0].systemMessage.systemMessage, /^KB scope for this session: /m);
+  });
+
   test('skips the Claude Code headless check and the version gate (installed only on builds past 0.4.6)', () => {
-    const data = mkdir('fleet-data-agy-old');
+    const data = withKbConfig(mkdir('fleet-data-agy-old'));
     fs.writeFileSync(path.join(data, 'server.json'), JSON.stringify({ pid: process.pid, version: 'v0.4.5' }));
     const env = cleanEnv({ APRA_FLEET_DATA_DIR: data, CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' });
     assert.equal(build({ cwd: dirs.repo }, env), ''); // the claude format honours both
@@ -622,11 +638,10 @@ describe('server instructions (sent by apra-fleet to every interactive session)'
   });
 });
 
-// Pending until apra-fleet ships fleet-kb built in: these tests lay out the
-// folders that build is planned to install and check this copy's side of the
-// hand-over. They do not prove what apra-fleet installs, or that Claude Code
-// runs one copy or both.
-describe('interim copy hand-over (pending the apra-fleet side)', () => {
+// These tests lay out the folders apra-fleet installs and check what each copy
+// of the hook prints beside the other. They do not prove what apra-fleet
+// installs, or that Claude Code runs one copy or both.
+describe('marketplace copy beside the copy apra-fleet installs', () => {
   // Claude Code's user settings under `home`, as `claude plugin enable|disable` leave them.
   function setEnabled(home, value) {
     const file = claudeSettingsFile({}, home);
@@ -695,11 +710,31 @@ describe('interim copy hand-over (pending the apra-fleet side)', () => {
     }
   });
 
+  test('no KB config: the server sends no rules, so the built-in copy prints nothing and the marketplace copy prints them itself', () => {
+    const home = mkdir('home-no-kb');
+    const env = cleanEnv({ APRA_FLEET_DATA_DIR: noKbData });
+    assert.equal(kbConfigured(noKbData), false);
+    assert.equal(kbConfigured(dataDir), true);
+    const fullRules = (what) => assert.match(contextOf(build({ cwd: dirs.repo }, env, { pluginRoot: interimRoot(), home })), /^2\. Recall/m, what);
+    fullRules('marketplace copy alone');
+    const builtinRoot = layBuiltin(home);
+    const builtinCache = path.join(tmp, 'claude', 'plugins', 'cache', 'apra-fleet-local', 'fleet-kb', '0.1.0');
+    for (const pluginRoot of [builtinRoot, builtinCache]) {
+      for (const cwd of [dirs.repo, dirs.plain, dirs.noOrigin]) assert.equal(build({ cwd }, env, { pluginRoot, home }), '', cwd);
+      const asked = contextOf(build({ cwd: dirs.repo }, { ...env, FLEET_KB_HOOK: 'scope-only' }, { pluginRoot, home }));
+      assert.match(asked, /^KB scope for this session: /m);
+      assert.doesNotMatch(asked, /^[1-6]\. /m);
+    }
+    fullRules('built-in copy enabled');
+    setEnabled(home, false);
+    fullRules('built-in copy not enabled');
+  });
+
   test('built-in files present but not enabled: the interim copy says the scope, and no rules since the server sends them', () => {
     const home = mkdir('home-disabled');
     const builtinRoot = layBuiltin(home, { enabled: false });
     assert.equal(builtinEnabled(cleanEnv(), home), false);
-    assert.equal(serverSendsRules(interimRoot(), home), true);
+    assert.equal(serverSendsRules(interimRoot(), home, dataDir), true);
     const settingsCases = {
       disabled: () => setEnabled(home, false),
       'not listed': () => fs.writeFileSync(claudeSettingsFile({}, home), JSON.stringify({ enabledPlugins: {} })),

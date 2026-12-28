@@ -261,6 +261,18 @@ describe('kb-setup (real CLI)', () => {
     fs.writeFileSync(kbConfigPath(), JSON.stringify({ provider: 'sqlite' }));
     expect(await check(url)).toEqual({ check: 'not-http' });
     expect(JSON.parse(fs.readFileSync(kbConfigPath(), 'utf-8'))).toEqual({ provider: 'sqlite' });
+    fs.writeFileSync(kbConfigPath(), '{}'); // install wrote it to keep the KB rules: it chooses no KB
+    expect(await check(url)).toEqual({ check: 'missing' });
+  });
+
+  it('--keep goes ahead over an empty config', async () => {
+    const url = await startKb();
+    await setSecret();
+    fs.mkdirSync(path.dirname(kbConfigPath()), { recursive: true });
+    fs.writeFileSync(kbConfigPath(), '{}');
+    const r = await cli(['kb-setup', '--remote', url, '--token-ref', NAME, '--keep']);
+    expect(lastJson(r)).toEqual({ kbSetup: 'written', previous: 'missing', verification: 'verified' });
+    expect(JSON.parse(fs.readFileSync(kbConfigPath(), 'utf-8'))).toMatchObject({ provider: 'http', url });
   });
 
   it('--keep refuses, in the writing process, a config set up for something else and writes only when there is none', async () => {

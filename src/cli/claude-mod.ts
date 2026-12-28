@@ -7,7 +7,7 @@
  *
  * The same marketplace also carries the fleet-kb plugin
  * (plugins/claude-code/fleet-kb/): a SessionStart hook with the session's KB
- * scope and usage rules, and a /fleet-kb:kb skill. It is installed after
+ * scope, and a /fleet-kb:kb skill. It is installed after
  * fleet-status; its failure never affects fleet-status or the statusLine.
  * fleet-kb was first published as an interim copy in the public plugin
  * marketplace (fleet-kb@apra). Claude Code loads only one plugin of a given
@@ -48,7 +48,7 @@ export const CLAUDE_KB_INTERIM_ID = `${CLAUDE_KB_PLUGIN}@apra`;
 /** Every plugin apra-fleet ships into its local marketplace, in install order. */
 export const CLAUDE_LOCAL_PLUGINS: ReadonlyArray<{ name: string; sourceDir: string; description: string }> = [
   { name: CLAUDE_MOD_PLUGIN, sourceDir: CLAUDE_MOD_SOURCE_DIR, description: 'apra-fleet member status in the status line and a /fleet-status pane.' },
-  { name: CLAUDE_KB_PLUGIN, sourceDir: CLAUDE_KB_SOURCE_DIR, description: 'KB scope and usage rules at session start, and a /fleet-kb:kb guide.' },
+  { name: CLAUDE_KB_PLUGIN, sourceDir: CLAUDE_KB_SOURCE_DIR, description: 'KB scope at session start, and a /fleet-kb:kb guide.' },
 ];
 
 /**
@@ -230,6 +230,18 @@ export function claudeKbInterimInstalled(paths: ProviderInstallConfig): boolean 
 export function claudeKbInterimEnabled(paths: ProviderInstallConfig): boolean {
   const enabled = readConfig(paths).enabledPlugins as Record<string, unknown> | undefined;
   return hasKey(enabled, CLAUDE_KB_INTERIM_ID) && enabled![CLAUDE_KB_INTERIM_ID] === true;
+}
+
+/**
+ * True when the user turned the fleet-kb hook's rules off, in this environment
+ * or in the env block of Claude's user settings: the switches of hookMode in
+ * the plugin's hooks/session-start.mjs (FLEET_KB_HOOK, APRA_FLEET_KB_RULES).
+ */
+export function claudeKbRulesOff(paths: ProviderInstallConfig, env: NodeJS.ProcessEnv = process.env): boolean {
+  const settingsEnv = readConfig(paths).env as Record<string, unknown> | undefined;
+  return [env, settingsEnv ?? {}].some((e) =>
+    /^off$/i.test(String(e.APRA_FLEET_KB_RULES ?? '')) ||
+    ['off', '0', 'false', 'no', 'scope-only'].includes(String(e.FLEET_KB_HOOK ?? '').trim().toLowerCase()));
 }
 
 /**

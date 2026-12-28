@@ -10,17 +10,21 @@
 //   3. one line saying apra-fleet's built-in copy is active and this one can go.
 // It prints nothing in a non-interactive session (claude -p, the Agent SDK),
 // which is how apra-fleet dispatches work, unless FLEET_KB_HEADLESS=on.
+// The copy apra-fleet installs prints nothing on an install with no KB config.
 //
 // The same files ship in the Apra Labs marketplace and in apra-fleet builds that
 // install this plugin themselves; the hook tells the copies apart by where it
-// runs from. Those apra-fleet builds send the rules to interactive sessions as
-// MCP server instructions, generated from serverInstructions() below, so the
-// built-in copy prints the scope only. When the built-in copy is found and
-// enabled in Claude Code's user settings, this marketplace copy prints only the
-// notice (3); when its files are there but it is not enabled, the scope only.
+// runs from. On an install with a KB config (<data dir>/knowledge/config.json),
+// those apra-fleet builds send the rules to interactive sessions as MCP server
+// instructions, generated from serverInstructions() below, so the built-in copy
+// prints the scope only. When the built-in copy is found and enabled in Claude
+// Code's user settings, the marketplace copy then prints only the notice (3);
+// when its files are there but it is not enabled, the scope only. Without a KB
+// config the server sends no rules, so the marketplace copy prints them itself.
 //
 // It makes no network call, reads no fleet config or secret (only the fleet
-// server's server.json and the enabledPlugins of Claude Code's settings.json),
+// server's server.json and the enabledPlugins of Claude Code's settings.json;
+// of the KB config it checks only that the file exists),
 // and never prints a raw remote URL (only the normalised `host/path`, which
 // carries no credentials). It always exits 0 and prints nothing on any failure.
 // It waits at most 2 s for stdin and runs at most two git calls of 1.5 s each,
@@ -213,7 +217,7 @@ export function resolveScope(dir, git) {
 // ---------------------------------------------------------------------------
 // Text
 // ---------------------------------------------------------------------------
-const HEADER = `[fleet-kb rules v${RULES_VERSION} | plugin ${PLUGIN_VERSION} | needs apra-fleet 0.4.6+] apra-fleet knowledge bank (kb_* tools). Ignore this block if this session has no mcp__apra-fleet__kb_* tools.`;
+const header = (what) => `[${what} | plugin ${PLUGIN_VERSION} | needs apra-fleet 0.4.6+] apra-fleet knowledge bank (kb_* tools). Ignore this block if this session has no mcp__apra-fleet__kb_* tools.`;
 
 /**
  * The usage rules, shared by this hook and apra-fleet's MCP server instructions.
@@ -302,7 +306,7 @@ export function renderContext(scope, { mode = 'full', cap = MAX_CHARS, client } 
   if (scope.kind === 'not-a-repo') return fit(scopePart.join('\n'), cap);
   // Rules are only useful when kb_* calls can succeed.
   const rulesApply = scope.kind === 'repo' && mode !== 'scope-only';
-  const head = [HEADER, ...scopePart];
+  const head = [header(rulesApply ? `fleet-kb rules v${RULES_VERSION}` : 'fleet-kb scope'), ...scopePart];
   if (!rulesApply) return fit(head.join('\n'), cap);
   return renderRules(head, HOOK_RULES, cap);
 }
@@ -341,6 +345,14 @@ export function skipHeadless(env) {
 
 function fleetDataDir(env) {
   return env.APRA_FLEET_DATA_DIR || path.join(os.homedir(), '.apra-fleet', 'data');
+}
+
+/**
+ * True when this install has a KB config: the check the apra-fleet server makes
+ * before it sends the rules (kbConfigPresent in src/services/knowledge/kb-config.ts).
+ */
+export function kbConfigured(dataDir) {
+  return fs.existsSync(path.join(dataDir, 'knowledge', 'config.json'));
 }
 
 /** [major, minor, patch] of an apra-fleet version such as v0.4.6_abc123, or undefined. */
@@ -442,11 +454,12 @@ export function builtinEnabled(env = process.env, home = os.homedir()) {
 }
 
 /**
- * True when the apra-fleet build installed here sends the rules as MCP server
- * instructions: only such a build lays out the built-in copy, enabled or not.
+ * True when the apra-fleet install here sends the rules as MCP server
+ * instructions: it has a KB config, and its build is one that sends them (only
+ * such a build lays out the built-in copy, enabled or not).
  */
-export function serverSendsRules(pluginRoot, home = os.homedir()) {
-  return isBuiltinCopy(pluginRoot, home) || builtinInstalled(home);
+export function serverSendsRules(pluginRoot, home, dataDir) {
+  return kbConfigured(dataDir) && (isBuiltinCopy(pluginRoot, home) || builtinInstalled(home));
 }
 
 /**
@@ -465,7 +478,7 @@ const OWN_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
  * a few local file checks; `deps` (git, gitPath, pluginRoot, home) replace them in tests.
  * `format` 'agy': run by apra-fleet as an Antigravity CLI SessionStart hook
  * (input `cwd`, output `injectSteps`). apra-fleet installs it only on builds
- * that send the rules as server instructions, so it says the scope only, and
+ * that can send the rules as server instructions, so it says the scope only, and
  * skips the headless check (CLAUDE_CODE_ENTRYPOINT is Claude Code's) and the
  * version gate (such a build is past 0.4.6).
  */
@@ -475,6 +488,12 @@ export function buildOutput(input, env = process.env, deps = {}, format = 'claud
   // No fleet data dir on this machine: no local fleet server, so no kb_* scope.
   const dataDir = fleetDataDir(env);
   if (!fs.existsSync(dataDir)) return '';
+  const pluginRoot = deps.pluginRoot || env.CLAUDE_PLUGIN_ROOT || OWN_ROOT;
+  const home = deps.home || os.homedir();
+  // apra-fleet installs these two for everyone: nothing for someone who never
+  // set up a KB, unless they asked for the scope line (FLEET_KB_HOOK=scope-only).
+  const installedByFleet = format === 'agy' || isBuiltinCopy(pluginRoot, home);
+  if (installedByFleet && mode !== 'scope-only' && !kbConfigured(dataDir)) return '';
   if (format === 'agy') {
     const dir = (typeof input?.cwd === 'string' && input.cwd) ||
       (Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === 'string' && input.workspacePaths[0]) || process.cwd();
@@ -488,10 +507,9 @@ export function buildOutput(input, env = process.env, deps = {}, format = 'claud
   const say = (context) => (context
     ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } })
     : '');
-  const pluginRoot = deps.pluginRoot || env.CLAUDE_PLUGIN_ROOT || OWN_ROOT;
-  const home = deps.home || os.homedir();
-  // apra-fleet's own copy is installed and enabled: it says the scope; this copy only says it can go.
-  const notice = interimNotice(pluginRoot, home, env);
+  const serverRules = serverSendsRules(pluginRoot, home, dataDir);
+  // apra-fleet's own copy is installed and enabled, and the server sends the rules: this copy only says it can go.
+  const notice = serverRules ? interimNotice(pluginRoot, home, env) : undefined;
   if (notice) return say(notice);
   const old = fleetTooOld(dataDir);
   if (old) {
@@ -504,7 +522,7 @@ export function buildOutput(input, env = process.env, deps = {}, format = 'claud
   const gitPath = deps.gitPath !== undefined ? deps.gitPath : findGit(env);
   const git = deps.git || ((folder, args, opts) => runGit(gitPath, folder, args, opts));
   // The server already sends the rules: say only the scope, never the rules twice.
-  const effective = mode === 'full' && serverSendsRules(pluginRoot, home) ? 'scope-only' : mode;
+  const effective = mode === 'full' && serverRules ? 'scope-only' : mode;
   return say(renderContext(resolveScope(dir, git), { mode: effective }));
 }
 
