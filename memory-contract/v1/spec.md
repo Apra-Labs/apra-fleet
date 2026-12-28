@@ -1797,10 +1797,9 @@ returned `string` into the text envelope) checks the stringified body against
 that schema at runtime. `INVENTORY.md` section 3 states the meta-fact
 directly (`:102`, "NO tool in this surface declares a response zod schema").
 The discriminator loss is a separate, related finding: `tests/GENERATOR-
-DECISION.md`'s D1 row records that the generator emits `anyOf`, not `oneOf`,
-for a discriminated response union, because "an OpenAPI 3.1 `discriminator`
-requires `oneOf`, so the mapping from discriminant value to branch is not
-machine-readable in the emitted schema" (tagged `x-invariant: INV-09`) --
+DECISION.md`'s D1 row records that the generator emits no `discriminator` for
+a response union, so the mapping from discriminant value to branch is not
+machine-readable in the emitted schema (tagged `x-invariant: INV-09`) --
 `kb_query.response.json`'s own two-branch `parsed` union is exactly this
 shape: `anyOf`, no `discriminator` keyword, nothing to dispatch on
 mechanically besides re-deriving `flagged_only` from the request that

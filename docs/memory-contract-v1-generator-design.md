@@ -7,29 +7,21 @@ surface, and records what that pipeline does and does not prove. See
 for inventory-level findings (tool count, provider divergences, scope
 aliasing). This file is generator/schema-level, not inventory-level.
 
-## Generation path: zod-to-json-schema + a deterministic postprocess, not a native emitter
+## Generation path: zod's own emitter + a deterministic postprocess
 
-The contract's request schemas are zod objects authored against the zod v3
-API. Two more direct paths were considered and rejected before landing on the
-one described below:
+The contract's request schemas are the zod objects in `src/tools/`. They are
+emitted with `toolJsonSchema()` (`src/services/tool-json-schema.ts`), which
+wraps `z.toJSONSchema` with the draft-2020-12 target. `tools/list` uses the same
+function, so the contract and the running server describe a request the same way.
+It changes zod's output in two ways: an object that drops unknown keys carries
+`additionalProperties: false`, and `propertyNames` is left out of string-keyed
+records because some LLM tool-calling APIs refuse it.
 
-- A native zod-to-JSON-Schema emitter that targets 2020-12 directly is not
-  usable against this surface: it only understands zod v4 internals, and the
-  surface's schemas are v3-authored. Migrating all tool schemas to v4 to use
-  it is out of scope for a schema-generation task and would be a much larger,
-  separate change.
-- The `zod-to-json-schema` package's own "2020-12 target" mode is
-  a net regression versus its plain draft-07 mode for this surface: it omits
-  `$schema` entirely (an undeclared dialect, which fails a "declare 2020-12
-  exactly" requirement by omission) and it emits exclusive numeric bounds in
-  the old boolean form (`exclusiveMinimum: true` alongside `minimum`), which
-  the 2020-12 metaschema rejects outright (2020-12 requires the bound itself
-  to carry the number).
+The `zod-to-json-schema` package cannot be used: it reads zod 3 internals and
+emits an empty schema for a zod 4 one.
 
-The chosen path is therefore: emit with `zod-to-json-schema`'s plain (draft-07-like)
-target and `$defs` as the definitions path, then run every document through a
-small, pure, deterministic postprocessing module that mechanically fixes up
-exactly four things:
+Every document then runs through a small, pure, deterministic postprocessing
+module that guarantees four things, whatever the emitter wrote:
 
 1. Set the root `$schema` to the 2020-12 dialect URI (replacing or injecting
    it).
@@ -49,10 +41,6 @@ purity is what lets a drift guard treat any future diff in a committed schema
 file as a real contract change rather than generator noise -- if the
 generator or postprocess itself were nondeterministic, "the committed schema
 differs from freshly generated output" would stop being a meaningful signal.
-
-If the tool surface is ever migrated to the zod v4 API, the native emitter
-becomes usable and the postprocess module could be retired entirely -- that
-tradeoff should be re-evaluated at that point, not assumed to still hold.
 
 ## Container-aware, not string-replace, `$ref` rewriting
 
@@ -104,7 +92,7 @@ zod schemas on every change.
 Some real behavioral rules in the handlers cannot be expressed as JSON Schema
 constraints at all -- cross-field conditionals, confidence clamping,
 alias-pair resolution, discriminated-union shapes losing their discriminator
-mapping when emitted as `anyOf` instead of `oneOf`, and so on. None of the
+mapping when emitted, and so on. None of the
 tool schemas in this surface use zod's `.refine`/`.superRefine`/`.transform`,
 so none of these rules were ever expressible at the zod level to begin with
 -- they only exist in handler code and prose. Rather than silently losing
