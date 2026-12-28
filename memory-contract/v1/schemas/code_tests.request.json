@@ -9,6 +9,11 @@
         "symbol": {
           "type": "string",
           "description": "Function, class, or method name to find transitive test callers for"
+        },
+        "repo_folder": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Pass on every call when the opened folder holds several repositories: the folder of the one to use, absolute or relative to the opened folder. Other paths are then relative to that repository. Not for member sessions."
         }
       },
       "required": [

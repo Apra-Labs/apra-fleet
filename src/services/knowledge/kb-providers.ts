@@ -6,7 +6,7 @@ import { HttpKbProvider } from './http-provider.js';
 import { readKbConfigFromDisk, KB_CONFIG_PATH } from './kb-config.js';
 import type { KbConfigResult } from './kb-config.js';
 import { resolveProjectSlug, slugify } from './project-slug.js';
-import { resolveRepositoryIdentity } from './repository-header.js';
+import { normaliseRepositoryRemote, resolveRepositoryIdentity } from './repository-header.js';
 import type { MemoryProvider } from './types.js';
 import { FLEET_DIR } from '../../paths.js';
 import { logWarn } from '../../utils/log-helpers.js';
@@ -14,6 +14,7 @@ import { getEmbedder, getEmbeddingState } from './embedding/embedder.js';
 import type { EmbedderState } from './embedding/embedder.js';
 import type { EmbedderSource } from './embedding/embed-queue.js';
 import { kbProcessRole } from './kb-process-role.js';
+import { requestedFolderOrigin, unreadableOriginMessage, type OriginRead } from './call-origin.js';
 
 /**
  * Where this host's local (sqlite) KB providers get their embedder for
@@ -124,9 +125,10 @@ async function withSelectedProject(
   repoPath: string,
   remoteUrl: string | undefined,
   configFingerprint: string,
+  knownOrigin?: string,
 ): Promise<KbProviders> {
   return {
-    project: await selectProjectProvider(base.projectSqlite, repoPath, remoteUrl, configFingerprint, slug),
+    project: await selectProjectProvider(base.projectSqlite, repoPath, remoteUrl, configFingerprint, slug, knownOrigin),
     global: base.global,
     projectSlug: slug,
   };
@@ -192,6 +194,7 @@ async function selectProjectProvider(
   remoteUrl: string | undefined,
   configFingerprint: string,
   slug: string,
+  knownOrigin?: string,
 ): Promise<MemoryProvider> {
   let config: KbConfigResult;
   try {
@@ -220,7 +223,7 @@ async function selectProjectProvider(
   const tokenSource = config.tokenSecretName !== undefined
     ? { secretName: config.tokenSecretName }
     : config.token!;
-  const repository = await resolveRepositoryIdentity(repoPath, remoteUrl);
+  const repository = await resolveRepositoryIdentity(repoPath, remoteUrl, undefined, knownOrigin);
   // The slug goes on every request (X-KB-Project) so a server for another
   // project refuses it instead of answering with that project's KB.
   const httpProvider = new HttpKbProvider(config.url!, tokenSource, {
@@ -346,9 +349,10 @@ async function selectProviders(
   repoPath: string,
   remoteUrl: string | undefined,
   configFingerprint: string,
+  knownOrigin?: string,
 ): Promise<KbProviders> {
   const base = await getBaseProviders(slug, repoPath, providerKey(slug, repoPath));
-  return withSelectedProject(base, slug, repoPath, remoteUrl, configFingerprint);
+  return withSelectedProject(base, slug, repoPath, remoteUrl, configFingerprint, knownOrigin);
 }
 
 // resolveProjectSlug shells out to git, so cache per (cwd, remoteUrl) pair --
@@ -360,6 +364,8 @@ const _slugCache = new Map<string, string>();
 
 function slugFor(cwd?: string, remoteUrl?: string): string {
   const dir = cwd ?? process.cwd();
+  const requested = remoteUrl ? undefined : requestedFolderOrigin(dir);
+  if (requested !== undefined) return requestedFolderSlug(dir, requested);
   const key = `${dir}\0${remoteUrl ?? ''}`;
   let slug = _slugCache.get(key);
   if (slug === undefined) {
@@ -367,6 +373,44 @@ function slugFor(cwd?: string, remoteUrl?: string): string {
     _slugCache.set(key, slug);
   }
   return slug;
+}
+
+// A call that passed repo_folder uses the folder's CURRENT origin, read once
+// for the whole call (call-origin.ts), so the store, the X-Repository header,
+// the Repository line and the call log name one repository, and a `git remote
+// set-url` is followed on the next such call. The slug is never cached here:
+// that would replace the slug later calls without repo_folder keep using. When
+// the origin cannot be read the call fails naming the folder: a folder-name
+// fallback slug is never used.
+function requestedFolderSlug(dir: string, origin: OriginRead): string {
+  if (origin.kind === 'failed') throw new Error(unreadableOriginMessage(dir, origin.reason));
+  const slug = origin.kind === 'ok' ? slugify(origin.url) : '';
+  if (!slug) {
+    throw new Error(
+      `The requested repository folder '${dir}' has no origin remote a KB store name can be derived from; the call was not run and no store named after the folder was used.`,
+    );
+  }
+  return slug;
+}
+
+/**
+ * The origin URL the running repo_folder call read for `repoPath`, when it
+ * read one; undefined otherwise (no repo_folder, no origin, or a failed read).
+ */
+function requestedOriginUrl(repoPath: string, remoteUrl: string | undefined): string | undefined {
+  if (remoteUrl) return undefined;
+  const origin = requestedFolderOrigin(repoPath);
+  return origin?.kind === 'ok' ? origin.url : undefined;
+}
+
+/**
+ * True when `project` sends the repository `originUrl` names: always for a
+ * provider that sends no X-Repository (SQLite), and for an HttpKbProvider
+ * whose X-Repository equals the normalised origin.
+ */
+function sendsRepositoryOf(project: MemoryProvider, originUrl: string): boolean {
+  if (!(project instanceof HttpKbProvider)) return true;
+  return project.repositoryRemote() === normaliseRepositoryRemote(originUrl);
 }
 
 /** The project slug (KB identity) for a repo folder, cached like getKbProviders'. */
@@ -389,9 +433,22 @@ export async function getKbProviders(cwd?: string, remoteUrl?: string): Promise<
   const repoPath = cwd ?? process.cwd();
   const key = selectionKey(slug, repoPath, remoteUrl);
   const configFingerprint = kbConfigFingerprint();
+  // A repo_folder call's one origin read (call-origin.ts); undefined otherwise.
+  const knownOrigin = requestedOriginUrl(repoPath, remoteUrl);
   const current = _selections.get(key);
   if (current && current.configFingerprint === configFingerprint) {
     const providers = await current.providers;
+    if (knownOrigin !== undefined) {
+      // The X-Repository header must name the repository this call read, even
+      // when the new origin gives the same slug (my_repo -> myrepo): a
+      // provider sending another repository is retired and rebuilt from it.
+      if (sendsRepositoryOf(providers.project, knownOrigin)) return providers;
+      if (_selections.get(key) === current) {
+        _selections.delete(key);
+        retireSelection(current);
+      }
+      return getKbProviders(cwd, remoteUrl);
+    }
     const changedOrigin = providers.project instanceof HttpKbProvider
       ? providers.project.repositoryOriginChange()
       : undefined;
@@ -416,7 +473,7 @@ export async function getKbProviders(cwd?: string, remoteUrl?: string): Promise<
   }
   const selection: KbSelection = {
     configFingerprint,
-    providers: selectProviders(slug, repoPath, remoteUrl, configFingerprint),
+    providers: selectProviders(slug, repoPath, remoteUrl, configFingerprint, knownOrigin),
   };
   _selections.set(key, selection);
   evictOnReject(_selections, key, selection, selection.providers);

@@ -248,6 +248,8 @@ MCP tools that ship with the KB:
 
 `kb_query` accepts `files` (repo-relative paths; a directory matches the files under it) and `symbols` as a hard filter: only entries citing one of those files or naming one of those symbols come back, with or without a `query`. Against an http KB server it needs the server to list the field in `query_filters`, otherwise it fails with `E-KB-HTTP-UNSUPPORTED`. A MEMBER `kb_query` without `limit` returns at most 6 slim summary rows (pass `limit` for full rows). See [docs/knowledge-layer.md](docs/knowledge-layer.md) and [docs/kb-recall-measurements.md](docs/kb-recall-measurements.md). Captures that fleet-sprint roles return are vetted by a quality lint (typographic punctuation folded to ASCII, no hidden characters, length bounds, no placeholders or secrets, no first-person narrative, no bare line references, content must add to the summary); see [docs/kb-capture-lint.md](docs/kb-capture-lint.md).
 
+Six kb tools (`kb_query`, `kb_context`, `kb_session_prime`, `kb_capture`, `kb_feedback`, `kb_capabilities`) and all nine `code_*` tools accept an optional `repo_folder` so a session opened in a folder that holds several repositories can pick one per call. The folder must sit inside a folder the client opened; escapes (`..`, other drives, symlinks) and member sessions are refused, and a successful call adds a `Repository:` line to the reply. See [docs/knowledge-layer.md](docs/knowledge-layer.md).
+
 `kb_query` accepts `own_scope: true` so a MEMBER session can read its own CONFIRMED rows from the per-repo database instead of the bible view. The fleet-sprint final review uses it, with the checkout bible view, to offer demotion candidates; a demotion is recorded as a `kb_bible_commit` withdrawal on the sprint branch and takes effect only if that branch merges. The loop is on by default and `--kb-demotion-loop off` disables it. See [docs/kb-member-view-and-maintainer.md](docs/kb-member-view-and-maintainer.md).
 
 `code_*` tools resolve the calling session's own folder, refuse with typed
@@ -318,9 +320,11 @@ See [Semantic search](docs/knowledge-layer.md#6-semantic-search-on-by-default).
 
 Every KB tool call is scoped to the calling session's own repo -- a fleet
 server handling many members across many repos never lets one repo's
-learnings land in another repo's KB. No `kb_*` tool takes a scope argument:
-a member session uses its registered work folder and any other session uses
-the fleet server's working folder, and a folder that is not a git repository
+learnings land in another repo's KB. A member session uses its registered work
+folder. Any other session uses the first folder its client opened that is in a
+repository with an origin remote, or the repository a call names with
+`repo_folder` (see above); the fleet server's working folder is used only when
+the client reports no opened folders. A folder that is not a git repository
 with an origin remote is refused with a typed error that names the fix:
 `E-SELF-NO-WORKFOLDER` (create the folder or re-register the member),
 `E-SELF-NOT-A-REPO` (`git init` or clone there) or `E-SELF-NO-REMOTE`

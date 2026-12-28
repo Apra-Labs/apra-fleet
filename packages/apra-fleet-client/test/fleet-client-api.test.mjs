@@ -1,6 +1,13 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import { ApraFleet } from '../src/client/api.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { StdioTransport } from '../src/client/transport.mjs';
+import { McpClient } from '../src/client/client.mjs';
 
 describe('ApraFleet', () => {
     test('sendMessage forwards to the send_message tool', async () => {
@@ -476,6 +483,18 @@ describe('ApraFleet', () => {
         assert.deepStrictEqual(calls, [['code_reindex', {}], ['code_status', {}]]);
     });
 
+    test('kb_query and kb_capabilities pass repo_folder through', async () => {
+        const calls = [];
+        const mockClient = { async callTool(name, args) { calls.push([name, args]); return { ok: true }; } };
+        const fleet = new ApraFleet(mockClient);
+        await fleet.kbQuery({ query: 'x', repo_folder: 'widgets' });
+        await fleet.kbCapabilities({ repo_folder: 'widgets' });
+        assert.deepStrictEqual(calls, [
+            ['kb_query', { query: 'x', repo_folder: 'widgets' }],
+            ['kb_capabilities', { repo_folder: 'widgets' }],
+        ]);
+    });
+
     test('vcsCredentialExec forwards url (the server picks the credential for that repository) unchanged', async () => {
         let calledName, calledArgs;
         const fleet = new ApraFleet({ async callTool(name, args) { calledName = name; calledArgs = args; return { structuredContent: { ok: true, credentialLabel: 'orga', credentialResolvedBy: 'url' } }; } });
@@ -486,3 +505,72 @@ describe('ApraFleet', () => {
         assert.strictEqual(res.structuredContent.credentialResolvedBy, 'url');
     });
 });
+
+// codeReindex / codeStatus with repo_folder through the REAL client on a REAL,
+// freshly spawned stdio apra-fleet server (dist/index.js) -- no hand-written
+// client object. The server's cwd is a scratch folder that is NOT itself a git
+// repository and holds one repository, `widgets`. Without repo_folder the
+// server cannot resolve a repository there (E-SELF-NOT-A-REPO), so a client
+// that stops sending repo_folder fails the code_status assertion below.
+const DIST_INDEX = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'dist', 'index.js');
+
+function resultText(result) {
+    return (result?.content ?? []).map((item) => item.text ?? '').join('\n');
+}
+
+describe(
+    'ApraFleet codeReindex and codeStatus repo_folder against a real apra-fleet server',
+    { skip: !fs.existsSync(DIST_INDEX) && 'dist/index.js missing -- run npm run build first' },
+    () => {
+        test('the server receives and honours repo_folder', async (t) => {
+            const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'apra-fleet-client-repo-folder-')));
+            // The server is stopped before its folder is removed.
+            let transport;
+            t.after(async () => {
+                await transport?.stop();
+                try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* best-effort */ }
+            });
+            const parent = path.join(tmp, 'parent');
+            const widgets = path.join(parent, 'widgets');
+            fs.mkdirSync(widgets, { recursive: true });
+            execFileSync('git', ['init', '-q'], { cwd: widgets });
+            execFileSync('git', ['remote', 'add', 'origin', 'https://example.test/repo-folder-client-test.git'], { cwd: widgets });
+            const home = path.join(tmp, 'home');
+            fs.mkdirSync(home);
+
+            transport = new StdioTransport(process.execPath, [DIST_INDEX, 'run', '--transport', 'stdio'], {
+                cwd: parent,
+                env: { ...process.env, HOME: home, USERPROFILE: home, APRA_FLEET_DATA_DIR: path.join(tmp, 'data') },
+            });
+            await transport.start();
+            // The client opens `parent`: answer the server's roots/list with it, as an IDE client does.
+            transport.on('message', (message) => {
+                if (message.method !== 'roots/list') return;
+                transport.send({ jsonrpc: '2.0', id: message.id, result: { roots: [{ uri: pathToFileURL(parent).href, name: 'parent' }] } });
+            });
+            const mcpClient = new McpClient(transport);
+            await mcpClient.request('initialize', { protocolVersion: '2024-11-05', capabilities: { roots: {} }, clientInfo: { name: 'fleet-client', version: '1.0.0' } });
+            await transport.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} });
+            const fleet = new ApraFleet(mcpClient);
+
+            // Honoured: the folder resolves to widgets and the reply names it.
+            const named = await fleet.codeStatus({ repo_folder: 'widgets' });
+            assert.notStrictEqual(named.isError, true, resultText(named));
+            assert.match(resultText(named), /Repository: .*widgets/);
+
+            // Not sent: the opened scratch parent is no repository.
+            const unnamed = await fleet.codeStatus();
+            assert.strictEqual(unnamed.isError, true, resultText(unnamed));
+            assert.match(resultText(unnamed), /E-SELF-NOT-A-REPO/);
+
+            // Refused by the server for a folder outside the opened root.
+            for (const [call, result] of [
+                ['codeStatus', await fleet.codeStatus({ repo_folder: '../outside' })],
+                ['codeReindex', await fleet.codeReindex({ repo_folder: '../outside' })],
+            ]) {
+                assert.strictEqual(result.isError, true, `${call}: ${resultText(result)}`);
+                assert.match(resultText(result), /E-REPO-FOLDER-INVALID/, call);
+            }
+        });
+    },
+);

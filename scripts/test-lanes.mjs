@@ -49,6 +49,8 @@ export const REGRESSION_ONLY_VITEST = [
     { file: 'tests/undici-pack-install.test.ts', env: 'APRA_RUN_PACK_INSTALL' },
     { file: 'tests/integration/stripped-pack-install.test.ts', env: 'APRA_RUN_PACK_INSTALL' },
     { file: 'tests/code-index-corrupt-real-gitnexus.test.ts', env: 'APRA_RUN_REAL_GITNEXUS' },
+    // Not in regression.yml yet: run it by hand with the variable set.
+    { file: 'tests/knowledge/kb-repo-folder-real-gitnexus.test.ts', env: 'APRA_RUN_REAL_GITNEXUS' },
 ];
 
 /**

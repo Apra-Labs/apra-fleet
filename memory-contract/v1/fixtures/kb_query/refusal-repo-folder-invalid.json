@@ -1,0 +1,14 @@
+{
+  "tool": "kb_query",
+  "case": "refusal-repo-folder-invalid",
+  "kind": "refusal",
+  "request": {
+    "query": "exampleFn",
+    "repo_folder": "../elsewhere/other-repo"
+  },
+  "error": {
+    "message": "E-REPO-FOLDER-INVALID: The requested repository folder '../elsewhere/other-repo' resolves to '<RESOLVED>', which is outside every folder the client opened ('<OPENED_FOLDER>'). Remediation: Pass a folder relative to the folder the client opened (for example 'widgets'), or an absolute path inside it.",
+    "thrown": true
+  },
+  "expected_error_code": "E-REPO-FOLDER-INVALID"
+}
