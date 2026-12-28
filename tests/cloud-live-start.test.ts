@@ -97,6 +97,8 @@ describe('a join while the server runs', () => {
     await beat();
     await until(() => cloud.beats.length > 0);
     expect(lastBeat().problems).toEqual([{ code: 'device_sync_off' }]);
+    await new Promise((r) => setTimeout(r, 50));
+    const beatsOff = cloud.beats.length;
     switchOnInFile();
     const seen = new Set<string>();
     let watching = true;
@@ -107,11 +109,12 @@ describe('a join while the server runs', () => {
     await beat(); await beat();
     await new Promise((r) => setTimeout(r, 100));
     expect(running()).toBe(false);
-    // It starts: neither off nor failed.
-    expect(lastBeat().problems ?? []).toEqual([]);
     release();
     await until(started);
     await until(() => !!lastBeat().facts?.memberOrders && !lastBeat().problems);
+    // Switched on: neither off nor failed, from the heartbeat that starts it on.
+    expect(cloud.beats.length).toBeGreaterThan(beatsOff);
+    expect(cloud.beats.slice(beatsOff).flatMap((b) => b.problems ?? [])).toEqual([]);
     watching = false;
     await watch;
     expect([...seen].sort()).toEqual(['fake-cloud', 'fake-local', 'other ok']);

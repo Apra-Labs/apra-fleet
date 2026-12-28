@@ -142,7 +142,7 @@ export async function startCloudServices(
       const off = beatDeps.syncOff;
       beatDeps.syncOff = () => {
         const now = readDeviceSyncSwitch();
-        return now === 'off' || now === 'absent' ? true : liveProblem ?? (starting ? '' : off?.() ?? false);
+        return now === 'off' || now === 'absent' ? true : liveProblem ?? (starting || off?.() ? '' : false);
       };
     }
     if (sync?.sprintTexts) beatDeps.onSprintTexts = sync.sprintTexts;
