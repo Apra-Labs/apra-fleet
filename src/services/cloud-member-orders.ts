@@ -50,6 +50,15 @@ const SECRET_WAIT_MS = 10 * 60_000;
 /** The process that works says so this often; one that did not for as long as RUN_STALE_MS is gone. */
 const RUN_TOUCH_MS = 10_000;
 const RUN_STALE_MS = 90_000;
+/** The longest that one thing on this computer may take. The commands in it have shorter limits of their own; this one is for what never answers. */
+const MINUTE = 60_000;
+const STEP_LIMIT_MS = {
+  checkAdd: 10 * MINUTE, clone: 125 * MINUTE, register: 15 * MINUTE, compose: 10 * MINUTE, signIn: 5 * MINUTE, largeFiles: 125 * MINUTE, backlogDone: 5 * MINUTE, backlog: 30 * MINUTE,
+  checkRemove: 5 * MINUTE, againstDeletion: 5 * MINUTE, signOut: 5 * MINUTE, unregister: 10 * MINUTE, deleteFolder: 15 * MINUTE, moveFolder: 5 * MINUTE,
+} as const;
+type DeviceStep = keyof typeof STEP_LIMIT_MS;
+/** What a creation is refused with when something in a step fails that has no reason of its own. */
+const STEP_FAILED: Readonly<Partial<Record<MemberOrderStep, string>>> = { check: 'checkout_failed', checkout: 'checkout_failed', register: 'register_failed', 'git-sign-in': 'git_sign_in_failed', backlog: 'backlog_failed' };
 const MAX_FINDINGS = 20;
 const MAX_NOTES = 10;
 
@@ -79,6 +88,8 @@ export interface MemberOrdersDeps {
   /** The data dir (default: the fleet data dir). */
   dir?: string;
   syncOn?(): boolean;
+  /** Tests: another limit for one thing on this computer. */
+  limitMs?(what: DeviceStep): number | undefined;
   /** Tests: the write of the order log. */
   write?(file: string, data: unknown): void;
 }
@@ -96,6 +107,8 @@ export interface MemberOrders {
 type Sent = { kind: 'ok' | 'again' | 'not-taken' } | { kind: 'final'; code: string };
 /** The server stops, the device joined again, or another process works: nothing more is done or written. */
 class WorkOver extends Error { constructor() { super('work over'); } }
+/** Something on this computer failed without a reason that the contract names, or did not end in time. `how`: for a person. */
+class StepFailed extends Error { constructor(readonly how: string) { super(how); } }
 
 /** Who works, among the processes that share the data dir. */
 function runLock(file: string) {
@@ -152,7 +165,9 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
   let working: Promise<void> | null = null;
   let workAgain = false;
   /** Breaks off the checkout of the creation that runs. */
-  let current: { orderId: string; stop: AbortController } | null = null;
+  let current: { orderId: string; stop: AbortController; step: MemberOrderStep } | null = null;
+  /** Members for which something that took too long still runs: nothing else is done for them until it ends. */
+  const late = new Set<string>();
 
   const fresh = (c: DeviceCredentials | null) => ({
     c,
@@ -184,6 +199,27 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
   };
   const nameOf = (e: Pick<MemberOrderEntry, 'orderId' | 'memberId' | 'cmd'>): string => `${logSafe(e.cmd ?? 'member')} order ${e.orderId} (member ${logSafe(e.memberId)})`;
   const openLog = (c: DeviceCredentials): MemberOrderLog => new MemberOrderLog(c, { file: logFile, now, log: deps.log, ...(deps.write ? { write: deps.write } : {}) });
+
+  /** Does one thing on this computer. Whatever goes wrong in it is a StepFailed, and it never takes longer than its limit. */
+  async function limited<T>(memberId: string, what: DeviceStep, fn: () => T | Promise<T>): Promise<T> {
+    if (late.has(memberId)) throw new StepFailed('an earlier step for this member still runs; if that stays so, restart the fleet server');
+    const ms = deps.limitMs?.(what) ?? STEP_LIMIT_MS[what];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let tooLong = false;
+    const run = (async () => fn())();
+    try {
+      return await Promise.race([run, new Promise<never>((_ok, no) => { timer = setTimeout(() => { tooLong = true; no(new Error('too long')); }, ms); })]);
+    } catch (err: any) {
+      if (tooLong) {
+        late.add(memberId);
+        void run.catch(() => {}).finally(() => { late.delete(memberId); });
+      }
+      const why = tooLong ? `no answer within ${Math.max(1, Math.round(ms / MINUTE))} minutes` : logSafe(err?.message ?? 'error');
+      once(`step:${memberId}:${what}:${why}`, `cloud member orders: member ${logSafe(memberId)}: ${what} failed (${why})`);
+      const code = typeof err?.code === 'string' && /^[A-Z_]{2,30}$/.test(err.code) ? ` (${err.code})` : '';
+      throw new StepFailed(tooLong ? why : `the device could not do it${code}`);
+    } finally { clearTimeout(timer); }
+  }
 
   /** What one join needs. Everything in it ends with a WorkOver when the join is over. */
   function session(c: DeviceCredentials) {
@@ -392,7 +428,8 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       else await s.end(orderId, 'applied', { state: 'applied', ...(path.isAbsolute(folder) && fs.existsSync(folder) ? { notes: ['folder_kept'] } : {}) });
       return;
     }
-    if (agent && device.signedIn(agent, body.args) && await device.backlogDone(agent, body.args)) {
+    const { args } = body;
+    if (agent && device.signedIn(agent, args) && await limited(body.memberId, 'backlogDone', () => device.backlogDone(agent, args)).catch(() => false)) {
       await s.end(orderId, 'applied', { state: 'applied', workFolder: agent.workFolder, madeByOrder: true });
       return;
     }
@@ -426,7 +463,11 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
         const removalsFirst = (a: MemberOrderEntry, b: MemberOrderEntry): number => Number(b.cmd === 'removeMember') - Number(a.cmd === 'removeMember');
         const begun = all.filter((e) => e.state === 'applying').sort(removalsFirst)[0];
         if (begun) {
-          if (tried.has(begun.orderId)) return;
+          if (tried.has(begun.orderId)) {
+            // It holds up the others (contract, "one member order at a time"): they say so.
+            for (const o of all) if (o.state === 'received' && mine.ready.has(o.orderId) && o.memberId !== begun.memberId) await waits(s, o.orderId, OTHER);
+            return;
+          }
           tried.add(begun.orderId);
           await goOn(s, begun.orderId, mayGoOn);
           continue;
@@ -439,8 +480,27 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     } finally { lock.drop(); }
   }
 
-  /** Checks an order and, when nothing is against it, writes that it begins. True: it is `applying` now, or has ended. */
+  /** An order that has not begun waits, and the cloud hears why. */
+  async function waits(s: Session, orderId: string, why: Reason): Promise<void> {
+    const r = await s.tell(orderId, { state: 'received', step: 'check', waiting: why });
+    if (r.kind === 'final') { s.change(orderId, { state: 'over', reported: true }); s.mine.ready.delete(orderId); }
+  }
+
+  /** begin(), and what it says when something in it fails that has no reason of its own. */
   async function begin(s: Session, orderId: string, mayGoOn: () => void): Promise<boolean> {
+    const { body } = s.mine.ready.get(orderId)!;
+    if (late.has(body.memberId)) { await waits(s, orderId, reason('member_busy', 'an earlier step for this member still runs on the device; if that stays so, restart the fleet server there')); return false; }
+    try { return await checkAndBegin(s, orderId, mayGoOn); } catch (err) {
+      if (!(err instanceof StepFailed)) throw err;
+      mayGoOn();
+      const made = device.find(body.memberId, s.join()).kind === 'made';
+      await s.refuse(orderId, [reason(body.cmd === 'removeMember' ? 'member_busy' : made ? 'register_failed' : 'checkout_failed', `the check on the device did not end well: ${err.how}; the log of the fleet server there has more. Then try again`)], 'check');
+      return true;
+    }
+  }
+
+  /** Checks an order and, when nothing is against it, writes that it begins. True: it is `applying` now, or has ended. */
+  async function checkAndBegin(s: Session, orderId: string, mayGoOn: () => void): Promise<boolean> {
     const { log, mine } = s;
     const { body, hash } = mine.ready.get(orderId)!;
     const here = device.find(body.memberId, s.join());
@@ -452,14 +512,13 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       if (here.kind === 'own') { await s.end(orderId, 'applied', { state: 'applied', workFolder: here.agent.workFolder, madeByOrder: false }); return true; }
       if ((mine.later.get(orderId) ?? -Infinity) > mono()) return false;
       const { secret, wait, refused } = await secretFor(s, orderId, args);
-      const checked = await device.checkAdd(args, s.join(), secret);
+      const checked = await limited(body.memberId, 'checkAdd', () => device.checkAdd(args, s.join(), secret));
       const findings = [...checked.findings, ...(refused ? [refused] : [])];
       if (findings.length) { await s.refuse(orderId, findings, 'check'); return true; }
       const waiting = wait ?? checked.waiting;
       if (waiting) {
         if (waiting.code === 'server_unreachable') mine.later.set(orderId, mono() + ASK_SERVER_AGAIN_MS);
-        const r = await s.tell(orderId, { state: 'received', step: 'check', waiting });
-        if (r.kind === 'final') { s.change(orderId, { state: 'over', reported: true }); mine.ready.delete(orderId); }
+        await waits(s, orderId, waiting);
         return false;
       }
       record = { add: args, localId: here.kind === 'made' ? here.agent.id : crypto.randomUUID(), workFolder: checked.folder!, notes: checked.notes, ...(checked.place === 'reuse' ? { reused: true as const } : {}) };
@@ -467,7 +526,7 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       const args = body.args;
       if (here.kind === 'own') { await s.refuse(orderId, [reason('not_managed', `the member "${here.agent.friendlyName}" was not created from the console; remove it on the device`)], 'check'); return true; }
       if (here.kind === 'made') {
-        const against = await device.checkRemove(here.agent, args.folder, args.deleteFolder);
+        const against = await limited(body.memberId, 'checkRemove', () => device.checkRemove(here.agent, args.folder, args.deleteFolder));
         if (against.length) { await s.refuse(orderId, against, 'check'); return true; }
         const folder = device.resolved(here.agent.workFolder);
         const id = device.folderId(folder);
@@ -475,7 +534,7 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       } else {
         const ours = folderOfOrders(log, body.memberId);
         const folder = ours?.folder ?? device.folderOf(args.folder) ?? '';
-        const against = ours && args.deleteFolder ? await device.againstDeletion(ours.folder) : null;
+        const against = ours && args.deleteFolder ? await limited(body.memberId, 'againstDeletion', () => device.againstDeletion(ours.folder)) : null;
         if (against) { await s.refuse(orderId, [against], 'check'); return true; }
         record = { workFolder: folder, deleteFolder: args.deleteFolder, ...(ours && args.deleteFolder ? { folderId: ours.id } : {}), ...(ours?.removed ? { unregistered: true as const } : {}) };
       }
@@ -519,19 +578,31 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       mine.confirmed.add(orderId);
     }
     if (e.cmd === 'removeMember') { await remove(s, orderId, mayGoOn); return; }
-    current = { orderId, stop: new AbortController() };
-    try { await create(s, orderId, mayGoOn, current.stop.signal); } finally { current = null; }
+    const running = current = { orderId, stop: new AbortController(), step: 'check' as MemberOrderStep };
+    try { await create(s, orderId, mayGoOn, running.stop.signal); } catch (err) {
+      if (!(err instanceof StepFailed)) throw err;
+      // Never a wait: it ends here, and the next order has its turn.
+      mayGoOn();
+      if (s.get(orderId).cloudEnded !== undefined) return;
+      const made = device.find(e.memberId, s.join()).kind === 'made';
+      if (!made) await undo(s, orderId, mayGoOn);
+      mayGoOn();
+      if (s.get(orderId).cloudEnded !== undefined) return;
+      await s.refuse(orderId, [reason(made && running.step === 'check' ? 'register_failed' : STEP_FAILED[running.step] ?? 'checkout_failed', `the step "${running.step}" for the folder ${e.workFolder} did not end well: ${err.how}; the log of the fleet server on the device has more. Then try again`)], running.step);
+    } finally { current = null; }
   }
 
   async function create(s: Session, orderId: string, mayGoOn: () => void, signal: AbortSignal): Promise<void> {
     const { log, mine } = s;
-    const args = s.get(orderId).add!;
+    const { memberId, add } = s.get(orderId);
+    const args = add!;
     const folder = s.get(orderId).workFolder!;
     if ((mine.later.get(orderId) ?? -Infinity) > mono()) return;
     /** True: the cloud has ended it, and no other step starts. */
     const over = (): boolean => { mayGoOn(); return s.get(orderId).cloudEnded !== undefined; };
     const step = async (name: MemberOrderStep, waiting?: Reason): Promise<boolean> => {
       if (over()) return true;
+      if (current) current.step = name;
       const r = await s.tell(orderId, { state: 'begun', step: name, ...(waiting ? { waiting } : {}) });
       if (r.kind === 'final' && s.get(orderId).cloudEnded === undefined) endedByCloud(s, orderId, r.code);
       return over();
@@ -558,7 +629,7 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     const mayCome = soon === true && mono() - mine.secretSince.get(orderId)! < SECRET_WAIT_MS;
     const noSecret = refused ?? (mayCome ? undefined : wait);
     const placed = isPlaced();
-    const checked: Checked = await device.checkAdd(args, s.join(), secret, placed);
+    const checked: Checked = await limited(memberId, 'checkAdd', () => device.checkAdd(args, s.join(), secret, placed));
     let agent = checked.place === 'made' ? (device.find(args.memberId, s.join()) as { agent?: import('../types.js').Agent }).agent : undefined;
     // For a member that has its sign-in already the secret is not needed any more.
     const needed = !(agent && device.signedIn(agent, args));
@@ -589,31 +660,36 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
         }
       }
       if (await step('register')) return;
-      const r = await device.register(args, s.join(), s.get(orderId).localId!, folder);
+      const r = await limited(memberId, 'register', () => device.register(args, s.join(), s.get(orderId).localId!, folder));
       const here = device.find(args.memberId, s.join());
       if (!r.registered || here.kind !== 'made') { await fail('register', [reason('register_failed', `the member could not be registered with the folder ${folder}; the log of the fleet server on the device has more`)]); return; }
       agent = here.agent;
       composed = r.composed;
     }
+    const mineNow = agent;
+    /** What a person does about a step that failed after the registration. */
+    const then = (): string => (fs.existsSync(mineNow.workFolder) ? 'try again' : 'the folder is not there any more: remove the member in the console and create it again');
     s.change(orderId, { registered: true, localId: agent.id });
     deps.registered?.(args.memberId, agent.id);
 
     if (!composed) {
       if (await step('register')) return;
-      if (!await device.compose(agent)) { if (!over()) await s.refuse(orderId, [reason('register_failed', `the member is registered, but its settings could not be written to the folder ${agent.workFolder}; try again`)], 'register'); return; }
+      if (!await limited(memberId, 'compose', () => device.compose(mineNow))) { if (!over()) await s.refuse(orderId, [reason('register_failed', `the member is registered, but its settings could not be written to the folder ${agent.workFolder}; ${then()}`)], 'register'); return; }
     }
     if (args.git && !device.signedIn(agent, args)) {
       if (await step('git-sign-in')) return;
-      if (!await device.signIn(agent, args, secret!)) { if (!over()) await s.refuse(orderId, [reason('git_sign_in_failed', `the member in ${agent.workFolder} did not get its git sign-in; try again`)], 'git-sign-in'); return; }
+      if (!await limited(memberId, 'signIn', () => device.signIn(mineNow, args, secret!))) { if (!over()) await s.refuse(orderId, [reason('git_sign_in_failed', `the member in ${agent.workFolder} did not get its git sign-in; ${then()}`)], 'git-sign-in'); return; }
     }
     // Nothing of a checkout that was there before is changed.
     if (!log.ofMember(args.memberId).some((x) => x.reused)) {
       if (over()) return;
-      if (await device.largeFiles(args, agent.workFolder, secret, signal) === 'missing') { if (over()) return; note('large_files_missing'); }
+      const large = await limited(memberId, 'largeFiles', () => device.largeFiles(args, mineNow.workFolder, secret, signal)).catch((err) => { if (!(err instanceof StepFailed)) throw err; return 'missing' as const; });
+      if (large === 'missing') { if (over()) return; note('large_files_missing'); }
     }
-    if (args.backlog && !await device.backlogDone(agent, args)) {
+    if (args.backlog && current) current.step = 'backlog';
+    if (args.backlog && !await limited(memberId, 'backlogDone', () => device.backlogDone(mineNow, args))) {
       if (await step('backlog')) return;
-      if (!await device.backlog(agent, args)) { if (!over()) await s.refuse(orderId, [reason('backlog_failed', `the backlog of the project could not be set up in ${agent.workFolder}; try again`)], 'backlog'); return; }
+      if (!await limited(memberId, 'backlog', () => device.backlog(mineNow, args))) { if (!over()) await s.refuse(orderId, [reason('backlog_failed', `the backlog of the project could not be set up in ${agent.workFolder}; ${then()}`)], 'backlog'); return; }
     }
     if (over()) return;
     const { notes } = s.get(orderId);
@@ -625,22 +701,25 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     const host = new URL(args.repository.url).host;
     const failed = reason('checkout_failed', `the checkout to ${folder} failed`);
     let e = s.get(orderId);
+    const { memberId } = e;
+    const drop = (dir: string, id: string): Promise<boolean> => limited(memberId, 'deleteFolder', () => device.deleteFolder(dir, id));
     const complete = e.temp !== undefined && e.placing !== undefined && device.folderId(e.temp) === e.placing;
     if (!complete) {
       // The name is in the log before the folder is there: whatever has it later is of this order.
       if (e.temp !== undefined) {
         const left = device.folderId(e.temp);
-        if (left !== null && !await device.deleteFolder(e.temp, left)) return failed;
+        if (left !== null && !await drop(e.temp, left)) return failed;
       } else {
         let temp = path.join(path.dirname(folder), `.af-${orderId.slice(-8).toLowerCase()}`);
         while (fs.existsSync(temp)) temp = `${temp}-${crypto.randomBytes(3).toString('hex')}`;
         e = s.change(orderId, { temp });
       }
       mayGoOn();
-      const t = await device.clone(args, e.temp!, secret, signal);
+      const temp = e.temp!;
+      const t = await limited(memberId, 'clone', () => device.clone(args, temp, secret, signal));
       if (t !== null) {
         const left = device.folderId(e.temp!);
-        if (left !== null) await device.deleteFolder(e.temp!, left);
+        if (left !== null) await drop(e.temp!, left);
         return t === 'aborted' ? failed : device.gitReason(t, folder, host);
       }
       const id = device.folderId(e.temp!);
@@ -648,23 +727,33 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       if (id === null) return failed;
       e = s.change(orderId, { placing: id, ...(wasEmpty ? { emptyBefore: true as const } : {}) });
     }
-    try { await device.moveFolder(e.temp!, folder); } catch { return failed; }
+    const from = e.temp!;
+    try { await limited(memberId, 'moveFolder', () => device.moveFolder(from, folder)); } catch { return failed; }
     return device.folderId(folder) === e.placing ? null : failed;
   }
 
   /**
    * Takes away what a creation made before the registration, and only that.
-   * What cannot go now (a program holds it) is noted and tried again.
+   * What cannot go now (a program holds it) is noted and tried again. Holds up no other order.
    */
   async function undo(s: Session, orderId: string, mayGoOn: () => void): Promise<void> {
+    try { await takeBack(s, orderId, mayGoOn); } catch (err) {
+      if (!(err instanceof StepFailed)) throw err;
+      mayGoOn();
+      s.change(orderId, { left: true });
+    }
+  }
+  async function takeBack(s: Session, orderId: string, mayGoOn: () => void): Promise<void> {
     mayGoOn();
     const e = s.get(orderId);
-    const { temp, placing, workFolder } = e;
+    const { temp, placing, workFolder, memberId } = e;
     if (temp === undefined || !workFolder) return;
+    // A late checkout or move can still make a folder: looked at when it has ended.
+    if (late.has(memberId)) throw new StepFailed('an earlier step still runs');
     let done = true;
     const newer = s.log.all().some((x) => x.orderId !== orderId && (x.nonceUsedAt ?? 0) > (e.nonceUsedAt ?? 0) && x.workFolder?.toLowerCase() === workFolder.toLowerCase());
     if (placing !== undefined && device.folderId(workFolder) === placing && !newer) {
-      const against = await device.againstDeletion(workFolder);
+      const against = await limited(memberId, 'againstDeletion', () => device.againstDeletion(workFolder));
       mayGoOn();
       // Somebody works in it now: it is not only of this order any more.
       if (against?.code === 'folder_in_use') { s.change(orderId, { left: undefined }); return; }
@@ -672,7 +761,7 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
       else {
         // Back to its first name: a crash while deleting never costs a folder that is put there later.
         try {
-          await device.moveFolder(workFolder, temp);
+          await limited(memberId, 'moveFolder', () => device.moveFolder(workFolder, temp));
           if (e.emptyBefore) fs.mkdirSync(workFolder);
         } catch { done = false; }
       }
@@ -680,7 +769,7 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     const left = device.folderId(temp);
     // From here on it is no complete checkout: a crash must not put the rest of it in place.
     if (left !== null && s.get(orderId).placing === left) s.change(orderId, { placing: undefined });
-    if (left !== null) done = await device.deleteFolder(temp, left) && done;
+    if (left !== null) done = await limited(memberId, 'deleteFolder', () => device.deleteFolder(temp, left)) && done;
     if (!done) deps.log(`cloud member orders: ${nameOf(e)}: what it had made at ${workFolder} could not be deleted yet; tried again later`);
     if (!done || e.left) s.change(orderId, { left: done ? undefined : true });
   }
@@ -694,35 +783,57 @@ export function createMemberOrders(deps: MemberOrdersDeps): MemberOrders {
     s.change(orderId, { state: 'over', reported: true });
   }
 
-  /** Finished from its record, whatever the cloud says about it meanwhile. */
+  /**
+   * Finished from its record, whatever the cloud says about it meanwhile. It
+   * holds up the orders for other members until it has ended, so whatever stops
+   * it before the member is gone is said as what it waits for; after that it ends.
+   */
   async function remove(s: Session, orderId: string, mayGoOn: () => void): Promise<void> {
+    try { await takeAway(s, orderId, mayGoOn); } catch (err) {
+      if (!(err instanceof StepFailed)) throw err;
+      mayGoOn();
+      const e = s.get(orderId);
+      const here = device.find(e.memberId, s.join());
+      if (here.kind === 'made') await heldUp(s, orderId, `the member "${here.agent.friendlyName}" could not be removed yet: ${err.how}; end what runs on it or uses its files, and look at the log of the fleet server on the device`);
+      else {
+        if (e.registered && !e.unregistered) s.change(orderId, { unregistered: true });
+        await s.refuse(orderId, [reason('folder_not_deleted', `the member is gone, but deleting the folder ${e.workFolder} did not end well: ${err.how}; close the programs that use it, then try again`)], 'remove');
+      }
+    }
+  }
+  /** Something that a person can end holds a removal up: tried again with the next list, however long it takes. */
+  async function heldUp(s: Session, orderId: string, message: string): Promise<void> {
+    await s.tell(orderId, { state: 'begun', step: 'remove', waiting: reason('member_busy', message) });
+    once(`remove:${orderId}:${message}`, `cloud member orders: ${nameOf(s.get(orderId))} waits: ${message}`);
+  }
+  async function takeAway(s: Session, orderId: string, mayGoOn: () => void): Promise<void> {
     let e = s.get(orderId);
     const here = device.find(e.memberId, s.join());
-    /** Something holds it up that a person can end: tried again with the next list, however long it takes. */
-    const waitFor = async (message: string): Promise<void> => {
-      await s.tell(orderId, { state: 'begun', step: 'remove', waiting: reason('member_busy', message) });
-      once(`remove:${orderId}:${message}`, `cloud member orders: ${nameOf(e)} waits: ${message}`);
-    };
+    const waitFor = (message: string): Promise<void> => heldUp(s, orderId, message);
+    const { memberId } = e;
     if (here.kind === 'made' && !e.unregistered) {
       const { agent } = here;
-      const against = await device.checkRemove(agent, path.basename(e.workFolder!), e.deleteFolder === true);
+      const { workFolder } = e;
+      const against = await limited(memberId, 'checkRemove', () => device.checkRemove(agent, path.basename(workFolder!), e.deleteFolder === true));
       mayGoOn();
       const lasting = against.filter((r) => r.code !== 'member_busy');
       if (lasting.length) { await s.refuse(orderId, lasting, 'remove'); return; }
       if (against.length) { await waitFor(against[0].message!); return; }
-      await s.tell(orderId, { state: 'begun', step: 'remove' });
+      // A reason that was said stays until it is over.
+      if (e.told?.step !== 'remove') await s.tell(orderId, { state: 'begun', step: 'remove' });
       mayGoOn();
-      const held = await device.signOut(agent);
+      const held = await limited(memberId, 'signOut', () => device.signOut(agent));
       if (held.length) { await waitFor(`the git sign-in file ${held.join(', ')} of the member "${agent.friendlyName}" cannot be deleted; close the program that has it open (a git command, an editor or a terminal)`); return; }
       mayGoOn();
-      if (!await device.unregister(agent)) { await waitFor(`the member "${agent.friendlyName}" could not be removed yet; end the prompt or command that runs on it`); return; }
+      if (!await limited(memberId, 'unregister', () => device.unregister(agent))) { await waitFor(`the member "${agent.friendlyName}" could not be removed yet; end the prompt or command that runs on it`); return; }
     }
     if (e.registered && !e.unregistered) e = s.change(orderId, { unregistered: true });
     mayGoOn();
     if (e.deleteFolder && e.folderId !== undefined) {
-      const against = await device.againstDeletion(e.workFolder!);
+      const { workFolder, folderId } = e;
+      const against = await limited(memberId, 'againstDeletion', () => device.againstDeletion(workFolder!));
       mayGoOn();
-      if (against || !await device.deleteFolder(e.workFolder!, e.folderId)) {
+      if (against || !await limited(memberId, 'deleteFolder', () => device.deleteFolder(workFolder!, folderId))) {
         mayGoOn();
         await s.refuse(orderId, [reason('folder_not_deleted', against ? `the folder was not deleted: ${against.message}` : `the folder ${e.workFolder} or a part of it could not be deleted; close the programs that use it, then try again`)], 'remove');
         return;

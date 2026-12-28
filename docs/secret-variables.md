@@ -702,6 +702,9 @@ cloud console, and remove one that was created so. It takes three things, all se
   works in it, or a running sprint uses it. Links in it are deleted, not followed.
   While something works on the member the order is refused; when that starts, or a program holds the file
   of its git sign-in, after the removal has begun, the removal waits, says what to close, and goes on by itself.
+  Until then the orders for other members on this computer wait too. A folder that was deleted by hand is no
+  problem. End `long_running` tasks of the member first: the server cannot see whether one still runs, and its
+  folder can be deleted under it.
 - Members that were registered on this computer are never changed or removed by an order.
 - The orders are written to `cloud-member-orders.json`, and the highest order number of each member to
   `cloud-order-numbers.json`, both in the data dir and only once there was such an order. While one of

@@ -11,6 +11,7 @@
  *    output of a command.
  */
 import fs from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { checkPinnedVersion } from '../cli/version-pin.js';
 import { BEADS_VERSION } from '../cli/beads-pin.js';
@@ -391,7 +392,11 @@ export function createMemberDevice(deps: MemberDeviceDeps) {
     clone: (args: AddMemberArgs, dir: string, secret: OrderSecret | undefined, signal: AbortSignal) => git.clone(args.repository.url, dir, signInOf(args, secret), signal),
     largeFiles: (args: AddMemberArgs, dir: string, secret: OrderSecret | undefined, signal: AbortSignal) => git.largeFiles(dir, args.repository.url, signInOf(args, secret), signal),
     /** Takes the git sign-ins that came from the cloud off this computer. Returns the files that are still there. */
-    signOut: async (agent: Agent): Promise<string[]> => Promise.all([...(await takeAwayCloudSignIns(agent, true)).keys()].map((label) => signInFile(agent, label))),
+    async signOut(agent: Agent): Promise<string[]> {
+      // The files are in the home folder. The commands run there too: the member's own folder may be gone.
+      const atHome = { ...agent, workFolder: fs.existsSync(homedir()) ? homedir() : tmpdir() };
+      return Promise.all([...(await takeAwayCloudSignIns(atHome, true)).keys()].map((label) => signInFile(atHome, label)));
+    },
     /** Out of the registry, with what fleet wrote for the member. Judged by the registry. */
     async unregister(agent: Agent): Promise<boolean> {
       let said = '';
