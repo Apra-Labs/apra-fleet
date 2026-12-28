@@ -6,8 +6,8 @@ description: "Use for apra-fleet knowledge bank work: kb_* recall (kb_query) or 
 # Using the apra-fleet knowledge bank
 
 The short rules may already be in this session's context: apra-fleet sends them as MCP server
-instructions to interactive sessions (on builds that have it), and in Claude Code the fleet-kb plugin's session-start note
-adds this session's KB scope. This guide is the detail behind them. If the user's own instructions
+instructions to interactive sessions (on builds that have it), and a session-start note adds this
+session's KB scope in Claude Code, and the scope and the rules in the Antigravity CLI. This guide is the detail behind them. If the user's own instructions
 (their agent instructions file, such as AGENTS.md or CLAUDE.md, or the prompt) give a KB procedure,
 that procedure wins.
 

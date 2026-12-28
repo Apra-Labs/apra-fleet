@@ -1479,7 +1479,9 @@ goes to the marketplace copy; the test does not read the other copy.
 
 ### KB usage rules for every client
 
-The rules the fleet-kb hook prints reach every provider, not only Claude Code:
+The rules are sent to every client, not only Claude Code. Whether the model sees them depends on
+the client: Claude Code shows MCP server instructions to the model; the Antigravity CLI does not,
+so a hook gives them there (item 4); for Codex, Copilot and OpenCode it is not verified.
 
 1. **MCP server instructions.** The apra-fleet MCP server sends the KB usage rules as the MCP
    `instructions` of each full-scope session (the operator's own interactive or orchestrator
@@ -1508,8 +1510,10 @@ The rules the fleet-kb hook prints reach every provider, not only Claude Code:
 4. **Antigravity CLI (agy).** agy has a SessionStart hook event and fleet already writes agy's
    global `~/.gemini/config/hooks.json`, so `install --llm agy` adds a hook named
    `apra-fleet-kb` there that runs `~/.apra-fleet/hooks/fleet-kb-session-start.mjs --format=agy`
-   (the plugin's hook script) with the same node path as the Claude hook. It tells each agy
-   session its KB scope only, and nothing on an install with no KB config. A single-executable build skips it when Node.js is not on PATH, and
+   (the plugin's hook script) with the same node path as the Claude hook. It gives each agy
+   session its KB scope and the rules (the scope only while `usage-rules-off` exists), and nothing on
+   an install with no KB config. agy writes the server instructions to a file and shows the model
+   only a pointer to it, so the hook is what brings the rules to the model. A single-executable build skips it when Node.js is not on PATH, and
    `apra-fleet uninstall` removes it. Codex, Copilot and OpenCode
    get no session-start hook.
 

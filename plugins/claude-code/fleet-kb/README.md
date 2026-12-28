@@ -29,7 +29,7 @@ Nothing is captured automatically. The plugin never calls a kb_* tool itself.
 ## When apra-fleet installs this plugin itself
 
 apra-fleet builds that ship this plugin install their own copy with `apra-fleet install`, and
-also give the rules to every client, not only Claude Code:
+also offer the rules to every client, not only Claude Code:
 
 1. The apra-fleet MCP server sends the same rules as MCP server instructions to each interactive
    (full-scope) session, under 2,000 characters and naming no client, when the install has a KB
@@ -54,8 +54,11 @@ also give the rules to every client, not only Claude Code:
    plugin's own copies left out. In Claude Code it does so only when this plugin could not be
    installed.
 4. For the Antigravity CLI, `apra-fleet install --llm agy` runs this hook as a SessionStart hook
-   (its script with `--format=agy`, run by the full path of node), which prints the scope line only, as an `injectSteps` system
-   message, and nothing without a KB config.
+   (its script with `--format=agy`, run by the full path of node), which prints the scope line and the
+   rules, as an `injectSteps` system message, and nothing without a KB config. The hook gives the
+   rules there because that CLI does not show MCP server instructions to the model: it writes them
+   to a file and gives a pointer. For Codex, Copilot and OpenCode, whether the model sees the server
+   instructions depends on the client.
 
 ## Requirements
 

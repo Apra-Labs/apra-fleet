@@ -573,12 +573,37 @@ describe('entry guard', () => {
 
 describe('Antigravity CLI format (installed by apra-fleet as an agy SessionStart hook)', () => {
   const steps = (out) => JSON.parse(out).injectSteps;
-  test('says the scope only, as an injectSteps system message, from the input cwd', () => {
+  test('says the scope and all six rules, as an injectSteps system message, from the input cwd', () => {
     const out = build({ cwd: dirs.repo, hookEventName: 'SessionStart' }, cleanEnv(), {}, 'agy');
+    assert.equal(steps(out).length, 1);
     const text = steps(out)[0].systemMessage.systemMessage;
     assert.match(text, /^KB scope for this session: example\.invalid\/acme\/widgets/m);
-    assert.doesNotMatch(text, /^[1-6]\. /m);
-    assert.doesNotMatch(text, /claude/i);
+    for (let n = 1; n <= 6; n++) assert.match(text, new RegExp(`^${n}\\. `, 'm'));
+    assert.doesNotMatch(text, /shortened/);
+    assert.ok(text.length <= MAX_CHARS, `${text.length} chars`);
+    // agy calls MCP tools by server and tool name; it has no mcp__ names.
+    assert.match(text.split('\n')[0], /MCP server apra-fleet, for example its tool kb_query/);
+    assert.doesNotMatch(text, /claude|mcp__|\/fleet-kb:/i);
+  });
+
+  test('the rules also come with the built-in copy and a server that sends them: agy does not show those to the model', () => {
+    const home = mkdir('home-agy-builtin');
+    const dir = builtinPluginsDir(home);
+    const data = withKbConfig(mkdir('fleet-data-agy-server'));
+    fs.writeFileSync(path.join(data, 'server.json'), JSON.stringify({ pid: process.pid, version: 'v0.4.7', sendsKbRules: true }));
+    const out = build({ cwd: dirs.repo }, cleanEnv({ APRA_FLEET_DATA_DIR: data }), { home, pluginRoot: path.join(dir, 'fleet-kb') }, 'agy');
+    assert.match(steps(out)[0].systemMessage.systemMessage, /^2\. Recall/m);
+  });
+
+  test('says the scope only when the rules are turned off', () => {
+    const data = withKbConfig(mkdir('fleet-data-agy-off'));
+    fs.writeFileSync(path.join(data, 'knowledge', 'usage-rules-off'), '');
+    for (const env of [cleanEnv({ APRA_FLEET_DATA_DIR: data }), cleanEnv({ FLEET_KB_HOOK: 'scope-only' })]) {
+      const text = steps(build({ cwd: dirs.repo }, env, {}, 'agy'))[0].systemMessage.systemMessage;
+      assert.match(text, /^\[fleet-kb scope /);
+      assert.match(text, /^KB scope for this session: /m);
+      assert.doesNotMatch(text, /^[1-6]\. /m);
+    }
   });
 
   test('falls back to workspacePaths, and its no-scope warnings name no client', () => {

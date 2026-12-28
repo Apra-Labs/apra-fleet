@@ -343,8 +343,8 @@ export function toStandaloneFleetKbSkill(text: string): string {
 }
 
 // Antigravity CLI SessionStart hook: the fleet-kb plugin's hook script run with
-// --format=agy, which tells each agy session its KB scope (the rules arrive as
-// MCP server instructions). agy reads global hooks from ~/.gemini/config/hooks.json,
+// --format=agy, which tells each agy session its KB scope and the KB usage rules
+// (agy does not show MCP server instructions to the model). agy reads global hooks from ~/.gemini/config/hooks.json,
 // whose top-level keys are hook names; this one is AGY_KB_HOOK_NAME.
 export const AGY_KB_HOOK_NAME = 'apra-fleet-kb';
 export const KB_HOOK_SCRIPT = 'fleet-kb-session-start.mjs';
@@ -508,7 +508,7 @@ export function keepKbRulesOff(): boolean {
   return off;
 }
 
-/** Install (or refresh) the agy KB scope hook. Returns a reason when skipped, else null. */
+/** Install (or refresh) the agy KB hook (scope and rules). Returns a reason when skipped, else null. */
 export function installAgyKbHook(manifest: AssetManifest): string | null {
   const runtime = kbHookRuntime();
   if (!runtime) return "Node.js was not found on PATH (the hook runs with node)";

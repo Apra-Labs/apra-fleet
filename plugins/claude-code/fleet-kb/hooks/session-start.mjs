@@ -11,6 +11,7 @@
 // It prints nothing in a non-interactive session (claude -p, the Agent SDK),
 // which is how apra-fleet dispatches work, unless FLEET_KB_HEADLESS=on.
 // The copy apra-fleet installs prints nothing on an install with no KB config.
+// Run with --format=agy (Antigravity CLI) it prints the scope and the rules.
 //
 // The same files ship in the Apra Labs marketplace and in apra-fleet builds that
 // install this plugin themselves; the hook tells the copies apart by where it
@@ -221,7 +222,7 @@ export function resolveScope(dir, git) {
 // ---------------------------------------------------------------------------
 // Text
 // ---------------------------------------------------------------------------
-const header = (what) => `[${what} | plugin ${PLUGIN_VERSION} | needs apra-fleet 0.4.6+] apra-fleet knowledge bank (kb_* tools). Ignore this block if this session has no mcp__apra-fleet__kb_* tools.`;
+const header = (what, client) => `[${what} | plugin ${PLUGIN_VERSION} | needs apra-fleet 0.4.6+] apra-fleet knowledge bank (kb_* tools). ${client.tools}`;
 
 /**
  * The usage rules, shared by this hook and apra-fleet's MCP server instructions.
@@ -277,10 +278,18 @@ export function serverInstructions(cap = SERVER_INSTRUCTIONS_MAX) {
 
 const HOOK_RULES = kbRules();
 
-/** Who the scope lines tell the user to open, per client the hook runs in. */
+/**
+ * Per client the hook runs in: who the scope lines tell the user to open, how
+ * the session finds the kb_* tools (agy lists no MCP tool up front; it calls
+ * them by server and tool name), and the rules in words that fit it.
+ */
 export const CLIENTS = {
-  claude: { opener: 'Claude Code' },
-  agy: { opener: 'the agent CLI' },
+  claude: { opener: 'Claude Code', tools: 'Ignore this block if this session has no mcp__apra-fleet__kb_* tools.', rules: HOOK_RULES },
+  agy: {
+    opener: 'the agent CLI',
+    tools: 'Call them on the MCP server apra-fleet, for example its tool kb_query; ignore this block if there is no such server.',
+    rules: SERVER_INSTRUCTIONS_RULES,
+  },
 };
 
 export function scopeLines(scope, client = CLIENTS.claude) {
@@ -303,16 +312,16 @@ export function scopeLines(scope, client = CLIENTS.claude) {
  * The additionalContext text, at most `cap` characters, or '' when there is
  * nothing worth saying. mode: 'full' (default) or 'scope-only'.
  */
-export function renderContext(scope, { mode = 'full', cap = MAX_CHARS, client } = {}) {
+export function renderContext(scope, { mode = 'full', cap = MAX_CHARS, client = CLIENTS.claude } = {}) {
   const scopePart = scopeLines(scope, client);
   if (scopePart.length === 0) return '';
   // Outside a repository the one short line is all a session needs.
   if (scope.kind === 'not-a-repo') return fit(scopePart.join('\n'), cap);
   // Rules are only useful when kb_* calls can succeed.
   const rulesApply = scope.kind === 'repo' && mode !== 'scope-only';
-  const head = [header(rulesApply ? `fleet-kb rules v${RULES_VERSION}` : 'fleet-kb scope'), ...scopePart];
+  const head = [header(rulesApply ? `fleet-kb rules v${RULES_VERSION}` : 'fleet-kb scope', client), ...scopePart];
   if (!rulesApply) return fit(head.join('\n'), cap);
-  return renderRules(head, HOOK_RULES, cap);
+  return renderRules(head, client.rules, cap);
 }
 
 // Last resort for an extreme folder path: cut at a line boundary under the cap.
@@ -500,9 +509,9 @@ const OWN_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
  * The hook's stdout for one invocation ('' for nothing). Pure apart from git and
  * a few local file checks; `deps` (git, gitPath, pluginRoot, home) replace them in tests.
  * `format` 'agy': run by apra-fleet as an Antigravity CLI SessionStart hook
- * (input `cwd`, output `injectSteps`). apra-fleet installs it only on builds
- * that can send the rules as server instructions, so it says the scope only, and
- * skips the headless check (CLAUDE_CODE_ENTRYPOINT is Claude Code's) and the
+ * (input `cwd`, output `injectSteps`). agy does not show MCP server instructions
+ * to the model (it writes them to a file and gives a pointer), so there the hook
+ * gives the rules too, unless they are turned off. It skips the headless check (CLAUDE_CODE_ENTRYPOINT is Claude Code's) and the
  * version gate (such a build is past 0.4.6).
  */
 export function buildOutput(input, env = process.env, deps = {}, format = 'claude') {
@@ -522,7 +531,7 @@ export function buildOutput(input, env = process.env, deps = {}, format = 'claud
       (Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === 'string' && input.workspacePaths[0]) || process.cwd();
     const gitPath = deps.gitPath !== undefined ? deps.gitPath : findGit(env);
     const git = deps.git || ((folder, args, opts) => runGit(gitPath, folder, args, opts));
-    const context = renderContext(resolveScope(dir, git), { mode: 'scope-only', client: CLIENTS.agy });
+    const context = renderContext(resolveScope(dir, git), { mode: mode === 'full' && kbRulesOff(dataDir) ? 'scope-only' : mode, client: CLIENTS.agy });
     return context ? JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: context } }] }) : '';
   }
 
