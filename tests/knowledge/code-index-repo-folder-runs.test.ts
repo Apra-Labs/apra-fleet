@@ -123,15 +123,24 @@ function installFakeNpx(dir: string): void {
   }
 }
 
-interface Spawn { folder: string; pid: number }
+interface Spawn { folder: string; pid: number; n: number }
 
 function spawns(): Spawn[] {
   const file = path.join(fakeBin, 'spawns.txt');
   if (!fs.existsSync(file)) return [];
-  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => {
+  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l, n) => {
     const [folder, pid] = l.split(' ');
-    return { folder, pid: Number(pid) };
+    return { folder, pid: Number(pid), n };
   });
+}
+
+/** Spawns seen to have ended. Windows soon gives a pid to another program, so a pid that was gone once is not asked again. */
+const ended = new Set<number>();
+function isRunning(s: Spawn): boolean {
+  if (ended.has(s.n)) return false;
+  if (isPidAlive(s.pid)) return true;
+  ended.add(s.n);
+  return false;
 }
 
 const spawnsOf = (folder: string) => spawns().filter(s => s.folder === folder);
@@ -167,7 +176,7 @@ function analyzeLog(repo: string): string {
 /** Release the fake analyze of `folder` and wait until its process is gone and status.json records it done. */
 async function finishRun(folder: string, repo: string): Promise<void> {
   release(folder);
-  for (const s of spawnsOf(folder)) await waitFor(`${folder} pid ${s.pid} to exit`, () => !isPidAlive(s.pid));
+  for (const s of spawnsOf(folder)) await waitFor(`${folder} pid ${s.pid} to exit`, () => !isRunning(s));
   await waitFor(`${folder} run recorded done`, () => statusFile(repo)?.phase === 'done');
 }
 
@@ -179,7 +188,7 @@ async function withFakeNpx(fn: () => Promise<void>): Promise<void> {
     process.env.PATH = saved;
     // Never leave a fake analyze behind, whatever the test did.
     for (const s of spawns()) release(s.folder);
-    for (const s of spawns()) await waitFor(`pid ${s.pid} to exit`, () => !isPidAlive(s.pid));
+    for (const s of spawns()) await waitFor(`pid ${s.pid} to exit`, () => !isRunning(s));
   }
 }
 
@@ -236,7 +245,7 @@ afterAll(async () => {
   resetKbProviders();
   restoreRegistry();
   fs.rmSync(CONFIG_PATH, { force: true });
-  const left = spawns().filter(s => isPidAlive(s.pid));
+  const left = spawns().filter(isRunning);
   fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   expect(left, 'no fake analyze process may outlive the file').toEqual([]);
   expect(tmpEntries()).toEqual(tmpBaseline);
