@@ -715,7 +715,7 @@ describe('ledger -- a write before start() keeps what is on disk', () => {
         const good = await fsp.readFile(filePath, 'utf-8');
         await fsp.writeFile(filePath, '{ not json', 'utf-8');
         const ledger = createLedger({ filePath });
-        await assert.rejects(() => ledger.setScopeFreshness(), /not valid JSON/);
+        await assert.rejects(() => ledger.setScopeFreshness(), /not valid JSON.*Repair it, or, only if no sprint is running, move it away/s);
         await assert.rejects(() => ledger.claim('sprint-b', { members: ['m2'], issueRoots: ['r'] }), /not valid JSON/);
         assert.equal(await fsp.readFile(filePath, 'utf-8'), '{ not json');
         await fsp.writeFile(filePath, good, 'utf-8');

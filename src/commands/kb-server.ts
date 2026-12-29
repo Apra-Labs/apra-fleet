@@ -263,8 +263,6 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
   let lastTokenWarning: string | undefined;
   const server = http.createServer(guardRequestHandler('kb-server', async (req, res) => {
     const ip = getClientIp(req);
-    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-    const pathname = url.pathname;
     const method = req.method || 'GET';
 
     // Rate limiting
@@ -272,6 +270,14 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
       res.setHeader('Retry-After', '60');
       return jsonResponse(res, 429, { error: 'Rate limit exceeded', code: 'RATE_LIMIT' });
     }
+
+    let url: URL;
+    try {
+      url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      return jsonResponse(res, 400, { error: 'Bad request address or Host header', code: 'BAD_REQUEST' });
+    }
+    const pathname = url.pathname;
 
     // Health check (no auth required)
     if (pathname === '/health' && method === 'GET') {

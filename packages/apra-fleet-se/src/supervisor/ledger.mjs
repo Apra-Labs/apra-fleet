@@ -122,6 +122,9 @@ const ACTOR_SCHEMA = Object.freeze({
     properties: { sub: { type: 'string' }, name: { type: ['string', 'null'] } },
 });
 
+/** What the operator does about a ledger file that cannot be read. */
+const LEDGER_REPAIR_HINT = 'The file is left untouched. Repair it, or, only if no sprint is running, move it away; then restart the supervisor.';
+
 export const LEDGER_SCHEMA = Object.freeze({
     $id: 'apra-fleet-se/supervisor-reservation-ledger@1',
     type: 'object',
@@ -533,10 +536,10 @@ export function createLedger(deps = {}) {
         try {
             doc = JSON.parse(raw);
         } catch (err) {
-            throw new Error(`ledger file ${filePath} is not valid JSON: ${err.message}`);
+            throw new Error(`ledger file ${filePath} is not valid JSON: ${err.message}. ${LEDGER_REPAIR_HINT}`);
         }
         if (!doc || typeof doc !== 'object' || doc.version !== LEDGER_VERSION || typeof doc.reservations !== 'object') {
-            throw new Error(`ledger file ${filePath} has an unexpected shape or version (expected ${LEDGER_VERSION})`);
+            throw new Error(`ledger file ${filePath} has an unexpected shape or version (expected ${LEDGER_VERSION}). ${LEDGER_REPAIR_HINT}`);
         }
         const next = new Map();
         for (const [sprintId, r] of Object.entries(doc.reservations)) {

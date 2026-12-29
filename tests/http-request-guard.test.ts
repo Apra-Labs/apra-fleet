@@ -84,21 +84,22 @@ describe('servers survive a failing request', () => {
     expect((await get(`${base}/health`)).status).toBe(200);
   });
 
-  it('kb serve: a malformed Host header answers 500 and /health still answers', async () => {
+  it('kb serve: a malformed Host header answers 400 and /health still answers', async () => {
     const tokenPath = path.join(FLEET_DIR, 'knowledge', 'kb-server.token');
     fs.mkdirSync(path.dirname(tokenPath), { recursive: true });
     fs.writeFileSync(tokenPath, encryptPassword(crypto.randomBytes(16).toString('hex')), { mode: 0o600 });
     try {
-      const server = await startKbServer(17891, false);
+      const server = await startKbServer(0, false);
       servers.push(server);
+      const port = (server.address() as net.AddressInfo).port;
       const status = await new Promise<number>((resolve, reject) => {
-        const req = http.get({ host: '127.0.0.1', port: 17891, path: '/health', headers: { Host: 'not a host' }, timeout: 5000 },
+        const req = http.get({ host: '127.0.0.1', port, path: '/health', headers: { Host: 'not a host' }, timeout: 5000 },
           res => { res.resume(); resolve(res.statusCode!); });
         req.on('timeout', () => req.destroy(new Error('no answer')));
         req.on('error', reject);
       });
-      expect(status).toBe(500);
-      expect((await get('http://127.0.0.1:17891/health')).status).toBe(200);
+      expect(status).toBe(400);
+      expect((await get(`http://127.0.0.1:${port}/health`)).status).toBe(200);
     } finally {
       fs.rmSync(tokenPath, { force: true });
     }

@@ -168,7 +168,15 @@ export function launchAuthWeb(
       return;
     }
 
-    const pathname = new URL(req.url ?? '/', `http://127.0.0.1:${port}`).pathname;
+    let pathname: string;
+    try {
+      pathname = new URL(req.url ?? '/', `http://127.0.0.1:${port}`).pathname;
+    } catch {
+      // A throw here is outside any promise and would end the fleet server.
+      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.end('Bad request');
+      return;
+    }
     if (pathname !== tokenPath) {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Not found');

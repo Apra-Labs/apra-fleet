@@ -33,6 +33,7 @@ const NODE_SQLITE_DEPENDENT_TESTS = [
   'tests/fleet-status-branch.test.ts',
   'tests/stall-detector-integration.test.ts',
   'tests/category.test.ts',
+  'tests/http-request-guard.test.ts',
 ];
 
 // Which files run: the test lane (APRA_TEST_LANE=core|full) and the env-gated
