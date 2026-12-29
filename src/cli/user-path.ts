@@ -27,13 +27,13 @@ import { BIN_DIR, readInstallConfig, writeUserPathRecord, type UserPathRecord } 
 
 /**
  * Upper bound for all registry work of one step. It is only reached when
- * PowerShell hangs: the first start of PowerShell in a new account or on a slow
- * computer alone can take more than 10 s.
+ * PowerShell hangs: a read and a write take about 10 s together on an idle
+ * computer and more than 45 s on one whose processors are all busy.
  */
-const REGISTRY_TIME_LIMIT_MS = 60_000;
+const REGISTRY_TIME_LIMIT_MS = 120_000;
 
 /** Kept back from that limit to look what a write that did not answer has done. */
-const RECHECK_TIME_LIMIT_MS = 15_000;
+const RECHECK_TIME_LIMIT_MS = 30_000;
 
 /** The longest value a Windows process can hold in one environment variable. */
 const WINDOWS_PATH_MAX = 32_767;

@@ -103,7 +103,7 @@ describe('install and uninstall change PATH', () => {
     expect(out[out.length - 1]).toContain('To check it, run:');
   });
 
-  it('a slow PowerShell gets the time it needs: 45 s to read, and 15 s are left to look again after a write', async () => {
+  it('a slow PowerShell gets the time it needs: 90 s to read, and 30 s are left to look again after a write', async () => {
     const limits: number[] = [];
     const deps: UserPathDeps = {
       platform: 'win32', env: {}, home: HOME, accountHome: () => HOME, accountShell: () => null, binDir: BIN_DIR, fs,
@@ -117,9 +117,9 @@ describe('install and uninstall change PATH', () => {
     await install();
     expect(entries()).toEqual(['C:\\Tools', BIN_DIR]);
     expect(out[out.length - 1]).toContain('Open a new terminal, then run: apra-fleet status');
-    expect(limits[0]).toBe(45_000);
-    expect(limits[1]).toBeGreaterThan(40_000);
-    expect(limits[2]).toBe(15_000);
+    expect(limits[0]).toBe(90_000);
+    expect(limits[1]).toBeGreaterThan(80_000);
+    expect(limits[2]).toBe(30_000);
   });
 
   it('a service that cannot start leaves PATH done', async () => {
