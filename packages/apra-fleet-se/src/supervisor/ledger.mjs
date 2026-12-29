@@ -122,6 +122,9 @@ const ACTOR_SCHEMA = Object.freeze({
     properties: { sub: { type: 'string' }, name: { type: ['string', 'null'] } },
 });
 
+/** What the operator does about a ledger file that cannot be read. */
+const LEDGER_REPAIR_HINT = 'The file is left untouched. Repair it, or, only if no sprint is running, move it away; then restart the supervisor.';
+
 export const LEDGER_SCHEMA = Object.freeze({
     $id: 'apra-fleet-se/supervisor-reservation-ledger@1',
     type: 'object',
@@ -494,6 +497,9 @@ export function createLedger(deps = {}) {
      */
     function transact(mutate) {
         const run = txChain.then(async () => {
+            // Never persist over a file this instance has not read: a write
+            // before start() would replace every reservation held on disk.
+            await ensureLoaded();
             const draft = new Map();
             for (const [k, v] of reservations) draft.set(k, cloneReservation(v));
             const result = mutate(draft);
@@ -530,10 +536,10 @@ export function createLedger(deps = {}) {
         try {
             doc = JSON.parse(raw);
         } catch (err) {
-            throw new Error(`ledger file ${filePath} is not valid JSON: ${err.message}`);
+            throw new Error(`ledger file ${filePath} is not valid JSON: ${err.message}. ${LEDGER_REPAIR_HINT}`);
         }
         if (!doc || typeof doc !== 'object' || doc.version !== LEDGER_VERSION || typeof doc.reservations !== 'object') {
-            throw new Error(`ledger file ${filePath} has an unexpected shape or version (expected ${LEDGER_VERSION})`);
+            throw new Error(`ledger file ${filePath} has an unexpected shape or version (expected ${LEDGER_VERSION}). ${LEDGER_REPAIR_HINT}`);
         }
         const next = new Map();
         for (const [sprintId, r] of Object.entries(doc.reservations)) {
@@ -544,13 +550,24 @@ export function createLedger(deps = {}) {
         loaded = true;
     }
 
+    // Loads once. Concurrent callers (start() and a first transaction) share
+    // one load, so a late load cannot overwrite a committed transaction. A
+    // failed load is not remembered: it rejects the caller, leaves the file
+    // alone, and the next call tries again.
+    let loading = null;
+    async function ensureLoaded() {
+        if (loaded) return;
+        loading ??= load().finally(() => { loading = null; });
+        await loading;
+    }
+
     return {
         name: 'ledger',
         filePath,
         dataDir,
 
         // -- seam lifecycle (server.mjs calls start()/stop()) ----------------
-        async start() { if (!loaded) await load(); },
+        async start() { await ensureLoaded(); },
         async stop() { await txChain; },
 
         load,
@@ -593,6 +610,7 @@ export function createLedger(deps = {}) {
             // Capture the member set BEFORE the delete so the terminal-event
             // server release (eft.10.3) can free exactly the members this sprint
             // held. The delete stays the atomic, transactional source of truth.
+            await ensureLoaded();
             const held = reservations.get(sprintId);
             const members = held ? [...held.members] : [];
             const removed = await transact((draft) => draft.delete(sprintId));

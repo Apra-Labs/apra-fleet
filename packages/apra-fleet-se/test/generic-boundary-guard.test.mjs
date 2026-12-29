@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -10,7 +11,9 @@ import {
     TARGET_FILE_CONTRACT,
     applyExceptions,
     extractStringLiterals,
+    listEngineFiles,
     runEngineScan,
+    scanFiles,
     scanSource,
 } from '../scripts/check-generic-boundary.mjs';
 
@@ -229,4 +232,28 @@ test('tokenizer: own-line // and /* */ comments inside a template literal are st
     check(seg.text.includes('function f()'), `non-comment template text must survive: ${seg.text}`);
     const findings = scanSource('fleet-sprint/x.mjs', snippet, 'js');
     check(findings.length === 0, `comment text inside a template literal must not produce findings, got: ${JSON.stringify(findings, null, 2)}`);
+});
+
+test('tokenizer: a shell glob inside a template literal is text, not a comment opener', () => {
+    for (const body of ['for d in /proc/[0-9]*/fd/*; do echo ok; done', 'echo ${p}/* dist/index.js', '\n  /* no end in this template']) {
+        const [seg] = extractStringLiterals(`const cmd = \`${body}\`;\nconst other = 1; /* later */`);
+        check(seg.text.includes(body.slice(-8)), `template text after /* must survive: ${JSON.stringify(seg.text)}`);
+    }
+    const findings = scanSource('fleet-sprint/x.mjs', 'const cmd = `ls /tmp/*; node dist/index.js`;', 'js');
+    check(findings.length === 1, `text after a glob must still be scanned, got: ${JSON.stringify(findings)}`);
+});
+
+test('operator skills are scanned: product operation may be named, source layout and tracker ids may not', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'boundary-skills-'));
+    try {
+        for (const d of ['fleet-sprint/skills/x', 'apra-pm/agents/schemas']) fs.mkdirSync(path.join(root, d), { recursive: true });
+        fs.writeFileSync(path.join(root, 'fleet-sprint/skills/x/SKILL.md'),
+            'Run apra-fleet install, then open http://localhost:8787 (APRA_FLEET_PORT).\nSee packages/apra-fleet-se/bin/cli.mjs and apra-fleet-eft.37.3.\n');
+        const { findings } = scanFiles(listEngineFiles(root));
+        assert.deepEqual(findings.map((f) => f.id).sort(), ['apra-fleet-repo-internals', 'bead-id-in-llm-text']);
+        const real = listEngineFiles().filter((f) => f.rel.startsWith('fleet-sprint/skills/'));
+        check(real.length >= 2, 'the shipped operator skills must be in the engine file set');
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
 });

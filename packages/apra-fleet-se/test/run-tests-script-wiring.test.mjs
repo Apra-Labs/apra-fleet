@@ -108,3 +108,8 @@ test('wiring: package.json\'s "test" script exports APRA_FLEET_TEST_CONCURRENCY 
         fs.rmSync(path.dirname(outPath), { recursive: true, force: true });
     }
 });
+
+test('wiring: "test:slow" uses the same sandbox and bounded runner as "test"', () => {
+    const { scripts } = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'));
+    assert.equal(scripts['test:slow'], `${scripts.test} test/slow/*.test.mjs`);
+});

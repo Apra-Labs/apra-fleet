@@ -84,6 +84,18 @@ describe('auth-web (local browser credential UI)', () => {
     if (handle.kind === 'launched') handle.close();
   });
 
+  it('answers 400 to an address that does not parse, and keeps serving', async () => {
+    const { handle, urlPromise } = launchCaptured(() => ({ ok: true }));
+    const url = await urlPromise;
+    const status = await new Promise<number>((resolve, reject) => {
+      http.get({ hostname: '127.0.0.1', port: new URL(url).port, path: '//', agent: false },
+        (res) => { res.resume(); resolve(res.statusCode ?? 0); }).on('error', reject);
+    });
+    expect(status).toBe(400);
+    expect((await request(url)).status).toBe(200);
+    if (handle.kind === 'launched') handle.close();
+  });
+
   it('rejects non-loopback Host headers (DNS-rebinding defense)', async () => {
     const { handle, urlPromise } = launchCaptured(() => ({ ok: true }));
     const url = await urlPromise;
