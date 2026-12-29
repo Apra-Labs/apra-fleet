@@ -208,16 +208,16 @@ export class StalledSprintError extends WorkflowError {
      *   closedThisRun / openAtGoalIds / deferredAtGoal / reopenedThenClosed /
      *   lastReview: what the [ABORTED] PR body reports about the run's work;
      *   kept in details only when given.
+     *   Every other key a caller passes is kept in details as given, so a new
+     *   diagnostic at a throw site cannot be lost here.
      */
     constructor(message, opts = {}) {
-        const { staleCycles = null, closedCountHistory = [], highWaterClosedCount = null, thrashIds = [], blockerIds = [], blockerReasons = {}, setAside = [], waited = [], cycle, details, cause } = opts;
-        const work = {};
-        for (const k of ['closedThisRun', 'openAtGoalIds', 'deferredAtGoal', 'reopenedThenClosed', 'lastReview']) {
-            if (opts[k] !== undefined) work[k] = opts[k];
-        }
+        const { staleCycles = null, closedCountHistory = [], highWaterClosedCount = null, thrashIds = [], blockerIds = [], blockerReasons = {}, setAside = [], waited = [], cycle, details, cause, ...given } = opts;
+        const extra = Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined));
+        if (waited.length > 0) extra.waited = waited;
         super(message, {
             code: 'SPRINT_STALLED',
-            details: { staleCycles, closedCountHistory, highWaterClosedCount, thrashIds, blockerIds, blockerReasons, setAside, cycle, ...work, ...details },
+            details: { staleCycles, closedCountHistory, highWaterClosedCount, thrashIds, blockerIds, blockerReasons, setAside, cycle, ...extra, ...details },
             cause,
         });
         this.staleCycles = staleCycles;

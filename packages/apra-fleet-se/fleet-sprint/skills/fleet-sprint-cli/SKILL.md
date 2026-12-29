@@ -43,8 +43,8 @@ on this list -- flags evolve and this skill can drift.
   id (every descendant at any depth, any status), so it only ever
   understands the parent-child hierarchy. A `blocked-by`-only manifest bead
   is invisible to the scope filter no matter what you pass -- only true
-  children are picked up. See the epics/manifest-bead guidance in
-  `packages/apra-fleet-se/fleet-sprint/docs/README.md`.
+  children are picked up. Give a manifest bead real children (`--parent`), or
+  pass the ids it lists.
 - `--branch` must differ from `--base` (`main` vs `origin/main` or
   `refs/heads/main` count as the same branch); an equal pair is rejected at
   launch.
@@ -153,11 +153,6 @@ nohup apra-fleet workflow fleet-sprint \
   > sprint.log 2>&1 &
 disown
 ```
-
-From a source checkout you can run the same engine directly with
-`node packages/apra-fleet-se/bin/cli.mjs <same flags>`. That form runs the
-working tree instead of the installed copy -- use it when developing the
-engine itself, and the packaged binary otherwise.
 
 ## Watching it
 

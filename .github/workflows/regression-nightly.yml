@@ -120,7 +120,8 @@ jobs:
           echo "integ-suites --status exit=$rc"
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
 
-      # Same command as the package's test:slow script (same replay-mode env),
+      # Same files and replay mode as the package's test:slow script (run directly:
+      # the step has its own timeout and the runner's HOME is disposable),
       # plus the checkpoint reporter writing slow-suite-status.json so the
       # report can apply the quarantine (slow/ fingerprints). node --test exits
       # 1 on test failures; the report checks every slow file has a result.

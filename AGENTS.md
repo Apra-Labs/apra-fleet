@@ -23,9 +23,8 @@ apra-fleet-se workspace's own `npm test` (`packages/apra-fleet-se/scripts/run-te
 immediate child) on timeout, so a hung suite can never hold a dispatch open
 indefinitely. Do not invoke `vitest run` or `node --test` directly for a
 tracked task's verification step. `test:slow` in `packages/apra-fleet-se`
-is a deliberate exception: it is a manual/regression-playbook lane invoked
-directly, not part of the `npm test` chain, so it is intentionally left
-unbounded by this rule.
+is a manual/regression-playbook lane outside the `npm test` chain; it runs in
+the same test sandbox with the same wall-clock bound.
 
 Test lanes (`scripts/test-lanes.mjs`): pull requests and the merge queue run
 the core lane, on Linux and Windows; each push to main, release tags and `workflow_dispatch` run the

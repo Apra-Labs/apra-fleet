@@ -669,3 +669,58 @@ describe('ledger -- persist() rename retries transient EPERM/EBUSY (apra-fleet-e
         await fsp.rm(dir, { recursive: true, force: true });
     });
 });
+
+describe('ledger -- a write before start() keeps what is on disk', () => {
+    async function seeded() {
+        const dir = await tmpDir();
+        const filePath = path.join(dir, LEDGER_FILENAME);
+        const first = createLedger({ filePath });
+        await first.start();
+        await first.claim('sprint-a', { members: ['m1'], issueRoots: ['root-1'] });
+        return { dir, filePath };
+    }
+    const onDisk = async (filePath) => Object.keys(JSON.parse(await fsp.readFile(filePath, 'utf-8')).reservations).sort();
+
+    test('setScopeFreshness before start() keeps the held reservation', async () => {
+        const { dir, filePath } = await seeded();
+        const ledger = createLedger({ filePath });
+        await ledger.setScopeFreshness('2026-08-01T00:00:00.000Z');
+        assert.deepEqual(await onDisk(filePath), ['sprint-a']);
+        await ledger.start();
+        assert.equal(ledger.getScopeFreshness().lastSyncedAt, '2026-08-01T00:00:00.000Z');
+        assert.deepEqual(ledger.get('sprint-a').members, ['m1']);
+        await fsp.rm(dir, { recursive: true, force: true });
+    });
+
+    test('a claim racing start() keeps both reservations, in memory and on disk', async () => {
+        const { dir, filePath } = await seeded();
+        const ledger = createLedger({ filePath });
+        await Promise.all([ledger.claim('sprint-b', { members: ['m2'], issueRoots: ['root-2'] }), ledger.start()]);
+        assert.deepEqual(await onDisk(filePath), ['sprint-a', 'sprint-b']);
+        assert.deepEqual(ledger.list().map((r) => r.sprintId).sort(), ['sprint-a', 'sprint-b']);
+        await fsp.rm(dir, { recursive: true, force: true });
+    });
+
+    test('release() before start() frees the members held on disk on the server too', async () => {
+        const { dir, filePath } = await seeded();
+        const released = [];
+        const ledger = createLedger({ filePath, reservationClient: { reserve: async () => {}, release: async (m) => { released.push(m); } } });
+        assert.equal(await ledger.release('sprint-a'), true);
+        assert.deepEqual(released, ['m1']);
+        await fsp.rm(dir, { recursive: true, force: true });
+    });
+
+    test('a damaged file refuses the write and is left byte for byte; it works once repaired', async () => {
+        const { dir, filePath } = await seeded();
+        const good = await fsp.readFile(filePath, 'utf-8');
+        await fsp.writeFile(filePath, '{ not json', 'utf-8');
+        const ledger = createLedger({ filePath });
+        await assert.rejects(() => ledger.setScopeFreshness(), /not valid JSON/);
+        await assert.rejects(() => ledger.claim('sprint-b', { members: ['m2'], issueRoots: ['r'] }), /not valid JSON/);
+        assert.equal(await fsp.readFile(filePath, 'utf-8'), '{ not json');
+        await fsp.writeFile(filePath, good, 'utf-8');
+        await ledger.claim('sprint-b', { members: ['m2'], issueRoots: ['r'] });
+        assert.deepEqual(await onDisk(filePath), ['sprint-a', 'sprint-b']);
+        await fsp.rm(dir, { recursive: true, force: true });
+    });
+});
