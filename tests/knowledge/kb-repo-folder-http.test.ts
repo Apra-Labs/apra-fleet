@@ -111,7 +111,6 @@ function nextNote(): string {
 
 const uri = (dir: string) => pathToFileURL(dir).href;
 
-/** An MCP SDK client that declares the roots capability and answers roots/list with `roots`. */
 /**
  * The server runs in this process. Git work that blocks it for longer than the
  * keep-alive time leaves idle connections that the server closes as soon as it
@@ -120,6 +119,7 @@ const uri = (dir: string) => pathToFileURL(dir).href;
  */
 const letIdleConnectionsClose = () => new Promise<void>((resolve) => { setTimeout(resolve, 250); });
 
+/** An MCP SDK client that declares the roots capability and answers roots/list with `roots`. */
 async function connectWithRoots(roots: string[], member?: string): Promise<Client> {
   const url = new URL(`http://127.0.0.1:${handle.port}/mcp`);
   if (member) url.searchParams.set('member', member);

@@ -103,6 +103,25 @@ describe('install and uninstall change PATH', () => {
     expect(out[out.length - 1]).toContain('To check it, run:');
   });
 
+  it('a slow PowerShell gets the time it needs: 45 s to read, and 15 s are left to look again after a write', async () => {
+    const limits: number[] = [];
+    const deps: UserPathDeps = {
+      platform: 'win32', env: {}, home: HOME, accountHome: () => HOME, accountShell: () => null, binDir: BIN_DIR, fs,
+      registry: {
+        read: (ms) => { limits.push(ms); return { value: reg.value, kind: 'String', machinePath: '' }; },
+        // Changed, but the answer never came: only the second look can tell.
+        write: ({ next }, ms) => { limits.push(ms); reg.value = next; throw new Error('PowerShell did not answer in time'); },
+      },
+    };
+    _setUserPathDeps(deps);
+    await install();
+    expect(entries()).toEqual(['C:\\Tools', BIN_DIR]);
+    expect(out[out.length - 1]).toContain('Open a new terminal, then run: apra-fleet status');
+    expect(limits[0]).toBe(45_000);
+    expect(limits[1]).toBeGreaterThan(40_000);
+    expect(limits[2]).toBe(15_000);
+  });
+
   it('a service that cannot start leaves PATH done', async () => {
     svc.register.mockRejectedValueOnce(new Error('no service manager'));
     await install();
