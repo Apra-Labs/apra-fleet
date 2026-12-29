@@ -8,6 +8,21 @@ import type { LlmProvider } from '../types.js';
 const home = os.homedir();
 export const FLEET_BASE = path.join(home, '.apra-fleet');
 export const BIN_DIR = path.join(FLEET_BASE, 'bin');
+/**
+ * True when `execPath` is the installed binary in BIN_DIR, also when it was
+ * started through a link. False when either path cannot be resolved.
+ */
+export function isInstalledBinary(execPath: string = process.execPath, binDir: string = BIN_DIR, platform: NodeJS.Platform = process.platform): boolean {
+  const real = (p: string) => {
+    const r = fs.realpathSync.native(p);
+    return platform === 'win32' ? r.toLowerCase() : r;
+  };
+  try {
+    return real(execPath) === real(path.join(binDir, platform === 'win32' ? 'apra-fleet.exe' : 'apra-fleet'));
+  } catch {
+    return false;
+  }
+}
 export const HOOKS_DIR = path.join(FLEET_BASE, 'hooks');
 export const SCRIPTS_DIR = path.join(FLEET_BASE, 'scripts');
 export const DATA_DIR = path.join(FLEET_BASE, 'data');

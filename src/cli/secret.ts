@@ -48,6 +48,7 @@ export async function runSecret(args: string[]): Promise<void> {
     console.error('  apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>|0] [--allow|--deny]');
     console.error('  apra-fleet secret --delete <name>');
     console.error('  apra-fleet secret --delete --all');
+    console.error("'apra-fleet secrets' is the same command.");
     process.exit(args.length === 0 ? 1 : 0);
   }
 
