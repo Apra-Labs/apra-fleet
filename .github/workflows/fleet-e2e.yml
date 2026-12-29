@@ -170,7 +170,7 @@ jobs:
           # exiting non-zero if the server didn't come up in time.
           "$INSTALLED_BIN" start
           # Belt-and-suspenders: poll `status` until it reports running, since
-          # `start`'s own 2s wait can be tight on a loaded CI runner.
+          # `start`'s own 20s wait can be tight on a loaded CI runner.
           for i in $(seq 1 15); do
             if "$INSTALLED_BIN" status | grep -q "State:    running"; then
               echo "apra-fleet service is running."

@@ -211,7 +211,7 @@ Install, uninstall and their `--force` stop find running servers with `tasklist`
 (seen for a key-auth SSH user) they use `Get-Process`. They also count the server recorded live in
 `server.json` for the data dir unless that pid is verifiably not apra-fleet. The message
 names the missing interactive logon only for Last Result 267011 (never run). The task does not
-revive that server. After a service-manager start, `apra-fleet start` waits up to 20 seconds for
+revive that server. `apra-fleet start` waits up to 20 seconds for
 the server to answer.
 Non-ASCII profile paths: the launcher is pure ASCII (non-ASCII path characters are `\uXXXX`
 escapes, since WSH reads a .js in the ANSI code page) and the UTF-8 .bat switches cmd to UTF-8
