@@ -129,8 +129,8 @@ describe('--help and -h on every command', () => {
 async function startStandIn(): Promise<string> {
   const posts = path.join(home, 'posts.txt');
   fs.mkdirSync(dataDir(), { recursive: true });
-  const code = `const fs=require('fs');require('http').createServer((q,s)=>{if(q.method==='POST'){fs.appendFileSync(${JSON.stringify(posts)},q.url);s.end();setTimeout(()=>process.exit(0),50);return;}s.setHeader('content-type','application/json');s.end(JSON.stringify({status:'ok',version:'v0.0.0'}));}).listen(${port},'127.0.0.1',()=>console.log('up'));`;
-  standIn = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const code = `const [port,posts]=process.argv.slice(1);const fs=require('fs');require('http').createServer((q,s)=>{if(q.method==='POST'){fs.appendFileSync(posts,q.url);s.end();setTimeout(()=>process.exit(0),50);return;}s.setHeader('content-type','application/json');s.end(JSON.stringify({status:'ok',version:'v0.0.0'}));}).listen(Number(port),'127.0.0.1',()=>console.log('up'));`;
+  standIn = spawn(process.execPath, ['-e', code, String(port), posts], { stdio: ['ignore', 'pipe', 'inherit'] });
   await new Promise<void>((resolve, reject) => { standIn!.stdout!.once('data', () => resolve()); standIn!.once('exit', () => reject(new Error('stand-in server ended'))); });
   fs.writeFileSync(path.join(dataDir(), 'server.json'), JSON.stringify({ pid: standIn.pid, port, url: `http://127.0.0.1:${port}/mcp`, version: 'v0.0.0', startedAt: new Date().toISOString() }));
   return posts;
@@ -326,7 +326,8 @@ describe('the binary with nothing after it', () => {
   /** The built CLI as a single-executable binary at `execPath`: only what tells it so is replaced (`require` is there in the bundle). */
   const asBinary = (execPath: string, args: string[], cwd?: string) => {
     const preload = place('preload.cjs');
-    fs.writeFileSync(preload, `require('node:sea').isSea = () => true; globalThis.require = require; process.execPath = ${JSON.stringify(execPath)};`);
+    fs.writeFileSync(path.join(home, 'exec-path.txt'), execPath);
+    fs.writeFileSync(preload, "require('node:sea').isSea = () => true; globalThis.require = require; process.execPath = require('node:fs').readFileSync(require('node:path').join(__dirname, 'exec-path.txt'), 'utf8');");
     // On a member host a full install refuses before it changes anything: proof that the installer ran.
     fs.mkdirSync(dataDir(), { recursive: true });
     fs.writeFileSync(path.join(dataDir(), 'member-install.json'), '{"version":"v0.0.0"}');
