@@ -79,9 +79,13 @@ afterEach(async () => {
     standIn.kill('SIGKILL');
     await gone;
   }
+  const standInPid = standIn?.pid;
   standIn = null;
   // Only when a command under test wrongly started a server in this temp home.
-  try { process.kill(JSON.parse(fs.readFileSync(path.join(dataDir(), 'server.json'), 'utf8')).pid, 'SIGKILL'); } catch { /* none */ }
+  try {
+    const { pid } = JSON.parse(fs.readFileSync(path.join(dataDir(), 'server.json'), 'utf8'));
+    if (pid !== standInPid) process.kill(pid, 'SIGKILL');
+  } catch { /* none */ }
   fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
@@ -333,6 +337,32 @@ describe('the binary with nothing after it', () => {
       expect(r.stdout).toMatch(/^Everyday:/m);
       expect(r.changed).toBe(false);
     }
+  }, 60_000);
+  it.runIf(process.platform === 'win32')('Windows: found by its bare name on PATH, from another folder', () => {
+    // The real program path, as Windows reports it: node itself stands in for the binary.
+    const preload = path.join(home, 'preload.cjs');
+    fs.writeFileSync(preload, "require('node:sea').isSea = () => true; globalThis.require = require;");
+    fs.mkdirSync(dataDir(), { recursive: true });
+    fs.writeFileSync(path.join(dataDir(), 'member-install.json'), '{"version":"v0.0.0"}');
+    const byName = (folder: string) => {
+      fs.mkdirSync(folder, { recursive: true });
+      const exe = path.join(folder, EXE);
+      try { fs.linkSync(process.execPath, exe); } catch { fs.copyFileSync(process.execPath, exe); }
+      const env = cliEnv();
+      for (const k of Object.keys(env)) if (k.toLowerCase() === 'path') delete env[k];
+      // spawnSync looks a bare name up in the PATH of the env it is given.
+      env.Path = folder.toUpperCase();
+      return spawnSync('apra-fleet', ['--require', preload, DIST_INDEX], { cwd: home, env, encoding: 'utf8', timeout: 30_000, input: '' });
+    };
+    const elsewhere = byName(path.join(home, 'Downloads'));
+    expect([elsewhere.error, elsewhere.status]).toEqual([undefined, 1]);
+    expect(elsewhere.stderr).toContain('E-MEMBER-HOST-FULL-INSTALL');
+    const dataFiles = () => Object.entries(snapshot()).filter(([f]) => f.startsWith('data'));
+    const before = dataFiles();
+    const installed = byName(bin());
+    expect([installed.error, installed.status]).toEqual([undefined, 0]);
+    expect(installed.stdout).toMatch(/^Everyday:/m);
+    expect(dataFiles()).toEqual(before);
   }, 60_000);
   it('anywhere else, or with an install option: the installer', () => {
     const installed = place('.apra-fleet', 'bin', EXE);
