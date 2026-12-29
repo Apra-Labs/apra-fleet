@@ -88,7 +88,7 @@ The rules are the same for a remote and a local member, and for live and static 
 - **`allowedMembers`** names the members that may use the secret, by friendly name.
   - `execute_command`: another member is refused, before a live secret's helper runs.
   - The KB: on every KB call, in the fleet server that makes it. That is the orchestrator's for a local member and the member's own for a remote member, whose own store and registered name then apply. A member that server cannot name is refused. A session with no member identity, such as the operator's own, has no member to check.
-- **`deny`** stops the value leaving. It covers commands, the KB and e-mail, not the sign-ins that a person sets up by naming the secret (`provision_vcs_auth`, `provision_llm_auth`, `setup_git_app`, a member's SSH password); cloud secrets behave the same.
+- **`deny`** stops the value leaving. It covers commands, the KB and e-mail, not the sign-ins that a person sets up by naming the secret (`provision_vcs_auth`, `provision_llm_auth`, `setup_git_app`, a member's SSH password).
   - `execute_command`: the word check in [Network policy](#network-policy), before a live secret's helper runs.
   - The KB: every KB call is refused, for every caller, because every KB call sends the token over the network. Nothing is sent. `kb_setup` refuses a `deny` secret, so a config cannot be set up that fails on every call.
 
@@ -105,8 +105,9 @@ The KB's refusal is `E-KB-HTTP-AUTH`, reason `policy-deny` or `member-not-allowe
 
 Example: `credential_store_set name=one_off persist=false` stores a value that ends at the next server restart.
 
-Two limits:
+Three limits:
 
+- Memory only is about the secret itself. What a tool makes of it to do its work is stored: `register_member` and `update_member` keep an SSH password encrypted in the member registry, `provision_llm_auth` writes an AI key on the member, `setup_git_app` keeps the GitHub App key file.
 - A name bound to a live secret must be persistent, so `persist: false` on it is refused before any value is asked for.
 - `apra-fleet secret --set` stores in the persistent tier, and the CLI reads only `credentials.json`. It cannot see a server's session secrets, so for a name that exists only as a session secret it uses the new-secret defaults. That persistent record then takes over from the session value.
 
