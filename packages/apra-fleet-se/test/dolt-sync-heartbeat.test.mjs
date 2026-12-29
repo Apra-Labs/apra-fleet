@@ -153,25 +153,33 @@ function alive(pid) {
 }
 
 /**
- * One process-table snapshot as [pid, ppid] pairs. A single query per call:
- * per-pid powershell starts are multi-second each on a loaded Windows runner.
+ * One process-table snapshot as [pid, ppid, startedMs, name] rows (POSIX: pid
+ * and ppid only). A single query per call: per-pid powershell starts are
+ * multi-second each on a loaded Windows runner.
  */
 function processTable() {
     const rows = [];
     const r = IS_WIN
-        ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'], { encoding: 'utf8' })
+        ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $([int64][math]::Floor($_.CreationDate.Ticks / 10000)) $($_.Name)" }'], { encoding: 'utf8' })
         : spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' });
     for (const line of String(r.stdout || '').split(/\r?\n/)) {
-        const m = line.trim().match(/^(\d+)\s+(\d+)$/);
-        if (m) rows.push([Number(m[1]), Number(m[2])]);
+        const m = line.trim().match(/^(\d+)\s+(\d+)(?:\s+(\d+)\s+(.*))?$/);
+        if (m) rows.push([Number(m[1]), Number(m[2]), m[3] === undefined ? null : Number(m[3]), m[4] ?? '']);
     }
     return rows;
 }
 
-/** Every descendant pid of `root` (one process-table snapshot, walked in JS). */
-function descendants(root) {
+/**
+ * Every descendant pid of `root` (one process-table snapshot, walked in JS).
+ * Windows keeps the pid of a dead parent and reuses pids, so a process that
+ * started before its "parent" is a stranger, not a child.
+ */
+function descendants(root, table = processTable()) {
+    const startedOf = new Map(table.map(([pid, , started]) => [pid, started ?? null]));
     const kidsOf = new Map();
-    for (const [pid, ppid] of processTable()) {
+    for (const [pid, ppid, started = null] of table) {
+        const parentStarted = startedOf.get(ppid) ?? null;
+        if (started !== null && parentStarted !== null && started < parentStarted) continue;
         if (!kidsOf.has(ppid)) kidsOf.set(ppid, []);
         kidsOf.get(ppid).push(pid);
     }
@@ -202,6 +210,12 @@ const killSkip = !fs.existsSync(path.join(DIST_OS, IS_WIN ? 'windows.js' : 'linu
     ? 'needs the root build (dist/os)'
     : (!IS_WIN && spawnSync('ps', ['-A', '-o', 'pid=,ppid=']).status !== 0 ? 'no ps' : false);
 
+test('a process that started before its recorded parent is not a descendant (reused pid)', () => {
+    const table = [[10, 1, 1000, 'root'], [11, 10, 1000, 'same moment'], [12, 11, 1500, 'grandchild'], [13, 10, 900, 'stranger'], [14, 13, 1600, 'child of the stranger']];
+    assert.deepEqual(descendants(10, table), [11, 12]);
+    assert.deepEqual(descendants(10, table.map(([pid, ppid]) => [pid, ppid])), [11, 12, 13, 14], 'no start times (POSIX): by parent alone');
+});
+
 test('the product kill path (OsCommands.killPid) on a heartbeating sync leaves no sync child running', { skip: killSkip, timeout: KILL_TEST_TIMEOUT_MS }, async () => {
     const dir = makeFakeDir();
     try {
@@ -227,13 +241,14 @@ test('the product kill path (OsCommands.killPid) on a heartbeating sync leaves n
         // Termination is asynchronous (taskkill /F /T on Windows): poll the tree
         // until it is gone or the deadline passes, then assert on what remains.
         const everyPid = [child.pid, ...tree];
+        const describe = (pids) => processTable().filter(([pid]) => pids.includes(pid)).map((row) => row.join(' ')).join('; ');
         const deadline = Date.now() + KILL_DEADLINE_MS;
         let left = everyPid.filter(alive);
         while (left.length > 0 && Date.now() < deadline) {
             await new Promise((r) => setTimeout(r, 100));
             left = everyPid.filter(alive);
         }
-        assert.deepEqual(left, [], `no process of the killed sync tree remains (tree ${[child.pid, ...tree].join(',')})`);
+        assert.deepEqual(left, [], `no process of the killed sync tree remains (tree ${everyPid.join(',')}; left as pid ppid started name: ${left.length > 0 ? describe(left) : ''})`);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

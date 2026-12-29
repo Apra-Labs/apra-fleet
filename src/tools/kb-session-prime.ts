@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { KB_REMOVED_SCOPE_KEYS_SHAPE } from '../services/knowledge/kb-removed-scope-keys.js';
+import { REPO_FOLDER_SHAPE } from '../services/knowledge/kb-repo-folder-input.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getSelfReadKb, getMemberSplitRead, mergeSplitById, type KbAnchor } from '../services/knowledge/kb-self.js';
@@ -26,6 +27,8 @@ export const kbSessionPrimeSchema = z.object({
   // Removed pre-redesign scope keys: declared only so a caller still passing one
   // is refused with E-SCOPE-KEY-REMOVED instead of silently re-scoped.
   ...KB_REMOVED_SCOPE_KEYS_SHAPE,
+  // Its own key, after the spread so it wins over the shared refused one.
+  repo_folder: REPO_FOLDER_SHAPE.repo_folder,
 });
 
 export type KbSessionPrimeInput = z.infer<typeof kbSessionPrimeSchema>;

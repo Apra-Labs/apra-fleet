@@ -44,6 +44,13 @@ async function githubGet(path: string, jwt: string): Promise<{ ok: boolean; stat
   }
 }
 
+/** The default branch of `owner/name`, asked with the App itself. Throws when it does not answer. */
+export async function readDefaultBranch(appId: string, privateKey: string, installationId: number, repo: string): Promise<string | null> {
+  const { token } = await mintGitToken(appId, privateKey, installationId, [repo], { metadata: 'read' });
+  const r = await githubGet(`/repos/${repo}`, token);
+  return r.ok && typeof r.data?.default_branch === 'string' && r.data.default_branch ? r.data.default_branch : null;
+}
+
 /**
  * Verify GitHub App connectivity: authenticate as the app, then check the installation exists.
  */
@@ -108,6 +115,7 @@ export function mapAccessLevel(level: string): Record<string, string> {
     'push+pr': { contents: 'write', pull_requests: 'write', metadata: 'read', workflows: 'write', actions: 'write' },
     admin: { contents: 'write', administration: 'write', actions: 'write', metadata: 'read', workflows: 'write' },
     issues: { issues: 'write', pull_requests: 'write', discussions: 'write', metadata: 'read' },
+    review: { contents: 'read', pull_requests: 'write', issues: 'write', checks: 'write', metadata: 'read' },
     security: { vulnerability_alerts: 'write', security_events: 'write', metadata: 'read' },
     full: { contents: 'write', administration: 'write', issues: 'write', pull_requests: 'write', actions: 'write', discussions: 'write', metadata: 'read', workflows: 'write', vulnerability_alerts: 'write', security_events: 'write' },
   };

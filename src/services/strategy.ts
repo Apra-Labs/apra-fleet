@@ -6,11 +6,13 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { v4 as uuid } from 'uuid';
 import type { Agent, SSHExecResult, TransferResult } from '../types.js';
+import { createPidMarkerFilter } from './fleet-pid-marker.js';
 import { getOsCommands } from '../os/index.js';
-import { getAgentOS, getAgentShell, setStoredPid, clearStoredPid } from '../utils/agent-helpers.js';
+import { getAgentOS, getAgentShell, clearStoredPidIf } from '../utils/agent-helpers.js';
 import { escapeDoubleQuoted, escapeShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
 import { logWarn } from '../utils/log-helpers.js';
 import { wrapPowerShellEncoded } from '../os/windows.js';
+import { gitBashTreeKill } from '../os/windows-gitbash.js';
 import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
 import { GITBASH_INLINE_COMMAND_MAX_BYTES } from './gitbash-command-delivery.js';
 
@@ -57,8 +59,9 @@ export const KILL_TREE_TIMEOUT_MS = 10_000;
  * `msysTreeKillCommand` (Git Bash members on a Windows host only): taskkill /T
  * alone misses every process below an MSYS exec, because exec breaks the
  * Windows parent chain taskkill walks (root cause: gitBashTreeKill in
- * src/os/windows-gitbash.ts). The command walks the MSYS /proc tree instead
- * and runs FIRST, through the member's own bash, while the tree is intact;
+ * src/os/windows-gitbash.ts), and lets a waiting bash fork its next command
+ * mid-kill. The command freezes and walks the MSYS /proc tree instead and runs
+ * FIRST, through the member's own bash, while the tree is intact;
  * the direct taskkill.exe then runs exactly as for every other shell.
  */
 export function killLocalProcessTree(pid: number, posixKillCommand: string, shell?: string, msysTreeKillCommand?: string): void {
@@ -242,9 +245,12 @@ class LocalStrategy implements AgentStrategy {
   }
 
   private async execCommandInner(command: string, timeoutMs: number, maxTotalMs: number | undefined, onPidCaptured: ((pid: number) => void) | undefined, abortSignal: AbortSignal | undefined, onCommandFile: (p: string) => void): Promise<SSHExecResult> {
-    let pidExtracted = false;
     // FLEET_PID marker value, once seen (the Git Bash tree kill roots at it).
     let capturedPid: number | undefined;
+    const pidMarker = createPidMarkerFilter(command, (pid) => {
+      capturedPid = pid;
+      onPidCaptured?.(pid);
+    });
     const result = await new Promise<SSHExecResult>((resolve, reject) => {
       const agentShell = getAgentShell(this.agent);
       const cmds = getOsCommands(getAgentOS(this.agent), agentShell);
@@ -279,10 +285,11 @@ class LocalStrategy implements AgentStrategy {
         // Git Bash: also walk the MSYS tree from the command's own root (the
         // FLEET_PID winpid, a live bash) and from child.pid -- see
         // killLocalProcessTree. child.pid may be the Git-for-Windows launcher,
-        // which is not an MSYS process, so the FLEET_PID root is what finds
-        // the command's MSYS descendants. Other shells pass nothing extra.
+        // which is not an MSYS process: the FLEET_PID root, or failing that
+        // the kill's Windows query, finds the command's MSYS descendants.
+        // Other shells pass nothing extra.
         const msysTreeKill = agentShell === 'gitbash'
-          ? [capturedPid, child.pid].filter((p): p is number => p !== undefined).map((p) => cmds.killPid(p)).join('; ')
+          ? gitBashTreeKill(...[capturedPid, child.pid].filter((p): p is number => p !== undefined))
           : undefined;
         killLocalProcessTree(child.pid, cmds.killPid(child.pid), shell, msysTreeKill);
       }
@@ -317,7 +324,8 @@ class LocalStrategy implements AgentStrategy {
         maxTotalTimer = setTimeout(() => {
           killTree();
           child.kill('SIGKILL'); // belt-and-suspenders signal to the shell itself
-          settle(() => reject(new Error(`Command exceeded max total time of ${maxTotalMs}ms`)));
+          // Output over the cap is on disk by then: named, so a caller can delete it.
+          settle(() => reject(Object.assign(new Error(`Command exceeded max total time of ${maxTotalMs}ms`), { spillFile: stdoutSpillPath })));
         }, maxTotalMs);
         maxTotalTimer.unref();
       }
@@ -339,18 +347,7 @@ class LocalStrategy implements AgentStrategy {
 
       child.stdout?.on('data', (data: Buffer) => {
         resetInactivityTimer();
-        let chunk = stdoutDecoder.write(data);
-        if (!pidExtracted) {
-          const m = /^FLEET_PID:(\d+)\r?$/m.exec(chunk);
-          if (m) {
-            const pid = parseInt(m[1], 10);
-            capturedPid = pid;
-            setStoredPid(this.agent.id, pid);
-            onPidCaptured?.(pid);
-            chunk = chunk.replace(/^FLEET_PID:\d+\r?(?:\n|$)/m, '');
-            pidExtracted = true;
-          }
-        }
+        const chunk = pidMarker.push(stdoutDecoder.write(data));
         stdoutLen += data.length;
         if (stdoutLen <= MAX_OUTPUT_BYTES) {
           stdout += chunk;
@@ -380,8 +377,8 @@ class LocalStrategy implements AgentStrategy {
       });
 
       const finalize = (code: number | null) => {
-        clearStoredPid(this.agent.id);
-        const stdoutTail = stdoutDecoder.end();
+        const stdoutTail = pidMarker.push(stdoutDecoder.end()) + pidMarker.flush();
+        clearStoredPidIf(this.agent.id, capturedPid);
         const stderrTail = stderrDecoder.end();
         if (stdoutTail) {
           if (stdoutSpillStream) stdoutSpillStream.write(stdoutTail);
@@ -467,7 +464,7 @@ class LocalStrategy implements AgentStrategy {
       }
 
       child.on('error', (err) => {
-        clearStoredPid(this.agent.id);
+        clearStoredPidIf(this.agent.id, capturedPid);
         settle(() => reject(err));
       });
 

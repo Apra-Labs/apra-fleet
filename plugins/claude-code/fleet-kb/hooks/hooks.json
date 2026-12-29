@@ -1,0 +1,17 @@
+{
+  "description": "fleet-kb: at session start (and after resume, clear and compaction) tell the session its apra-fleet KB scope and the KB usage rules.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

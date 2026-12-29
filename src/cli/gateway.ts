@@ -51,6 +51,10 @@ export async function runGateway(args: string[], deps: GatewayCliDeps = defaultD
   }
   const entry = path.join(deps.gatewayDir, 'bin', 'fleet-gateway.mjs');
   if (!fs.existsSync(entry)) {
+    if (args.includes('--help') || args.includes('-h')) {
+      deps.log(gatewayHelp(deps.gatewayDir));
+      return 0;
+    }
     deps.error(`Error: fleet-gateway is not installed (${entry} is missing). Run "apra-fleet install" ` +
       '(the default install includes it; "--workflows none" leaves it out).');
     return 1;

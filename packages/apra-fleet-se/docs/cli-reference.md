@@ -45,7 +45,7 @@ allowed.
 | `--base <name>` | `-B` | yes | string | -- | Base branch the sprint branch is created from, and the branch the eventual PR targets. |
 | `--goal <goal>` | `-g` | no | string | `P1/P2` | Priority-tier goal constraint. Must match `P1`, `P1/P2`, or `P1/P2/P3` (pattern `^P[1-3](/P[1-3]){0,2}$`). Determines the exit condition -- see `docs/architecture.md`. |
 | `--max-cycles <n>` | `-c` | no | positive integer | `5` | Hard ceiling on plan/develop/review cycles. |
-| `--allow-missing-members` | | no | boolean flag | off | Without this flag, ANY `--members` entry not registered with the fleet aborts the sprint before it starts. With it, missing members are dropped with a warning and the sprint proceeds with whatever members remain (at least one valid member is still required). |
+| `--allow-missing-members` | | no | boolean flag | off | Without this flag, ANY `--members` entry not registered with the fleet aborts the sprint before it starts. With it, missing members are dropped with a warning and the sprint proceeds with whatever members remain (at least one valid member is still required). A missing member is also taken out of `--role-map`; a role that loses its last member goes to the default members, with a warning, except `backlog`, `deployer`, `integ-test-runner` and `regression-test-runner`: there the sprint stops. |
 | `--requirements-file <path>` | | no | string | -- | Path to a file whose content is read once, up front, and threaded verbatim into every Plan-phase planner prompt this sprint, every plan-reviewer prompt (which checks the plan covers it) and the final review prompt (which reports each requirement as met, deferred or not covered). A missing/unreadable file only logs a warning; the sprint continues without it. |
 | `--role-map <json\|@file>` | | no | JSON object or `@path/to/file.json` | -- | Maps role name -> array of member names, e.g. `'{"doer":["m1","m2"]}'`. Overrides the default member-pool resolution for that role (see `docs/architecture.md`). Also accepts the application-level pseudo-role key `backlog` (which member issues the sprint's own `bd`/`git` commands). `orchestrator` is a deprecated alias of `backlog`: accepted in 0.4.4 (with a deprecation warning in the run log) and removed in v0.5; giving both keys with different values is an arg-contract error. Keys are normalized (trimmed + lowercased) on load; two keys that normalize to the same value are rejected as ambiguous. |
 | `--viewer-port <port>` | | no | integer 1-65535 | `8080` | Port for the local dashboard viewer HTTP server. |
@@ -57,7 +57,7 @@ allowed.
 | `--tier-policy <preset>` | | no | `balanced`, `economy` or `quality` | `balanced` | Model tier policy preset. Invalid values fail the launch. The supervisor sets it from `tierPolicy` in the launch body. |
 | `--tier-overrides <json>` | | no | JSON object: fixed-role keys (`planner`, `re-planner`, `plan-reviewer`, `reviewer-round`, `final-review`, `deployer`, `integ-test-runner`, `regression-test-runner`, `harvester`, `streakAssignment`), `doerDefault` and `doerCeiling` take `cheap`/`standard`/`premium`; `premiumCapPct` takes an integer 0..100 or null; `tierFallback` takes `up`/`down`/`fail` (default `up`: a tier no member of a role serves -- per its `model_tiers` -- runs at the nearest higher served tier; `down` the nearest lower; `fail` refuses: fixed-role tiers at launch, doer tiers after planning when an open task bead needs one) | none | Overrides applied on top of the preset (see docs/fleet-sprint-tier-policy.md). The supervisor sets it from `tierOverrides`. The premium cap allows ceil(premiumCapPct x counted task beads / 100) premium task beads; over it, the engine runs up to two scoped re-plans per sprint, then raises an operator decision before Develop (`fleet-sprint/tier-cap.mjs`). |
 | `--kb <value>` | | no | `on` or `off` | `on` | The KB switch for this sprint. `off` skips the KNOWLEDGE BANK block, priming, KB reads and writes and bible commits, and strips the KB fields from the role output schemas sent in prompts; one launch log line says so. Any other value fails the launch. The supervisor sets it from `kb` in the launch body. |
-| `--kb-demotion-loop <value>` | | no | `on` or `off` | `on` | The reviewer KB demotion loop switch. `off` offers the final reviewer no demotion candidates and records no withdrawal; logged. Any other value fails the launch. The supervisor sets it from `kbDemotionLoop` in the launch body. |
+| `--kb-demotion-loop <value>` | | no | `on` or `off` | `on` | The KB correction switch. `off` offers the final reviewer no demotion candidates and the harvester no entries to correct, and records no withdrawal; logged. Any other value fails the launch. The supervisor sets it from `kbDemotionLoop` in the launch body. |
 | `--sprint-name <name>` | | no | string, printable ASCII without `{`/`}`, not starting with `-`, at most 80 characters after trimming | -- | Human-readable sprint name. Shown in the live/history viewer's run title and used in the PR title as `fleet-sprint [VERDICT]: <name> (<branch>)` (without it the title stays `fleet-sprint [VERDICT]: <branch>`). A blank value means no name; an over-long, non-printable, brace-bearing or dash-led value fails the launch. The supervisor sets it from `name` in the launch body (generating a default from the root beads' titles when the body has none). |
 | `--sync` | | no | boolean flag | off | Selects `synced` topology mode (orchestrator-bracketed git + Dolt sync brackets) instead of the default shared-workspace/`legacy` mode. See `docs/architecture.md` "Multi-member topology". |
 | `--service-url <url>` | | no | string | -- | Base HTTP URL of the supervisor that launched this sprint. Forwarded as `serviceUrl`, which switches the dolt-push mutex and the child-id allocator over to their HTTP clients. Set by the supervisor's spawner; not normally passed by hand. |
@@ -85,7 +85,7 @@ argument audit" section specifically for the productize-or-prune decision on
 
 ### Environment variables
 
-- `FLEET_SPRINT_FAILURE_GRACE_MS` (default `300000`, i.e. 5 minutes) -- how
+- `FLEET_SPRINT_FAILURE_GRACE_MS` (default `300000`, i.e. 5 minutes; not used for a sprint that was stopped) -- how
   long the CLI keeps the dashboard alive after a failed sprint so the run can
   still be inspected. `0` skips the wait entirely.
 - `APRA_FLEET_TRANSPORT`, `APRA_FLEET_SERVER_CMD`, `APRA_FLEET_SERVER_BIN`,
@@ -150,7 +150,8 @@ In order, `main()` in `bin/cli.mjs` performs:
 8. **Member existence check** -- calls the fleet's `list_members` tool and
    validates every `--members` entry is registered (`resolveMemberValidation()`).
    Any missing member aborts the sprint unless `--allow-missing-members` was
-   passed (in which case missing members are dropped with a warning). If
+   passed (in which case missing members are dropped, from `--role-map` too,
+   with a warning). If
    *no* valid members remain, the sprint aborts regardless.
 9. **Target-issue existence check** -- runs `bd show <id>` for every
    `--issue` id, on the **backlog member** specifically (not the local
@@ -166,7 +167,8 @@ In order, `main()` in `bin/cli.mjs` performs:
     `[Align]` line per member); only what cannot be reconciled (unreachable
     member, differing origin URLs, base missing on origin, fetch auth
     failure, diverged sprint branch) refuses the launch, before any member is
-    moved. `checkMemberTopology()` (see `docs/architecture.md` "Multi-member
+    moved. A git index lock that is still there after 10 s also refuses it;
+    the message names the file to delete. `checkMemberTopology()` (see `docs/architecture.md` "Multi-member
     topology") then compares `git rev-parse HEAD` across the aligned members.
     Single-member sprints trivially pass.
 

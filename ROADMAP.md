@@ -119,18 +119,9 @@ new surface area.
 
 Extrapolating from what the architecture is clearly reaching toward:
 
-- **Hub-spoke cloud mode becomes usable.** The groundwork is already in
-  the tree -- `packages/fleet-api-contract`, `docs/hub-spoke-master-plan.md`,
-  the wire-protocol and hub-service-deployment docs, the identity model,
-  and the `apra-fleet join` / `apra-fleet spoke` CLI commands -- but spoke
-  mode is not end-to-end yet. With HTTP transport the default and the
-  supervisor a long-lived service, a hub that remote spokes attach to is
-  the natural next step, and it is the prerequisite for any hosted
-  offering.
 - **Dashboard auth and RBAC.** `docs/dashboard-oauth-rbac-design.md`
   exists for a reason: the moment the supervisor dashboard is the front
-  door to a shared, always-on service (and especially a hub), it needs
-  login and roles. Expect this to ride immediately behind hub-spoke.
+  door to a shared, always-on service, it needs login and roles.
 - **A second real workflow on apra-fleet-workflow.** The engine was
   explicitly built for more than fleet-sprint (see
   `docs/authoring-workflows.md`). The credible proof that "any workflow"
@@ -153,11 +144,6 @@ Extrapolating from what the architecture is clearly reaching toward:
 
 ## Long-term (3-12+ months)
 
-- **Hosted fleet / fleet-as-a-service on the hub-spoke foundation.** Once
-  spoke mode and dashboard RBAC exist, a managed hub is mostly an ops
-  problem, not an architecture problem. Multi-fleet federation
-  (hub-of-hubs) is the step after, and should stay speculative until at
-  least two independent hubs exist in practice.
 - **Workflows beyond software engineering.** The README already markets
   "any domain" (retail replenishment, logistics exceptions, intake
   triage); making that true requires the mid-term items first: a proven

@@ -71,6 +71,7 @@
 // =============================================================================
 
 import { applyGuardedReopens, buildReasonedReopenCommand, recordReopenApplied, ensureRedBranchFixTask, isInGoalPriority, belowGoalOnlyReopenIds } from '../beads-transitions.mjs';
+import { recordReview } from '../cycle-ledger.mjs';
 import {
     validateNewTask, appendRejectedFindingToParentNotes, persistNewTaskBestEffort,
 } from '../abort.mjs';
@@ -171,6 +172,7 @@ export async function runReReviewPhase({
     // The last Review/Re-Review verdict and notes of the run (kept across
     // cycles, unlike lastReviewVerdict): a stall abort names it.
     if (sprintState) sprintState.lastReview = { verdict: reReviewVerdict.verdict, notes: typeof reReviewVerdict.notes === 'string' ? reReviewVerdict.notes : '', site: 'Re-Review', cycle };
+    recordReview(sprintState, cycle, 'Re-Review', reReviewVerdict);
     lastBuildFailing = nextLastBuildFailing(lastBuildFailing, reReviewVerdict);
     reviewedThisCycle = true;
     belowGoalOnlySkippedIds = null;

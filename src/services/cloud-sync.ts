@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { FLEET_DIR } from '../paths.js';
-import { HUB_CREDENTIALS_PATH, type HubCredentials } from '../cli/join.js';
+import { HUB_CREDENTIALS_PATH, type HubCredentials } from './cloud-joined.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 
 export const CLOUD_CACHE_PATH = path.join(FLEET_DIR, 'cloud-cache.json');

@@ -19,6 +19,7 @@ import {
   escapeDoubleQuoted,
   escapeForDoubleQuotes,
   escapePowerShellArgInner,
+  escapePrintfBArgInner,
   escapeShellArgInner,
   escapeWindowsArg,
 } from './shell-escape.js';
@@ -38,7 +39,9 @@ function forms(secret: string, usernames: string[]): string[] {
   add(encodeURIComponent(secret));
   // POSIX single quotes (escapeShellArg: httpGetStatusWithBearer, git-bash helper).
   add(escapeShellArgInner(secret));
-  // POSIX double quotes (linux/macos gitCredentialHelperWrite, ghAuthLogin).
+  // The same twice: a line of the helper script (linux/macos gitCredentialHelperWrite).
+  add(escapeShellArgInner(escapeShellArgInner(secret)));
+  // POSIX double quotes (ghAuthLogin).
   add(escapeDoubleQuoted(secret));
   add(escapeForDoubleQuotes(secret, false));
   // PowerShell single quotes (windows httpGetStatusWithBearer) and double quotes.
@@ -48,7 +51,7 @@ function forms(secret: string, usernames: string[]): string[] {
   // PowerShell / POSIX single-quoted carriers.
   add(escapeBatchMetachars(secret));
   add(escapePowerShellArgInner(escapeBatchMetachars(secret)));
-  add(escapeShellArgInner(escapeBatchMetachars(secret)));
+  add(escapePrintfBArgInner(escapeBatchMetachars(secret)));
   // cmd.exe double quotes (windows ghAuthLogin) inside PowerShell single quotes.
   add(escapeWindowsArg(secret));
   add(escapePowerShellArgInner(escapeWindowsArg(secret)));
@@ -119,6 +122,27 @@ const KNOWN_TOKEN_FORMATS: ReadonlyArray<{ label: string; re: RegExp }> = [
   { label: 'private key', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
   { label: 'bearer token', re: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/ },
 ];
+
+/**
+ * Replaces every match of the known token formats with `mask`, plus a
+ * password in a URL and live/test API keys; a PEM private key loses its
+ * whole block, not just the header. Best effort: a value of no known shape
+ * is caught only by value. Shapes only: no value is
+ * needed. Used where text leaves the device (the cloud beads snapshot).
+ */
+export function redactTokenShapes(text: string, mask = MASK): string {
+  let out = text.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, mask);
+  for (const { label, re } of KNOWN_TOKEN_FORMATS) {
+    // A JWT start without the rest is taken whole: trying again from each `eyJ` in it takes the square of its length.
+    if (label === 'JWT') out = out.replace(/\beyJ(?:[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)?|[A-Za-z0-9_-]{0,7})/g, (m, rest) => (rest ? mask : m));
+    else out = out.replace(new RegExp(re.source, 'g'), mask);
+  }
+  // A password in a URL (scheme://user:password@host) and live/test API keys.
+  // Only the last letter of the scheme: a longer look back takes the square of a run of letters.
+  out = out.replace(/([a-z0-9+.-]:\/\/)[^\s/:@]+:[^\s/@]+@/gi, `$1${mask}@`);
+  out = out.replace(/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}/g, mask);
+  return out;
+}
 
 /**
  * The label of the first known token format found in `text`, or null. Best

@@ -49,6 +49,7 @@
 // =============================================================================
 
 import { decideEnsureBranchAction } from '../branch-ensure.mjs';
+import { createSignInRetry } from '../git-topology.mjs';
 
 // Unmerged-index heal. A member checkout left with unmerged (conflicted) paths
 // by a previous sprint passes a reuse checkout unnoticed, then every doer
@@ -196,6 +197,7 @@ export async function runEnsureSprintBranchPhase({
     publishState,
     branchEnsureMembers,
     validated,
+    onAuthFailure,
 }) {
     // =======================
     // 0. Git Setup: ensure the sprint branch exists off base_branch
@@ -216,14 +218,17 @@ export async function runEnsureSprintBranchPhase({
         // failSoft here), so awaiting the fetch before the checkout
         // reproduces `&&`'s fail-fast semantics -- if the fetch fails, the
         // checkout is never attempted, on every OS/shell.
-        await command(
+        // These can be the member's first git calls of the run (e.g. one that
+        // only deploys), so an expired credential is renewed here.
+        const withRenewal = createSignInRetry({ member, onAuthFailure, log });
+        await withRenewal('git fetch (base branch)', () => command(
             `git fetch origin ${validated.baseBranch} --quiet`,
             {
                 member_name: member,
                 silent: true,
                 label: `Fetch '${validated.baseBranch}' on member '${member}'`,
             }
-        );
+        ));
 
         // Fetch <branch> itself before deciding the checkout start-point:
         // adopting origin/<branch> when it exists keeps real pushed sprint
@@ -232,7 +237,7 @@ export async function runEnsureSprintBranchPhase({
         // tracking. failSoft because a brand-new sprint branch legitimately
         // does not exist on origin yet, and that must never abort the run;
         // origin/<baseBranch> is the fallback only when it is genuinely new.
-        const branchFetch = await command(
+        const branchFetch = await withRenewal('git fetch (sprint branch)', () => command(
             `git fetch origin ${validated.branch} --quiet`,
             {
                 member_name: member,
@@ -240,7 +245,7 @@ export async function runEnsureSprintBranchPhase({
                 failSoft: true,
                 label: `Fetch existing '${validated.branch}' (if any) on member '${member}'`,
             }
-        );
+        ));
         // Probe for a pre-existing local branch. When the remote ref is
         // missing, the naive fallback would force-reset that local branch to
         // base's tip, discarding commits that closed beads but were never

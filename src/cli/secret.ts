@@ -48,6 +48,7 @@ export async function runSecret(args: string[]): Promise<void> {
     console.error('  apra-fleet secret --update <name> [--members <list>] [--ttl <seconds>|0] [--allow|--deny]');
     console.error('  apra-fleet secret --delete <name>');
     console.error('  apra-fleet secret --delete --all');
+    console.error("'apra-fleet secrets' is the same command.");
     process.exit(args.length === 0 ? 1 : 0);
   }
 
@@ -356,7 +357,7 @@ async function handleDelete(args: string[]): Promise<void> {
     }
     if (!deleted) {
       console.error(`✗ Credential not found: ${name}`);
-      const { cloudDeviceSyncEnabled } = await import('../services/cloud-secret-store.js');
+      const { cloudDeviceSyncEnabled } = await import('../services/cloud-joined.js');
       if (cloudDeviceSyncEnabled()) {
         console.error('  To detach a cloud secret of that name from this device, delete it with credential_store_delete (the running server knows the cloud secrets), or detach it in the cloud console.');
       }

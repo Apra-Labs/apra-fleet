@@ -10,6 +10,7 @@ import {
   getLiveTokenDetail,
   liveSecretAllowsMember,
 } from './live-secret-cache.js';
+import { noteCloudSecretCopy } from './cloud-secret-gate.js';
 import { LiveSecretError } from './live-secret-runner.js';
 import { getAgent } from './registry.js';
 import { resolveMember } from '../utils/resolve-member.js';
@@ -210,7 +211,7 @@ const HANDLERS: Readonly<Record<string, ProvisionKindHandler<any>>> = { kb: kbHa
 
 type SecretSource =
   | { live: LiveSecretRecord }
-  | { value: string; expiresAt: string | null };
+  | { value: string; expiresAt: string | null; cloud?: CredentialMeta['cloud'] };
 
 function refuseIfDenied(name: string, policy: CredentialMeta['network_policy']): void {
   if (policy === 'deny') {
@@ -244,10 +245,14 @@ function readSecret(name: string, member: Agent): SecretSource {
   }
   if (!resolved) throw new ProvisionAuthError('secret-not-found', `secret "${name}" does not exist on the orchestrator`);
   // Policy before expiry: members, then deny.
-  if ('denied' in resolved) throw notShared();
+  if ('denied' in resolved) {
+    // A cloud secret that cannot be used now: the real reason, not a members list.
+    if (resolved.unavailable) throw new ProvisionAuthError('secret-unreadable', resolved.denied);
+    throw notShared();
+  }
   if (found.status !== 'missing') refuseIfDenied(name, found.meta.network_policy);
   if ('expired' in resolved) throw new ProvisionAuthError('secret-expired', resolved.expired);
-  return { value: resolved.plaintext, expiresAt: resolved.meta.expiresAt ?? null };
+  return { value: resolved.plaintext, expiresAt: resolved.meta.expiresAt ?? null, ...(resolved.meta.cloud ? { cloud: resolved.meta.cloud } : {}) };
 }
 
 async function resolveValue(name: string, source: SecretSource): Promise<{ value: string; expiresAt: string | null }> {
@@ -323,6 +328,7 @@ async function run(
     if (err instanceof ProvisionAuthError) err.expiresAt = expiresAt;
     throw err;
   }
+  if (kind === 'kb') noteCloudSecretCopy('live' in source ? undefined : source.cloud, 'kb-token', member.id);
   const change = delivery.change !== undefined && Object.hasOwn(MEMBER_CHANGES, delivery.change) ? delivery.change : null;
   return {
     member: { id: member.id, name: member.friendlyName },

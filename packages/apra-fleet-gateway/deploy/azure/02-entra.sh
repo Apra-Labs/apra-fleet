@@ -175,7 +175,7 @@ if [ "${#ROLES[@]}" -gt 0 ]; then
       say "  \$ $(fmt_cmd "${ASSIGN[@]}")"
       if [ "$APPLY" = 1 ]; then
         if OUT="$("${ASSIGN[@]}" 2>&1)"; then say "    assigned."
-        elif printf '%s' "$OUT" | grep -qi 'already exists'; then say "    already assigned."
+        elif grep -qi 'already exists' <<<"$OUT"; then say "    already assigned."
         else
           MANUAL_ASSIGN=1
           warn "Graph refused the assignment: $(printf '%s' "$OUT" | head -c 200 | tr '\n' ' ')"

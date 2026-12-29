@@ -83,14 +83,18 @@ on this list -- flags evolve and this skill can drift.
    not create the first level of it.
 2. Every `--members` name is registered with the fleet (`list_members` /
    `mcp__apra-fleet__list_members`). An unregistered member aborts the
-   sprint unless `--allow-missing-members` is passed.
+   sprint unless `--allow-missing-members` is passed (it then leaves the role
+   map too).
 3. Multi-member sprints align their members automatically: at launch every
    member is fetched and checked out on the sprint branch (WIP preserved in a
    named `fleet-sprint[<branch>]` stash, one `[Align]` line per member), so
    do not align members by hand. The launch refuses, before moving any
    member, only for an unreachable member, differing origin URLs, a base
    missing on origin, a fetch auth failure or a diverged sprint branch --
-   fix what the message names and relaunch. See `fleet-sprint-diagram.md` in
+   fix what the message names and relaunch. It also refuses for a git index
+   lock (`index.lock`) that a killed git process left on a member: make sure
+   that no git process works in that folder, delete the file the message
+   names, and relaunch. See `fleet-sprint-diagram.md` in
    the package docs.
 4. If a member's LLM session is stale or unauthenticated (dispatch fails
    with `empty_response`, or "member CLI likely died"), re-run

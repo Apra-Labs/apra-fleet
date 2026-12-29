@@ -1,6 +1,7 @@
 // Test lanes: the one place that decides which test files a run selects.
 //
-//   core (default)  every pull request and merge-queue run.
+//   core (default)  every pull request and merge-queue run (CI: Linux and
+//                   Windows; macOS runs after the merge, in the full lane).
 //   full            every push to main, a release tag, and workflow_dispatch:
 //                   every test file, on every OS (macOS on Intel), plus the
 //                   nightly Apple silicon run (macos-arm-nightly.yml).
@@ -48,6 +49,8 @@ export const REGRESSION_ONLY_VITEST = [
     { file: 'tests/undici-pack-install.test.ts', env: 'APRA_RUN_PACK_INSTALL' },
     { file: 'tests/integration/stripped-pack-install.test.ts', env: 'APRA_RUN_PACK_INSTALL' },
     { file: 'tests/code-index-corrupt-real-gitnexus.test.ts', env: 'APRA_RUN_REAL_GITNEXUS' },
+    // Not in regression.yml yet: run it by hand with the variable set.
+    { file: 'tests/knowledge/kb-repo-folder-real-gitnexus.test.ts', env: 'APRA_RUN_REAL_GITNEXUS' },
 ];
 
 /**
@@ -62,6 +65,8 @@ export const NOT_RUN_BY_NPM_TEST = [
 
 /** Full lane only, on every OS. */
 export const FULL_ONLY_VITEST = [
+    // Real bd on a throwaway database: each backlog command started while the supervisor's export runs.
+    'tests/integration/backlog-export-lock-wait.test.ts',
     'tests/sandbox-deploy.test.ts',
     'tests/run-all-tests-timeout.test.ts',
     'tests/supervisor-liveness-e2e.test.ts',
@@ -74,8 +79,8 @@ export const FULL_ONLY_VITEST = [
 
 /**
  * Core lane runs these on Linux only; the full lane runs them on every OS.
- * Every other test file runs on all 3 OS per PR, so a new file is safe by
- * default. Only clearly OS-independent, non-security files belong here: each
+ * Every other test file is in the core lane of every OS, so a new file is safe
+ * by default. Only clearly OS-independent, non-security files belong here: each
  * was reviewed, and its reason says what it tests. None of them tests auth,
  * tokens or secrets, permissions or grants, shell quoting or escaping,
  * install or hooks, scope or isolation (member, repo, tenant), path shape
@@ -130,8 +135,8 @@ export const SERIAL_VITEST = [
     { file: 'tests/auth-socket.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
     { file: 'tests/auth-socket-oob-refusal.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
     { file: 'tests/credential-event.test.ts', reason: 'real auth socket: the Windows pipe name is per user, the same in every worker' },
-    { file: 'tests/msys-tmp-mapping.test.ts', reason: 'copies all of Git usr/bin in a 10 s beforeAll, like msys-leak-guard, whose copy timed out under parallel load on Windows' },
-    { file: 'tests/msys-leak-guard.test.ts', reason: 'copies all of Git usr/bin in a 10 s beforeAll; under parallel load on Windows that copy timed out' },
+    { file: 'tests/msys-tmp-mapping.test.ts', reason: 'copies all of Git usr/bin in a beforeAll, like msys-leak-guard, whose copy took over 10 s under parallel load on Windows' },
+    { file: 'tests/msys-leak-guard.test.ts', reason: 'copies all of Git usr/bin in a beforeAll; under parallel load on Windows that copy took over 10 s' },
     { file: 'tests/strategy-gitbash-local-exec.test.ts', reason: 'kills a Git Bash loop by process tree; under parallel load an MSYS fork child escaped the kill and outlived the run' },
     { file: 'tests/knowledge/embedder.test.ts', reason: 'a 150 ms real-time watchdog on a CPU-bound worker thread; CPU contention from parallel files trips it' },
     { file: 'tests/knowledge/embedding-profiles-store.test.ts', reason: 'the model store renames its staging dir right after hashing the files in it; on Windows under parallel load that rename failed (likely a hash read handle not yet closed)' },

@@ -515,6 +515,9 @@ export class FleetWorkflow extends EventEmitter {
         // active runWithContext() run. requestStop() aborts every entry in
         // this map so agent()/command() can stop waiting for dispatches.
         this._activeControllers = new Map();
+        // Optional prompt-text recorder, see recordPromptTexts(). null: no
+        // prompt is numbered and the activity events carry no `textN`.
+        this._promptTexts = null;
 
         // (apra-fleet-p2to.1) Cooperative pause/resume gate. This is the
         // GENERIC engine primitive -- a soft, deferred barrier at every
@@ -940,6 +943,39 @@ export class FleetWorkflow extends EventEmitter {
         this._maybeEngagePause();
     }
 
+    /**
+     * Records the complete text of every agent() prompt and its raw reply.
+     * `recorder.sent(info)` is called once per dispatch attempt (a schema
+     * repair is an attempt of its own), before the prompt goes to the fleet,
+     * and returns the prompt's number or null (nothing recorded). The number
+     * is put on the attempt's activity events as `textN`.
+     * `recorder.reply(n, info)` is called once when that attempt ended, also
+     * on a failure, a stop or a timeout; `info.reply` is the model's final
+     * text before any parsing, or null. Both are synchronous; a throw is
+     * caught and never reaches the dispatch. A replayed (journaled) activity
+     * is not sent and is not recorded.
+     * @param {{ sent(info: object): number|null, reply(n: number, info: object): void } | null} recorder
+     */
+    recordPromptTexts(recorder) {
+        this._promptTexts = recorder && typeof recorder.sent === 'function' && typeof recorder.reply === 'function' ? recorder : null;
+    }
+
+    /** @returns {number|null} */
+    _promptTextSent(info) {
+        if (!this._promptTexts) return null;
+        try {
+            const n = this._promptTexts.sent(info);
+            return Number.isInteger(n) && n > 0 ? n : null;
+        } catch {
+            return null;
+        }
+    }
+
+    _promptTextReply(n, info) {
+        if (n === null || !this._promptTexts) return;
+        try { this._promptTexts.reply(n, info); } catch { /* never reaches the dispatch */ }
+    }
+
     log(msg) {
         console.log(`${this.logPrefix}[Workflow Log] ${msg}`);
         this.emit('log', { phase: this._currentPhase(), msg, runId: this._currentRunId() });
@@ -1261,6 +1297,23 @@ export class FleetWorkflow extends EventEmitter {
                 startTime: Date.now(),
                 ...(replayKey !== null ? { sequence, replayKey } : {})
             };
+            // Prompt texts (recordPromptTexts): numbered before the prompt is
+            // sent, so the number is on activity:start already. `resumed`
+            // follows the resume value the payload below gets.
+            const textN = this._promptTextSent({
+                activityId: activityMeta.id,
+                runId,
+                phase: effectivePhase ?? null,
+                label: activityMeta.label,
+                member: activityMeta.member,
+                model: opts.model ?? null,
+                role: opts.agentType ?? null,
+                resumed: isRepair ? (typeof failedAttemptSessionId === 'string' && !!failedAttemptSessionId) : !!opts.resume,
+                prompt: currentPrompt,
+                startedAt: activityMeta.startTime,
+            });
+            if (textN !== null) activityMeta.textN = textN;
+            const textEnd = { reply: null, problem: null, usage: null, cost: null, model: null, cancelled: false };
             lastActivityMeta = activityMeta;
             this.emit('activity:start', activityMeta);
 
@@ -1466,6 +1519,9 @@ export class FleetWorkflow extends EventEmitter {
                 if (cost !== null) {
                     budget._spent += cost;
                 }
+                textEnd.usage = result.usage;
+                textEnd.cost = cost;
+                textEnd.model = reportedModel;
                 const duration = Date.now() - activityMeta.startTime;
 
                 // Dispatch-level failure (busy member, non-zero exit, transport
@@ -1622,6 +1678,8 @@ export class FleetWorkflow extends EventEmitter {
                             .replace(/^Tokens: input=\d+ output=\d+\s*$/mu, '')
                             .replace(/^---\s*$/mu, '')
                             .replace(/^session: \S+\s*$/mu, '');
+                    // The raw reply for the prompt texts: before any parsing.
+                    textEnd.reply = cleanText;
                     if (cleanText.trim() === '') {
                         const emptyMsg = `execute_prompt returned an empty response (display wrapper only, no LLM output) from member '${opts.member_name || opts.member_id}'.`;
                         console.error(`[Agent API Error]`, boundedLogText(emptyMsg));
@@ -1671,6 +1729,7 @@ export class FleetWorkflow extends EventEmitter {
                         // was only ever visible by separately querying the
                         // dashboard's structured activity data.
                         console.error(`[Agent API Error]`, boundedLogText(repairMsg));
+                        textEnd.problem = repairMsg;
                         this.emit('activity:end', { ...activityMeta, error: repairMsg, output: text, duration, usage: result.usage, cost, success: false });
                         // apra-fleet-dnri: always re-derive from
                         // `initialPrompt`, never from `currentPrompt` --
@@ -1719,6 +1778,8 @@ export class FleetWorkflow extends EventEmitter {
                 // Written once: a failure already logged at its own site
                 // above is not printed again here.
                 if (!isErrorLogged(error)) console.error(`[Agent API Error]`, boundedLogText(error && error.message ? error.message : error));
+                textEnd.problem = String((error && error.message) || error);
+                textEnd.cancelled = !!(error && (error.code === 'ABORTED' || error instanceof CancelledError));
                 if (error instanceof WorkflowError) {
                     // activity:end for typed errors was already emitted at
                     // the throw site above (with the richer, attempt-scoped
@@ -1738,6 +1799,10 @@ export class FleetWorkflow extends EventEmitter {
                 }
                 this.emit('activity:end', { ...activityMeta, error: error.message || error, duration, success: false });
                 throw new FleetTransportError(`[Workflow Error] Transport failure while executing agent prompt: ${error.message || error}`, { details: { payload }, cause: error });
+            } finally {
+                // Once per attempt, whichever way it ended (answer, repair,
+                // failure, stop, timeout).
+                this._promptTextReply(textN, { ...textEnd, endedAt: Date.now() });
             }
         }
 
@@ -1814,7 +1879,7 @@ export class FleetWorkflow extends EventEmitter {
         let finalCmd = cmd;
         if (opts.substitutions) {
             for (const [key, value] of Object.entries(opts.substitutions)) {
-                finalCmd = finalCmd.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), value);
+                finalCmd = finalCmd.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), () => value);
             }
         }
 

@@ -181,6 +181,7 @@ describe('Sprint Stack Stop/Restart (apra-fleet-3i3.4) -- end to end against a r
         // The REAL spawner, launching the lightweight viewer-child.mjs fixture
         // (a genuine detached OS process) in place of bin/cli.mjs.
         spawner = createSpawner({
+            basePort: 19681, // not the default: other test files probe it at the same time
             command: process.execPath,
             cliPath: VIEWER_FIXTURE,
             env: { ...process.env, APRA_FLEET_DATA_DIR: dataDir },

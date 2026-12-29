@@ -25,17 +25,20 @@ import { Endpoints } from './endpoints.js';
  */
 export function buildOpenApiDocument() {
   const registry = new OpenAPIRegistry();
+  // zod 4 gives a schema its methods when it is built, and the schemas may have
+  // been built before extendZodWithOpenApi() ran. A clone has .openapi().
+  const register = (name: string, schema: z.ZodType) => registry.register(name, schema.clone());
 
-  registry.register('JWTClaims', JWTClaimsSchema);
-  registry.register('Workspace', WorkspaceSchema);
-  registry.register('Project', ProjectSchema);
-  registry.register('Member', MemberSchema);
-  registry.register('MemberTokenResponse', MemberTokenResponseSchema);
-  registry.register('ActivityEvent', ActivityEventSchema);
-  registry.register('UsageRecord', UsageRecordSchema);
-  registry.register('CostResponse', CostResponseSchema);
-  registry.register('Installer', InstallerSchema);
-  registry.register('AdminUser', AdminUserSchema);
+  register('JWTClaims', JWTClaimsSchema);
+  register('Workspace', WorkspaceSchema);
+  register('Project', ProjectSchema);
+  register('Member', MemberSchema);
+  register('MemberTokenResponse', MemberTokenResponseSchema);
+  register('ActivityEvent', ActivityEventSchema);
+  register('UsageRecord', UsageRecordSchema);
+  register('CostResponse', CostResponseSchema);
+  register('Installer', InstallerSchema);
+  register('AdminUser', AdminUserSchema);
 
   const bearerAuth = registry.registerComponent('securitySchemes', 'bearerAuth', {
     type: 'http',

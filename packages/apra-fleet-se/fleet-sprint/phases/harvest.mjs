@@ -192,7 +192,15 @@ export async function runHarvestPhase({
             log(`Harvester: could not publish the sprint analysis to the run state: ${err && err.message ? err.message : err}`);
         }
     }
+    // The harvest review: a bounded set of knowledge entries the harvester may
+    // correct along with the docs. It proposes in its report; the policy's
+    // 'kb-apply' step vets each proposal against this offer and the harvest
+    // bible commit below publishes them. Empty after a FAIL verdict.
+    const kbReview = kbWork && typeof kbWork.harvestCandidates === 'function'
+        ? await kbWork.harvestCandidates(dispatchCtx.getMemberForRole('harvester'))
+        : undefined;
     const harvesterPrompt = buildHarvesterPrompt({
+        kbReview,
         branch: validated.branch,
         baseBranch: validated.baseBranch,
         targetIssues,

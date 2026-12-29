@@ -10,6 +10,7 @@ import type { LlmProvider } from '../types.js';
 import { agentInstallRecordPath, isApraFleetRunning, loadAgentAssets } from './install.js';
 import { installedAgentRelPath } from './agent-transform.js';
 import { getServiceManager } from '../services/service-manager/index.js';
+import { clearKbRulesNotes } from '../services/knowledge/kb-rules-notice.js';
 import {
   SUPERVISOR_WINDOWS_TASK_NAME,
   cleanupSupervisorService,
@@ -35,7 +36,9 @@ import {
   ProviderInstallConfig
 } from './config.js';
 import { getRunningApraFleetProcesses, type RunningApraFleetProcess } from './install-guard.js';
+import { removeRecordedUserPath } from './user-path.js';
 import { BUILTIN_WORKFLOW_NAMES } from './workflow-assets.js';
+import { RETIRED_WORKFLOW, removeRetiredPrAgents, removeRetiredPrWorkflow } from './retired-pr-reviewer.js';
 import { removeRetiredPmAssets, withoutRetiredPmPermissions } from './retired-pm-assets.js';
 import { claudePluginsDir, isApraFleetStatusLine, uninstallClaudeMod } from './claude-mod.js';
 
@@ -63,7 +66,7 @@ function run(cmd: string, opts?: Record<string, unknown>): void {
   execSync(cmd, { stdio: 'inherit', windowsHide: true, ...shellOpt, ...opts });
 }
 
-function cleanupSettings(paths: ProviderInstallConfig, dryRun: boolean): boolean {
+export function cleanupSettings(paths: ProviderInstallConfig, dryRun: boolean): boolean {
   const providerKey = paths.name === 'Antigravity' ? 'agy' : (paths.name.toLowerCase() as LlmProvider);
   const settings = readConfig(paths);
   let changed = false;
@@ -149,8 +152,15 @@ function cleanupSettings(paths: ProviderInstallConfig, dryRun: boolean): boolean
             }
           }
         }
+        // The fleet-kb SessionStart hook is its own top-level hook name.
+        if (hooksConfig['apra-fleet-kb'] !== undefined) {
+          console.log('  - Removing the fleet-kb SessionStart hook (apra-fleet-kb) from hooks.json');
+          if (!dryRun) delete hooksConfig['apra-fleet-kb'];
+          hooksChanged = true;
+          changed = true;
+        }
         if (hooksChanged && !dryRun) {
-          hooksConfig.hooks = hooksObj;
+          if (hooksConfig.hooks !== undefined || Object.keys(hooksObj).length > 0) hooksConfig.hooks = hooksObj;
           fs.writeFileSync(hooksFile, JSON.stringify(hooksConfig, null, 2) + '\n');
         }
       } catch {}
@@ -210,7 +220,7 @@ interface WorkflowsCleanupResult {
   keptUserWorkflows: string[];
 }
 
-function cleanupWorkflows(dryRun: boolean): WorkflowsCleanupResult {
+export function cleanupWorkflows(dryRun: boolean): WorkflowsCleanupResult {
   let anythingRemoved = false;
   let keptUserWorkflows: string[] = [];
 
@@ -253,8 +263,18 @@ function cleanupWorkflows(dryRun: boolean): WorkflowsCleanupResult {
       } catch { /* fall back to the static list */ }
     }
 
+    // The old name can hold the user's own files, so it is never removed as a whole.
+    builtinNames = builtinNames.filter(name => name !== RETIRED_WORKFLOW);
+    const retired = removeRetiredPrWorkflow(WORKFLOWS_DIR, dryRun);
+    for (const file of retired) {
+      console.log(`  - Removing retired workflow file: ${file}`);
+      anythingRemoved = true;
+    }
+
     const entries = (fs.readdirSync(WORKFLOWS_DIR, { withFileTypes: true }) || []) as fs.Dirent[];
-    const dirNames = entries.filter(e => e.isDirectory()).map(e => e.name);
+    // In a dry run the old folder is still there, although nothing of the user's is in it.
+    const oldFolderGoes = retired.length > 0 && dryRun && fs.readdirSync(path.join(WORKFLOWS_DIR, RETIRED_WORKFLOW)).length === retired.length;
+    const dirNames = entries.filter(e => e.isDirectory() && !(oldFolderGoes && e.name === RETIRED_WORKFLOW)).map(e => e.name);
     keptUserWorkflows = dirNames.filter(name => !builtinNames.includes(name));
 
     for (const name of dirNames) {
@@ -622,9 +642,9 @@ async function askConfirmation(prompt: string): Promise<string | null> {
  * it does not ship -- the user's own agents -- and the folder itself are kept.
  * Returns how many shipped files were present.
  */
-function removeShippedAgentFiles(agentsDir: string, llm: LlmProvider, dryRun: boolean): number {
-  let present = 0;
+export function removeShippedAgentFiles(agentsDir: string, llm: LlmProvider, dryRun: boolean): number {
   const subdirs = new Set<string>();
+  let present = removeRetiredPrAgents(agentsDir, dryRun).length;
   for (const { relPath } of loadAgentAssets()) {
     const file = path.join(agentsDir, installedAgentRelPath(llm, relPath));
     if (!fs.existsSync(file)) continue;
@@ -907,6 +927,13 @@ Options:
         if (!dryRun) fs.rmSync(supervisorSkillDir, { recursive: true, force: true });
         anythingRemoved = true;
       }
+      // fleet-kb skill (KB usage guide) -- same provider-agnostic install/removal.
+      const kbSkillDir = path.join(paths.configDir, 'skills', 'fleet-kb');
+      if (fs.existsSync(kbSkillDir)) {
+        console.log(`  - Removing fleet-kb skill: ${kbSkillDir}`);
+        if (!dryRun) fs.rmSync(kbSkillDir, { recursive: true, force: true });
+        anythingRemoved = true;
+      }
       // fleet-gateway-setup skill -- same provider-agnostic install/removal.
       const gatewaySkillDir = path.join(paths.configDir, 'skills', 'fleet-gateway-setup');
       if (fs.existsSync(gatewaySkillDir)) {
@@ -946,6 +973,16 @@ Options:
     const workflowsCleanup = cleanupWorkflows(dryRun);
     if (workflowsCleanup.anythingRemoved) anythingRemoved = true;
     keptUserWorkflows = workflowsCleanup.keptUserWorkflows;
+  }
+
+  // What install added to the user's PATH. Read from install-config.json, so
+  // before that file goes; a failure is named but does not fail the uninstall.
+  if (isFullUninstall) {
+    const onPath = removeRecordedUserPath(dryRun);
+    if (onPath.removed.length + onPath.failed.length > 0) console.log('\nCleaning up PATH...');
+    for (const what of onPath.removed) console.log(`  - Removing ${what}`);
+    for (const why of onPath.failed) console.warn(`  [!] ${why}. Take it off by hand.`);
+    if (onPath.removed.length > 0) anythingRemoved = true;
   }
 
   const removalFailures: RemovalFailure[] = [];
@@ -989,6 +1026,7 @@ Options:
     }
     // Note: we don't remove FLEET_BASE/data to preserve logs/registry if user reinstalls.
     // But we should remove the install-config.json if it was a full uninstall.
+    clearKbRulesNotes(); // about rules that nothing sends any more
     const configPath = path.join(FLEET_BASE, 'data', 'install-config.json');
     if (fs.existsSync(configPath)) {
       try { fs.unlinkSync(configPath); } catch (e) { removalFailures.push({ path: configPath, error: e }); }

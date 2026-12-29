@@ -186,7 +186,8 @@ describe('headCommitReader / resolveRepositoryIdentity', { timeout: GIT_HEAVY_TI
     git(dir, ['commit', '-q', '--allow-empty', '-m', 'three']);
     const third = git(dir, ['rev-parse', 'HEAD']);
     expect(stale()).toBe(second);
-    await vi.waitFor(() => expect(stale()).toBe(third));
+    // A real git process refreshes it: vi.waitFor's 1 s default is too short for a loaded runner.
+    await vi.waitFor(() => expect(stale()).toBe(third), { timeout: 10_000 });
   });
 
   it('returns undefined, never throws, for an unborn HEAD or a non-repo folder', async () => {
@@ -229,7 +230,7 @@ describe('headCommitReader / resolveRepositoryIdentity', { timeout: GIT_HEAVY_TI
     git(dir, ['remote', 'set-url', 'origin', 'https://github.com/o/two.git']);
     // The first call after the change returns the old value and starts a refresh.
     identity?.originChange?.();
-    await vi.waitFor(() => expect(identity?.originChange?.()).toBe('https://github.com/o/two.git'));
+    await vi.waitFor(() => expect(identity?.originChange?.()).toBe('https://github.com/o/two.git'), { timeout: 10_000 });
   });
 
   it('shares one in-flight git call between concurrent reads', async () => {

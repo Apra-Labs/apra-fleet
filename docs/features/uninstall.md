@@ -71,6 +71,18 @@ Invariants:
 - The cleanup runs before, and independently of, workflows cleanup. A re-run after the tree is already gone still removes a leftover registration.
 - A failed removal is named in the output and the command exits 1. It never reports success while a service is left behind.
 
+### PATH cleanup
+
+Install records what it added to the user's PATH under `path` in `install-config.json`: the Windows entry, the link, and the start-up files that hold its block. A full uninstall reads that record before the file is deleted and takes off only what is recorded and still ours:
+
+| Added | Taken off when |
+|-------|----------------|
+| Entry in the Windows user Path | an entry is exactly the recorded text; every other entry and the type of the value are kept |
+| `~/.local/bin/apra-fleet` | it is a link to the installed binary |
+| Block in a start-up file | both marks are there; only the text between them goes |
+
+The folder `~/.local/bin` and the start-up file itself stay, also when the file is empty afterwards; only the fish file, which holds nothing else, is deleted. A change that fails is named with what to take off by hand and does not change the exit code. `--dry-run` lists the same items. A narrower scope (`--llm`, `--skill`) leaves PATH alone.
+
 ### Kept (intentionally) section
 
 A full uninstall ends by listing what it deliberately did not remove, so the user can tell "left on purpose" from "missed":

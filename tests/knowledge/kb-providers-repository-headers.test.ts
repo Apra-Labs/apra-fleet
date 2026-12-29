@@ -306,10 +306,11 @@ describe('getKbProviders: a changed origin is picked up without a restart', { ti
     // Inside the same call the old value is still served; the refresh runs behind it.
     await requestOf((await getKbProviders(repo.dir)).project);
     let latest = before;
+    // The refresh is a real git process: a generous cap instead of vi.waitFor's 1 s default.
     await vi.waitFor(async () => {
       latest = await requestOf((await getKbProviders(repo.dir)).project);
       expect(latest.repository).toBe('github.com/example/new-name');
-    });
+    }, { timeout: 10_000 });
     expect(latest.project).toBeDefined();
     expect(latest.project).not.toBe(oldSlug);
     expect(latest.project).toBe('githubcom-example-new-name');

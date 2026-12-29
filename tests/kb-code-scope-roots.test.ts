@@ -444,9 +444,11 @@ describe('FULL session scope from client roots over the real MCP transport', () 
     expect(answeredFrom((await call(client, 'code_query', { query: 'w' })).text)).toBe('root-with-origin');
     roots.current = [dirs.withOrigin2];
     await client.sendRootsListChanged();
-    // The notification is processed asynchronously; poll briefly for the switch.
+    // The notification is processed asynchronously; poll for the switch under
+    // a generous deadline, so a slow runner only takes longer.
     let owner = '';
-    for (let i = 0; i < 20 && owner !== 'root-with-origin-2'; i++) {
+    const switchBy = Date.now() + 15_000;
+    while (owner !== 'root-with-origin-2' && Date.now() < switchBy) {
       owner = answeredFrom((await call(client, 'code_query', { query: 'w' })).text);
       if (owner !== 'root-with-origin-2') await new Promise(r => setTimeout(r, 50));
     }

@@ -9,7 +9,8 @@ import { escapeDoubleQuoted } from '../utils/shell-escape.js';
 import { getAgentOS, getAgentShell, isPosixShellMember, touchAgent } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { validateCredentials, credentialStatusNote } from '../utils/credential-validation.js';
-import { credentialResolve } from '../services/credential-store.js';
+import { credentialResolve, type CredentialMeta } from '../services/credential-store.js';
+import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { encryptPassword, decryptPassword } from '../utils/crypto.js';
 import { updateAgent, getAgent } from '../services/registry.js';
 import { collectOobApiKey } from '../services/auth-socket.js';
@@ -23,7 +24,7 @@ import type { ProviderAdapter } from '../providers/index.js';
 export const provisionAuthSchema = z.object({
   ...memberIdentifier,
   api_key: z.string().optional().describe(
-    `Your AI provider API key or Claude Code OAuth token (sk-ant-oat..., from \`claude setup-token\`). If omitted, a credential already stored for the member is re-deployed, else your local OAuth session is copied to the member. Supports {{secret.NAME}} token -- value is resolved from the credential store before use.`
+    `Your AI provider API key or Claude Code OAuth token (sk-ant-oat..., from \`claude setup-token\`). If omitted, a credential already stored for the member is re-deployed, else your local OAuth session is copied to the member. Supports {{secret.NAME}} token -- value is resolved from the credential store before use. A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).`
   ),
   force_oauth_copy: z.boolean().optional().describe(
     `Only without api_key: copy your local OAuth session even when the member has a stored env credential, and clear that credential (ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN) so the copied login applies. Default false.`
@@ -688,6 +689,7 @@ export async function provisionAuth(input: ProvisionAuthInput): Promise<Provisio
     const tokenNames = new Set(tokens.map((t) => t.name));
     const legacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
     let resolvedKey = input.api_key;
+    let keyFromCloud: CredentialMeta['cloud'];
     for (const name of tokenNames) {
       const entry = credentialResolve(name, agent.friendlyName);
       const secretFailure = { ...who, provider: provider.name };
@@ -701,13 +703,15 @@ export async function provisionAuth(input: ProvisionAuthInput): Promise<Provisio
       if ('expired' in entry) {
         return authResult(`[FAIL] ${entry.expired}`, { ...secretFailure, reason: 'secret_variable_expired' });
       }
-      resolvedKey = resolvedKey.replaceAll(`{{secret.${name}}}`, entry.plaintext);
-      resolvedKey = resolvedKey.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
+      keyFromCloud ??= entry.meta.cloud;
+      resolvedKey = resolvedKey.replaceAll(`{{secret.${name}}}`, () => entry.plaintext);
+      resolvedKey = resolvedKey.replaceAll(`{{secure.${name}}}`, () => entry.plaintext); // legacy spelling
     }
     if (legacyNames.length > 0) {
       logWarn('provision_llm_auth', legacyTokenWarning(legacyNames), agent);
     }
     const apiKeyResult = await provisionApiKey(agent, resolvedKey, provider);
+    if (apiKeyResult.structuredContent.ok) noteCloudSecretCopy(keyFromCloud, 'llm-auth', agent.id);
     if (legacyNames.length > 0) {
       apiKeyResult.text += `\n${legacyTokenWarning(legacyNames)}`;
     }

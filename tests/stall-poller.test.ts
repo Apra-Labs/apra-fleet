@@ -609,8 +609,8 @@ describe('pollLogFile', () => {
      */
     describe.skipIf(process.platform === 'darwin')('AGY brain-dir depth bound (SF-14)', () => {
       // These tests really spawn the host shell (execAsync, capped at
-      // SHELL_EXEC_CAP_MS), so the default 5000ms vitest budget can be eaten by a
-      // slow runner's process-spawn latency (seen on Windows CI). Budget the
+      // SHELL_EXEC_CAP_MS), and a slow runner's process-spawn latency adds to
+      // that (over 5 s seen on Windows CI). Budget the
       // cap plus headroom instead of a bare constant; assertions are unchanged.
       const SHELL_EXEC_CAP_MS = 30_000;
       const TEST_BUDGET_MS = SHELL_EXEC_CAP_MS * 2;

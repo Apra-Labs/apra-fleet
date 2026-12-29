@@ -134,7 +134,7 @@ function legacyValue(d: Dialect, env: NodeJS.ProcessEnv, home: string): string {
 }
 
 // Every test here spawns real bash/git/powershell (powershell starts are the
-// slowest); the vitest 5 s default is exposed on a loaded Windows CI runner, so
+// slowest), which takes over 5 s on a loaded Windows CI runner, so
 // give the real-process work an explicit, fail-fast-but-roomy budget.
 const REAL_GIT_TEST_TIMEOUT_MS = 30_000;
 

@@ -196,7 +196,7 @@ describe('vetting kb_discards', () => {
             const out = await h.client.apply(role, 'doer', { kb_discards: [{ id: 'kb-1', reason: WRONG }] });
             assert.equal(out.discarded, 0);
             assert.equal(out.refused, 1);
-            assert.ok(h.logs.includes(`[kb-work] refused -- ${role}: kb_discards refused -- discard is reviewer-only`), JSON.stringify(h.logs));
+            assert.ok(h.logs.includes(`[kb-work] refused -- ${role}: kb_discards refused -- this role was not offered entries to judge`), JSON.stringify(h.logs));
             assert.deepEqual(h.events, []);
         }
     });

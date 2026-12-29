@@ -9,12 +9,36 @@ import {
   removeAgent,
   hasDuplicateFolder,
 } from '../src/services/registry.js';
+import { recordMemberAccessSecret } from '../src/services/member-fleet-install.js';
+import { decryptPassword, encryptPassword } from '../src/utils/crypto.js';
+import { setSecretStoredListener } from '../src/utils/secret-stored.js';
 import { makeTestAgent, REGISTRY_PATH, backupAndResetRegistry, restoreRegistry } from './test-helpers.js';
 
 const makeAgent = makeTestAgent;
 
 beforeEach(() => backupAndResetRegistry());
 afterEach(() => restoreRegistry());
+
+describe('a stored member secret', () => {
+  it('is told at once; the same access secret again changes nothing', () => {
+    const member = makeAgent();
+    addAgent(member);
+    let told = 0;
+    setSecretStoredListener(() => { told++; });
+    try {
+      updateAgent(member.id, { encryptedPassword: encryptPassword('ssh-password-1') });
+      updateAgent(member.id, { port: 2222 });
+      expect(told).toBe(1);
+      recordMemberAccessSecret(member.id, 'access-secret-1');
+      const first = getAgent(member.id)!.encryptedMemberMcpSecret!;
+      expect([told, decryptPassword(first)]).toEqual([2, 'access-secret-1']);
+      recordMemberAccessSecret(member.id, 'access-secret-1');
+      expect([told, getAgent(member.id)!.encryptedMemberMcpSecret]).toEqual([2, first]);
+      recordMemberAccessSecret(member.id, 'access-secret-2');
+      expect([told, decryptPassword(getAgent(member.id)!.encryptedMemberMcpSecret!)]).toEqual([3, 'access-secret-2']);
+    } finally { setSecretStoredListener(null); }
+  });
+});
 
 describe('registry CRUD', () => {
   it('adds, retrieves by ID, and retrieves by name', () => {

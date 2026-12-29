@@ -32,7 +32,8 @@ import {
   AGY_NODE_SELF,
   AgyProjectError,
 } from '../src/services/agy-project.js';
-import { buildAgyNodeCommand, AgyProvider } from '../src/providers/agy.js';
+import { buildAgyNodeCommand, AgyProvider, AGY_DISPATCH_ENV } from '../src/providers/agy.js';
+import { DISPATCH_ENV } from '../plugins/claude-code/fleet-kb/hooks/session-start.mjs';
 import { getOsCommands } from '../src/os/index.js';
 import { getProvider } from '../src/providers/index.js';
 import type { Agent } from '../src/types.js';
@@ -207,6 +208,13 @@ describe('provisionAgyProject -- real script runs', { timeout: 60000 }, () => {
     expect(argv[argv.indexOf('--add-dir') + 1]).toBe(agent.workFolder);
     // the log file is removed after the id is read from it
     expect(fs.existsSync(argv[argv.indexOf('--log-file') + 1])).toBe(false);
+  });
+
+  it('marks the --new-project agy process as dispatched', async () => {
+    const out = path.join(makeScratch('fleet-agy-env-'), 'marker.txt');
+    const print = `require('fs').writeFileSync(${JSON.stringify(out)}, String(process.env.APRA_FLEET_DISPATCHED)); process.exit(3)`;
+    await expect(provisionAgyProject(localAgyAgent(), undefined, { file: AGY_NODE_SELF, args: ['-e', print, '--'] })).rejects.toThrow();
+    expect(fs.readFileSync(out, 'utf-8')).toBe('1');
   });
 
   it('runs through LocalStrategy for Windows gitbash and PowerShell members', async () => {
@@ -399,6 +407,29 @@ describe('AgyProvider -- dispatch always binds --project', () => {
       const cmd = getOsCommands(os_, shell).buildAgentPromptCommand(agy, opts as any);
       expect(cmd).toContain('--project "1afd6dbb-498f-4918-a9d9-6da64b75a204"');
       expect(() => getOsCommands(os_, shell).buildAgentPromptCommand(agy, { ...opts, projectId: undefined } as any)).toThrow();
+    }
+  });
+
+  it('marks the agy process as dispatched on every OS command path, as a literal in that shell\'s own form', () => {
+    expect(AGY_DISPATCH_ENV).toBe(DISPATCH_ENV); // the name the fleet-kb hook reads
+    for (const extra of [{}, { sessionId: 's-1', resuming: true, inv: 'inv1', agentName: 'doer' }]) {
+      const opts = { folder: '/w', promptFile: 'p.md', projectId: '1afd6dbb-498f-4918-a9d9-6da64b75a204', ...extra } as any;
+      for (const [os_, shell] of [['linux', undefined], ['macos', undefined], ['windows', 'gitbash']] as const) {
+        expect(getOsCommands(os_, shell).buildAgentPromptCommand(agy, opts)).toContain(' && APRA_FLEET_DISPATCHED=1 agy --add-dir ');
+      }
+      for (const shell of [undefined, 'pwsh7', 'powershell5'] as const) {
+        const cmd = getOsCommands('windows', shell).buildAgentPromptCommand(agy, opts);
+        expect(cmd).toContain(`; $env:APRA_FLEET_DISPATCHED = '1'; Write-Output "FLEET_PID:$pid"; agy --model `);
+      }
+    }
+  });
+
+  it('sets the dispatch marker for no other provider', () => {
+    for (const name of ['claude', 'codex', 'copilot', 'opencode'] as const) {
+      for (const [os_, shell] of [['windows', undefined], ['windows', 'gitbash'], ['linux', undefined]] as const) {
+        expect(getOsCommands(os_, shell).buildAgentPromptCommand(getProvider(name), { folder: '/w', promptFile: 'p.md' } as any))
+          .not.toContain(AGY_DISPATCH_ENV);
+      }
     }
   });
 

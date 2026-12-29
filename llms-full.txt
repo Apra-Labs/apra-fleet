@@ -126,10 +126,10 @@ apra-fleet start             # npm install registers no OS service: start the se
 ```
 
 The standalone installer instead registers and starts a user-level service
-(no `start` needed) and does not add anything to PATH: the binary is
-`~/.apra-fleet/bin/apra-fleet` (Windows PowerShell:
-`& "$HOME\.apra-fleet\bin\apra-fleet.exe" status`). See
-[docs/install.md](docs/install.md).
+(no `start` needed) and puts `apra-fleet` on your PATH: open a new terminal and
+run `apra-fleet status`. See
+[docs/install.md](docs/install.md#apra-fleet-on-your-path) for what it changes
+and how to switch that off (`--no-path`).
 
 The default install includes fleet-se (fleet-sprint, supervisor, bd), which requires a system Node.js 22.16+ and npm on PATH; the installer fails up front if they are missing. Use `apra-fleet install --workflows none` to install the core only.
 
@@ -142,6 +142,9 @@ marketplace in `~/.apra-fleet/claude-plugins/` and replaces the old statusLine
 script. If the `claude` CLI is missing or too old to install plugins, install
 says why and keeps the statusLine script instead. A statusLine of your own is
 never overwritten. See [docs/install.md](docs/install.md#the-fleet-status-mod-claude-code).
+The same marketplace installs **fleet-kb**, which tells each interactive
+session its KB scope once a KB is set up, and adds a `/fleet-kb:kb` guide
+([docs/install.md](docs/install.md#the-fleet-kb-plugin-claude-code)).
 
 **2. Connect your agent.** Load the fleet server in Claude Code with
 `/mcp` (or restart your provider CLI). Your agent now has a fleet. To check
@@ -188,9 +191,7 @@ Open the dashboard, watch your fleet PLAN->BUILD->REVIEW->TEST->SHIP in a loop t
 fleet-sprint ...` command above is the same one command for everyone --
 whether you installed via `npm install -g @apralabs/apra-fleet`, the
 standalone binary, or a git-clone dev checkout. There is no separate
-`fleet-sprint` command to install or remember. (Standalone installer: the
-binary is not on PATH, so use `~/.apra-fleet/bin/apra-fleet` or add
-`~/.apra-fleet/bin` to PATH -- see step 1.) See
+`fleet-sprint` command to install or remember. See
 [the full flag reference](packages/apra-fleet-se/fleet-sprint/docs/README.md)
 for every option.
 
@@ -250,6 +251,8 @@ MCP tools that ship with the KB:
 | `kb_setup` | Install git hook, write provider config, store remote token encrypted, set the KB tool profile and the `embedding_model` for semantic search (FULL session only) |
 
 `kb_query` accepts `files` (repo-relative paths; a directory matches the files under it) and `symbols` as a hard filter: only entries citing one of those files or naming one of those symbols come back, with or without a `query`. Against an http KB server it needs the server to list the field in `query_filters`, otherwise it fails with `E-KB-HTTP-UNSUPPORTED`. A MEMBER `kb_query` without `limit` returns at most 6 slim summary rows (pass `limit` for full rows). See [docs/knowledge-layer.md](docs/knowledge-layer.md) and [docs/kb-recall-measurements.md](docs/kb-recall-measurements.md). Captures that fleet-sprint roles return are vetted by a quality lint (typographic punctuation folded to ASCII, no hidden characters, length bounds, no placeholders or secrets, no first-person narrative, no bare line references, content must add to the summary); see [docs/kb-capture-lint.md](docs/kb-capture-lint.md).
+
+Six kb tools (`kb_query`, `kb_context`, `kb_session_prime`, `kb_capture`, `kb_feedback`, `kb_capabilities`) and all nine `code_*` tools accept an optional `repo_folder` so a session opened in a folder that holds several repositories can pick one per call. The folder must sit inside a folder the client opened; escapes (`..`, other drives, symlinks) and member sessions are refused, and a successful call adds a `Repository:` line to the reply. See [docs/knowledge-layer.md](docs/knowledge-layer.md).
 
 `kb_query` accepts `own_scope: true` so a MEMBER session can read its own CONFIRMED rows from the per-repo database instead of the bible view. The fleet-sprint final review uses it, with the checkout bible view, to offer demotion candidates; a demotion is recorded as a `kb_bible_commit` withdrawal on the sprint branch and takes effect only if that branch merges. The loop is on by default and `--kb-demotion-loop off` disables it. See [docs/kb-member-view-and-maintainer.md](docs/kb-member-view-and-maintainer.md).
 
@@ -321,9 +324,11 @@ See [Semantic search](docs/knowledge-layer.md#6-semantic-search-on-by-default).
 
 Every KB tool call is scoped to the calling session's own repo -- a fleet
 server handling many members across many repos never lets one repo's
-learnings land in another repo's KB. No `kb_*` tool takes a scope argument:
-a member session uses its registered work folder and any other session uses
-the fleet server's working folder, and a folder that is not a git repository
+learnings land in another repo's KB. A member session uses its registered work
+folder. Any other session uses the first folder its client opened that is in a
+repository with an origin remote, or the repository a call names with
+`repo_folder` (see above); the fleet server's working folder is used only when
+the client reports no opened folders. A folder that is not a git repository
 with an origin remote is refused with a typed error that names the fix:
 `E-SELF-NO-WORKFOLDER` (create the folder or re-register the member),
 `E-SELF-NOT-A-REPO` (`git init` or clone there) or `E-SELF-NO-REMOTE`
@@ -570,9 +575,6 @@ third-party verticals.
 | Cross-shell command construction for member-bound commands | [docs/cross-shell-command-construction.md](docs/cross-shell-command-construction.md) |
 | Knowledge Layer (setup, usage, provider swap) | [docs/knowledge-layer.md](docs/knowledge-layer.md) |
 | Code intelligence provider abstraction | [docs/code-intelligence-providers.md](docs/code-intelligence-providers.md) |
-| Hub-spoke cloud migration plan (historical; see tier-3 ownership ADR) | [docs/hub-spoke-master-plan.md](docs/hub-spoke-master-plan.md) |
-| Tier-3 ownership decision (fleet-dashboard vs `src/hub-service/`) | [docs/adr-tier3-ownership.md](docs/adr-tier3-ownership.md) |
-| Shared hub/dashboard API contract package | [packages/fleet-api-contract/README.md](packages/fleet-api-contract/README.md) |
 | Workflow engine internals (`agent()`/`parallel()`/`pipeline()`, journal, budget, pause/resume) | [packages/apra-fleet-workflow/docs/apra-fleet-workflow-architecture.md](packages/apra-fleet-workflow/docs/apra-fleet-workflow-architecture.md) |
 | Cooperative workflow pause/resume (engine, viewer, supervisor, fleet-sprint) | [docs/features/workflow-pause-resume.md](docs/features/workflow-pause-resume.md) |
 | Sprint run summary (`GET /state?summary=1`, published once per state, pulled by supervisor rows) | [docs/sprint-run-summary.md](docs/sprint-run-summary.md) |
@@ -875,7 +877,7 @@ These invariants apply across all providers that can terminate a dispatch withou
 
 - **Max-turns detection is channel-agnostic.** A CLI can signal "hit the turn limit" through more than one channel in the same transcript stream -- a `type:result` event's `terminal_reason` field, that same event's `subtype` (`error_max_turns`), a distinct standalone `max_turns_reached` transcript event (which can arrive before, or instead of, any result event, e.g. when a hard-timeout kill truncates the stream first), or a plain-text fallback when no result event terminates the stream at all. `src/providers/claude.ts` normalizes every one of these channels to the same `terminalReason: 'max_turns'` on the parsed response, and `src/providers/provider.ts` exposes a single shared classifier (checking the normalized `terminalReason` OR the raw `error_max_turns` subtype) that every call site uses -- there is exactly one place that decides "was this a max-turns termination," never a per-call-site heuristic. This does not add any new MCP reason-enum value; `max_turns_exhausted` already existed and is now reliably reached from every transcript shape that means it.
 - **Stall detection is a superset backstop, not a replacement.** The transcript-mtime cross-check described in `docs/stall-detector-resilience.md` (section 7) exists specifically so that a terminal-signal-detection gap (like the max-turns case above, or any future one) cannot regress into the old failure mode of a dead session sitting unkilled until the hard ceiling -- a frozen transcript is killed within the configured inactivity window regardless of whether content parsing understood why it went quiet.
-- **A busy-lock rejection is verified against process liveness before being honored.** `execute_prompt`'s in-flight lock (`inFlightAgents`, `src/tools/execute-prompt.ts`) can outlive the process it was guarding (a child reaped without its exit handler firing, or an interactive session's underlying CLI process dying after registration). Before returning a `busy` rejection, the dispatch path probes the locked session's pid for liveness -- locally via a direct signal-0 check, remotely via a fresh independent liveness round trip (never the possibly-wedged channel that produced the stale lock), and via the session registry's last-known pid for interactive sessions -- and self-heals (releases the lock, warns, and proceeds with the new dispatch) only on a **definitive** dead-pid reading. Ambiguity (no pid captured at all, e.g. a dispatch that hasn't reached its pid-capture step yet) is always treated as still-busy, never as staleness evidence, so a self-heal attempt can never race a dispatch that is still starting up. This keeps `fleet_status`'s independently-computed busy/idle view and the dispatch gate's busy/idle view from ever disagreeing for longer than one dead-lock detection cycle.
+- **A busy-lock rejection is verified against process liveness before being honored.** `execute_prompt`'s in-flight lock (`inFlightAgents`, `src/tools/execute-prompt.ts`) can outlive the process it was guarding (a child reaped without its exit handler firing, or an interactive session's underlying CLI process dying after registration). Before returning a `busy` rejection, the dispatch path probes the locked session's pid for liveness -- locally via a direct signal-0 check, remotely via a fresh independent liveness round trip (never the possibly-wedged channel that produced the stale lock), and via the session registry's last-known pid for interactive sessions -- and self-heals (releases the lock, warns, and proceeds with the new dispatch) only on a **definitive** dead-pid reading. Ambiguity (no pid captured at all, e.g. a dispatch that hasn't reached its pid-capture step yet) is always treated as still-busy, never as staleness evidence, so a self-heal attempt can never race a dispatch that is still starting up. A remote probe that times out, fails or returns nothing readable is ambiguity too: the member stays busy until a later probe answers. A dead-pid reading counts only if the same run and pid still hold the lock when it arrives. Meanwhile the run holding the lock releases it when it ends: with its process, when the connection is lost, or at its time limit. A stall does not cover a dead CLI whose channel a leftover child holds open while the probes fail, because the stall detector reads over the same connection and a failed read is not a stall; that run lasts until its time limit (24 hours without `max_total_s` on providers with a total ceiling only). `stop_prompt` releases the lock at once. This keeps `fleet_status`'s independently-computed busy/idle view and the dispatch gate's busy/idle view from ever disagreeing for longer than one dead-lock detection cycle.
 - **A confirmed stall cancels the in-flight dispatch, not just the remote process.** Killing the remote pid a stalled dispatch was running is necessary but not sufficient -- the MCP `tools/call` that dispatched it can still be sitting on a pending `execCommand()` promise with no way to reject it, so the client falls back to waiting out its own hard deadline even though the server-side work died minutes earlier. The stall path now threads an `AbortController` through `onStall` that is wired into the same strategy-level `execCommand()` abort signal remote strategies already accept, so a confirmed stall settles the pending call immediately with a typed `stalled` dispatch error instead of silently degrading into a multi-thousand-second client-side timeout wait.
 - **The client's dispatch deadline must cover every server-side retry the request can trigger, not just the first attempt.** When the server's own inactivity-timeout handling retries a dispatch once with a fresh session (same `timeout_s`/`max_total_s`), the total server-side worst case is a multiple of the value the client's deadline was derived from. A client deadline sized for only the first attempt can fire before the server's own retry-and-report-cleanly path gets a chance to run, which surfaces a raw transport timeout to the caller instead of a clean typed error. The fix is a single shared retry-budget helper that both sides size their deadlines from, so "the client waits at least as long as the server's own worst-case retry sequence" is a property of one function, not something every dispatch call site has to remember to compute correctly.
 - **A provider usage/quota limit is a terminal signal in its own right, distinct from `overloaded`.** Every `ProviderAdapter` exposes `detectUsageLimit(result, parsed)` (`src/providers/provider.ts`), which recognizes a plan/quota exhaustion (e.g. Claude's 429) and returns a `UsageLimitSignal { resumeAt, resumeAtSource: 'parsed' | 'guessed', message }` -- never `null` for a genuine limit, since even an unreadable reset time still yields a guessed resume window. `execute_prompt` (`src/tools/execute-prompt.ts`) runs this check immediately after every `provider.parseResponse()` call in the dispatch path (initial dispatch, stale-session retry, server-overloaded retry, orphan recovery, and the workspace-trust self-heal retry), regardless of exit code -- a 0-exit result event whose text carries the limit message is a limit, not a success. A detected signal short-circuits the stale-session and server-overloaded retries below it: a fresh session cannot cure a plan limit, so retrying would only burn the shared retry budget waiting out a window that is already known. The dispatch returns a structured `reason: 'usage_limit'` result carrying the signal verbatim (`structuredContent.usageLimit`) plus the session id when present, so a caller can resume the *same* session once `resumeAt` passes instead of losing context to a fresh one. `packages/apra-fleet-workflow` passes `usageLimit` and `sessionId` through onto `AgentDispatchError.details` unchanged (no policy decisions in that layer), and the fleet-sprint engine's pause/resume policy (`packages/apra-fleet-se/fleet-sprint/usage-limit-controller.mjs`) is the sole consumer that decides how long to pause and when to re-probe.
@@ -894,7 +896,7 @@ Two topology modes are supported, selected explicitly when a sprint starts:
 Guards enforcing whichever mode is selected:
 
 1. **Branch-ensure everywhere** (both modes): before the first doer round, the runner git-ensures the sprint branch (`fetch` + `checkout -B`) on **every** member in the union of the backlog/doer/reviewer pools -- not just the backlog member -- and non-destructively re-checks-out the branch on each member at the start of later cycles (it never resets to base once work is committed).
-2. **Topology precondition**: `bin/cli.mjs` calls `checkMemberTopology()` before starting a multi-member sprint. In `legacy` mode it first **aligns every member to the sprint base** (`packages/apra-fleet-se/fleet-sprint/member-align.mjs`): it checks every member's preconditions (same origin URL, base fetchable, sprint branch not diverged, member reachable) and refuses before moving any member if one fails, then preserves uncommitted work in a named `fleet-sprint[<branch>]` stash and checks out the sprint branch (`origin/<branch>` if it exists, else cut from `origin/<base>`), logging one `[Align]` line per member. It then compares an identity signal (`git rev-parse HEAD`) across the aligned members and **refuses to start with a clear error** if they still disagree (a member keeping local-only sprint-branch commits) or if a member's signal can't be obtained; in `synced` mode HEADs are allowed to differ, but every member must share the same git remote origin and pass a live beads-Dolt-pull probe. Single-member sprints trivially pass either check.
+2. **Topology precondition**: `bin/cli.mjs` calls `checkMemberTopology()` before starting a multi-member sprint. In `legacy` mode it first **aligns every member to the sprint base** (`packages/apra-fleet-se/fleet-sprint/member-align.mjs`): it checks every member's preconditions (same origin URL, base fetchable, sprint branch not diverged, member reachable) and refuses before moving any member if one fails (a fetch refused for the member's VCS credential renews that credential once and is tried again first, but only when the member's record shows a GitHub App token, i.e. a GitHub credential with an expiry, or no GitHub credential and the mark of an App token that expired (`expiredAppSignIns`): a token a person deployed is never replaced), then preserves uncommitted work in a named `fleet-sprint[<branch>]` stash and checks out the sprint branch (`origin/<branch>` if it exists, else cut from `origin/<base>`), logging one `[Align]` line per member. It then compares an identity signal (`git rev-parse HEAD`) across the aligned members and **refuses to start with a clear error** if they still disagree (a member keeping local-only sprint-branch commits) or if a member's signal can't be obtained; in `synced` mode HEADs are allowed to differ, but every member must share the same git remote origin and pass a live beads-Dolt-pull probe. Single-member sprints trivially pass either check.
 
 See `packages/apra-fleet-se/docs/architecture.md` for the full internals of both modes, including the escalation ladders and the always-on supervisor service that launches and tracks sprints.
 
@@ -1198,8 +1200,10 @@ which skills are installed, uninstalling, and self-updating.
 
 ## Quick install
 
-Installation is the default action -- just run the binary with no arguments (or double-click it
-on Windows).
+Installation is the default action of the downloaded installer -- just run it with no arguments
+(or double-click it on Windows). The installed binary run with no arguments shows a short
+help instead; `apra-fleet help --all` lists everything. To install again from it, run
+`apra-fleet install`.
 
 **macOS (Apple Silicon)**
 ```bash
@@ -1229,10 +1233,12 @@ download can take minutes.)
 curl -fsSL https://github.com/Apra-Labs/apra-fleet/releases/latest/download/apra-fleet-installer-darwin-x64 -o apra-fleet-installer && chmod +x apra-fleet-installer && ./apra-fleet-installer
 ```
 
-After install, `apra-fleet` is in `~/.apra-fleet/bin/`, which is not added to
-PATH. Run it by full path, for example `~/.apra-fleet/bin/apra-fleet status`
-(PowerShell: `& "$HOME\.apra-fleet\bin\apra-fleet.exe" status`), or add that
-directory to your PATH.
+After install, open a new terminal and run `apra-fleet status`. A terminal that
+was open already does not know the new PATH; there, use the full path:
+`~/.apra-fleet/bin/apra-fleet status`
+(PowerShell: `& "$HOME\.apra-fleet\bin\apra-fleet.exe" status`). See
+[apra-fleet on your PATH](#apra-fleet-on-your-path) for what is changed and how
+to switch it off.
 
 ## Manual install
 
@@ -1279,9 +1285,10 @@ chmod +x apra-fleet-installer-linux-arm64 && ./apra-fleet-installer-linux-arm64
 | `~/.claude/skills/fleet/` | Fleet skill (MCP tool docs for Claude) |
 | `~/.claude/skills/pm/` | PM orchestration skill |
 | `~/.claude/skills/pm/cost.js` | CJS module with sprint cost functions, shipped with the PM skill (all providers with PM) |
+| `~/.claude/skills/fleet-kb/` | KB usage guide (all providers, same gating as fleet-sprint-cli; on Claude only when the fleet-kb plugin was not installed, since the plugin carries it as `/fleet-kb:kb`) |
 | `~/.claude/skills/fleet-sprint-cli/` | How to launch `apra-fleet workflow fleet-sprint` -- flag contract, preconditions, detached launch (all providers) |
 | `~/.claude/agents/` | PM role-agent files (planner, doer, reviewer, etc.), plus `schemas/` and `_shared/` -- written whenever PM is installed and the provider has an agents directory (not copilot). Codex gets them in `~/.codex/agents/` as Codex custom agents: each role is a `<role>.toml` file (`name`, `description`, `developer_instructions`) |
-| `~/.apra-fleet/claude-plugins/` | Local Claude Code plugin marketplace `apra-fleet-local` holding the fleet-status mod (Claude only; see below) |
+| `~/.apra-fleet/claude-plugins/` | Local Claude Code plugin marketplace `apra-fleet-local` holding the fleet-status mod and the fleet-kb plugin (Claude only; see below) |
 
 For other providers, these are written to that provider's skill/config directories. For example, for Antigravity (`agy`), settings are written to `~/.gemini/antigravity-cli/settings.json`, and hooks / MCP configs are merged into `~/.gemini/config/hooks.json` and `~/.gemini/config/mcp_config.json`. These configure the agy CLI you run the orchestrator in; agy members get their grants in their own agy project instead (see [Antigravity (agy) provider](agy-provider.md)).
 
@@ -1327,7 +1334,7 @@ the engine's server- and schema-resolution order.
 `install` also populates `~/.apra-fleet/node_modules/`, `~/.apra-fleet/schemas/`,
 and `~/.apra-fleet/workflows/` (see the directory table above) so that
 `apra-fleet workflow <name> [args...]` -- the SEA-binary workflow runner --
-can run built-in workflows (`fleet-sprint`, `hello-world`) or any
+can run built-in workflows (`fleet-sprint`, `hello-world`, `apra-pr-reviewer`) or any
 user-authored workflow with zero system Node required. See
 `docs/authoring-workflows.md` for the full authoring contract.
 
@@ -1344,8 +1351,8 @@ described in `packages/apra-fleet-se/docs/cli-reference.md`).
 
 **What `install` does NOT do:**
 
-- No system-level changes -- no `/usr/local`, no PATH modification, no
-  admin/sudo required.
+- No system-level changes -- no `/usr/local`, no machine-wide PATH change, no
+  admin/sudo required. Your own PATH is changed as described in the next section.
 - The MCP registration makes no network calls -- the binary stays local.
 - No system service. The standalone installer (HTTP transport, the default)
   registers and starts a user-level service -- a Scheduled Task on Windows, a
@@ -1375,6 +1382,47 @@ the fleet-sprint supervisor keeps in the data directory: UP (fresh heartbeat, li
 older than three intervals, or its pid is gone -- e.g. after a hard kill), stopped (clean shutdown)
 or not running (never started). Launch the supervisor with `serve.mjs --detach`, which respawns
 it in the background and waits for the child pid to answer its health check.
+
+## apra-fleet on your PATH
+
+A full install with the standalone installer, and `apra-fleet update`, make the
+bare `apra-fleet` work in every new terminal:
+
+| OS | What is added |
+|----|---------------|
+| Windows | `<home>\.apra-fleet\bin` at the end of your user Path. The other entries and the type of the value stay as they are. |
+| Linux, macOS | The link `~/.local/bin/apra-fleet`. Only when `~/.local/bin` is not on your PATH: also a marked block in your start-up file, which appends that folder in interactive shells. |
+
+The start-up file depends on your login shell: `.zshrc` for zsh (in `$ZDOTDIR`
+when that is exported), `.bashrc` for bash on Linux, the first of
+`.bash_profile`, `.bash_login` and `.profile` that exists for bash on macOS, and
+`~/.config/fish/conf.d/apra-fleet.fish` for fish. A bash login shell on Linux,
+for example over SSH, does not read `.bashrc` by itself: when the first of
+`.bash_profile`, `.bash_login` and `.profile` that exists neither runs `.bashrc`
+nor puts `~/.local/bin` on PATH, the block goes into that file too. When none of
+them exists, install makes none and says which line to add. For another shell, and when
+the file is a link, belongs to another user or cannot be written, install does
+not touch it and prints the line to add.
+
+- `apra-fleet install --no-path` takes off what install added and leaves PATH
+  alone at each later update. `apra-fleet install --path` turns it on again (use
+  the full path of `apra-fleet` for that). Given alone, both change only PATH of
+  the standalone install that is there: the server keeps running, and
+  providers, skills and workflows stay as they are. Without such an install they
+  stop with an error.
+- To leave PATH alone from the first install on, give `--no-path` together with
+  what to install, for example `install --llm claude --no-path`.
+- What you take off by hand stays off; install says so once. `--path` adds it again.
+- An entry, link or file that you made yourself is never changed or removed.
+- When another `apra-fleet` comes first on PATH, install names it. An old npm
+  install is removed with `npm uninstall -g @apralabs/apra-fleet`.
+- On Linux `~/.local/bin` is often early on PATH, so the link can come before an
+  `apra-fleet` from npm: the bare name then runs the standalone one.
+- A problem here is a warning with the full path to use. It never fails the install.
+
+PATH is not changed by an npm install (npm puts `apra-fleet` on PATH itself), by
+a `--member` install without `--path`, by an install with its own data folder or
+port, or when `HOME` (Windows: `USERPROFILE`) is not the home folder of the account.
 
 ## The `--skill` flag
 
@@ -1420,9 +1468,103 @@ For every provider, install never overwrites a statusLine you configured
 yourself: it only writes (or replaces) the entry that runs apra-fleet's own
 `fleet-statusline.sh`, and otherwise prints that your statusLine was kept.
 `apra-fleet uninstall` runs `claude plugin uninstall
-fleet-status@apra-fleet-local --scope user` and `claude plugin marketplace
+fleet-status@apra-fleet-local --scope user`, `claude plugin uninstall
+fleet-kb@apra-fleet-local --scope user` and `claude plugin marketplace
 remove apra-fleet-local` (best-effort), then deletes
 `~/.apra-fleet/claude-plugins/`.
+
+### The fleet-kb plugin (Claude Code)
+
+The same marketplace carries **fleet-kb**
+([plugins/claude-code/fleet-kb](../plugins/claude-code/fleet-kb/README.md)):
+a SessionStart hook that tells each interactive session its KB scope
+(its repository) on an install with a KB config, and a `/fleet-kb:kb`
+skill. Without a KB config (see below) the hook prints nothing, unless
+`FLEET_KB_HOOK=scope-only` asks for the scope line. After the mod installs, install runs:
+
+```bash
+claude plugin install fleet-kb@apra-fleet-local --scope user
+```
+
+The hook runs with node. Install writes the absolute path of that node into
+the installed `hooks/hooks.json` (the node apra-fleet runs on for an npm
+install, the node found on PATH for a single-executable build), so a session
+whose PATH has no node still runs it. On Windows the path is written unquoted,
+as its 8.3 short form when it has a space, so sh, Git Bash, PowerShell and
+cmd.exe all run it; with no short form install says so and writes a bare
+`node`. When the stored path is gone because node moved, the hook uses the
+`node` on PATH on Linux and macOS; on Windows it prints nothing. Either way it
+exits 0 (in `cmd` it exits 1), so sessions show no hook error; reinstall to store the new path.
+A single-executable build skips fleet-kb when Node.js is not on PATH
+(an update keeps the path an earlier install wrote).
+Its outcome is its own: a failure never affects the mod or the statusLine. The
+summary shows `Claude KB: fleet-kb installed` or `skipped: <reason>`.
+
+A copy of fleet-kb is also in the public Apra Labs plugin marketplace
+(`fleet-kb@apra`). Claude Code loads only one plugin of a given name, the one
+enabled first, so a leftover marketplace copy would keep running instead of
+this one. When Claude's user settings list `fleet-kb@apra`, install runs
+`claude plugin uninstall fleet-kb@apra --scope user` after
+fleet-kb@apra-fleet-local installs. A failure is printed with the command to
+run by hand and never fails the install. The marketplace copy printed the KB
+usage rules in every session; here the server sends them, and only when a KB
+config exists (see below). So when `fleet-kb@apra` was enabled and there is no
+KB config, install writes an empty one (`{}`, mode 0600). It sets nothing: the
+local KB stays in use, and `kb-setup --keep` treats it as no config. From then
+on every client connected to this install gets the rules, not only Claude
+Code, at about 500 tokens per session. A `[!] Your KB usage rules ... are kept`
+note at the end of the install output says so, with the full path of the empty
+file that stops them in every client (`usage-rules-off`, see below). When
+the install had no console (`apra-fleet update`) or stopped early, the next
+`apra-fleet status`, `start`, `stop` or `update` on a console prints that note
+once, if it is still true. An existing config is never changed. When `FLEET_KB_HOOK` or
+`APRA_FLEET_KB_RULES` had turned the rules off (in the environment, or in the
+`env` block of Claude's settings), or `fleet-kb@apra` was disabled, install
+turns them off in the server too. The two copies are kept identical
+apart from the interim note. A fingerprint test in the plugin pins this copy's
+content, so any change to it must update the pin, and the same change (and pin)
+goes to the marketplace copy; the test does not read the other copy.
+
+### KB usage rules for every client
+
+The rules are sent to every client, not only Claude Code. Whether the model sees them depends on
+the client: Claude Code shows MCP server instructions to the model; the Antigravity CLI does not,
+so a hook gives them there (item 4); for Codex, Copilot and OpenCode it is not verified.
+
+1. **MCP server instructions.** The apra-fleet MCP server sends the KB usage rules as the MCP
+   `instructions` of each full-scope session (the operator's own interactive or orchestrator
+   session, over HTTP or stdio), under 2,000 characters and naming no client, when this install
+   has a KB config (`~/.apra-fleet/data/knowledge/config.json`, written by `kb_setup`,
+   `apra-fleet kb profile` or `apra-fleet kb embedding`, or by install as above). Without one no rules are sent, so a
+   machine that never set up a KB is not told to use it; HTTP sessions check per session, the
+   stdio server at start. Member sessions --
+   every session fleet dispatches with `execute_prompt`, sprint roles included, connects with a
+   member token or `?member=` -- get none: their prompts carry their own KB procedure. An
+   interactive session on a machine whose MCP entry is a member entry gets none either. The text
+   is generated from the plugin's `serverInstructions()` by
+   `node scripts/gen-kb-usage-instructions.mjs` into
+   `src/services/knowledge/kb-usage-instructions.generated.ts`;
+   `tests/kb-usage-instructions.test.ts` fails when it is stale.
+   **To stop the rules** for every client, create an empty file `usage-rules-off` next to that
+   `config.json`. To get them back, first remove the switch that turned them off, if there is one
+   (`FLEET_KB_HOOK`, `APRA_FLEET_KB_RULES`, or a disabled `fleet-kb@apra`), then delete the file:
+   while the switch is set, the next install writes the file again. New sessions follow it (the stdio server reads it at
+   start). The KB itself keeps working. The hook's switches, such as `FLEET_KB_HOOK`, do not reach
+   the server on their own; the next `apra-fleet install` carries them over.
+2. **No duplicates in Claude Code.** When this build's fleet-kb plugin is installed, its hook
+   prints the session's KB scope (and any interim-copy notice) but not the rules, which the
+   server already sent.
+3. **The `fleet-kb` skill** is installed for every provider (see the table above).
+4. **Antigravity CLI (agy).** agy has a SessionStart hook event and fleet already writes agy's
+   global `~/.gemini/config/hooks.json`, so `install --llm agy` adds a hook named
+   `apra-fleet-kb` there that runs `~/.apra-fleet/hooks/fleet-kb-session-start.mjs --format=agy`
+   (the plugin's hook script) with the same node path as the Claude hook. It gives each agy
+   session its KB scope and the rules (the scope only while `usage-rules-off` exists), and nothing on
+   an install with no KB config or in a session fleet dispatched: fleet starts agy with
+   `APRA_FLEET_DISPATCHED=1`, which the hook reads. agy writes the server instructions to a file and shows the model
+   only a pointer to it, so the hook is what brings the rules to the model. A single-executable build skips it when Node.js is not on PATH, and
+   `apra-fleet uninstall` removes it. Codex, Copilot and OpenCode
+   get no session-start hook.
 
 ## Install for other providers (Antigravity, Codex, Copilot, OpenCode)
 
@@ -1489,7 +1631,7 @@ are written and how permission denials are reported is described in
 
 The built-in uninstall command surgically removes MCP registration,
 permissions, hooks, status line (only apra-fleet's own entry), the
-fleet-status Claude Code mod and its `~/.apra-fleet/claude-plugins/`
+fleet-status Claude Code mod, the fleet-kb plugin and their `~/.apra-fleet/claude-plugins/`
 marketplace, skill directories, and PM agent files
 (`~/.claude/agents/`, or the equivalent provider directory) without touching
 your other settings:
@@ -1537,7 +1679,8 @@ apra-fleet uninstall --skill workflows
 If the fleet server is running, uninstall aborts and tells you to re-run with
 `--force`. A full uninstall also stops and removes a leftover supervisor OS service
 (systemd user unit, launchd agent, or Windows scheduled task) that runs the installed
-tree, and ends with a "Kept (intentionally)" list (`data/`, `fleet.key`, user workflows).
+tree, takes off what install added to [your PATH](#apra-fleet-on-your-path), and
+ends with a "Kept (intentionally)" list (`data/`, `fleet.key`, user workflows).
 Full detail: [docs/features/uninstall.md](features/uninstall.md).
 
 ## Upgrade a member host (a full install refuses there)
@@ -1585,7 +1728,7 @@ installer cannot parse counts as a mismatch.
 
 - A `bd` found on PATH that is off the pin is reported as `version-mismatch` and
   never modified (it is not ours). A stale `bd` in the fleet `BIN_DIR` is
-  replaced and re-verified.
+  replaced and re-verified, also when PATH finds that one first.
 - A `dolt` in `BIN_DIR` of the wrong version is replaced; if that fails it is
   reported loudly rather than skipped.
 - An install with an off-pin `bd` exits 1, and the last stderr line carries the
@@ -1807,7 +1950,10 @@ this; `isMemberOutdated` still treats any version difference as outdated.
 - `<home>/.apra-fleet/data/member-install.json` exists (a member install writes
   it before the auto-start step, so it is present even if the auto-start failed;
   the exit is then non-zero with `E-MEMBER-AUTOSTART`, and re-running step f
-  retries).
+  retries). Exception: on a Mac where nobody is logged in at the screen (an
+  install over SSH), launchd cannot load the auto-start yet. The install then
+  succeeds with a warning: the auto-start loads at the next login, and until
+  then a fleet client starts the server when it needs one.
 - `apra-fleet call --member <uuid> --list-tools` lists the `kb_*` and `code_*`
   tools and none of `execute_*`, `register_*` or `credential_*`.
 - `member_detail` with `refresh: true` shows `fleetMcp` `available`.
@@ -2600,6 +2746,11 @@ git config --global credential.helper ~/.fleet-git-credential`);
 > member's helpers per scope URL, so every git it starts -- in the clone, a worktree,
 > or bd/dolt's own cache repository -- finds them. See `src/services/vcs-git-env.ts`.
 >
+> When a token's recorded expiry passes, the server removes the helper and its record. A
+> GitHub App token leaves a mark on the member (`expiredAppSignIns`: label, scope, expiry; no
+> token), so a sprint launch can tell it from a token a person deployed and mint a new one.
+> The mark is not a credential; a new sign-in for that scope or label, or a revoke, removes it.
+>
 > The `gh` CLI is different: it keeps one login per OS user, so a GitHub deploy
 > runs `gh auth login` only for label `github` on a remote member no other
 > registered member shares, unless the caller passes `gh_login: true` (or never,
@@ -2956,6 +3107,13 @@ secret the tool exists to protect.
   same probe-first path: they are no longer re-provisioned on every bracket,
   so a PAT rotated in the credential store is picked up only once the old one
   fails its probe -- re-run `provision_vcs_auth` to deploy it sooner.
+- **GitHub without an App.** When no GitHub App is configured on the fleet
+  server (`reason: app_not_configured`), the sprint uses the GitHub credential
+  already deployed on the member (e.g. a personal access token, with
+  [these permissions](github-app-setup.md#personal-access-token-instead-of-an-app)) for its push
+  and its pull request. Any failure to open the pull request with it is a
+  skipped pull request; the sprint keeps its verdict. A configured App whose
+  mint fails never falls back to another credential.
 - **Upgrading from 0.4.4.**
   - Secret name: the secret is `bitbucket_api_token`. Users who followed the
     older skill doc stored it as `bitbucket_token`; store it again under
@@ -2996,8 +3154,20 @@ with `provider: 'github'`):
 | GitHub App (recommended for orgs) | `github-app` (default) | One App, once, via this guide + `setup_git_app` | ~1 hour, re-minted by fleet |
 | Personal access token | `pat` | Nothing here -- pass `token` | Whatever you chose |
 
-This guide is only for GitHub App mode. PAT mode ignores `git_access`
-entirely; its reach is whatever scopes you gave the PAT.
+The rest of this guide is for GitHub App mode.
+
+### Personal access token instead of an App
+
+PAT mode ignores `git_access`: the token can do what you gave it on GitHub.
+To push a sprint branch and open its pull request it needs:
+
+- **Fine-grained token:** access to the repository, with **Contents: Read and
+  write** and **Pull requests: Read and write**; also **Workflows: Read and
+  write** when a sprint changes files under `.github/workflows/`.
+- **Classic token:** the `repo` scope; also `workflow` for the same case.
+- **Approval by the organization:** where it enforces single sign-on, authorize
+  a classic token for it ("Configure SSO" in the GitHub token settings); a
+  fine-grained token may have to be approved by an organization owner.
 
 ## How permissions work (read this first)
 
@@ -3019,18 +3189,19 @@ Set these under the App's **Repository permissions**. In the GitHub UI,
 "read" is **Read-only** and "write" is **Read and write**. **Metadata:
 Read-only** is mandatory on every App and is requested by every level.
 
-| App permission (UI name) | `read` | `push` | `push+pr` | `admin` | `issues` | `security` | `full` |
-|---|---|---|---|---|---|---|---|
-| Metadata | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only |
-| Contents | Read-only | Read and write | Read and write | Read and write | - | - | Read and write |
-| Workflows | - | Read and write | Read and write | Read and write | - | - | Read and write |
-| Pull requests | - | - | Read and write | - | Read and write | - | Read and write |
-| Actions | - | - | Read and write | Read and write | - | - | Read and write |
-| Administration | - | - | - | Read and write | - | - | Read and write |
-| Issues | - | - | - | - | Read and write | - | Read and write |
-| Discussions | - | - | - | - | Read and write | - | Read and write |
-| Dependabot alerts (`vulnerability_alerts`) | - | - | - | - | - | Read and write | Read and write |
-| Code scanning alerts (`security_events`) | - | - | - | - | - | Read and write | Read and write |
+| App permission (UI name) | `read` | `push` | `push+pr` | `admin` | `issues` | `review` | `security` | `full` |
+|---|---|---|---|---|---|---|---|---|
+| Metadata | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only |
+| Contents | Read-only | Read and write | Read and write | Read and write | - | Read-only | - | Read and write |
+| Workflows | - | Read and write | Read and write | Read and write | - | - | - | Read and write |
+| Pull requests | - | - | Read and write | - | Read and write | Read and write | - | Read and write |
+| Actions | - | - | Read and write | Read and write | - | - | - | Read and write |
+| Administration | - | - | - | Read and write | - | - | - | Read and write |
+| Issues | - | - | - | - | Read and write | Read and write | - | Read and write |
+| Checks | - | - | - | - | - | Read and write | - | - |
+| Discussions | - | - | - | - | Read and write | - | - | Read and write |
+| Dependabot alerts (`vulnerability_alerts`) | - | - | - | - | - | - | Read and write | Read and write |
+| Code scanning alerts (`security_events`) | - | - | - | - | - | - | Read and write | Read and write |
 
 Source of truth: `mapAccessLevel()` in `src/services/github-app.ts`. If this
 table and that function ever disagree, the function wins -- please file an
@@ -3042,6 +3213,8 @@ Why some of these are there:
 - **Actions** (`push+pr`, `admin`, `full`): lets an agent re-run failed CI jobs
   (`gh run rerun --failed`) on its own PR. Added to `push+pr` in 0.4.3.
 - **Discussions** (`issues`, `full`): the Discussions GraphQL API.
+- **Checks** (`review`): the PR reviewer shows its state on a pull request. Only
+  `apra-fleet operator-auth github --access review` asks for this level.
 - **Dependabot alerts, Code scanning alerts** (`security`, `full`): list and
   dismiss/reopen alerts on the repository's Security tab. Secret scanning
   alerts are never requested.
@@ -3129,15 +3302,19 @@ Mint the highest level you plan to use on one member, e.g.:
                        github_mode: "github-app", git_access: "push+pr",
                        repos: ["<org>/<repo>"])
 
+In App mode each entry of `repos`, or of the member's `git_repos` when `repos` is not given, must be
+`owner/name`: a full address is refused.
+
 Expected:
 - `structuredContent.ok: true`.
 - `metadata.permissions` lists every permission of that level -- for
   `push+pr`: `contents`, `pull_requests`, `metadata`, `workflows`, `actions`.
   A successful mint IS the proof the App has them all.
 - `reason: "ok"` and `verified: true` when the member has `git_repos`
-  registered (fleet runs `git ls-remote` on the first one).
+  registered (fleet runs `git ls-remote` on the first one on github.com, given as
+  `owner/name` or as a full address). On a public repository this says nothing about the token.
   `reason: "deployed_verification_skipped"` just means the member has no
-  registered `git_repos` -- the credential is still deployed.
+  registered github.com repository in `git_repos` -- the credential is still deployed.
 - `metadata.ghCliAuth: ok` if the `gh` CLI on the member accepted the token.
 
 ## Troubleshooting
@@ -3161,7 +3338,9 @@ A repo in `repos` is not in the installation's repository selection. Add it
 under the installation's **Repository access** (Step 3).
 
 **`GitHub App not configured. Run setup_git_app first.`** -- Step 4 not done
-on this fleet server (or a different data dir).
+on this fleet server (or a different data dir). Without an App, deploy a
+personal access token instead (`provision_vcs_auth`, `github_mode: pat`; see
+[its permissions](#personal-access-token-instead-of-an-app)).
 
 **`No git_access level specified and none on agent config.`** -- pass
 `git_access`, or set it with `update_member`.
@@ -3397,7 +3576,7 @@ The returned agent object has the fresh public IP. All subsequent SSH calls use 
 
 The idle manager runs in the background and checks all cloud members every 60 seconds.
 
-It stops only the EC2 instances of members registered with cloud settings. It never stops the apra-fleet server it runs in, so a device joined to a cloud workspace (`apra-fleet join`) stays up and keeps its heartbeat.
+It stops only the EC2 instances of members registered with cloud settings. It never stops the apra-fleet server it runs in.
 
 **Stop conditions (all must be true):**
 1. Member has been idle longer than `cloud_idle_timeout_min` (per-agent) or the global fallback
@@ -4532,18 +4711,9 @@ new surface area.
 
 Extrapolating from what the architecture is clearly reaching toward:
 
-- **Hub-spoke cloud mode becomes usable.** The groundwork is already in
-  the tree -- `packages/fleet-api-contract`, `docs/hub-spoke-master-plan.md`,
-  the wire-protocol and hub-service-deployment docs, the identity model,
-  and the `apra-fleet join` / `apra-fleet spoke` CLI commands -- but spoke
-  mode is not end-to-end yet. With HTTP transport the default and the
-  supervisor a long-lived service, a hub that remote spokes attach to is
-  the natural next step, and it is the prerequisite for any hosted
-  offering.
 - **Dashboard auth and RBAC.** `docs/dashboard-oauth-rbac-design.md`
   exists for a reason: the moment the supervisor dashboard is the front
-  door to a shared, always-on service (and especially a hub), it needs
-  login and roles. Expect this to ride immediately behind hub-spoke.
+  door to a shared, always-on service, it needs login and roles.
 - **A second real workflow on apra-fleet-workflow.** The engine was
   explicitly built for more than fleet-sprint (see
   `docs/authoring-workflows.md`). The credible proof that "any workflow"
@@ -4566,11 +4736,6 @@ Extrapolating from what the architecture is clearly reaching toward:
 
 ## Long-term (3-12+ months)
 
-- **Hosted fleet / fleet-as-a-service on the hub-spoke foundation.** Once
-  spoke mode and dashboard RBAC exist, a managed hub is mostly an ops
-  problem, not an architecture problem. Multi-fleet federation
-  (hub-of-hubs) is the step after, and should stay speculative until at
-  least two independent hubs exist in practice.
 - **Workflows beyond software engineering.** The README already markets
   "any domain" (retail replenishment, logistics exceptions, intake
   triage); making that true requires the mid-term items first: a proven
@@ -4649,11 +4814,29 @@ CI runs the full lane on all 3 OS after each merge to main, so a break there
 shows up one merge later. To run one of those files directly, set
 `APRA_TEST_LANE=full`, or the lane excludes it.
 
-CI's macOS test job (pull requests, the merge queue, main) runs on Intel
-(`macos-15-intel`). The full lane runs on Apple silicon (`macos-15`) nightly
-and on demand in `macos-arm-nightly.yml`; a test failure there fails the run.
-`macos-capacity-retry.yml` re-runs that run, or a push-to-main CI run, when a
-macOS job in it was cancelled before any step started (no runner).
+Pull requests and the merge queue run the tests on Linux and Windows only:
+hosted Macs are scarce, and a job that gets none fails the run. CI's macOS test
+jobs run after each merge to main, on Intel (`macos-15-intel`), in 2 shards, so a
+macOS-only break appears on main. For a change that behaves differently on
+macOS, run them on your branch before merging
+(`gh workflow run ci.yml --ref <branch>`). That run reports the same check names
+on the commit, so if it gets no Mac the macOS check can turn red: re-run its
+failed jobs. On Apple silicon
+(`macos-15`), `macos-arm-nightly.yml` runs the full lane and builds and
+smoke-tests the installer, nightly and on demand; a failure of either fails the
+run. CI itself builds both macOS installers only on pushes to main and
+`stabilize_*` and on `v*` tags, where they are published, so a packaging break
+that only macOS shows appears after the merge, not on the pull request: for a
+packaging change, dispatch the nightly on your branch
+(`gh workflow run macos-arm-nightly.yml --ref <branch>`).
+`macos-capacity-retry.yml` re-runs the failed jobs of that run, or of a
+push-to-main CI run, when a macOS job in it was cancelled before any step
+started (no runner) and nothing else really failed. It also sweeps the watched
+nightlies hours later, and main-guard raises an issue when a nightly stays red
+two scheduled runs in a row (docs/main-ci-autofix.md).
+
+A vitest test or hook may take 30 s (`vitest.config.ts`). That limit only ends a
+hang; a test of a deadline asserts the elapsed time itself.
 
 For watch mode during development:
 

@@ -194,10 +194,9 @@ describe('execBdSync', () => {
     }
     expect(out).not.toMatch(/INJECTED-BY-TEST/);
     // Real `bd` subprocess spawn on a shared CI runner has been observed to
-    // exceed vitest's default 5000ms under load (GitHub Actions build-and-test,
-    // 2026-08-12) -- this is a real subprocess call, not a mock, so give it
-    // headroom rather than tightening timing assumptions on a shared runner.
-  }, 20000);
+    // take over 5 s under load (GitHub Actions build-and-test, 2026-08-12); the
+    // 30 s testTimeout of vitest.config.ts covers that.
+  });
 });
 
 // Tests for apra-fleet-xuo.2: execBdAsync, the async counterpart used by

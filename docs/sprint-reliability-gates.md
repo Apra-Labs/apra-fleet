@@ -151,8 +151,10 @@ Design record for sprint-engine hardening around work that gets stranded mid-run
   as closed, minus beads whose publish was blocked or whose post-dispatch sync
   failed. A failed streak that still closed beads is therefore reviewed.
 - **Session id on every failure outcome.** `execute_prompt` returns and records the
-  session id for max-turns, auth, server, overloaded, non-zero-exit, empty-response
-  and dispatch-failed outcomes, not just success. Same-session resume uses that
+  session id of the latest attempt for every dispatch it launched, including one
+  killed at `max_total_s`, stalled, stopped or cancelled. It returns none when nothing
+  was launched, the agent never started, or a provider that creates its own id had
+  not reported it. Same-session resume uses that
   explicit id, never an implicit "resume latest" flag; with no id, or when the
   session is gone (`session_not_found`), the engine falls back to a fresh session
   with the full prompt.
@@ -174,15 +176,18 @@ Design record for sprint-engine hardening around work that gets stranded mid-run
   `scripts/deploy-install.mjs`, and a test scans deploy.md for the forbidden
   constructs.
 
-## PR skipped for VCS auth failure: success-with-warnings
+## PR skipped: success-with-warnings
 
-When a sprint passes its final review but the pull request cannot be opened
-because VCS authentication failed, the engine does not report plain success and
+When a sprint passes its final review but its pull request is skipped, the engine does not report plain success and
 does not fail. The run ends as success-with-warnings: the engine still exits 0,
 and the terminal state carries a result status and warnings list. The
 supervisor surfaces both from the terminal state and keeps them in the FINISHED
 history entry after the member reservations are released, so a later reader
-still sees that the PR is missing and why. Consumers must treat a warnings list
+still sees that the PR is missing and why. The reasons are
+`auth-failure`, `pr-response-unmapped` (the provider's answer names no pull
+request) and `create-failed` (without a GitHub App, any other failure of the
+call made with the member's own credential; when only the answer was lost, the
+pull request may exist). Consumers must treat a warnings list
 on a successful run as work still owed (open the PR by hand), not as noise.
 
 ## Child-id allocator data directory

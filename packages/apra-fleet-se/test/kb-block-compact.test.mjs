@@ -115,6 +115,7 @@ describe('compact KNOWLEDGE BANK block', () => {
         const [block] = kbKnowledgeBlock(REAL);
         assert.ok(block.startsWith('KNOWLEDGE BANK -- what this repo already knows.'));
         assert.ok(block.includes('A summary ending in "..." was cut short and carries its id; if you have kb_query, '
-            + 'query it with the entry title to read the full entry. "+N more" counts unlisted source files.'));
+            + 'query it with the entry title and an explicit `limit` (such as 5) to read the full entry: '
+            + 'without a `limit` you may get summaries only. "+N more" counts unlisted source files.'));
     });
 });

@@ -38,11 +38,29 @@ CI runs the full lane on all 3 OS after each merge to main, so a break there
 shows up one merge later. To run one of those files directly, set
 `APRA_TEST_LANE=full`, or the lane excludes it.
 
-CI's macOS test job (pull requests, the merge queue, main) runs on Intel
-(`macos-15-intel`). The full lane runs on Apple silicon (`macos-15`) nightly
-and on demand in `macos-arm-nightly.yml`; a test failure there fails the run.
-`macos-capacity-retry.yml` re-runs that run, or a push-to-main CI run, when a
-macOS job in it was cancelled before any step started (no runner).
+Pull requests and the merge queue run the tests on Linux and Windows only:
+hosted Macs are scarce, and a job that gets none fails the run. CI's macOS test
+jobs run after each merge to main, on Intel (`macos-15-intel`), in 2 shards, so a
+macOS-only break appears on main. For a change that behaves differently on
+macOS, run them on your branch before merging
+(`gh workflow run ci.yml --ref <branch>`). That run reports the same check names
+on the commit, so if it gets no Mac the macOS check can turn red: re-run its
+failed jobs. On Apple silicon
+(`macos-15`), `macos-arm-nightly.yml` runs the full lane and builds and
+smoke-tests the installer, nightly and on demand; a failure of either fails the
+run. CI itself builds both macOS installers only on pushes to main and
+`stabilize_*` and on `v*` tags, where they are published, so a packaging break
+that only macOS shows appears after the merge, not on the pull request: for a
+packaging change, dispatch the nightly on your branch
+(`gh workflow run macos-arm-nightly.yml --ref <branch>`).
+`macos-capacity-retry.yml` re-runs the failed jobs of that run, or of a
+push-to-main CI run, when a macOS job in it was cancelled before any step
+started (no runner) and nothing else really failed. It also sweeps the watched
+nightlies hours later, and main-guard raises an issue when a nightly stays red
+two scheduled runs in a row (docs/main-ci-autofix.md).
+
+A vitest test or hook may take 30 s (`vitest.config.ts`). That limit only ends a
+hang; a test of a deadline asserts the elapsed time itself.
 
 For watch mode during development:
 

@@ -67,7 +67,9 @@ export const TOOL_VERSION_PROBES = Object.freeze({
 
 /** "1.3.0" from "bd version 1.3.0 (abc)", "dolt version 2.2.0", "v2.2.0"; null when no x.y.z is present. */
 export function parseVersionLine(text) {
-    const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(text ?? ''));
+    // The tool's own words first: a shell profile may print another version before them.
+    const t = String(text ?? '');
+    const m = /\b(?:bd|dolt) version v?(\d+)\.(\d+)\.(\d+)/.exec(t) ?? /(\d+)\.(\d+)\.(\d+)/.exec(t);
     return m ? `${Number(m[1])}.${Number(m[2])}.${Number(m[3])}` : null;
 }
 

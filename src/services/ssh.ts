@@ -6,7 +6,8 @@ import { v4 as uuid } from 'uuid';
 import type { Agent, SSHExecResult } from '../types.js';
 import { decryptPassword } from '../utils/crypto.js';
 import { verifyHostKey, replaceKnownHost, HostKeyMismatchError } from './known-hosts.js';
-import { setStoredPid, clearStoredPid, getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
+import { createPidMarkerFilter } from './fleet-pid-marker.js';
+import { clearStoredPidIf, getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { getOsCommands } from '../os/index.js';
 import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
 import { logWarn } from '../utils/log-helpers.js';
@@ -135,6 +136,11 @@ function connectClient(config: ConnectConfig, key: string): Promise<Client> {
 
     client.connect(config);
   });
+}
+
+/** A connection to the member is open now. Opens none. */
+export function hasOpenConnection(agent: Agent): boolean {
+  return pool.has(poolKey(agent));
 }
 
 export async function getConnection(agent: Agent): Promise<Client> {
@@ -381,6 +387,7 @@ export async function execCommand(
   return new Promise<SSHExecResult>((resolve, reject) => {
     let settled = false;
     let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
+    let stdoutSpillPath: string | null = null;
     function settle(fn: () => void) {
       if (settled) return;
       settled = true;
@@ -410,7 +417,8 @@ export async function execCommand(
       maxTotalTimer = setTimeout(() => {
         killRemoteTree();
         closeStream();
-        settle(() => reject(new Error(`Command exceeded max total time of ${maxTotalMs}ms`)));
+        // Output over the cap is on disk by then: named, so a caller can delete it.
+        settle(() => reject(Object.assign(new Error(`Command exceeded max total time of ${maxTotalMs}ms`), { spillFile: stdoutSpillPath })));
       }, maxTotalMs);
       maxTotalTimer.unref();
     }
@@ -441,24 +449,15 @@ export async function execCommand(
       let stderrLen = 0;
       let stdoutSpillStream: fs.WriteStream | null = null;
       let stderrSpillStream: fs.WriteStream | null = null;
-      let stdoutSpillPath: string | null = null;
       let stderrSpillPath: string | null = null;
-      let pidExtracted = false;
+      const pidMarker = createPidMarkerFilter(command, (pid) => {
+        capturedPid = pid;
+        onPidCaptured?.(pid);
+      });
 
       stream.on('data', (data: Buffer) => {
         resetInactivityTimer();
-        let chunk = data.toString();
-        if (!pidExtracted) {
-          const m = /^FLEET_PID:(\d+)\r?$/m.exec(chunk);
-          if (m) {
-            const pid = parseInt(m[1], 10);
-            capturedPid = pid;
-            setStoredPid(agent.id, pid);
-            onPidCaptured?.(pid);
-            chunk = chunk.replace(/^FLEET_PID:\d+\r?(?:\n|$)/m, '');
-            pidExtracted = true;
-          }
-        }
+        const chunk = pidMarker.push(data.toString());
         stdoutLen += data.length;
         if (stdoutLen <= MAX_OUTPUT_BYTES) {
           stdout += chunk;
@@ -488,7 +487,12 @@ export async function execCommand(
       });
 
       const finalize = (code: number | null) => {
-        clearStoredPid(agent.id);
+        const heldBack = pidMarker.flush();
+        if (heldBack && !settled) {
+          if (stdoutSpillStream) stdoutSpillStream.write(heldBack);
+          else stdout += heldBack;
+        }
+        clearStoredPidIf(agent.id, capturedPid);
         if (stdoutSpillStream) stdoutSpillStream.end();
         if (stderrSpillStream) stderrSpillStream.end();
         if (stdoutSpillPath) {
@@ -553,7 +557,7 @@ export async function execCommand(
       }
 
       stream.on('error', (err: Error) => {
-        clearStoredPid(agent.id);
+        clearStoredPidIf(agent.id, capturedPid);
         if (stdoutSpillStream) stdoutSpillStream.end();
         if (stderrSpillStream) stderrSpillStream.end();
         try { stream.close(); } catch { /* best-effort */ }

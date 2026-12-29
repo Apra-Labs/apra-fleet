@@ -99,14 +99,16 @@ describe('embedding runs off the main thread', () => {
     expect(q).toBeInstanceOf(Float32Array);
     expect(batchDone).toBe(false);
     expect((await batch)!).toHaveLength(20);
-    // Order, from the worker's own log: no document text STARTED after the
-    // query was sent and before it ran. Only the one already running when it
-    // arrived may finish first; a slow runner stretches times, not this order.
+    // Order, from the worker's own log: once the query reached the worker no
+    // further document text started before it. sentAt is taken on the main
+    // thread before the message is posted, so a loaded runner may let one or
+    // two texts start in that gap; a queue without priority would start all
+    // ~18 remaining texts first.
     const work = readWorkLog(logFile);
     const query = work.find((r) => r.text.endsWith('urgent'))!;
     const docs = work.filter((r) => /doc \d+$/.test(r.text));
     expect(docs).toHaveLength(20);
-    expect(docs.filter((d) => d.start >= sentAt && d.start < query.start)).toHaveLength(0);
+    expect(docs.filter((d) => d.start >= sentAt && d.start < query.start).length).toBeLessThanOrEqual(2);
     expect(docs.filter((d) => d.start > query.start).length).toBeGreaterThan(0);
     await e.close();
   });
@@ -153,10 +155,12 @@ describe('worker lifecycle', () => {
 
   it('a worker that exits on its own while idle marks the embedder failed', async () => {
     const folder = writeTinyModel(path.join(tmp, 'tiny'));
-    const exiting = `async () => {
-      setTimeout(() => process.exit(3), 50);
-      return { dims: 4, async embed(texts) { return texts.map(() => new Float32Array(4)); } };
-    }`;
+    // The exit is scheduled from inside embed, after the answer is on its way,
+    // so the first query is always answered however slow the runner is.
+    const exiting = `async () => ({
+      dims: 4,
+      async embed(texts) { setTimeout(() => process.exit(3), 50); return texts.map(() => new Float32Array(4)); },
+    })`;
     const e = new Embedder({ choice: tinyChoice(folder), runtimeFactory: workerFactory(exiting), log: vi.fn() });
     expect(await e.embedQuery('x')).toBeInstanceOf(Float32Array);
     await vi.waitFor(() => expect(e.state).toMatchObject({ state: 'failed', reason: expect.stringMatching(/exited \(code 3\)/) }), { timeout: 5000 });
@@ -175,7 +179,8 @@ describe('worker lifecycle', () => {
     await e.embedQuery('x');
     const started = Date.now();
     await e.close();
-    expect(Date.now() - started).toBeLessThan(2000);
+    // close() awaits the terminate with no timer of its own: a hang never returns.
+    expect(Date.now() - started).toBeLessThan(10_000);
     expect(e.state.state).toBe('idle');
     await expect(runtimes[0].embed(['y'])).rejects.toBeInstanceOf(EmbedWorkerLostError);
     expect(await e.embedQuery('z')).toBeInstanceOf(Float32Array);

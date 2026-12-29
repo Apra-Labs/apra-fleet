@@ -197,7 +197,7 @@ if (!gatewayPackage['bin/fleet-gateway.mjs']) {
   process.exit(1);
 }
 
-// fleet-status Claude Code mod (plugins/claude-code/fleet-status): runtime
+// Claude Code plugins (plugins/claude-code/fleet-status, plugins/claude-code/fleet-kb): runtime
 // files only, keyed '<plugin>/<path in plugin>'. claudeModRuntimeFile mirrors
 // isClaudeModRuntimeFile in src/cli/claude-mod.ts EXACTLY (dev-mode
 // buildDevManifest uses that one) -- keep the two in lockstep.
@@ -211,17 +211,17 @@ function claudeModRuntimeFile(relPath) {
   if (parts[parts.length - 1] === '.gitignore') return false;
   return true;
 }
+// The local marketplace's plugins: CLAUDE_LOCAL_PLUGINS in src/cli/claude-mod.ts.
 const claudePlugins = {};
-for (const [rel, diskPath] of Object.entries(collectFiles(
-  join(root, 'plugins', 'claude-code', 'fleet-status'),
-  'plugins/claude-code/fleet-status',
-  'plugins/claude-code/fleet-status'
-))) {
-  if (claudeModRuntimeFile(rel)) claudePlugins[`fleet-status/${rel}`] = diskPath;
-}
-if (!claudePlugins['fleet-status/.claude-plugin/plugin.json']) {
-  console.error('Error: plugins/claude-code/fleet-status/.claude-plugin/plugin.json is missing (fleet-status Claude Code mod).');
-  process.exit(1);
+for (const plugin of ['fleet-status', 'fleet-kb']) {
+  const dir = `plugins/claude-code/${plugin}`;
+  for (const [rel, diskPath] of Object.entries(collectFiles(join(root, 'plugins', 'claude-code', plugin), dir, dir))) {
+    if (claudeModRuntimeFile(rel)) claudePlugins[`${plugin}/${rel}`] = diskPath;
+  }
+  if (!claudePlugins[`${plugin}/.claude-plugin/plugin.json`]) {
+    console.error(`Error: ${dir}/.claude-plugin/plugin.json is missing (${plugin} Claude Code plugin).`);
+    process.exit(1);
+  }
 }
 
 if (Object.keys(skills).length === 0) {
@@ -305,7 +305,8 @@ if (!existsSync(agentSchemasDir)) {
 const agentSchemas = collectPackageTree(agentSchemasDir, 'agentSchemas');
 
 // Built-in workflows: verbatim copy of the fleet-sprint package tree (minus
-// test/docs/scripts) plus the hello-world example authored in-repo.
+// test/docs/scripts) plus the hello-world example and the
+// apra-pr-reviewer entry, whose code is in the fleet-sprint tree.
 // docs/ is excluded from the package tree, except the one doc the runtime
 // points operators at (the beads size warning names its installed path).
 // Keep in step with src/cli/install.ts FLEET_SPRINT_SHIPPED_DOCS.
@@ -320,6 +321,7 @@ const builtinWorkflows = {
   ...collectPackageTree(join(root, 'packages', 'apra-fleet-se'), 'fleet-sprint'),
   ...Object.fromEntries(FLEET_SPRINT_SHIPPED_DOCS.map((rel) => [`fleet-sprint/${rel}`, `packages/apra-fleet-se/${rel}`])),
   ...collectPackageTree(join(root, 'examples', 'workflows', 'hello-world'), 'hello-world'),
+  ...collectPackageTree(join(root, 'packages', 'apra-fleet-se', 'workflows', 'apra-pr-reviewer'), 'apra-pr-reviewer'),
 };
 
 const versionFile = JSON.parse(readFileSync(join(root, 'version.json'), 'utf-8'));

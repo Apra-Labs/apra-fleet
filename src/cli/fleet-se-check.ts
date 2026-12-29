@@ -14,7 +14,8 @@
  * unattributed: it was read and looks like a fleet-sprint run, but names no
  * path under this install, so it cannot be ruled out as this install's (both
  * fail closed). lock= is last on the line: the path runs to the end of the
- * line (it may hold spaces).
+ * line (it may hold spaces). An engine has two lock files; they are joined by
+ * " and ".
  */
 import { detectRunningFleetSe, installFleetSeTarget, realFleetSeProbes } from './fleet-se-guard.js';
 

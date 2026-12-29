@@ -1,6 +1,7 @@
 import type { ProviderAdapter, PromptOptions, ParsedResponse, ParseResponseContext, ComposePermissionOptions, PermissionDenial, PermissionDenialItem, UsageLimitSignal, MemberMcpSyncContext, MemberMcpSyncResult, WorkspaceTrustExecFn, EnsureWorkspaceTrustedResult, SessionIdStrategy, ExecTimeoutSource, TargetOS, ModelCatalogEntry, InvalidModelRejection } from './provider.js';
 import { joinForOS, resolveHomeDir, defaultUsageLimitSignal, suggestedGrantsForDenial } from './provider.js';
 import type { LlmProvider, SSHExecResult, Agent } from '../types.js';
+import { taskInstruction } from '../utils/task-instruction.js';
 import type { PromptErrorCategory } from '../utils/prompt-errors.js';
 import { classifyPromptError } from '../utils/prompt-errors.js';
 import { escapeDoubleQuoted } from '../os/os-commands.js';
@@ -113,6 +114,16 @@ const SCRIPTS_UNIX = '$HOME/.apra-fleet/scripts';
 const SCRIPTS_WIN  = '$env:USERPROFILE\\.apra-fleet\\scripts';
 
 /**
+ * Set to '1' in the environment of every agy process fleet starts, so that a
+ * hook agy runs can tell a dispatched session from one a person opened. agy has
+ * no variable of its own for that. The fleet-kb SessionStart hook reads it
+ * (plugins/claude-code/fleet-kb/hooks/session-start.mjs, same name there) and
+ * then prints nothing. No install step reads it, so an `apra-fleet install` run
+ * inside a dispatched session leaves the user's KB switches alone.
+ */
+export const AGY_DISPATCH_ENV = 'APRA_FLEET_DISPATCHED';
+
+/**
  * Wrap a JavaScript snippet for remote node execution across member operating systems.
  * On Windows, wraps as PowerShell here-string encoded in base64 (-EncodedCommand)
  * targeting `node --input-type=commonjs -` so that no outer shell (PowerShell,
@@ -187,7 +198,7 @@ export class AgyProvider implements ProviderAdapter {
     const escapedFolder = escapeDoubleQuoted(folder);
     const normalizedFolder = folder.replace(/\\/g, '/');
     const fullPromptPath = path.posix.join(normalizedFolder, promptFile);
-    let instruction = `Your task is described in ${fullPromptPath}. Read that file first, then execute the task.`;
+    let instruction = taskInstruction(fullPromptPath, !!resuming);
     if (inv) {
       instruction = `[${inv}] ${instruction}`;
     }
@@ -203,7 +214,7 @@ export class AgyProvider implements ProviderAdapter {
     // (Live-verified on agy 1.2.8: the same prompt fails without --add-dir and
     // succeeds with it.) The `cd` is kept so relative paths a dispatched agent
     // builds itself still resolve.
-    let cmd = `cd "${escapedFolder}" && agy ${this.workspaceDirFlag(escapedFolder)} ${this.projectFlag(projectId)} --model "${escapeDoubleQuoted(displayModel)}" --output-format json`;
+    let cmd = `cd "${escapedFolder}" && ${AGY_DISPATCH_ENV}=1 agy ${this.workspaceDirFlag(escapedFolder)} ${this.projectFlag(projectId)} --model "${escapeDoubleQuoted(displayModel)}" --output-format json`;
     if (agentName) {
       cmd += ` --agent "${escapeDoubleQuoted(agentName)}"`;
     }
@@ -694,7 +705,7 @@ export class AgyProvider implements ProviderAdapter {
     // Write per-workspace model override before launching agy (mirrors buildPromptCommand).
     const displayModel = this.resolveDisplayModel(model, tier);
 
-    let cmd = `${setupCmd}Write-Output "FLEET_PID:$pid"; ${filePath} --model "${escapeDoubleQuoted(displayModel)}" ${argList}`;
+    let cmd = `${setupCmd}$env:${AGY_DISPATCH_ENV} = '1'; Write-Output "FLEET_PID:$pid"; ${filePath} --model "${escapeDoubleQuoted(displayModel)}" ${argList}`;
 
     // After agy exits, read its conversation transcript via the installed helper script.
     // Since wrapWindowsPrompt doesn't receive folder directly, pass empty string for argv[2]

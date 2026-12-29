@@ -17,7 +17,8 @@ UNVERIFIED  ->  INFERRED  ->  CONFIRMED
   or a raw session insight). Lowest trust.
 - INFERRED -- verified by reading source, or captured deliberately by an agent.
   This is the default and the ceiling for kb_capture.
-- CONFIRMED -- the reviewer approved the code the entry describes. Highest trust.
+- CONFIRMED -- a reviewer, or the harvester for an entry the sprint engine offered it,
+  checked the claim against the code. Highest trust.
 
 ## kb_capture caps at INFERRED
 
@@ -38,7 +39,8 @@ note, since kb_promote is not its remedy).
 kb_promote is the only way an entry reaches CONFIRMED. It requires an entry id and
 a reason (appended to the content as an evidence trail) and steps the entry up one
 rung: UNVERIFIED -> INFERRED, or INFERRED -> CONFIRMED. The workflow is therefore:
-capture at INFERRED, then promote to CONFIRMED after the reviewer approves.
+capture at INFERRED, then promote to CONFIRMED once a reviewer (or the harvester, in a
+sprint's harvest review) has checked the claim.
 
 ## kb_demote is the only way back down, and only one rung
 
@@ -125,8 +127,8 @@ as demoted removes it again and restores the tombstone.
 
 ## Sprint withdrawals: take effect only on merge
 
-A withdrawal is a reviewer's judgement, made on a sprint branch, that a bible
-entry no longer holds. Unlike `kb_demote` it changes no local row:
+A withdrawal is the final reviewer's or the harvester's judgement, made on a sprint
+branch, that a bible entry no longer holds. Unlike `kb_demote` it changes no local row:
 
 - `kb_bible_commit` `withdrawals: [{id, note, evidence_files}]` removes the
   entry from the branch's bible and records a tombstone

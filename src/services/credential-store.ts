@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { encryptPassword, decryptPassword } from '../utils/crypto.js';
+import { storedValueReader, encryptPassword, decryptPassword } from '../utils/crypto.js';
+import { secretStored } from '../utils/secret-stored.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 import { FLEET_DIR } from '../paths.js';
 import { findExecutableOnPath } from '../utils/find-on-path.js';
@@ -22,7 +23,9 @@ import {
   type LiveLauncherReason,
   type LiveSecretBinding,
 } from './live-secret-runner.js';
-import { activeCloudSecretStore, cloudDetachOnLocalDelete, cloudDeviceSyncEnabled, manifestPolicy } from './cloud-secret-store.js';
+import { activeCloudSecretStore, cloudDetachOnLocalDelete, cloudSecretsBlocked, cloudSecretsBlockedWhy, manifestPolicy } from './cloud-secret-gate.js';
+import { cloudDeviceSyncEnabled, deviceCredentialsUnusable } from './cloud-joined.js';
+import type { CloudSecretEntry, CloudSecretStore, MissingWhy } from './cloud-secret-store.js';
 
 // ---------------------------------------------------------------------------
 // Session-tier encryption (AES-256-GCM, key lives only in this process)
@@ -72,8 +75,10 @@ export interface CredentialMeta {
    * network_policy, or a set that names the policy).
    */
   migratedFrom?: 'confirm';
-  /** The value came from the cloud device sync (memory only), not this machine's store. */
+  /** The value came from the cloud device sync, not from the local secrets. */
   source?: 'cloud';
+  /** With a cloud value: which secret it is, for what is made from it (names and ids only). */
+  cloud?: { id: string; name: string; valueVersion: number; expiresAt: number | null; workspaceId: string; deviceId: string };
 }
 
 interface SessionEntry extends CredentialMeta {
@@ -528,6 +533,7 @@ function writeCredential(
     });
     // Persistent supersedes session
     sessionStore.delete(name);
+    secretStored();
     return { name, scope: 'persistent', network_policy, created_at, allowedMembers, expiresAt, ...(migratedFrom ? { migratedFrom } : {}) };
   }
 
@@ -547,6 +553,7 @@ function writeCredential(
     allowedMembers,
     expiresAt,
   });
+  secretStored();
   return { name, scope: 'session', network_policy, created_at, allowedMembers, expiresAt };
 }
 
@@ -917,6 +924,43 @@ export function readBoundSecret(name: string): BoundSecretRead {
   return { status: 'ok', value: decryptPassword(rec.encryptedValue), expiresAt: rec.expiresAt };
 }
 
+/**
+ * The plaintext of every static secret this device holds (session and
+ * persistent, expired ones included; live records hold no value). In memory
+ * only, for the best-effort redaction of text that leaves the device (the
+ * cloud beads snapshot); never logged or stored. A record that cannot be decrypted is
+ * skipped.
+ */
+export function localSecretValuesForRedaction(): string[] {
+  const out: string[] = [];
+  const take = (enc: string, decrypt: (e: string) => string) => { try { out.push(decrypt(enc)); } catch { /* unreadable: skipped */ } };
+  for (const entry of sessionStore.values()) take(entry.encryptedValue, sessionDecrypt);
+  for (const rec of Object.values(loadCredentialFile().credentials)) if (!isLiveRecord(rec)) take(rec.encryptedValue, decryptPassword);
+  return out;
+}
+
+/** A secret value to look for in a text, and a mark that names this value without saying anything about it. */
+export interface RedactionSecret { value: string; mark: string }
+
+/** The mark of an encrypted value: the random number it was encrypted with, which is stored in front of it. */
+export function redactionMark(encrypted: string): string {
+  return encrypted.split(':', 1)[0];
+}
+
+/**
+ * As localSecretValuesForRedaction, with a mark for each value, for a caller
+ * that must not miss one: throws when credentials.json or the encryption key
+ * cannot be read. Only a single damaged record is skipped.
+ */
+export function localSecretsForRedaction(): RedactionSecret[] {
+  const out: RedactionSecret[] = [];
+  const take = (enc: string, decrypt: (e: string) => string) => { try { out.push({ value: decrypt(enc), mark: redactionMark(enc) }); } catch { /* damaged: skipped */ } };
+  for (const entry of sessionStore.values()) take(entry.encryptedValue, sessionDecrypt);
+  const stored = Object.values(loadCredentialFile().credentials).flatMap((rec) => (isLiveRecord(rec) ? [] : [rec.encryptedValue]));
+  if (stored.length) { const read = storedValueReader(); for (const enc of stored) take(enc, read); }
+  return out;
+}
+
 export function credentialList(): CredentialMeta[] {
   const results: CredentialMeta[] = [];
 
@@ -960,7 +1004,7 @@ export function credentialList(): CredentialMeta[] {
 export function credentialDelete(name: string): boolean {
   const found = withCredentialFileLock(() => credentialDeleteLocked(name));
   // A local delete of a cloud secret detaches it on this device; the cloud copy stays.
-  // A no-op unless cloud device sync applies (see cloud-secret-store.ts).
+  // A no-op unless cloud device sync applies (see cloud-secret-gate.ts).
   const detached = cloudDetachOnLocalDelete(name, found);
   return found || detached;
 }
@@ -1123,6 +1167,8 @@ export interface TaskSecretChange {
  */
 function currentSecretState(name: string): { status: 'ok'; fingerprint: string } | { status: 'missing' } | { status: 'expired' } {
   const found = lookupServerSecret(name);
+  // The value of a cloud secret that is only not here now: no claim (callers catch it).
+  if (found.status === 'missing' && found.why !== undefined) throw new Error('the value cannot be read now');
   if (found.status === 'missing') return { status: 'missing' };
   if (found.status === 'expired') return { status: 'expired' };
   return { status: 'ok', fingerprint: fingerprintSecret(found.value) };
@@ -1216,8 +1262,9 @@ export function staleTaskNotice(name: string, taskIds: string[]): string {
  *   - { denied } if callingMember is not in allowedMembers, or the name is a
  *     live secret (only execute_command and the KB provider consume those:
  *     every other caller would keep the value in a file or use it where a
- *     short-lived token cannot work), or a cloud secret that wins over the
- *     local one (cloud device sync; same reason: it must stay in memory)
+ *     short-lived token cannot work), or a cloud secret that cannot be used
+ *     now; the last one, and secrets that are refused altogether, also have
+ *     `unavailable: true`: the text says why, and members are not the reason
  *   - { expired } if the credential has passed its TTL (the entry is kept, with
  *     its policy and members; a bound one names the live secrets using it)
  *   - null if the credential does not exist
@@ -1225,35 +1272,35 @@ export function staleTaskNotice(name: string, taskIds: string[]): string {
 export function credentialResolve(
   name: string,
   callingMember?: string,
-): { plaintext: string; meta: CredentialMeta } | { denied: string } | { expired: string } | null {
-  // A winning cloud secret is refused here, like a live secret: these callers
-  // (member registration, provisioning, email) may keep the value in a file,
-  // and a cloud value must stay in memory. execute_command and the KB
-  // provider resolve it (resolveCommandSecret, lookupServerSecret).
-  const cloud = cloudSecretResolution(name, callingMember);
-  if (cloud) return 'plaintext' in cloud ? { denied: cloudSecretNotForFiles(name) } : cloud;
-  return credentialResolveLocal(name, callingMember);
+): CredentialResolution | null {
+  // A cloud secret that wins over the local one is used like it, everywhere.
+  return cloudSecretResolution(name, callingMember) ?? credentialResolveLocal(name, callingMember);
 }
 
-function cloudSecretNotForFiles(name: string): string {
-  return `Credential '${name}' is a cloud secret on this device: only execute_command and the KB provider can use it, because its value must never be kept in a file. To use it here, store the value as a session secret under another name (credential_store_set with persist false; session secrets stay on this device and are never uploaded, but are gone after a server restart), or turn cloud.deviceSync off in config.json, restart the server, and set it again as a local secret.`;
-}
+export type CredentialResolution =
+  | { plaintext: string; meta: CredentialMeta }
+  | { denied: string; unavailable?: true }
+  | { expired: string };
 
 // ---------------------------------------------------------------------------
 // Cloud device sync overlay. Every function here returns undefined at once
 // when no cloud store is active (device not joined, cloud.deviceSync off, or
-// the sync not started), so callers then run their local path unchanged.
+// the sync not started), so callers then run their local path unchanged. The
+// exception: the sync applies here but could not load or start, or the file of
+// the stored cloud secrets is damaged. Then every secret is refused
+// (cloudSecretsBlocked), because a stricter cloud policy for the name cannot
+// be ruled out.
 // ---------------------------------------------------------------------------
 
 /** The local record of `name` (persistent static or live, else session) a cloud value is compared with. */
-function localRecordForCloud(name: string): { createdAtMs: number; network_policy: NetworkPolicy; allowedMembers: string[] | '*'; migratedFrom?: 'confirm' } | null {
+function localRecordForCloud(name: string): { createdAtMs: number; live: boolean; network_policy: NetworkPolicy; allowedMembers: string[] | '*'; migratedFrom?: 'confirm' } | null {
   const rec: StoredRecord | SessionEntry | undefined = loadCredentialFile().credentials[name] ?? sessionStore.get(name);
   if (!rec) return null;
   const t = new Date(rec.created_at).getTime();
-  return { createdAtMs: Number.isFinite(t) ? t : 0, network_policy: rec.network_policy, allowedMembers: rec.allowedMembers ?? '*', ...(rec.migratedFrom ? { migratedFrom: rec.migratedFrom } : {}) };
+  return { createdAtMs: Number.isFinite(t) ? t : 0, live: 'kind' in rec && rec.kind === 'live', network_policy: rec.network_policy, allowedMembers: rec.allowedMembers ?? '*', ...(rec.migratedFrom ? { migratedFrom: rec.migratedFrom } : {}) };
 }
 
-type PolicyRank = 'allow' | 'confirm' | 'deny';
+export type PolicyRank = 'allow' | 'confirm' | 'deny';
 const POLICY_RANK: Record<PolicyRank, number> = { allow: 0, confirm: 1, deny: 2 };
 
 function asPolicyRank(p: unknown): PolicyRank | undefined {
@@ -1288,9 +1335,27 @@ export function intersectMembers(a: string[] | '*', b: string[] | '*'): string[]
   return a.filter((m) => b.includes(m));
 }
 
+/**
+ * What the cloud side gives one manifest entry, before any local limit: the
+ * stricter of the manifest's policy and the policy this device uploaded the
+ * secret with (deny > confirm > allow), and the manifest's member scope
+ * intersected with the uploaded members. The one place this is combined:
+ * resolve (cloudWinner) enforces it and the sync logs it.
+ */
+export function cloudSidePolicy(store: CloudSecretStore, entry: CloudSecretEntry): { policy: PolicyRank; members: string[] | '*' } {
+  const uploaded = store.uploadedPolicy(entry.id);
+  const fromManifest = manifestPolicy(entry);
+  const fromUpload = asPolicyRank(uploaded?.networkPolicy) ?? 'allow';
+  return {
+    policy: POLICY_RANK[fromUpload] > POLICY_RANK[fromManifest] ? fromUpload : fromManifest,
+    members: intersectMembers(store.manifestScope(entry), uploaded?.members ?? '*'),
+  };
+}
+
 type CloudWinner =
   | { kind: 'value'; plaintext: string; meta: CredentialMeta }
   | { kind: 'expired'; meta: CredentialMeta; expiresAt: string }
+  | { kind: 'missing'; meta: CredentialMeta; why: MissingWhy; local: 'none' | 'static' | 'live' }
   | { kind: 'ambiguous' };
 
 /**
@@ -1299,12 +1364,14 @@ type CloudWinner =
  * refreshes; a tie keeps the local one). A winning cloud value never loosens
  * a limit: its network policy is the stricter of the local record's and the
  * cloud's, and its members are the intersection of both. The cloud side is
- * the manifest entry's networkPolicy (absent: confirm; unknown: deny) and
+ * the manifest entry's networkPolicy (absent or unknown: deny) and
  * scope (deviceLinked: every member; otherwise the listed members, none when
  * empty), tightened by the policy and members this device uploaded it with.
  * With no local record the cloud side alone applies.
- * A cloud secret whose value is not here (not fetched yet, or a kind this
- * device does not resolve) never wins.
+ * A cloud secret whose value cannot be used now is `missing`: with a local
+ * record of the name that value is used, within the same tightened limits;
+ * without one the use is refused with the reason. A pooled or live cloud
+ * secret, which this device cannot use at all, leaves a local record as it is.
  */
 function cloudWinner(name: string): CloudWinner | undefined {
   const store = activeCloudSecretStore();
@@ -1317,15 +1384,13 @@ function cloudWinner(name: string): CloudWinner | undefined {
     return { kind: 'ambiguous' };
   }
   const { entry, value } = hit;
+  if (hit.missing === 'kind' && local) return undefined;
   if (local && local.createdAtMs >= entry.updatedAt) return undefined;
-  // The cloud side: the manifest's policy and scope (absent policy -> confirm,
-  // unknown -> deny), tightened further by what this device uploaded it with.
-  const uploaded = store.uploadedPolicy(entry.id);
-  const fromManifest = manifestPolicy(entry);
-  const fromUpload = asPolicyRank(uploaded?.networkPolicy) ?? 'allow';
-  const cloudPolicy = POLICY_RANK[fromUpload] > POLICY_RANK[fromManifest] ? fromUpload : fromManifest;
-  const policy = stricterNetworkPolicy(local, cloudPolicy);
-  const cloudScope = intersectMembers(store.manifestScope(entry), uploaded?.members ?? '*');
+  // The cloud side: the manifest's policy and scope (absent or unknown -> deny,
+  // absent scope -> nobody), tightened further by what this device uploaded it with.
+  const cloud = cloudSidePolicy(store, entry);
+  const policy = stricterNetworkPolicy(local, cloud.policy);
+  const cloudScope = cloud.members;
   const meta: CredentialMeta = {
     name,
     scope: 'session',
@@ -1336,11 +1401,83 @@ function cloudWinner(name: string): CloudWinner | undefined {
     ...(policy.migratedFrom ? { migratedFrom: policy.migratedFrom } : {}),
     source: 'cloud',
   };
+  if (hit.missing === 'kind') return { kind: 'missing', meta, why: 'kind', local: 'none' };
   if (entry.expiresAt !== null && Date.now() >= entry.expiresAt) {
     return { kind: 'expired', meta, expiresAt: new Date(entry.expiresAt).toISOString() };
   }
-  if (value === undefined) return undefined;
+  if (value === undefined) return { kind: 'missing', meta, why: hit.missing ?? 'not-fetched', local: !local ? 'none' : local.live ? 'live' : 'static' };
+  const join = store.joinIds();
+  meta.cloud = {
+    id: entry.id, name, valueVersion: hit.valueVersion ?? entry.valueVersion, expiresAt: entry.expiresAt,
+    workspaceId: join?.workspaceId ?? '', deviceId: join?.deviceId ?? '',
+  };
   return { kind: 'value', plaintext: value, meta };
+}
+
+function cloudAmbiguousText(name: string): string {
+  return `Credential '${name}' is ambiguous: two cloud secrets of that name are attached to this device. Detach one of them in the cloud console.`;
+}
+
+function cloudUnusableText(name: string, why: MissingWhy): string {
+  return `Credential '${name}' cannot be used now: ${cloudMissingText(why, activeCloudSecretStore()?.manifestNamed(name)[0]?.entry.kind ?? '')}.`;
+}
+
+/** Why a listed cloud secret cannot be used now, and what fixes it. */
+function cloudMissingText(why: MissingWhy, kind: string): string {
+  switch (why) {
+    case 'kind': return `a ${/^[a-z]{1,20}$/.test(kind) ? kind : 'special'} cloud secret is not usable on this computer yet; use a plain secret`;
+    case 'state': return 'its limits on this computer could not be read; the server log names the file to repair';
+    case 'expired': return 'it has expired; give it a new date or a new value in the cloud console';
+    case 'refused': return 'the cloud refused the credential of this computer; it is asked again within some minutes. If it stays refused, add this computer to the workspace again (apra-fleet join with a new key)';
+    case 'temporary': return 'it is a temporary secret, kept in memory only, and it was not fetched since the server started. It is fetched again as soon as this computer reaches the cloud: check the connection';
+    case 'not-stored': return 'its value could not be stored on this computer before the last start (the disk was full, another program held the file, or the folder takes no file permissions). It is fetched again as soon as this computer reaches the cloud: check the connection, and fix the cause so that it lasts';
+    default: return 'its value has not been fetched yet. It is fetched again as soon as this computer reaches the cloud: check the connection, and the server log if it stays so';
+  }
+}
+
+/** A cloud secret attached to this device, for a listing. Has no value. */
+export interface CloudSecretListing {
+  meta: CredentialMeta;
+  /** Only when a local secret has the same name: which of the two a placeholder uses. */
+  wins?: 'cloud' | 'local';
+  /** Why the cloud secret cannot be used here now. */
+  unavailable?: string;
+  /** Its value is kept in memory only. */
+  temporary?: true;
+  /** It is newer than the local secret of its name, which is used only while its value is missing. */
+  newer?: true;
+}
+
+/** The cloud secrets attached to this device, by the rules of a resolve; [] when no cloud store is active. */
+export function cloudSecretList(): CloudSecretListing[] {
+  const store = activeCloudSecretStore();
+  if (!store) return [];
+  return [...new Set(store.manifestEntries().map((e) => e.name))].flatMap((name) => {
+    const win = cloudWinner(name);
+    // While the value of the cloud secret is missing, a placeholder uses the local one.
+    const wins = localRecordForCloud(name) ? { wins: win && win.kind !== 'missing' ? 'cloud' as const : 'local' as const } : {};
+    return store.manifestNamed(name).filter((h) => !h.detached).map(({ entry }): CloudSecretListing => {
+      const side = cloudSidePolicy(store, entry);
+      const hit = store.lookup(name);
+      const unavailable = hit.status === 'ambiguous' ? 'two cloud secrets have this name; detach one of them in the cloud console'
+        : hit.status === 'found' && hit.missing ? cloudMissingText(hit.missing, entry.kind) : undefined;
+      const meta: CredentialMeta = win && win.kind !== 'ambiguous' ? win.meta : {
+        name, scope: 'session', source: 'cloud', ...stricterNetworkPolicy(null, side.policy), created_at: new Date(entry.updatedAt).toISOString(), allowedMembers: side.members,
+        ...(entry.expiresAt !== null ? { expiresAt: new Date(entry.expiresAt).toISOString() } : {}),
+      };
+      return { meta, ...wins, ...(win?.kind === 'missing' && win.local !== 'none' ? { newer: true as const } : {}), ...(unavailable !== undefined ? { unavailable } : {}), ...(entry.transient !== undefined && entry.transient !== null && entry.transient !== false ? { temporary: true as const } : {}) };
+    });
+  });
+}
+
+function secretsBlockedText(name: string): string {
+  if (cloudSecretsBlockedWhy() === 'damaged') {
+    return `Credential '${name}' is not available: the file with the stored cloud secrets of this computer cannot be read (it is damaged, or the disk was full when it was written), so the limits the cloud sets for this name are unknown. The list is fetched again as soon as this computer reaches the cloud: check the connection. Without one, you can turn cloud.deviceSync off in config.json and restart the server to use the local secrets; that also removes the git sign-ins made from cloud secrets from the members, and they must be set up again later.`;
+  }
+  if (deviceCredentialsUnusable()) {
+    return `Credential '${name}' is not available: this device takes secrets from its cloud workspace (cloud.deviceSync is on), but hub-credentials.json, the cloud credential of this computer, cannot be read, so the policy the cloud sets for this name is unknown. If it stays so, run apra-fleet join with a new key; no restart is needed. Or turn cloud.deviceSync off in config.json and restart to use the local secrets; that also removes the git sign-ins made from cloud secrets from the members.`;
+  }
+  return `Credential '${name}' is not available: this device takes secrets from its cloud workspace (cloud.deviceSync is on), but the cloud secret sync could not start, so the policy the cloud sets for this name is unknown. The server log has the reason. Restart the server once it is fixed (reinstall apra-fleet if a module failed to load), or turn cloud.deviceSync off in config.json and restart to use the local secrets; that also removes the git sign-ins made from cloud secrets from the members.`;
 }
 
 /**
@@ -1350,15 +1487,24 @@ function cloudWinner(name: string): CloudWinner | undefined {
 export function cloudSecretResolution(
   name: string,
   callingMember?: string,
-): { plaintext: string; meta: CredentialMeta } | { denied: string } | { expired: string } | undefined {
+): CredentialResolution | undefined {
+  if (cloudSecretsBlocked()) return { denied: secretsBlockedText(name), unavailable: true };
   const win = cloudWinner(name);
   if (!win) return undefined;
   if (win.kind === 'ambiguous') {
-    return { denied: `Credential '${name}' is ambiguous: two cloud secrets of that name are attached to this device. Detach one of them in the cloud console.` };
+    return { denied: cloudAmbiguousText(name), unavailable: true };
   }
   const allowedMembers = win.meta.allowedMembers;
   if (callingMember !== undefined && callingMember !== '*' && allowedMembers !== '*' && !allowedMembers.includes(callingMember)) {
     return { denied: `Credential '${name}' is not accessible to member '${callingMember}'. Allowed: ${allowedMembers.join(', ') || 'none'}` };
+  }
+  if (win.kind === 'missing') {
+    // A live local secret goes on in its own path, unless the cloud denies the name.
+    if (win.local === 'live') return win.meta.network_policy === 'deny' ? { denied: `Credential '${name}' has network_policy=deny in the cloud.`, unavailable: true } : undefined;
+    if (win.local === 'none') return { denied: cloudUnusableText(name, win.why), unavailable: true };
+    const found = credentialResolveLocal(name);
+    if (!found || !('plaintext' in found)) return found ?? undefined;
+    return { plaintext: found.plaintext, meta: { ...found.meta, allowedMembers, network_policy: win.meta.network_policy, ...(win.meta.migratedFrom ? { migratedFrom: win.meta.migratedFrom } : {}) } };
   }
   if (win.kind === 'expired') {
     return { expired: `Credential '${name}' (cloud) has expired. Give it a new value or expiry in the cloud console.` };
@@ -1368,9 +1514,19 @@ export function cloudSecretResolution(
 
 /** lookupServerSecret's answer for a winning cloud secret, or undefined (the local path decides). */
 function cloudServerLookup(name: string): ServerSecretLookup | undefined {
+  if (cloudSecretsBlocked()) return undefined; // lookupServerSecretMeta denies it
   const win = cloudWinner(name);
-  if (!win || win.kind === 'ambiguous') return undefined;
+  if (!win) return undefined;
+  if (win.kind === 'ambiguous') return { status: 'missing', why: cloudAmbiguousText(name) };
   const m = win.meta;
+  if (win.kind === 'missing') {
+    if (win.local === 'live') return undefined;
+    const found = win.local === 'static' ? credentialResolveLocal(name) : null;
+    if (!found || 'denied' in found) return { status: 'missing', why: cloudUnusableText(name, win.why) };
+    if ('expired' in found) return undefined;
+    const { scope, created_at, expiresAt } = found.meta;
+    return { status: 'ok', value: found.plaintext, meta: { name, scope, created_at, expiresAt, network_policy: m.network_policy, allowedMembers: m.allowedMembers } };
+  }
   const meta: ServerSecretMeta = { name: m.name, scope: m.scope, created_at: m.created_at, expiresAt: m.expiresAt, network_policy: m.network_policy, allowedMembers: m.allowedMembers };
   if (win.kind === 'expired') return { status: 'expired', expiresAt: win.expiresAt, meta };
   return { status: 'ok', value: win.plaintext, meta };
@@ -1545,12 +1701,13 @@ export type ServerSecretMeta = Pick<CredentialMeta, 'name' | 'scope' | 'created_
 
 export type ServerSecretLookup =
   | { status: 'ok'; value: string; meta: ServerSecretMeta }
-  | { status: 'missing' }
+  /** why: set for a cloud secret that is listed but cannot be used now, as a sentence. */
+  | { status: 'missing'; why?: string }
   | { status: 'expired'; expiresAt: string; meta: ServerSecretMeta };
 
 export type ServerSecretStatus =
   | { status: 'ok'; meta: ServerSecretMeta }
-  | { status: 'missing' }
+  | { status: 'missing'; why?: string }
   | { status: 'expired'; expiresAt: string; meta: ServerSecretMeta };
 
 function isExpired(expiresAt: string | undefined): expiresAt is string {
@@ -1579,6 +1736,8 @@ export function lookupServerSecretMeta(name: string): ServerSecretStatus {
     expiresAt: rec.expiresAt,
     network_policy: rec.network_policy,
     allowedMembers: rec.allowedMembers ?? '*',
+    // The caller applies the policy from here, so a blocked secret reads as deny.
+    ...(cloudSecretsBlocked() ? { network_policy: 'deny' as const, allowedMembers: [] } : {}),
   };
   if (isExpired(rec.expiresAt)) return { status: 'expired', expiresAt: rec.expiresAt, meta };
   return { status: 'ok', meta };

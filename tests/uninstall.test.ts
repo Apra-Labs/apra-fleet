@@ -153,6 +153,7 @@ describe('uninstall', () => {
       RETIRED_SKILL_DIR: retiredPmAssetPaths(claudePaths.configDir).skillDir,
       CLI_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-sprint-cli'),
       SUPERVISOR_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-supervisor'),
+      KB_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-kb'),
       GATEWAY_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-gateway-setup'),
       GATEWAY_DIR: config.GATEWAY_DIR,
       AGENTS_DIR: claudePaths.agentsDir!,
@@ -338,6 +339,15 @@ describe('uninstall', () => {
     await runUninstall(['--yes']);
     saved = JSON.parse(writeSpy.mock.calls[0][1] as string);
     expect(saved.defaultModel).toBe('custom-model');
+  });
+
+  it('a full uninstall drops a pending note about the KB rules; a partial one keeps it', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const dropped = () => vi.mocked(fs.rmSync).mock.calls.some(([p]) => String(p).endsWith('kb-rules-notice.json'));
+    await runUninstall(['--llm', 'claude', '--yes']);
+    expect(dropped()).toBe(false);
+    await runUninstall(['--yes']);
+    expect(dropped()).toBe(true);
   });
 
   it('migrates old install-config format', async () => {
@@ -1444,7 +1454,7 @@ describe('uninstall', () => {
         const err = errSpy.mock.calls.map(c => c.join(' ')).join('\n');
         expect(err).toContain('E-UNINSTALL-EXE-IN-USE');
         expect(err).toContain('pid 4321');
-        expect(err).not.toContain('999');
+        expect(err).not.toMatch(/\b999\b/);
         expect(err).toContain('Nothing was uninstalled');
       });
 

@@ -113,6 +113,10 @@ const KB_RESPONSE_BODIES = {
       not_found: z.array(z.string()),
       already_discarded: z.array(z.string()),
       refused: z.array(z.string()).optional(),
+      // http KB only, both OPTIONAL: ids sent to the server whose discard its
+      // reply did not confirm, and the count the server reported.
+      unconfirmed: z.array(z.string()).optional().describe('Ids sent to the KB server that its reply did not confirm as discarded (http KB only).'),
+      server_invalidated: z.number().int().optional().describe('The invalidated count the KB server reported (http KB only; present with unconfirmed).'),
     }),
   ]),
   // F-10 (my-beads-db-27m.9, caught by the live round-trip harness): `fresh`
@@ -198,6 +202,10 @@ const KB_RESPONSE_BODIES = {
       reason: z.enum(['absent_at_head', 'uncommitted_edit']),
     })).optional(),
     basis_stamp_unsupported: z.string().optional(),
+    // http KB only, OPTIONAL: the server accepted the promote but deferred
+    // the tier change (previous_confidence equals new_confidence).
+    deferred: z.boolean().optional().describe('http KB only: the server accepted the promote but deferred the tier change.'),
+    deferred_reason: z.string().optional().describe('http KB only: the server\'s reason for deferring, when it gave one.'),
   }),
   // Same three fields as kb_promote, and deliberately so: kb_demote is the
   // inverse operation on the same axis, so a consumer reading a confidence
@@ -373,18 +381,19 @@ const KB_RESPONSE_BODIES = {
   // only present for a provider that cannot compute stats at all) and adds
   // bible ({present, entries, drift, not_exportable:{count, reasons}, hash_drifted:{count, ids, unhashed}}
   // or {computable:false, reason}; drift counts only export-qualifying entries). Nested aggregates have no zod shape anywhere to cite, so they stay
-  // z.unknown() rather than a guessed structure.
+  // z.unknown() rather than a guessed structure. They are optional() because a
+  // plain z.unknown() key is required, which the contract does not say of them.
   kb_stats: z.object({
     supported: z.boolean().optional(),
     reason: z.string().optional(),
-    totals: z.unknown(),
-    stale: z.unknown(),
-    flagged: z.unknown(),
-    superseded: z.unknown(),
-    retrieval: z.unknown(),
+    totals: z.unknown().optional(),
+    stale: z.unknown().optional(),
+    flagged: z.unknown().optional(),
+    superseded: z.unknown().optional(),
+    retrieval: z.unknown().optional(),
     promote_ratio: z.number(),
     coverage: z.unknown().optional(),
-    bible: z.unknown(),
+    bible: z.unknown().optional(),
   }),
   // The entry's resulting state (sqlite, or the remote HTTP KB server's
   // answer, returned as is). A remote HTTP KB that cannot be reached is a

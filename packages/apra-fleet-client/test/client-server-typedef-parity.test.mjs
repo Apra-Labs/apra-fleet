@@ -42,6 +42,7 @@ const memberDetailSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'member
 const sessionStatsSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'session-stats.ts'), 'utf8');
 const memberCallCountsSrc = readFileSync(path.join(repoRoot, 'src', 'services', 'member-call-counts.ts'), 'utf8');
 const queryErrorsSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'query-errors.ts'), 'utf8');
+const sessionRecordSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'session-record.ts'), 'utf8');
 const errorRegistrySrc = readFileSync(path.join(repoRoot, 'src', 'services', 'error-registry.ts'), 'utf8');
 const memberErrorQuerySrc = readFileSync(path.join(repoRoot, 'src', 'services', 'member-error-query.ts'), 'utf8');
 const kbExportSrc = readFileSync(path.join(repoRoot, 'src', 'tools', 'kb-export.ts'), 'utf8');
@@ -341,6 +342,15 @@ describe('apra-fleet-client typedef vs server zod schema parity', () => {
         assertFieldParity('SessionStatsResult vs MemberCallStats', resultFields, typedefFields);
     });
 
+    test('SessionRecordOptions and SessionRecordResult match the server', () => {
+        const own = extractTopLevelKeys(extractBlock(sessionRecordSrc, 'export const sessionRecordSchema = z.object({', '\n});'), 2);
+        const member = extractTopLevelKeys(extractBlock(resolveMemberSrc, 'export const memberIdentifier = {', '\n}'), 2);
+        assert.ok(own.has('session_id') && member.has('member_id'), 'sanity: the schema should declare session_id and the member fields');
+        assertFieldParity('SessionRecordOptions vs sessionRecordSchema', new Set([...own, ...member]), extractTypedefProperties(apiMjsSrc, 'SessionRecordOptions'));
+        const result = new Set([...extractBlock(sessionRecordSrc, 'export interface SessionRecordResult {', '\n}').matchAll(/^ {2}([a-zA-Z_]\w*)\??:/gm)].map((m) => m[1]));
+        assertFieldParity('SessionRecordResult vs src/tools/session-record.ts', result, extractTypedefProperties(apiMjsSrc, 'SessionRecordResult'));
+    });
+
     test('QueryErrorsOptions matches queryErrorsSchema field-for-field', () => {
         const block = extractBlock(queryErrorsSrc, 'export const queryErrorsSchema = z.object({', '\n});');
         const schemaFields = extractTopLevelKeys(block, 2);
@@ -363,11 +373,11 @@ describe('apra-fleet-client typedef vs server zod schema parity', () => {
         assertFieldParity('ToolErrorsReport vs src/services/member-error-query.ts', report, extractTypedefProperties(apiMjsSrc, 'ToolErrorsReport'));
     });
 
-    test('KbCapabilitiesOptions matches kbCapabilitiesSchema (no fields besides the removed scope keys)', () => {
+    test('KbCapabilitiesOptions matches kbCapabilitiesSchema (repo_folder besides the removed scope keys)', () => {
         const block = extractBlock(kbCapabilitiesSrc, 'export const kbCapabilitiesSchema = z.object({', '\n});');
         const schemaFields = extractTopLevelKeys(block, 2);
-        assert.deepStrictEqual([...schemaFields], [], 'kb_capabilities request schema must declare no own fields');
-        assert.deepStrictEqual([...extractTypedefProperties(apiMjsSrc, 'KbCapabilitiesOptions')], []);
+        assert.deepStrictEqual([...schemaFields], ['repo_folder'], 'kb_capabilities request schema must declare only repo_folder');
+        assert.deepStrictEqual([...extractTypedefProperties(apiMjsSrc, 'KbCapabilitiesOptions')], ['repo_folder']);
     });
 
     test('KbCapabilitiesResult matches the kb_capabilities contract response schema parsed body', () => {

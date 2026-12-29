@@ -12,6 +12,8 @@ Usage:
   apra-fleet install --workflows none  Skip installing the workflow runtime + built-in workflows
   apra-fleet install --member          Member install: server + user-mode auto-start only (see below)
   apra-fleet install --force           Stop a running server before installing
+  apra-fleet install --no-path         Only take apra-fleet off PATH; installs nothing (see below)
+  apra-fleet install --path            Only put apra-fleet on PATH again; installs nothing
   apra-fleet install --llm <provider>  Target LLM provider: claude (default), codex, copilot, agy, opencode
   apra-fleet install --llm claude --llm agy
                                        Configure several providers in one install
@@ -36,8 +38,18 @@ Options:
                           Fails with E-MEMBER-AUTOSTART if the auto-start cannot be registered.
   --workflows <mode>      Which workflow assets to install: all (default) or none. Installs
                           ~/.apra-fleet/node_modules (workflow runtime), /schemas (agent role
-                          schemas), and /workflows/{fleet-sprint,hello-world} (built-in workflows).
+                          schemas), and /workflows/{fleet-sprint,hello-world,apra-pr-reviewer}
+                          (built-in workflows).
                           fleet-se requires Node.js 22.16+ and npm.
+  --no-path               Leave PATH alone, now and at each later update, and take off what an
+                          earlier install added. Given alone, it changes only PATH of the install
+                          that is there, also while the server runs. With other options, it is
+                          part of that install. Without it the standalone installer appends its
+                          bin folder to your user Path (Windows), or puts a link in ~/.local/bin
+                          and, when that folder is not on PATH, a marked block in your shell's
+                          start-up files (Linux, macOS). A --member install does this only with --path.
+  --path                  Put apra-fleet on PATH again after --no-path or after you took it off.
+                          Given alone, it changes only PATH, like --no-path.
   --force                 Stop a running apra-fleet server before installing (SEA mode only).
                           With --member, only a server a previous member install left behind
                           is stopped; anything else is refused (E-FULL-INSTALL-RUNNING).

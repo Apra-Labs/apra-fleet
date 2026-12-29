@@ -67,9 +67,12 @@ import { fleetDoltVersionCommand } from './dolt-settle.mjs';
 import { FILE_PROBE_PRESENT } from './se-posix.mjs';
 import { BEADS_PACKAGE, BEADS_VERSION, DOLT_VERSION, TOOL_VERSION_PROBES, checkPinnedVersion, majorMinor, parseVersionLine, bdConflictedPullAffected, bdConflictedPullWarningText } from './tool-version-pin.mjs';
 
-// Short: three cheap local reads per member. A member that cannot answer
-// `bd where` inside a minute is not a member this sprint should mutate.
-export const BEADS_IDENTITY_PROBE_TIMEOUT_S = 60;
+// Three cheap local reads per member. bd waits on the beads lock while another
+// bd process holds it, and a supervisor's backlog export may hold it for up to
+// 60 s (its own limit): the probe must outlast that wait plus its own run, so
+// a member that cannot answer `bd where` inside two minutes is not one this
+// sprint should mutate.
+export const BEADS_IDENTITY_PROBE_TIMEOUT_S = 120;
 
 const LABEL = 'beads-identity';
 export const BEADS_IDENTITY_WARNING_PREFIX = '[beads-identity] WARNING: ';

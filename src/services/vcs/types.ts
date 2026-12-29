@@ -21,9 +21,10 @@ export type VcsProvider = 'github' | 'bitbucket' | 'azure-devops';
 /**
  * The caller's choice for the gh CLI login a GitHub deploy can also perform:
  * true = always log gh in, false = never, undefined = the default rule in
- * src/services/vcs/github.ts (ghLoginDecision).
+ * src/services/vcs/github.ts (ghLoginDecision). 'cloud-secret' = never,
+ * whatever the caller asked: the token came from a cloud secret.
  */
-export type GitHubGhLogin = boolean | undefined;
+export type GitHubGhLogin = boolean | 'cloud-secret' | undefined;
 
 export interface GitHubAppCredentials {
   type: 'github-app';
@@ -184,6 +185,14 @@ export interface VcsProviderService {
    * GitHub App minting flow) has nothing to prompt for.
    */
   missingCredential?: VcsMissingCredentialDescriptor;
+
+  /**
+   * The message to refuse with when these credentials need a provider app this
+   * server has not configured, else null. Asked before anything on the member
+   * is touched, so the member's existing credential stays as it was. Must not
+   * throw. OPTIONAL: only a provider that mints through an app has one.
+   */
+  appNotConfigured?(credentials: unknown): string | null;
 
   /** Deploy credentials to the agent's filesystem and configure git credential helper. */
   deploy(

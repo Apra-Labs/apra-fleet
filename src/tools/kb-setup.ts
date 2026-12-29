@@ -7,6 +7,7 @@ import { installBibleMergeDriver } from '../cli/kb-merge-driver.js';
 import { KB_CONFIG_PATH, MIN_REQUEST_TIMEOUT_MS, MAX_REQUEST_TIMEOUT_MS, readKbConfigForMerge, KbConfigUnreadableError, KB_CONFIG_HAND_FIX } from '../services/knowledge/kb-config.js';
 import type { KbConfigFile } from '../services/knowledge/kb-config.js';
 import { encryptPassword } from '../utils/crypto.js';
+import { secretStored } from '../utils/secret-stored.js';
 import { findSecretTokens, hasSecretToken, formatSecretToken, legacyTokenWarning } from '../services/secret-token.js';
 import { lookupServerSecretMeta, lookupLiveSecret } from '../services/credential-store.js';
 import { logWarn } from '../utils/log-helpers.js';
@@ -252,6 +253,9 @@ function checkTokenRef(input: KbSetupInput, provider: 'sqlite' | 'http'): TokenR
       return { name, legacy };
     }
     const fix = `Set it with: apra-fleet secret --set ${name}`;
+    if (found.status === 'missing' && found.why) {
+      throw new Error(`kb_setup: token refers to secret "${name}". ${found.why}`);
+    }
     if (found.status === 'missing') {
       throw new Error(`kb_setup: token refers to secret "${name}", which does not exist. ${fix}`);
     }
@@ -352,6 +356,7 @@ function applySetupInput(config: KbConfigFile, input: KbSetupInput, ref: TokenRe
 function writeConfig(config: KbConfigFile): void {
   fs.mkdirSync(path.dirname(KB_CONFIG_PATH), { recursive: true });
   fs.writeFileSync(KB_CONFIG_PATH, JSON.stringify(config, null, 2), { mode: KB_CONFIG_FILE_MODE });
+  secretStored();
   fs.chmodSync(KB_CONFIG_PATH, KB_CONFIG_FILE_MODE);
 }
 

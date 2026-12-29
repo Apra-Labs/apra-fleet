@@ -768,8 +768,12 @@ export async function finalizeAbort({ error, branch, baseBranch, member, command
             // -- can never itself be killed by the very auth failure it is
             // trying to report. The branch is still pushed (`pushed: true`)
             // even though the [ABORTED] PR could not be raised.
-            log(`finalizeAbort: [Publish Abort PR] failed with an auth failure that survived the reactive self-heal retry for branch '${branch}' -> '${baseBranch}': ${prResult.error} -- degrading (not throwing) so the abort can still be recorded.`);
+            log(`finalizeAbort: [Publish Abort PR] failed with an auth failure${prResult.skipPr ? '' : ' that survived the reactive self-heal retry'} for branch '${branch}' -> '${baseBranch}': ${prResult.error} -- degrading (not throwing) so the abort can still be recorded.`);
             return { prUrl: null, reason: 'pr-auth-failed', pushed: true, commitCount };
+        }
+        if (prResult.skipPr) {
+            log(`finalizeAbort: [Publish Abort PR] the [ABORTED] PR for branch '${branch}' -> '${baseBranch}' was not opened, or not confirmed (branch is pushed): ${prResult.error}`);
+            return { prUrl: null, reason: 'pr-create-failed', pushed: true, commitCount };
         }
         throw new CommandError(
             `[Publish Abort PR Failed] VCSModule create-pull-request failed for branch '${branch}' -> '${baseBranch}': ${prResult.error}`,

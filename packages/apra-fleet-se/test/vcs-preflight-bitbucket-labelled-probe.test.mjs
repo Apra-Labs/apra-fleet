@@ -124,6 +124,17 @@ describe('labelled credential REST probe (local member)', () => {
         assert.ok(h.logs.some((l) => /credential works; provision_vcs_auth skipped/.test(l)), h.logs.join('\n'));
     });
 
+    test('a sign-in that waits for its removal is not probed as the member\'s own; one in use is', async () => {
+        const helper = '.fleet-git-credential-bitbucket.mem-1';
+        const entry = { label: 'bitbucket', provider: 'bitbucket', scopeUrl: 'https://bitbucket.org', expiresAt: null, memberScoped: true };
+        const inUse = makeHarness({ record: { ...LOCAL, id: 'mem-1', vcsCredentials: [entry] } });
+        await inUse.ensure('bb-local');
+        assert.ok(inUse.commands.some((c) => c.includes(helper)), inUse.commands.join('\n'));
+        const waiting = makeHarness({ record: { ...LOCAL, id: 'mem-1', vcsCredentials: [{ ...entry, cloudSecret: 'X', removalPending: { reason: 'the secret was withdrawn', since: '2026-01-01T00:00:00.000Z' } }] } });
+        await waiting.ensure('bb-local');
+        assert.ok(!waiting.commands.some((c) => c.includes(helper)), waiting.commands.join('\n'));
+    });
+
     test('the local ERROR line gives the exact provision command, says the local member is never provisioned for you and no PR this sprint', async () => {
         const h = makeHarness({ record: LOCAL, restQueue: [REST_403_REPO_TOKEN] });
         await h.ensure('bb-local');

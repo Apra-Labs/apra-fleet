@@ -5,7 +5,8 @@
 // Wires the generation path decided and proven in
 // memory-contract/v1/tests/GENERATOR-DECISION.md:
 //
-//   zod-to-json-schema@3.25.1 { target: 'jsonSchema7', definitionPath: '$defs' }
+//   toolJsonSchema(schema, 'draft-2020-12') (src/services/tool-json-schema.ts,
+//   zod's own emitter; tools/list uses the same function)
 //   -> postprocessTo2020_12 (memory-contract/v1/tests/postprocess-2020-12.mjs)
 //
 // This script does not edit postprocess-2020-12.mjs or GENERATOR-DECISION.md
@@ -51,10 +52,10 @@
 import { mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
-import { zodToJsonSchema } from 'zod-to-json-schema';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { postprocessTo2020_12 } from './tests/postprocess-2020-12.mjs';
 import { responseSchema } from './response-schemas.mjs';
+import { toolJsonSchema } from '../../dist/services/tool-json-schema.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -156,18 +157,18 @@ const EXPECTED_TOOL_COUNT = KB_MODULES.length + CODE_EXPORTS.length; // 26 (24 p
 // Every kb_* registration appends KB_SELF_NOTE (src/services/knowledge/kb-self.ts),
 // reproduced byte-exact here for the same no-runtime-dependency reason.
 const KB_SELF_NOTE =
-  ' Scope: always the calling session\'s own KB -- a member session uses its registered work folder; any other session uses the first MCP client root (roots/list) inside a git repository with an origin remote, as that repository\'s top level, or the fleet server\'s working folder when the client offers no roots; there is no repo/path scope argument (the removed repo_path, repo and repo_remote_url keys fail with E-SCOPE-KEY-REMOVED). Fails with E-SELF-NO-WORKFOLDER, E-SELF-NOT-A-REPO or E-SELF-NO-REMOTE (each with a one-line remediation) when that folder cannot carry a KB identity (it must be a git repository with an origin remote).';
+  ' Scope: always the calling session\'s own KB -- a member session uses its registered work folder; any other session uses the first MCP client root (roots/list) inside a git repository with an origin remote, as that repository\'s top level, or the fleet server\'s working folder when the client offers no roots -- unless the call passes repo_folder where supported; there is no other repo/path scope argument (the removed repo_path, repo and repo_remote_url keys fail with E-SCOPE-KEY-REMOVED). Fails with E-SELF-NO-WORKFOLDER, E-SELF-NOT-A-REPO or E-SELF-NO-REMOTE (each with a one-line remediation) when that folder cannot carry a KB identity (it must be a git repository with an origin remote).';
 
 // Every code_* registration appends CODE_SELF_NOTE (src/tools/code-intelligence.ts),
 // reproduced byte-exact here for the same no-runtime-dependency reason.
 const CODE_SELF_NOTE =
-  ' Scope: always the calling session\'s own repo -- a member session uses its registered work folder; any other session uses the first MCP client root (roots/list) inside a git repository with an origin remote, as that repository\'s top level -- the same repository its kb_* tools use -- or the fleet server\'s working folder when the client offers no roots. Extension for code tools only: when roots are offered and none has an origin remote, the first offered git repository is used (kb_* tools then fail with E-SELF-NO-REMOTE). There is no repo/path scope argument. Fails with E-SELF-NO-WORKFOLDER or E-SELF-NOT-A-REPO when that folder is missing or is not a git repository, E-CODE-INDEX-NOT-READY when it has no usable code index yet (a missing or interrupted index gets a build requested automatically -- retry shortly) or the index is still building (that error\'s text and structuredContent carry retry_after_ms -- wait that long once, retry once, then fall back; never poll code_status in a loop -- plus retry_will_help and, while an analyze runs, its progress), and E-CODE-INTEL-DISABLED when code intelligence is off (each with a one-line remediation).';
+  ' Scope: always the calling session\'s own repo -- a member session uses its registered work folder; any other session uses the first MCP client root (roots/list) inside a git repository with an origin remote, as that repository\'s top level -- the same repository its kb_* tools use -- or the fleet server\'s working folder when the client offers no roots. Extension for code tools only: when roots are offered and none has an origin remote, the first offered git repository is used (kb_* tools then fail with E-SELF-NO-REMOTE). Exception: the call passes repo_folder; there is no other repo/path scope argument. Fails with E-SELF-NO-WORKFOLDER or E-SELF-NOT-A-REPO when that folder is missing or is not a git repository, E-CODE-INDEX-NOT-READY when it has no usable code index yet (a missing or interrupted index gets a build requested automatically -- retry shortly) or the index is still building (that error\'s text and structuredContent carry retry_after_ms -- wait that long once, retry once, then fall back; never poll code_status in a loop -- plus retry_will_help and, while an analyze runs, its progress), and E-CODE-INTEL-DISABLED when code intelligence is off (each with a one-line remediation).';
 
 const BASE_DESCRIPTIONS = {
   kb_capture:
     'Capture a learning, fact, or file summary into the knowledge bank. Confidence is capped at INFERRED: any CONFIRMED passed here is downgraded to INFERRED, and a user-directive is stored UNVERIFIED as a pending proposal until a human approves it; confidence_clamped:true whenever the stored confidence differs from the requested one (default INFERRED). CONFIRMED is minted ONLY via kb_promote. Returns {id, audn_decision, confidence_clamped}. audn_decision: add=new entry, none=duplicate skipped, update=same-topic predecessor linked (refines; both entries stay live), flagged=contradiction flagged for review. Pass supersedes:<id> to retire that entry instead (only takes effect if AUDN independently matched it). In a MEMBER session the entry is stored in the per-repo DB tagged member:<caller uuid>. A MEMBER session without the kb_maintainer grant never retires a CONFIRMED entry through supersedes (a retired entry leaves the bible at the next kb_bible_commit): the capture links to it instead (refines, both stay live) and the response adds refused, the CONFIRMED ids left live; refused is present exactly when such a session passed supersedes.',
   kb_invalidate:
-    'Mark context-cache entries stale for the given file paths (pass files), or discard entries by id (pass ids): discarding sets superseded_at so the entry drops out of every read. Exactly one of files or ids. ids returns {discarded, not_found, already_discarded}. In a MEMBER session both forms act only on entries tagged member:<caller uuid>: files leaves other entries for those files untouched, and with ids any other id is reported in not_found and changes nothing. A MEMBER session without the kb_maintainer grant cannot retire a CONFIRMED entry by either form (a retired entry leaves the bible at the next kb_bible_commit): such ids are left untouched and listed in refused, which the response carries exactly for such a session. Under an http KB provider the ids form, and the files form in a MEMBER session (the KB server has no own-scope invalidate), are refused with E-KB-HTTP-UNSUPPORTED and nothing is changed. Call after modifying files to ensure the KB reflects the current state.',
+    'Mark context-cache entries stale for the given file paths (pass files), or discard entries by id (pass ids): discarding sets superseded_at so the entry drops out of every read. Exactly one of files or ids. ids returns {discarded, not_found, already_discarded}. In a MEMBER session both forms act only on entries tagged member:<caller uuid>: files leaves other entries for those files untouched, and with ids any other id is reported in not_found and changes nothing. A MEMBER session without the kb_maintainer grant cannot retire a CONFIRMED entry by either form (a retired entry leaves the bible at the next kb_bible_commit): such ids are left untouched and listed in refused, which the response carries exactly for such a session. Under an http KB provider ids the server did not confirm discarding are listed in unconfirmed, and the files form in a MEMBER session is refused with E-KB-HTTP-UNSUPPORTED and nothing is changed (the KB server has no own-scope invalidate). Call after modifying files to ensure the KB reflects the current state.',
   kb_context:
     'Check freshness of files against the knowledge bank. Returns {fresh, stale, missing} -- fresh files can be skipped, stale/missing files must be re-read. With no confidence filter the default is confidence ["CONFIRMED","INFERRED"] plus exclude_disputed (a context-cache entry is verified by its content hash); UNVERIFIED only when listed explicitly. In a MEMBER session over a SQLite project KB the default read merges the member\'s checkout bible (CONFIRMED) with the member\'s own CONFIRMED/INFERRED captures (tagged member:<caller uuid>). An explicit confidence list is split the same way: CONFIRMED is read from the member checkout bible and INFERRED/UNVERIFIED only from the member\'s own captures (tagged member:<caller uuid>), merged for a mixed request, which also returns captures of the member promoted to CONFIRMED in the per-repo DB (the bible copy wins on a shared id). Under an http KB provider a MEMBER read is answered by the server for every tier, with no bible merge; member own-scope still holds (checked by fleet on the entry tags the server returns): the default read merges every CONFIRMED summary with the member\'s own CONFIRMED/INFERRED ones.',
   kb_session_prime:
@@ -262,30 +263,19 @@ function validateOrThrow(tool, kind, doc) {
 }
 
 /**
- * Emit one schema document: zod -> jsonSchema7+$defs -> postprocess to
- * 2020-12 -> stamp $id and x-invariant -> validate -> stringify.
+ * Emit one schema document: zod -> 2020-12 body under $defs/<name> -> stamp
+ * $id and x-invariant -> validate -> stringify.
  *
- * $defs dedupe, stated explicitly rather than left implicit: zod-to-json-
- * schema's `definitionPath: '$defs'` factors a sub-schema into `$defs` when
- * the SAME zod object (by reference) is visited more than once within one
- * `zodToJsonSchema()` call -- e.g. the recursive-entry case proved in
- * GENERATOR-DECISION.md section 2. `kbScopeFields` (repo_path/repo_remote_url,
- * INVENTORY.md 2.1's scope-field note), the one shape genuinely shared across
- * 15 of the 16 kb_* request schemas, is mixed in via OBJECT SPREAD at each
- * call site in src/tools/*.ts, not by re-using one shared zod object
- * reference. Spread produces 15 structurally-identical but reference-distinct
- * sub-schemas, so there is no single shared sub-schema for the dedupe
- * mechanism to find -- each tool's request document legitimately inlines its
- * own copy. This is a property of how the source schemas are authored, not a
- * gap in this generator: any tool whose zod schema DOES reference the same
- * sub-schema object more than once (recursive shapes, or a future refactor
- * that shares an object reference instead of spreading) is deduped into
- * $defs automatically, with no change needed here.
+ * A sub-schema used in several places is inlined at each of them; only a
+ * recursive one gets its own $defs entry. No schema here is recursive. If one
+ * becomes so, its refs must be moved with the body, and the guard below throws.
  */
 function buildDoc(tool, kind, zodSchema) {
   const name = `v1-${tool}-${kind}`;
-  const raw = zodToJsonSchema(zodSchema, { target: 'jsonSchema7', definitionPath: '$defs', name });
-  const normalised = postprocessTo2020_12(raw);
+  // The body goes under $defs by name, so the document's $ref target is stable.
+  const { $schema: dialect, ...body } = toolJsonSchema(zodSchema, 'draft-2020-12');
+  if (body.$defs) throw new Error(`${tool}.${kind}: a recursive schema needs its $defs hoisted to the document root`);
+  const normalised = postprocessTo2020_12({ $schema: dialect, $ref: `#/$defs/${name}`, $defs: { [name]: body } });
   const { $schema, ...rest } = normalised;
 
   const invariants =
@@ -494,7 +484,7 @@ function buildOpenApiDoc(projectableCodes) {
     openapi: '3.1.0',
     info: {
       title: 'apra-fleet memory-contract v1 -- error catalog',
-      version: '1.0.0',
+      version: '1.1.0',
       description:
         'RFC 9457 Problem Details projection of memory-contract/v1/taxonomy.json (the closed error-code set; source of truth, not restated here). ' +
         'Generated by memory-contract/v1/generate-contract.mjs (contract:generate) -- do not hand-edit. ' +

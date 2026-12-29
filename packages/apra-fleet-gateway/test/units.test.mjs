@@ -23,6 +23,26 @@ import { mkTmp, rmTmp, listen, sleep, writeConfig } from './helpers/common.mjs';
 
 const nowS = () => Math.floor(Date.now() / 1000);
 
+/** A stand-in for the response front.handle writes to: `out` collects it, `finished` settles when it ends. */
+function fakeResponse(limitMs = 10_000) {
+  const res = new EventEmitter();
+  const out = { status: 0, body: '' };
+  // Created before handle is called: a refusal can finish before handle returns.
+  const finished = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`the response did not finish within ${limitMs} ms (status ${out.status})`)), limitMs);
+    res.once('finish', () => { clearTimeout(timer); resolve(); });
+  });
+  res.headersSent = false;
+  res.writeHead = (s) => { out.status = s; res.headersSent = true; };
+  res.write = (c) => { out.body += c; return true; };
+  res.end = (c) => { if (c) out.body += c; res.emit('finish'); };
+  res.destroy = () => {};
+  return { res, out, finished };
+}
+
+/** Close a test's upstream server even when an assertion failed: left open, it keeps the whole file running. */
+const closeAfter = (t, server) => t.after(() => { server.closeAllConnections(); server.close(); });
+
 describe('role mapping', () => {
   test('roleMap parsing and mapping', () => {
     const def = parseRoleMap(undefined);
@@ -416,9 +436,10 @@ describe('front units', () => {
     }
   });
 
-  test('a gateway that cannot sign answers 503 and never forwards the request', async () => {
+  test('a gateway that cannot sign answers 503 and never forwards the request', async (t) => {
     let contacted = 0;
     const upstream = http.createServer((_q, s) => { contacted++; s.end('reached'); });
+    closeAfter(t, upstream);
     const port = await listen(upstream);
     const badKey = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey; // wrong key type for ES256
     const logs = [];
@@ -429,16 +450,9 @@ describe('front units', () => {
       issuer: 'gw', audience: 'fleet-supervisor', roleMap: parseRoleMap(undefined), upstreamUrl: `http://127.0.0.1:${port}`, prefix: '/hc1',
       publicOrigin: 'https://ns.example.test', log: (m) => logs.push(m),
     });
-    const res = new EventEmitter();
-    const out = { status: 0, headers: null, body: '' };
-    res.headersSent = false;
-    res.writeHead = (s, h) => { out.status = s; out.headers = h; res.headersSent = true; };
-    res.write = (c) => { out.body += c; return true; };
-    res.end = (c) => { if (c) out.body += c; res.emit('finish'); };
-    res.destroy = () => {};
-    await front.handle({ method: 'GET', headers: { authorization: 'Bearer x' }, body: Buffer.alloc(0) }, res, '/state');
-    await sleep(100);
-    upstream.close();
+    const { res, out, finished } = fakeResponse();
+    await Promise.all([front.handle({ method: 'GET', headers: { authorization: 'Bearer x' }, body: Buffer.alloc(0) }, res, '/state'), finished]);
+    await sleep(100); // time for a wrongly forwarded request to arrive
     assert.equal(out.status, 503);
     assert.deepEqual(JSON.parse(out.body), { error: 'gateway_unavailable' });
     assert.equal(contacted, 0);
@@ -451,9 +465,10 @@ describe('front units', () => {
     assert.equal(front.rewriteLocation('https://other.example.test/x'), 'https://other.example.test/x');
   });
 
-  test('a supervisor that would not enforce roles is never forwarded to (503 supervisor_not_trusted_front)', async () => {
+  test('a supervisor that would not enforce roles is never forwarded to (503 supervisor_not_trusted_front)', async (t) => {
     let contacted = 0;
     const upstream = http.createServer((_q, s) => { contacted++; s.end('reached'); });
+    closeAfter(t, upstream);
     const port = await listen(upstream);
     const keys = loadOrCreateKeys(path.join(mkTmp('gw-guard-'), 'keys'));
     const mk = (upstreamGuard) => createFront({
@@ -463,15 +478,8 @@ describe('front units', () => {
       upstreamUrl: `http://127.0.0.1:${port}`, prefix: '/hc1', publicOrigin: 'https://ns.example.test',
     });
     const call = async (front, headers) => {
-      const res = new EventEmitter();
-      const out = { status: 0, body: '' };
-      res.headersSent = false;
-      res.writeHead = (s) => { out.status = s; res.headersSent = true; };
-      res.write = (c) => { out.body += c; return true; };
-      res.end = (c) => { if (c) out.body += c; res.emit('finish'); };
-      res.destroy = () => {};
-      await front.handle({ method: 'GET', headers: { authorization: 'Bearer x', ...headers }, body: Buffer.alloc(0) }, res, '/state');
-      await sleep(50);
+      const { res, out, finished } = fakeResponse();
+      await Promise.all([front.handle({ method: 'GET', headers: { authorization: 'Bearer x', ...headers }, body: Buffer.alloc(0) }, res, '/state'), finished]);
       return out;
     };
     const refuse = async () => ({ status: 503, body: { error: 'supervisor_not_trusted_front', reason: 'auth mode "none"' } });
@@ -485,7 +493,6 @@ describe('front units', () => {
     const ok = await call(mk(async () => null), {});
     assert.equal(ok.status, 200);
     assert.equal(contacted, 1);
-    upstream.close();
   });
 
   test('the supervisor mode guard reads GET /api/whoami, caches it briefly, and fails closed on a wrong mode', async () => {

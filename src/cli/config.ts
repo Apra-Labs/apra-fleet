@@ -8,6 +8,21 @@ import type { LlmProvider } from '../types.js';
 const home = os.homedir();
 export const FLEET_BASE = path.join(home, '.apra-fleet');
 export const BIN_DIR = path.join(FLEET_BASE, 'bin');
+/**
+ * True when `execPath` is the installed binary in BIN_DIR, also when it was
+ * started through a link. False when either path cannot be resolved.
+ */
+export function isInstalledBinary(execPath: string = process.execPath, binDir: string = BIN_DIR, platform: NodeJS.Platform = process.platform): boolean {
+  const real = (p: string) => {
+    const r = fs.realpathSync.native(p);
+    return platform === 'win32' ? r.toLowerCase() : r;
+  };
+  try {
+    return real(execPath) === real(path.join(binDir, platform === 'win32' ? 'apra-fleet.exe' : 'apra-fleet'));
+  } catch {
+    return false;
+  }
+}
 export const HOOKS_DIR = path.join(FLEET_BASE, 'hooks');
 export const SCRIPTS_DIR = path.join(FLEET_BASE, 'scripts');
 export const DATA_DIR = path.join(FLEET_BASE, 'data');
@@ -91,6 +106,24 @@ export interface MultiProviderInstallConfig {
     workflowsMode?: 'all' | 'none';
     installedAt: string;
   }>;
+  /** What the installer did to put apra-fleet on the user's PATH (user-path.ts). */
+  path?: UserPathRecord;
+}
+
+/** Only what the installer itself added, so uninstall never takes off anything else. */
+export interface UserPathRecord {
+  /** `install --no-path` was given; `install --path` clears it. */
+  optOut?: boolean;
+  /** Windows: the entry added to the user Path, as written. */
+  entry?: string;
+  /** Windows: there was no user Path value before. */
+  createdValue?: boolean;
+  /** Linux/macOS: the link in ~/.local/bin. */
+  link?: string;
+  /** Linux/macOS: start-up files holding our marked block; `newline`: we also ended their last line. */
+  blocks?: { file: string; newline?: boolean }[];
+  /** Additions the user has taken off again (entry, link or file): never added back without `--path`. */
+  removedByUser?: string[];
 }
 
 export function getProviderInstallConfig(provider: LlmProvider, homeDir = home): ProviderInstallConfig {
@@ -385,6 +418,15 @@ export function writeInstallConfig(
     workflowsMode,
     installedAt: new Date().toISOString()
   };
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(INSTALL_CONFIG_PATH, JSON.stringify(config, null, 2), { mode: 0o600 });
+}
+
+/** Replace the PATH record in install-config.json, keeping everything else; an empty one is removed. */
+export function writeUserPathRecord(record: UserPathRecord): void {
+  const config = readInstallConfig();
+  if (Object.keys(record).length === 0) delete config.path;
+  else config.path = record;
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(INSTALL_CONFIG_PATH, JSON.stringify(config, null, 2), { mode: 0o600 });
 }

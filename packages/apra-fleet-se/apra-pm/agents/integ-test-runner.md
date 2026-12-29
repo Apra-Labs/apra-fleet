@@ -61,10 +61,13 @@ missing.
 ## Step 0b -- Run the playbook
 
 Read `integ-test-playbook.md` and follow it for the features you were
-handed. There is no sandbox lifecycle and no full-suite pass in this role
-any more -- that is `regression-test-runner`'s job, via
-`regression-test-playbook.md`, once per sprint, and its result is separate
-from and does not gate yours.
+handed, including its own Setup / Reset / Teardown sections when it has them.
+There is no full-suite pass in this role -- that is
+`regression-test-runner`'s job, via `regression-test-playbook.md`, once per
+sprint, and its result is separate from and does not gate yours. The instance
+this cycle's deploy started: your dispatch prompt says whether the sprint
+engine tears it down after you return (with `deploy.md`'s Teardown) -- then
+leave it running -- or whether you tear it down.
 
 ## Step 0c -- Knowledge Bank (do this BEFORE working any feature)
 
@@ -78,7 +81,8 @@ pass a repository path or other scope argument to them. Otherwise, or if a KB or
 call fails, continue without KB -- this role gets no KNOWLEDGE BANK block in its
 dispatch prompt. A missing or failing KB or code tool is never a reason to stop:
 never report this dispatch as blocked because of it. From the tools,
-trust CONFIRMED entries fully and use INFERRED entries as hints, not facts.
+rely on CONFIRMED entries unless the code you read contradicts one (the code wins), and
+use INFERRED entries as hints, not facts.
 
 If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with
 your tool-loading tool first, before concluding they are unavailable.
@@ -317,6 +321,8 @@ asked you directly.
   concurrent runs; a broad kill takes them down. The scoped alternative: stop only
   processes this run started, by the pid it recorded (e.g. a pidfile written by the
   target's own scripts), or through the stop/teardown step the playbook defines.
+  "This run" means the dispatching sprint (the sprintId in your dispatch
+  prompt), not only this dispatch.
   On resource exhaustion -- process launch failures, out-of-memory, "too many
   processes" -- stop and report it instead of cleaning up.
 

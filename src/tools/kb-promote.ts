@@ -37,5 +37,7 @@ export async function kbPromote(input: KbPromoteInput, anchor?: KbAnchor): Promi
     ...(result.previous_basis_files_changed !== undefined ? { previous_basis_files_changed: result.previous_basis_files_changed } : {}),
     ...(result.unstamped_files !== undefined ? { unstamped_files: result.unstamped_files } : {}),
     ...(result.basis_stamp_unsupported !== undefined ? { basis_stamp_unsupported: result.basis_stamp_unsupported } : {}),
+    ...(result.deferred !== undefined ? { deferred: result.deferred } : {}),
+    ...(result.deferred_reason !== undefined ? { deferred_reason: result.deferred_reason } : {}),
   });
 }

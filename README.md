@@ -123,10 +123,10 @@ apra-fleet start             # npm install registers no OS service: start the se
 ```
 
 The standalone installer instead registers and starts a user-level service
-(no `start` needed) and does not add anything to PATH: the binary is
-`~/.apra-fleet/bin/apra-fleet` (Windows PowerShell:
-`& "$HOME\.apra-fleet\bin\apra-fleet.exe" status`). See
-[docs/install.md](docs/install.md).
+(no `start` needed) and puts `apra-fleet` on your PATH: open a new terminal and
+run `apra-fleet status`. See
+[docs/install.md](docs/install.md#apra-fleet-on-your-path) for what it changes
+and how to switch that off (`--no-path`).
 
 The default install includes fleet-se (fleet-sprint, supervisor, bd), which requires a system Node.js 22.16+ and npm on PATH; the installer fails up front if they are missing. Use `apra-fleet install --workflows none` to install the core only.
 
@@ -139,6 +139,9 @@ marketplace in `~/.apra-fleet/claude-plugins/` and replaces the old statusLine
 script. If the `claude` CLI is missing or too old to install plugins, install
 says why and keeps the statusLine script instead. A statusLine of your own is
 never overwritten. See [docs/install.md](docs/install.md#the-fleet-status-mod-claude-code).
+The same marketplace installs **fleet-kb**, which tells each interactive
+session its KB scope once a KB is set up, and adds a `/fleet-kb:kb` guide
+([docs/install.md](docs/install.md#the-fleet-kb-plugin-claude-code)).
 
 **2. Connect your agent.** Load the fleet server in Claude Code with
 `/mcp` (or restart your provider CLI). Your agent now has a fleet. To check
@@ -185,9 +188,7 @@ Open the dashboard, watch your fleet PLAN->BUILD->REVIEW->TEST->SHIP in a loop t
 fleet-sprint ...` command above is the same one command for everyone --
 whether you installed via `npm install -g @apralabs/apra-fleet`, the
 standalone binary, or a git-clone dev checkout. There is no separate
-`fleet-sprint` command to install or remember. (Standalone installer: the
-binary is not on PATH, so use `~/.apra-fleet/bin/apra-fleet` or add
-`~/.apra-fleet/bin` to PATH -- see step 1.) See
+`fleet-sprint` command to install or remember. See
 [the full flag reference](packages/apra-fleet-se/fleet-sprint/docs/README.md)
 for every option.
 
@@ -247,6 +248,8 @@ MCP tools that ship with the KB:
 | `kb_setup` | Install git hook, write provider config, store remote token encrypted, set the KB tool profile and the `embedding_model` for semantic search (FULL session only) |
 
 `kb_query` accepts `files` (repo-relative paths; a directory matches the files under it) and `symbols` as a hard filter: only entries citing one of those files or naming one of those symbols come back, with or without a `query`. Against an http KB server it needs the server to list the field in `query_filters`, otherwise it fails with `E-KB-HTTP-UNSUPPORTED`. A MEMBER `kb_query` without `limit` returns at most 6 slim summary rows (pass `limit` for full rows). See [docs/knowledge-layer.md](docs/knowledge-layer.md) and [docs/kb-recall-measurements.md](docs/kb-recall-measurements.md). Captures that fleet-sprint roles return are vetted by a quality lint (typographic punctuation folded to ASCII, no hidden characters, length bounds, no placeholders or secrets, no first-person narrative, no bare line references, content must add to the summary); see [docs/kb-capture-lint.md](docs/kb-capture-lint.md).
+
+Six kb tools (`kb_query`, `kb_context`, `kb_session_prime`, `kb_capture`, `kb_feedback`, `kb_capabilities`) and all nine `code_*` tools accept an optional `repo_folder` so a session opened in a folder that holds several repositories can pick one per call. The folder must sit inside a folder the client opened; escapes (`..`, other drives, symlinks) and member sessions are refused, and a successful call adds a `Repository:` line to the reply. See [docs/knowledge-layer.md](docs/knowledge-layer.md).
 
 `kb_query` accepts `own_scope: true` so a MEMBER session can read its own CONFIRMED rows from the per-repo database instead of the bible view. The fleet-sprint final review uses it, with the checkout bible view, to offer demotion candidates; a demotion is recorded as a `kb_bible_commit` withdrawal on the sprint branch and takes effect only if that branch merges. The loop is on by default and `--kb-demotion-loop off` disables it. See [docs/kb-member-view-and-maintainer.md](docs/kb-member-view-and-maintainer.md).
 
@@ -318,9 +321,11 @@ See [Semantic search](docs/knowledge-layer.md#6-semantic-search-on-by-default).
 
 Every KB tool call is scoped to the calling session's own repo -- a fleet
 server handling many members across many repos never lets one repo's
-learnings land in another repo's KB. No `kb_*` tool takes a scope argument:
-a member session uses its registered work folder and any other session uses
-the fleet server's working folder, and a folder that is not a git repository
+learnings land in another repo's KB. A member session uses its registered work
+folder. Any other session uses the first folder its client opened that is in a
+repository with an origin remote, or the repository a call names with
+`repo_folder` (see above); the fleet server's working folder is used only when
+the client reports no opened folders. A folder that is not a git repository
 with an origin remote is refused with a typed error that names the fix:
 `E-SELF-NO-WORKFOLDER` (create the folder or re-register the member),
 `E-SELF-NOT-A-REPO` (`git init` or clone there) or `E-SELF-NO-REMOTE`
@@ -567,9 +572,6 @@ third-party verticals.
 | Cross-shell command construction for member-bound commands | [docs/cross-shell-command-construction.md](docs/cross-shell-command-construction.md) |
 | Knowledge Layer (setup, usage, provider swap) | [docs/knowledge-layer.md](docs/knowledge-layer.md) |
 | Code intelligence provider abstraction | [docs/code-intelligence-providers.md](docs/code-intelligence-providers.md) |
-| Hub-spoke cloud migration plan (historical; see tier-3 ownership ADR) | [docs/hub-spoke-master-plan.md](docs/hub-spoke-master-plan.md) |
-| Tier-3 ownership decision (fleet-dashboard vs `src/hub-service/`) | [docs/adr-tier3-ownership.md](docs/adr-tier3-ownership.md) |
-| Shared hub/dashboard API contract package | [packages/fleet-api-contract/README.md](packages/fleet-api-contract/README.md) |
 | Workflow engine internals (`agent()`/`parallel()`/`pipeline()`, journal, budget, pause/resume) | [packages/apra-fleet-workflow/docs/apra-fleet-workflow-architecture.md](packages/apra-fleet-workflow/docs/apra-fleet-workflow-architecture.md) |
 | Cooperative workflow pause/resume (engine, viewer, supervisor, fleet-sprint) | [docs/features/workflow-pause-resume.md](docs/features/workflow-pause-resume.md) |
 | Sprint run summary (`GET /state?summary=1`, published once per state, pulled by supervisor rows) | [docs/sprint-run-summary.md](docs/sprint-run-summary.md) |

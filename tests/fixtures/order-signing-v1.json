@@ -1,0 +1,75 @@
+{
+  "description": "Golden vector for signed sprint orders (docs/api-contract.md Sprint orders). A throwaway P-256 key; its private half was discarded. Both the backend reference verifier and the simulated device verify this.",
+  "key": {
+    "kid": "AxTnzO9za1q9_hsfN9heKzGODTog4yvj6QdA0ARmYFU",
+    "alg": "ES256",
+    "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeEZ5UU/9TS632S4BU1ak2sTaOTx+3CAmUI5Ym8oHL3ikqSr/c/TWXSVA0ztMN82yhUsx3fVdTIXdWCBBmGciaA=="
+  },
+  "commandId": "7PA49J5DKCVRJ4S9059Y2JMYSX",
+  "payload": {
+    "body": {
+      "cmd": "startSprint",
+      "v": 1,
+      "args": {
+        "runId": "run_vector",
+        "orderNo": 1,
+        "items": [
+          "fd-1",
+          "fd-2"
+        ],
+        "members": [
+          {
+            "id": "mem_1",
+            "name": "builder"
+          },
+          {
+            "id": "mem_2",
+            "name": "checker"
+          }
+        ],
+        "roles": {
+          "doer": [
+            {
+              "id": "mem_1",
+              "name": "builder"
+            }
+          ],
+          "reviewer": [
+            {
+              "id": "mem_2",
+              "name": "checker"
+            }
+          ]
+        },
+        "repositoryId": "repo_vector",
+        "repositoryUrl": "https://git.example.com/acme/shop",
+        "base": "main",
+        "branch": "feat/fd-1",
+        "goal": "P1/P2",
+        "limits": {
+          "budgetUsd": 20,
+          "maxCycles": 3
+        },
+        "phases": {
+          "regression": "skip"
+        }
+      },
+      "requestId": "req_vector_0001",
+      "workspaceId": "ws_vector",
+      "projectId": "proj_vector",
+      "targetDeviceId": "dev_vector",
+      "generation": 3,
+      "issuedAt": 1766016000000,
+      "expiresAt": 1766102400000,
+      "nonce": "AAECAwQFBgcICQoLDA0ODw",
+      "issuedBy": {
+        "type": "device",
+        "deviceId": "dev_giver"
+      },
+      "kid": "AxTnzO9za1q9_hsfN9heKzGODTog4yvj6QdA0ARmYFU"
+    },
+    "sig": "MEQCICV9dUd4Q8V4dy8k75ij+vn3khhb5qccb0JmVVhagM0qAiAXXrey37GsP3jG7lm/KDnuap4owNkVGPCE1n0IYyIYhg==",
+    "kid": "AxTnzO9za1q9_hsfN9heKzGODTog4yvj6QdA0ARmYFU"
+  },
+  "canonical": "{\"args\":{\"base\":\"main\",\"branch\":\"feat/fd-1\",\"goal\":\"P1/P2\",\"items\":[\"fd-1\",\"fd-2\"],\"limits\":{\"budgetUsd\":20,\"maxCycles\":3},\"members\":[{\"id\":\"mem_1\",\"name\":\"builder\"},{\"id\":\"mem_2\",\"name\":\"checker\"}],\"orderNo\":1,\"phases\":{\"regression\":\"skip\"},\"repositoryId\":\"repo_vector\",\"repositoryUrl\":\"https://git.example.com/acme/shop\",\"roles\":{\"doer\":[{\"id\":\"mem_1\",\"name\":\"builder\"}],\"reviewer\":[{\"id\":\"mem_2\",\"name\":\"checker\"}]},\"runId\":\"run_vector\"},\"cmd\":\"startSprint\",\"expiresAt\":1766102400000,\"generation\":3,\"issuedAt\":1766016000000,\"issuedBy\":{\"deviceId\":\"dev_giver\",\"type\":\"device\"},\"kid\":\"AxTnzO9za1q9_hsfN9heKzGODTog4yvj6QdA0ARmYFU\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODw\",\"projectId\":\"proj_vector\",\"requestId\":\"req_vector_0001\",\"targetDeviceId\":\"dev_vector\",\"v\":1,\"workspaceId\":\"ws_vector\"}"
+}

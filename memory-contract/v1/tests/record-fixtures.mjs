@@ -820,6 +820,14 @@ await recordRefusal('kb_query', 'refusal-scope-key-removed', {
   query: 'exampleFn',
   repo_path: '/elsewhere/other-repo',
 }, 'E-SCOPE-KEY-REMOVED');
+// E-REPO-FOLDER-UNSUPPORTED: repo_folder from a member session. The matching
+// E-REPO-FOLDER-INVALID fixture (kb_query/refusal-repo-folder-invalid) needs a
+// client that offers MCP roots, which this harness does not, so it is kept by hand
+// and tests/knowledge/kb-repo-folder-http.test.ts compares it with the real error.
+await withSession('PLAIN_B', () => recordRefusal('kb_query', 'refusal-repo-folder-unsupported', {
+  query: 'exampleFn',
+  repo_folder: 'widgets',
+}, 'E-REPO-FOLDER-UNSUPPORTED'));
 await recordRefusal('kb_capture', 'refusal-scope-key-removed', {
   type: 'knowledge',
   title: 'Never stored: carries a removed scope key',
@@ -1258,7 +1266,7 @@ await recordNonErrorOutcome('kb_capture', 'non-error-confidence-clamped', {
 }
 
 // Over an http project KB (HTTP_A): kb_bible_commit skips with bible_skipped
-// and kb_invalidate {ids} is refused, both before any request to the server.
+// before any request to the server.
 {
   const httpId = '4b0c2b5e-7d3a-4c1e-9a55-0f6d2e8a1c77';
   await withSession('HTTP_A', () => recordHappy('kb_bible_commit', 'http-skip', {
@@ -1266,9 +1274,6 @@ await recordNonErrorOutcome('kb_capture', 'non-error-confidence-clamped', {
     baseBranch: 'main',
     baseCommit: '0123456789abcdef0123456789abcdef01234567',
   }));
-  await withSession('HTTP_A', () => recordRefusal('kb_invalidate', 'refusal-kb-http-unsupported', {
-    ids: [httpId],
-  }, 'E-KB-HTTP-UNSUPPORTED'));
 }
 
 // kb_capabilities over an http project KB: the sample kb-server's
@@ -1372,6 +1377,32 @@ await withSession('HTTP_A', () => recordHappy('kb_query', 'http-own-scope', {
   } else {
     failures++;
     console.log('  [FAIL] kb_capture/setup-for-http-withdrawal returned no id');
+  }
+}
+// Id-level discard over an http project KB, against the sample kb-server's
+// POST /api/kb/invalidate {ids}: the session's own entry is discarded, and
+// discarding it again reports it as already discarded.
+{
+  const captureHttpDiscard = await withSession('HTTP_A', () => recordHappy('kb_capture', 'setup-for-http-discard', {
+    type: 'knowledge',
+    title: 'Widget is exported for the discard fixture',
+    summary: 'src/widget.ts exports widget; set up for the http discard fixtures.',
+    content: 'widget in src/widget.ts is exported. Captured as a synthetic fixture for discards over http.',
+    source_files: ['src/widget.ts'],
+    symbols: ['widgetDiscardFixture'],
+    role: 'doer',
+  }));
+  const idHttpDiscard = parseEnvelopeText(captureHttpDiscard)?.id;
+  if (idHttpDiscard) {
+    const discarded = await withSession('HTTP_A', () => recordHappy('kb_invalidate', 'http-happy', { ids: [idHttpDiscard] }));
+    if (JSON.stringify(parseEnvelopeText(discarded)?.discarded) !== JSON.stringify([idHttpDiscard])) {
+      failures++;
+      console.log(`  [FAIL] kb_invalidate/http-happy did not report ${idHttpDiscard} discarded`);
+    }
+    await withSession('HTTP_A', () => recordHappy('kb_invalidate', 'http-already-discarded', { ids: [idHttpDiscard] }));
+  } else {
+    failures++;
+    console.log('  [FAIL] kb_capture/setup-for-http-discard returned no id');
   }
 }
 // A server for a different project: a read and a promote by id are both

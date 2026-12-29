@@ -1,8 +1,9 @@
 import { escapeForDoubleQuotes } from '../utils/shell-escape.js';
 import { randomBytes } from 'node:crypto';
-import type { ProviderAdapter, PromptOptions, ParsedResponse, ParseResponseContext, PermissionDenial, PermissionDenialItem, UsageLimitSignal, MemberMcpSyncContext, MemberMcpSyncResult, WorkspaceTrustExecFn, WorkspaceTrustTransport, MemberSecretFileChannel, EnsureWorkspaceTrustedResult, SessionIdStrategy, ExecTimeoutSource, TargetOS } from './provider.js';
+import type { ProviderAdapter, CommonToolName, SessionToolCall, PromptOptions, ParsedResponse, ParseResponseContext, PermissionDenial, PermissionDenialItem, UsageLimitSignal, MemberMcpSyncContext, MemberMcpSyncResult, WorkspaceTrustExecFn, WorkspaceTrustTransport, MemberSecretFileChannel, EnsureWorkspaceTrustedResult, SessionIdStrategy, ExecTimeoutSource, TargetOS } from './provider.js';
 import { buildResumeFlag, buildSessionIdFlag, buildForkFlag, encodeClaudeProjectDir, joinForOS, resolveHomeDir, guessedUsageLimitSignal } from './provider.js';
 import type { LlmProvider, SSHExecResult } from '../types.js';
+import { taskInstruction } from '../utils/task-instruction.js';
 import type { PromptErrorCategory } from '../utils/prompt-errors.js';
 import { classifyPromptError } from '../utils/prompt-errors.js';
 import { escapeDoubleQuoted } from '../os/os-commands.js';
@@ -235,6 +236,27 @@ export function parseClaudeResetTime(text: string, now: Date): Date | null {
   return null;
 }
 
+const COMMON_TOOL_NAMES: Record<string, CommonToolName> = {
+  Read: 'read_file', Grep: 'search_text', Glob: 'find_files',
+  Bash: 'run_command', PowerShell: 'run_command',
+  Edit: 'write_file', Write: 'write_file', NotebookEdit: 'write_file',
+  Agent: 'start_agent', Task: 'start_agent',
+  WebFetch: 'use_web', WebSearch: 'use_web',
+};
+
+/** How the claude CLI answers a call that it did not let run. */
+const REFUSED = /^(?:<tool_use_error>)?(?:Error: No such tool available|InputValidationError|File is in a directory that is denied|Claude requested permissions to|Permission to use \S+ .*denied|This command requires approval|This Bash command contains multiple operations\. The following parts? requires? approval)/;
+
+/** The entries of a session log. A line still being written is skipped. */
+function logEntries(log: string): Record<string, unknown>[] {
+  return log.split('\n').flatMap(line => {
+    try {
+      const entry: unknown = JSON.parse(line);
+      return isRecord(entry) ? [entry] : [];
+    } catch { return []; }
+  });
+}
+
 export class ClaudeProvider implements ProviderAdapter {
   readonly name: LlmProvider = 'claude';
   readonly processName = 'claude';
@@ -273,7 +295,7 @@ export class ClaudeProvider implements ProviderAdapter {
     const { folder, promptFile, sessionId, resuming, unattended, model, maxTurns, inv, agentName } = opts;
     const escapedFolder = escapeDoubleQuoted(folder);
     const turns = maxTurns ?? 50;
-    let instruction = `Your task is described in ${promptFile} in the current directory. Read that file first, then execute the task.`;
+    let instruction = taskInstruction(`${promptFile} in the current directory`, !!(resuming && sessionId));
     if (inv) {
       instruction = `[${inv}] ${instruction}`;
     }
@@ -614,6 +636,13 @@ export class ClaudeProvider implements ProviderAdapter {
     return { type: 'caller-minted' };
   }
 
+  /** The CLI prints this on stderr and exits 1 before any model call. Only
+   *  stderr is read: stdout carries text the model or its tools produced. */
+  isSessionNotFound(result: SSHExecResult, sessionId: string): boolean {
+    if (result.code === 0) return false;
+    return result.stderr.split(/\s+/).join(' ').concat(' ').includes(`No conversation found with session ID: ${sessionId} `);
+  }
+
   // apra-fleet-25yl.2.1: a headless `claude -p` dispatch is batch-only -- it
   // emits nothing on the exec channel until the whole turn is done, so a
   // `timeout_s`-sized rolling deadline on that channel is a false kill, not a
@@ -652,6 +681,35 @@ export class ClaudeProvider implements ProviderAdapter {
     if (!home) return null;
     const encoded = encodeClaudeProjectDir(workFolder, targetOs ? targetOs === 'windows' : process.platform === 'win32');
     return joinForOS(targetOs, home, '.claude', 'projects', encoded);
+  }
+
+  sessionStartedAt(log: string): number | null {
+    const times = logEntries(log).map(e => Date.parse(String(e.timestamp))).filter(Number.isFinite);
+    return times.length ? times.reduce((a, b) => Math.min(a, b)) : null;
+  }
+
+  sessionToolCalls(log: string): SessionToolCall[] {
+    const calls = new Map<string, SessionToolCall>();
+    for (const entry of logEntries(log)) {
+      // Other entries can repeat a call after its answer; only the conversation itself counts.
+      if (entry.type !== 'assistant' && entry.type !== 'user') continue;
+      const content = isRecord(entry.message) && Array.isArray(entry.message.content) ? entry.message.content : [];
+      for (const block of content) {
+        if (!isRecord(block)) continue;
+        if (block.type === 'tool_use' && !calls.has(String(block.id))) {
+          const name = String(block.name).replace(/^mcp__apra-fleet(?:-member)?__/, '');
+          calls.set(String(block.id), { tool: COMMON_TOOL_NAMES[name] ?? name, ok: false, refused: false, answer: '(no answer)' });
+        }
+        const call = block.type === 'tool_result' ? calls.get(String(block.tool_use_id)) : undefined;
+        if (!call) continue;
+        call.ok = block.is_error !== true;
+        call.answer = Array.isArray(block.content)
+          ? block.content.map(part => (isRecord(part) && typeof part.text === 'string' ? part.text : '')).join('')
+          : String(block.content ?? '');
+        call.refused = !call.ok && REFUSED.test(call.answer);
+      }
+    }
+    return [...calls.values()];
   }
 
   // Bare family aliases -- the claude CLI resolves these to the current

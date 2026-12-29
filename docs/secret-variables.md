@@ -88,7 +88,7 @@ The rules are the same for a remote and a local member, and for live and static 
 - **`allowedMembers`** names the members that may use the secret, by friendly name.
   - `execute_command`: another member is refused, before a live secret's helper runs.
   - The KB: on every KB call, in the fleet server that makes it. That is the orchestrator's for a local member and the member's own for a remote member, whose own store and registered name then apply. A member that server cannot name is refused. A session with no member identity, such as the operator's own, has no member to check.
-- **`deny`** stops the value leaving.
+- **`deny`** stops the value leaving. It covers commands, the KB and e-mail, not the sign-ins that a person sets up by naming the secret (`provision_vcs_auth`, `provision_llm_auth`, `setup_git_app`, a member's SSH password).
   - `execute_command`: the word check in [Network policy](#network-policy), before a live secret's helper runs.
   - The KB: every KB call is refused, for every caller, because every KB call sends the token over the network. Nothing is sent. `kb_setup` refuses a `deny` secret, so a config cannot be set up that fails on every call.
 
@@ -105,8 +105,9 @@ The KB's refusal is `E-KB-HTTP-AUTH`, reason `policy-deny` or `member-not-allowe
 
 Example: `credential_store_set name=one_off persist=false` stores a value that ends at the next server restart.
 
-Two limits:
+Three limits:
 
+- Memory only is about the secret itself. What a tool makes of it to do its work is stored: `register_member` and `update_member` keep an SSH password encrypted in the member registry, `provision_llm_auth` writes an AI key on the member, `setup_git_app` keeps the GitHub App key file.
 - A name bound to a live secret must be persistent, so `persist: false` on it is refused before any value is asked for.
 - `apra-fleet secret --set` stores in the persistent tier, and the CLI reads only `credentials.json`. It cannot see a server's session secrets, so for a name that exists only as a session secret it uses the new-secret defaults. That persistent record then takes over from the session value.
 
@@ -153,91 +154,6 @@ cat ~/.token | apra-fleet secret --set deploy_key -y
 ```
 
 The `-y` flag bypasses OOB terminal launch entirely - the value is read from stdin and stored directly. This is safe in CI because stdin is already a controlled, non-LLM channel. The same success message is returned: `[OK] github_pat stored [persistent]. Use {{secret.github_pat}} in commands.`
-
-## Cloud secrets on a joined device
-
-A device joined to the cloud (`apra-fleet join`) can also resolve `{{secret.NAME}}` from the
-workspace secrets the cloud attaches to it. This is off unless the fleet `config.json` turns it on:
-
-```json
-{ "cloud": { "deviceSync": true } }
-```
-
-Both conditions are needed: joined AND `cloud.deviceSync` true. Otherwise the server opens no
-connection to the cloud and resolves secrets from the local store only. The switch is read at
-server start; restart the server after changing it.
-
-- The server keeps a websocket open to the cloud and pulls the list of attached secrets when it
-  connects and when the cloud signals a change; there is no polling.
-- Values are held in the server's memory only: never written to disk or logged. After a restart
-  they are fetched again once the device reconnects.
-- A name in both places resolves to the newer one (the cloud's last update against the time the
-  local value was set). A newer cloud value never loosens a limit: its network policy is the
-  stricter of the local secret's and the cloud's (deny over confirm over allow) and its allowed
-  members are those in both. With no local secret the cloud's alone apply. The device runs allow
-  or deny; an effective confirm runs as allow with the warning given for secrets stored with the
-  removed confirm policy.
-- The cloud's side comes with the list of attached secrets: the policy saved in the dashboard
-  (none sent by an older cloud: confirm; a value the device does not know: deny, reported in the
-  fleet log), and the member scope. A secret linked to the device may be used by every member; one
-  that reaches the device only through members may be used by those members only (none when the
-  list is empty). A dashboard edit takes effect at the next change signal, without a restart.
-- Output redaction covers cloud values the same as local ones.
-- Cloud values are used by `execute_command` (plain and long-running) and the KB provider. Tools
-  that may keep a value in a file (member registration, VCS and LLM provisioning, email) refuse a
-  cloud secret, as they refuse a live secret. To use such a value with them, store it as a session
-  secret under another name (`persist: false`: never uploaded, gone after a server restart), or
-  turn `cloud.deviceSync` off, restart the server, and set it again as a local secret.
-- Only static cloud secrets are resolved on the device; pooled and live cloud secrets are not.
-- Removal: a secret deleted or detached in the cloud stops resolving here. Deleting a cloud secret's
-  name on the device (`credential_store_delete`, `apra-fleet secret --delete`) detaches it from this
-  device only; the cloud copy stays. Deleting a local secret also detaches a cloud secret of the
-  same name, so neither resolves here afterwards. `apra-fleet secret --delete` cannot see the cloud
-  secrets: a name with no local secret is reported as not found; use `credential_store_delete`
-  for a cloud-only name. The detached ids (no values) are kept in
-  `cloud-detached-secrets.json` next to `credentials.json`.
-
-### Upload to the workspace
-
-With the same two conditions, the server also uploads this device's local secrets, members and
-repositories to the workspace while the workspace owner has unlocked it in the cloud dashboard.
-It tries after each pull (on connect and on each change signal); a locked workspace refuses the
-first write, everything stays local, and the next signal or reconnect tries again.
-
-- Persistent static secrets upload with their network policy, allowed members and expiry. The
-  local copy is then removed, but only after the cloud copy was read back by its id and matched,
-  and only if the local secret was not changed meanwhile. Any failure keeps the local copy.
-  Afterwards the secret resolves from the cloud with the policy and members it was uploaded with.
-- These stay local and are reported once in the fleet log: session secrets, live secrets,
-  secrets a live secret uses, secrets an orchestrator push stored, expired secrets, values over
-  4096 bytes, and secrets whose allowed members include a member that is not in the workspace from
-  this device (or more than 20 members).
-- A cloud secret of the same name that this device did not upload wins: the local copy stays and
-  nothing is written. A newer local value of a secret this device uploaded updates the cloud copy,
-  unless the owner turned off device updates for it (reported in the fleet log).
-- A same-named cloud secret found when uploading (the cloud answers that this device already holds
-  one) wins and is never updated from this device; the local copy is removed only if that cloud
-  copy reads back equal, and the local limits stay recorded for it.
-- Members that run on this device (not SSH members) and repository URLs from members'
-  `git_repos` upload once; both stay on the device. Only the location of a URL is sent: any user
-  name, password, query or fragment is removed. Bare `owner/repo` entries do not upload.
-- A member the workspace already has on this device (same name, or same folder) is not added
-  again: its cloud id is looked up in the workspace's member list, so cloud secrets scoped to that
-  member reach it. The list is read again only after a reconnect or a member change signal. If no
-  member of this device matches, or more than one does, the member stays unmapped and cloud
-  secrets scoped to members are denied to it (reported once in the fleet log).
-- A migrated secret's policy and members can only get stricter on this device. When a local value
-  is newer than the cloud copy, the local value is used with its own policy.
-- Once migrated, a secret lives only in the cloud: turning `cloud.deviceSync` off or leaving the
-  workspace stops it resolving here until it is set again locally.
-- Uploaded secrets no longer appear in `credential_store_list`, and tools that may keep a value in
-  a file refuse them as cloud secrets (see above).
-- What was uploaded (ids, names and policies, never a value) is kept in `cloud-upload-state.json`
-  next to `credentials.json`, so an interrupted upload resumes without a second copy. If that file
-  exists but cannot be read, no cloud secret resolves and nothing is uploaded until it reads again.
-  Fix or restore the file named in the fleet log; it is read again at the next cloud signal or
-  reconnect (or restart the server). Removing it also recovers, but forgets the policies and
-  members of migrated secrets, which then resolve with the cloud's policy and scope alone.
 
 ---
 

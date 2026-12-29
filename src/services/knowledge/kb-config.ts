@@ -60,6 +60,51 @@ export interface KbConfigFile {
 export const KB_CONFIG_PATH = path.join(FLEET_DIR, 'knowledge', 'config.json');
 
 /**
+ * True when this install has a KB config (kb_setup, `apra-fleet kb profile` or
+ * `apra-fleet kb embedding` wrote one). The file is not read: an unreadable one
+ * still means the user set up the KB, and the kb_* tools report what is wrong
+ * with it.
+ */
+export function kbConfigPresent(): boolean {
+  return fs.existsSync(KB_CONFIG_PATH);
+}
+
+/** While this file exists, the server sends no KB usage rules, to any client. Its content is not read. */
+export const KB_USAGE_RULES_OFF_PATH = path.join(FLEET_DIR, 'knowledge', 'usage-rules-off');
+
+/** Whether sessions get the KB usage rules: this install has a KB config and nobody turned the rules off. */
+export function kbUsageRulesWanted(): boolean {
+  return kbConfigPresent() && !fs.existsSync(KB_USAGE_RULES_OFF_PATH);
+}
+
+/** Turn the KB usage rules off. Returns false when they already were. Throws when the file cannot be written. */
+export function turnKbUsageRulesOff(): boolean {
+  if (fs.existsSync(KB_USAGE_RULES_OFF_PATH)) return false;
+  fs.mkdirSync(path.dirname(KB_USAGE_RULES_OFF_PATH), { recursive: true });
+  fs.writeFileSync(KB_USAGE_RULES_OFF_PATH, 'The apra-fleet server sends no KB usage rules while this file exists. To get them again, first remove the setting that turned them off (FLEET_KB_HOOK, APRA_FLEET_KB_RULES or a disabled fleet-kb@apra), then delete this file; otherwise the next install writes it again.\n');
+  return true;
+}
+
+/**
+ * Write an empty KB config ({}, mode 0600) when there is none; never touches an
+ * existing one. It sets nothing, so every reader answers as for no config (the
+ * local sqlite KB; kbConfigMatch: 'missing'); it only marks this install as
+ * using the KB, which kbUsageRulesWanted() needs before the rules are sent.
+ * Returns false when a config was already there. Throws when
+ * the file cannot be written.
+ */
+export function writeEmptyKbConfigIfAbsent(): boolean {
+  fs.mkdirSync(path.dirname(KB_CONFIG_PATH), { recursive: true });
+  try {
+    fs.writeFileSync(KB_CONFIG_PATH, '{}\n', { mode: 0o600, flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  }
+  return true;
+}
+
+/**
  * The raw embedding.model value from the KB config, resolved to a profile or
  * the disabled state by resolveEmbeddingModel (embedding/profiles.ts). Kept
  * apart from readKbConfigFromDisk (which throws on a broken http config) so a
@@ -316,17 +361,21 @@ export type KbConfigMatch = 'match' | 'missing' | 'not-http' | 'other-remote' | 
 /**
  * Whether the KB config selects provider http at `remote` (a trailing slash is
  * ignored) with its token from secret `secretName`. Read only. `missing`: no
- * config file. `not-http`: sqlite. `other-token`: the right remote with a literal token or
+ * config file, or an empty one (writeEmptyKbConfigIfAbsent), which chooses no
+ * KB either. `not-http`: sqlite. `other-token`: the right remote with a literal token or
  * another secret.
  */
 export function kbConfigMatch(remote: string, secretName: string): KbConfigMatch {
   if (!fs.existsSync(KB_CONFIG_PATH)) return 'missing';
   let config: KbConfigResult;
+  let empty: boolean;
   try {
     config = readKbConfigFromDisk();
+    empty = Object.keys(readKbConfigForMerge()).length === 0;
   } catch {
     return 'unreadable';
   }
+  if (empty) return 'missing';
   if (config.provider !== 'http' || !config.url) return 'not-http';
   const norm = (u: string) => u.replace(/\/+$/, '');
   if (norm(config.url) !== norm(remote)) return 'other-remote';

@@ -89,8 +89,9 @@ git hook), even though each repo's entries stay in their own KB -- see below.
 
 The fleet server is one long-lived process that serves many members working
 in many different repos, so nothing about the server's own working directory
-can identify which repo a given tool call is about. No `kb_*` tool takes a
-scope argument. Instead the KB a call reads or writes is derived from **who
+can identify which repo a given tool call is about. Apart from the
+optional `repo_folder` input [below](#optional-repo_folder-input-scope-from-a-parent-folder),
+no `kb_*` tool takes a scope argument. Instead the KB a call reads or writes is derived from **who
 is calling** -- the calling session's "self" (below).
 
 **The removed scope keys are refused, not ignored.** Before the redesign every
@@ -103,7 +104,7 @@ schema still declares the three keys, described as `REMOVED`
 and the `kb_*` tool wrapper in `src/services/tool-registry.ts` refuses any call
 carrying one (any value but absent/undefined) with `E-SCOPE-KEY-REMOVED`
 before any KB is resolved or opened. The message names every removed key
-present and what replaces it (nothing: drop it -- a member session acts on
+present and what replaces it (drop it, or use `repo_folder` where it is supported -- a member session acts on
 its registered work folder, a remote member's KB identity is its registered
 origin remote, and a FULL session acts on its first client root inside a git
 repository with an origin, or the server's working folder when the client offers
@@ -189,6 +190,87 @@ not part of any tool input schema, so no MCP client can supply it.
 Every `kb_*` tool description carries a shared note (`KB_SELF_NOTE`) stating
 that scope is the calling session's own KB, that the removed scope keys fail
 with `E-SCOPE-KEY-REMOVED`, and listing the three self-resolution error codes.
+
+### Optional `repo_folder` input (scope from a parent folder)
+
+A session opened in a folder holding several repositories cannot use the `kb_*`
+or `code_*` tools without additional information. Six kb tools and all nine
+code tools accept an optional `repo_folder` input to specify which repository
+to work with per call.
+
+**When to use:** when the client is opened in a folder that is not itself a git
+repository, or when multiple repositories exist under opened folders. The input
+names a folder (absolute or relative to an opened folder); fleet resolves it and
+scopes the call to that repository's top level.
+
+**Supported tools** (15 total): `kb_query`, `kb_context`, `kb_session_prime`,
+`kb_capture`, `kb_feedback`, `kb_capabilities`, and all nine code tools:
+`code_graph`, `code_impact`, `code_query`, `code_context`, `code_map`,
+`code_flow`, `code_tests`, `code_reindex`, `code_status`. The other 13 kb
+tools refuse `repo_folder` with `E-REPO-FOLDER-UNSUPPORTED`.
+
+**What it accepts:** a folder path, absolute or relative to a folder the client
+opened (via `roots/list`). Relative paths are resolved against each opened root
+in turn; a path that exists under exactly one root is accepted; ambiguity
+(found under two different roots) or resolution failure returns `E-REPO-FOLDER-INVALID`.
+Links that lead outside the root or to outside any root are refused.
+
+**Result table:**
+
+| Case | Result |
+|---|---|
+| Omitted | Exactly today's behaviour |
+| A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
+| The opened folder itself, in a repository with an origin | Allowed; the same repository as omitting it when only that folder is open |
+| Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
+| A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
+| In no git repository | `E-SELF-NOT-A-REPO` |
+| Repository without an origin | kb tools: `E-SELF-NO-REMOTE`. code tools: allowed |
+| Member session, or any other kb tool | `E-REPO-FOLDER-UNSUPPORTED` |
+| The client offers no usable roots (none, or none on this host) | `E-REPO-FOLDER-UNSUPPORTED`; the server's working folder is never used instead |
+
+`E-REPO-FOLDER-UNSUPPORTED` carries a different fix for each of its causes: a
+member session uses its registered work folder; a client with no usable roots
+must be opened inside the repository (or a folder containing it); the other 13
+kb tools do not take the input. `server.json` carries `kb_repo_folder: true`;
+there is no off switch.
+
+**How paths are resolved:** all file paths in the same call (`files`, `source_files`,
+`source_file`, `session_files`, `file_path`) are resolved relative to the chosen
+repository's top level, not the opened folder.
+
+**Reply line:** a successful call that passed `repo_folder` gains one extra text
+item: `Repository: <host/path> (<folder>)`, showing the repository's remote URL
+and the resolved folder. Calls without the input carry no such line. The line is
+added only on success; refusals carry the error code and advice instead.
+
+**What is not forwarded:** fleet removes `repo_folder` before any handler runs, so
+it never reaches the remote knowledge server or code index provider -- the server
+only sees the repository resolved from it and the other call fields.
+
+**Call log:** only kb tools write call log lines (code tools do not). Lines carry a
+`repository=` field and refused `repo_folder` calls are logged too. Logged values
+are clipped and double quotes become single quotes, so a caller-supplied value
+cannot forge another log field. The repository's origin is re-read on every
+`repo_folder` call, so a changed remote is picked up without a restart; the
+cost is a few synchronous git spawns per call.
+
+**Background:** The old `repo_path` and `repo_remote_url` keys were removed
+for two reasons. (1) Scope should come from who is calling, not from
+untrusted input, so a sprint member cannot read another repository's KB. (2) An MCP
+server built from a schema drops undeclared keys silently, so an old caller using
+removed keys would switch repositories without knowing. The new `repo_folder` key
+works differently: it is scoped (only inside folders the session opened, never for
+member sessions), validated out loud, and optional (the base rule applies when
+omitted). The old keys stay refused with `E-SCOPE-KEY-REMOVED`.
+
+**Remaining risk:** if Claude Code offers folders added with `--add-dir` as roots,
+a session in a plain parent folder that forgets `repo_folder` reads from or writes
+to the added repository, because fleet takes the first root with an origin. The
+`Repository` line does not appear then (the input was left out), so a wrong pick
+is silent. This is today's behaviour and stays, since nothing changes without the
+input. Fleet cannot detect it, so a session in a parent folder should pass
+`repo_folder` on every call.
 
 **Provider caching is keyed by (slug, repoPath), not slug alone.** Two callers
 that resolve to the same project slug but different anchors get distinct
@@ -365,7 +447,7 @@ The KB write policy for member sessions:
 | `kb_export` | never (it auto-commits into the work tree) |
 | `kb_promote`, `kb_resolve_contradiction`, `kb_reconcile_prefilter` | only the kb_maintainer session (they mint CONFIRMED) |
 | `kb_import` | yes; but an explicit `path` (other than the session's own `.fleet/kb-canonical.json`) needs the kb_maintainer grant, else it is refused with `E-KB-MAINTAINER-REQUIRED`; without the grant the own bible is read as committed at `HEAD` (never the work-tree file), with no committed copy nothing is imported (`E-KB-MAINTAINER-REQUIRED`), and a committed bible whose git blob id the maintainer side never recorded (via `kb_bible_commit` or a FULL / kb_maintainer `kb_import`) is refused the same way with nothing imported (see kb-trust-model.md) |
-| `kb_invalidate` | yes; but without the kb_maintainer grant it never retires a CONFIRMED entry (by `ids` or `files`) -- those ids are left untouched and listed in `refused`; under an http KB both forms are refused with `E-KB-HTTP-UNSUPPORTED` |
+| `kb_invalidate` | yes; but without the kb_maintainer grant it never retires a CONFIRMED entry (by `ids` or `files`) -- those ids are left untouched and listed in `refused`; under an http KB `ids` is sent as `POST /api/kb/invalidate {ids}` (a MEMBER session's own-scope and `keepConfirmed` limits are applied before sending, so an id it may not discard is never sent), and `files` in a MEMBER session is refused with `E-KB-HTTP-UNSUPPORTED` |
 | `kb_capture` | yes; but without the kb_maintainer grant `supersedes` never retires a CONFIRMED entry -- the capture links to it (`refines`, both live) and lists it in `refused` |
 | every other `kb_*` (incl. `kb_bible_commit`) | yes |
 
@@ -717,8 +799,7 @@ KB call with no restart of the fleet server or any provider.
 Secrets are per host: each host that runs the fleet server needs the secret.
 A remote member can get its copy, and its KB config, from the orchestrator with
 [`provision_kb_auth`](#remote-members-provision_kb_auth); otherwise it needs its
-own refresher. With fleet.apralabs.com, all members of a fleet will share
-secrets through the cloud workspace.
+own refresher.
 
 **Per-host refreshers.** `apra-fleet secret --set NAME -y` reads the
 new value from stdin, so a refresher is a token command piped into it. Here
@@ -986,11 +1067,11 @@ Another server can stand in for `kb-server` by serving the same routes:
 | Route | Used for |
 |---|---|
 | `POST /api/kb/capture` | kb_capture |
-| `GET /api/kb/query` (`query`, `type`, `tag`, `limit`, `l1_only`, `confidence`, `exclude_disputed`, `include_stale`, `include_superseded`, `flagged_only`, `fts_terms`, `ids`, `files`, `symbols`) | kb_query, and the member own-scope lookup (`tag=member:<uuid>`); entries must carry their `tags`. `flagged_only=true` lists only contradiction-flagged entries. `fts_terms` is a JSON array of strings (URL-encoded, e.g. `fts_terms=["Gearwheel","ratio"]`) OR-joined as one FTS match (kb_session_prime's neighbour query). `ids` is a JSON array of entry ids for an exact-id lookup (kb_query's L2 fetch; kb_query keeps only the requested ids). `files` / `symbols` are JSON arrays, the cited filter (only entries citing one of the files, or a file under one of them, or naming one of the symbols), honoured only by a server listing them in `query_filters`. A `fts_terms`, `ids`, `files` or `symbols` value that is not a JSON array of strings answers 400 `BAD_REQUEST` |
+| `GET /api/kb/query` (`query`, `type`, `tag`, `limit`, `l1_only`, `confidence`, `exclude_disputed`, `include_stale`, `include_superseded`, `flagged_only`, `fts_terms`, `ids`, `files`, `symbols`) | kb_query, and the member own-scope lookup (`tag=member:<uuid>`); entries must carry their `tags`. `flagged_only=true` lists only contradiction-flagged entries. `fts_terms` is a JSON array of strings (URL-encoded, e.g. `fts_terms=["Gearwheel","ratio"]`) OR-joined as one FTS match (kb_session_prime's neighbour query). `ids` is a JSON array of entry ids for an exact-id lookup (kb_query's L2 fetch, and the ownership and tier check before a member's `kb_invalidate` with `ids`; it returns stale and superseded entries too). `files` / `symbols` are JSON arrays, the cited filter (only entries citing one of the files, or a file under one of them, or naming one of the symbols), honoured only by a server listing them in `query_filters`. A `fts_terms`, `ids`, `files` or `symbols` value that is not a JSON array of strings answers 400 `BAD_REQUEST` |
 | `GET /api/kb/list` (`tag`, `confidence`, `type`, `module`, `symbol`, `exclude_disputed`, `include_stale`, `limit`; no-bump read, entries carry their `tags`) | kb_list, and the member own-scope filter of `kb_context` and `kb_session_prime` reads (never `kb_promote`). A 404 from it surfaces as `E-KB-HTTP-UNSUPPORTED` |
 | `GET /api/kb/context` (`files` comma-separated, required; `confidence` comma-separated; `exclude_disputed`; `tag`) | kb_context. `tag=member:<uuid>` is the member own-scope: each file's newest entry is chosen among the entries carrying that tag, not the newest overall |
 | `POST /api/kb/prime` | kb_session_prime |
-| `POST /api/kb/invalidate` (`{files}`) | kb_invalidate with files |
+| `POST /api/kb/invalidate` (`{files}` or `{ids}`, exactly one; `{ids}` -> `{discarded, not_found, already_discarded}`) | kb_invalidate with files, and the id-level discard. A server that answers `{ids}` with 400 or 422 surfaces as `E-KB-HTTP-UNSUPPORTED` |
 | `POST /api/kb/promote` (`{id, reason}` -> `{id, previous_confidence, new_confidence}`; 404 unknown id, 422 refused) | kb_promote |
 | `POST /api/kb/demote` (`{id, reason, evidence_files}` -> `{id, previous_confidence, new_confidence}`; optional, served by the bundled `kb-server`: 404 `ENTRY_NOT_FOUND` for an unknown id, 422 with the `E-DEMOTE-*` code for a demote refusal, an absolute or `..` evidence path refused with 422 `E-DEMOTE-EVIDENCE-UNRESOLVED`) | kb_demote, and the gate for a MEMBER `kb_query` `own_scope` read |
 
@@ -1372,10 +1453,10 @@ The provider holds no local store at all.
 | query | remote | Retrieves entries from server. On connection error, or a 429 or any 5xx answer, `E-KB-HTTP-UNREACHABLE` (retryable). |
 | context | remote | Retrieves file context from server. On connection error, or a 429 or any 5xx answer, `E-KB-HTTP-UNREACHABLE` (retryable). |
 | invalidate | remote | Invalidates files on server. On connection error, `E-KB-HTTP-UNREACHABLE`; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Never queued. |
-| discard | unsupported | Throws E-KB-HTTP-UNSUPPORTED (id-level discard not supported). Use kb_invalidate with files instead. |
+| discard | remote | POST /api/kb/invalidate with `{ids}`, through the same write path as invalidate (auth, timeout, error mapping; never queued). `ownerTag` (MEMBER own-scope: ids outside the caller's own entries are reported in `not_found`) and `keepConfirmed` (live CONFIRMED ids are reported in `refused`) are applied before sending, so such ids are never sent. The reply is mapped as given when it carries `discarded`/`not_found`/`already_discarded`/`refused` lists; a bare `{invalidated: N}` confirms every sent id only when N covers them all, otherwise none is claimed discarded and the sent ids are listed in `unconfirmed` (with `server_invalidated: N`). |
 | getLinked | local | No remote route: returns no linked entries. |
 | prime | remote | Retrieves primed context from server. On connection error, or a 429 or any 5xx answer, `E-KB-HTTP-UNREACHABLE` (retryable). `kb_session_prime` does not cold-seed from the checkout bible under http. |
-| promote | remote | POST /api/kb/promote with `{id, reason}`. On connection error, `E-KB-HTTP-UNREACHABLE` naming the server URL; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Sent by id with no list lookup first: the server refuses an unknown, superseded or out-of-scope id itself. The bundled `kb-server` answers an unknown id 404 with code `ENTRY_NOT_FOUND`, and that body code is required: such a 404 rejects as `Entry not found: <id>` followed by the server's answer, and a 404 without it (a server that does not serve promote, such as an older `kb-server`) is `E-KB-HTTP-UNSUPPORTED` naming the promote route, with the remediation to upgrade the KB server; any other refusal (non-2xx, including problem+json) rejects with the HTTP status plus the server's text and code. |
+| promote | remote | POST /api/kb/promote with `{id, reason}`. On connection error, `E-KB-HTTP-UNREACHABLE` naming the server URL; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Sent by id with no list lookup first: the server refuses an unknown, superseded or out-of-scope id itself. The bundled `kb-server` answers an unknown id 404 with code `ENTRY_NOT_FOUND`, and that body code is required: such a 404 rejects as `Entry not found: <id>` followed by the server's answer, and a 404 without it (a server that does not serve promote, such as an older `kb-server`) is `E-KB-HTTP-UNSUPPORTED` naming the promote route, with the remediation to upgrade the KB server; any other refusal (non-2xx, including problem+json) rejects with the HTTP status plus the server's text and code. A server may accept a promote and defer the tier change: an optional `deferred: true` (with optional `deferred_reason`) and `previous_confidence === new_confidence` in the reply is passed through to the tool result as `deferred`/`deferred_reason`. A reply without `deferred` is unchanged. fleet-sprint logs such a reply as `deferred`, counts it under `deferred` (not `promoted`), and does not queue it as a bible confirmation or retry it. |
 | feedback | remote | POST /api/kb/feedback with `{id, reason, role}`; returns the server response unchanged. On connection error, `E-KB-HTTP-UNREACHABLE`; on a 429/503 answer, `E-KB-HTTP-UNREACHABLE`; on any other 5xx, `E-KB-HTTP-SERVER-ERROR`. Never queued. |
 | demote | remote (optional route) | POST /api/kb/demote with `{id, reason, evidence_files}` -> `{id, previous_confidence, new_confidence}`, sent by id only when `GET /api/kb/capabilities` lists `demote`; otherwise (or on a 404/501 from the route) `E-KB-HTTP-UNSUPPORTED` naming the route, and nothing is changed. The server enforces which ids the caller may demote; a 404 whose body code says the entry is unknown rejects as `Entry not found: <id>`. A MEMBER `kb_query` `own_scope` read (which exists to find what may be demoted) is refused the same way when the server does not list `demote`. |
 | sync | unsupported | Returns {synced: false} (no remote sync over http). |
@@ -1533,7 +1614,7 @@ may promote is the server's decision, and its refusal is surfaced.
 **Capabilities over HTTP**: see the [MemoryProvider operations](#memoryprovider-operations)
 table above. In summary:
 - **Supported**: `kb_capture`, `kb_query`, `kb_context`, `kb_invalidate` with
-  `files` outside a MEMBER session, `kb_feedback` (refused in a MEMBER
+  `ids`, and with `files` outside a MEMBER session, `kb_feedback` (refused in a MEMBER
   session), `kb_promote` (server-side only; every call fails on a connection
   error with no fallback and nothing queued), and the member-session read
   tools (`kb_query`, `kb_session_prime`, `kb_context`, `kb_list`), answered by
@@ -1544,14 +1625,12 @@ table above. In summary:
   (`kb_demote`, and a MEMBER `kb_query` `own_scope` read). The bundled
   `kb-server` serves all of them.
 - **Not supported**: `kb_stats` reports `supported: false`; `kb_import` and
-  `kb_bible_commit` answer `bible_skipped: true`; id-level `kb_invalidate` by
-  `ids`, a MEMBER `kb_invalidate` with `files` (no own-scope invalidate on the
-  server) and a MEMBER `kb_query` `flagged_only` read throw
-  `E-KB-HTTP-UNSUPPORTED` (use `kb_invalidate` with `files` instead of `ids`,
-  from a non-MEMBER session).
+  `kb_bible_commit` answer `bible_skipped: true`; a MEMBER
+  `kb_invalidate` with `files` (no own-scope invalidate on the server) and a
+  MEMBER `kb_query` `flagged_only` read throw `E-KB-HTTP-UNSUPPORTED`.
 
-**Repository headers**: kb_* tools take no repository argument, but fleet
-passes the repository it resolved for the calling session to the provider,
+**Repository headers**: fleet passes the repository it resolved for the call
+(the calling session's own, or the one named with `repo_folder`) to the provider,
 and `HttpKbProvider` sends it on every request as
 `X-Repository` (the normalised origin remote, `host/path`: no scheme, no
 credentials, no trailing `.git`; Azure DevOps remotes folded to

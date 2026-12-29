@@ -8,7 +8,13 @@
  *    -> {workspaceId, device, credential, defaultMember}. Strict: send only
  *    the fact fields below.
  *  - POST {server}/v1/ws/{workspaceId}/device/heartbeat (Bearer credential)
- *    {facts?, health?} -> {serverTime, ignored?, minAgentVersion?}.
+ *    {facts?, health?, memberStatus?} -> {serverTime, changeSeq?, ignored?,
+ *    minAgentVersion?}. memberStatus: see cloud-member-status.ts.
+ *    The channel advertisement (channels?, wsUrl?, pingIntervalSec?) goes to
+ *    onAdvert raw on every good reply, absent fields included, so the sync
+ *    can fall back to its defaults.
+ *    changeSeq (and the markers beadsSeq and ordersSeq) go to the cloud device sync (onChangeSeq), which uses it
+ *    only while it runs (cloud-change-tracker.ts).
  *    A tolerant cloud drops (and lists in `ignored`) any field it does not
  *    accept; an older, strict cloud refuses the whole beat with a 400, so the
  *    heartbeat then falls back to the body that cloud accepts (see
@@ -22,26 +28,25 @@ import { FLEET_DIR } from '../paths.js';
 import { serverVersion } from '../version.js';
 import { restrictToOwner, type OwnerOnlyDeps } from '../utils/owner-only-fs.js';
 import { readInstallConfig } from '../cli/config.js';
-import { INSTALL_ID_PATH, deviceHasJoined } from './cloud-joined.js';
+import { memberOrdersFact } from './cloud-member-settings.js';
+import { cloudDeviceSyncSwitchOn } from './user-config.js';
+import { HUB_CREDENTIALS_PATH, INSTALL_ID_PATH, readDeviceCredentials, type DeviceCredentials } from './cloud-joined.js';
+import { logSafe, readRefusal } from './cloud-http.js';
+import { collectMemberStatus, type CloudMemberStatus } from './cloud-member-status.js';
 
-export const HUB_CREDENTIALS_PATH = path.join(FLEET_DIR, 'hub-credentials.json');
-export { INSTALL_ID_PATH };
+export { HUB_CREDENTIALS_PATH, INSTALL_ID_PATH, readDeviceCredentials, type DeviceCredentials };
 export const DEFAULT_CLOUD_SERVER = 'https://api.fleet.apralabs.com';
 export const HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
+/** At most one extra beat in this time for a change of the problems. */
+const PROBLEMS_SOON_MS = 30_000;
 const HEARTBEAT_TIMEOUT_MS = 30 * 1000;
+/** Logged once by the server loop when the cloud takes the first beat. Names nothing of the workspace. */
+export const HEARTBEAT_CONNECTED_LINE = `cloud heartbeat: connected (sent every ${HEARTBEAT_INTERVAL_MS / 1000}s; only a failure and a recovery are logged after this)`;
 /** After a strict cloud refuses the full body, the full body is tried again after this long. */
 export const LEGACY_RETRY_MS = 60 * 60 * 1000;
 /** Upper bound for the disk probe; a slower volume omits diskFreeBytes for that beat. */
 const DISK_PROBE_TIMEOUT_MS = 2000;
 const INSTALL_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-
-export interface DeviceCredentials {
-  server: string;
-  workspaceId: string;
-  deviceId: string;
-  installId: string;
-  credential: string;
-}
 
 export type DeviceOs = 'windows' | 'macos' | 'linux';
 
@@ -54,7 +59,16 @@ export interface DeviceFacts {
   homeDir: string;
   agentVersion: string;
   llmProviders: { provider: string; version?: string }[];
+  /** What this device does in the cloud device sync (only with cloud.deviceSync on). */
+  attributes?: Record<string, string>;
+  /** The supervisors on this device and the sprint orders each takes (cloud-orders.ts). */
+  supervisors?: unknown[];
+  /** The member orders this device takes, and where it makes members (cloud-member-orders.ts). */
+  memberOrders?: { orders: string[]; mainFolder?: string };
 }
+
+/** This device reads a project's beads prefix (cloud-beads-sync.ts). */
+export const DEVICE_SYNC_ATTRIBUTES = Object.freeze({ beadsPrefix: '1' });
 
 export function mapPlatform(platform: NodeJS.Platform): DeviceOs | null {
   if (platform === 'win32') return 'windows';
@@ -72,7 +86,7 @@ function osUserName(): string {
 }
 
 /** Facts this device reports. Throws on an OS the cloud does not support. */
-export function collectDeviceFacts(): DeviceFacts {
+export function collectDeviceFacts(syncOn: () => boolean = cloudDeviceSyncSwitchOn): DeviceFacts {
   const mapped = mapPlatform(process.platform);
   if (!mapped) throw new Error(`unsupported OS "${process.platform}": the cloud accepts windows, macos or linux devices`);
   return {
@@ -84,6 +98,7 @@ export function collectDeviceFacts(): DeviceFacts {
     homeDir: os.homedir(),
     agentVersion: serverVersion.slice(0, 64),
     llmProviders: [],
+    ...(syncOn() ? { attributes: { ...DEVICE_SYNC_ATTRIBUTES } } : {}),
   };
 }
 
@@ -129,39 +144,10 @@ export function writeDeviceCredentials(creds: DeviceCredentials, deps: OwnerOnly
   }
 }
 
-let warnedUnreadableCredentials = false;
-
-/** The stored device credentials, or null when this device has not joined. */
-export function readDeviceCredentials(): DeviceCredentials | null {
-  let parsed: Partial<DeviceCredentials> & { jwt?: string };
-  try {
-    parsed = JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8'));
-  } catch (err: any) {
-    if (err?.code !== 'ENOENT') warnUnreadableOnce();
-    return null;
-  }
-  const fields = ['server', 'workspaceId', 'deviceId', 'installId', 'credential'] as const;
-  if (!parsed || fields.some((f) => typeof parsed[f] !== 'string' || !parsed[f])) {
-    // A credential file of the retired join flow is a known shape, not damage.
-    if (!(parsed && typeof parsed.jwt === 'string')) warnUnreadableOnce();
-    return null;
-  }
-  return parsed as DeviceCredentials;
-}
-
-/**
- * One stderr line for a credential file that exists but cannot be used. Only
- * on a device that has joined (see cloud-joined.ts): a stray or leftover file
- * on a device that never joined is not this device's credential, so it stays
- * silent there.
- */
-function warnUnreadableOnce(): void {
-  if (warnedUnreadableCredentials || !deviceHasJoined()) return;
-  warnedUnreadableCredentials = true;
-  console.error(`cloud device credentials at ${HUB_CREDENTIALS_PATH} could not be read, so this device is treated as not joined. Run apra-fleet join with a new key.`);
-}
-
 /** Recovery when the cloud already knows this install or device. */
+/** The longest wait between two tries with a refused credential. */
+export const REFUSED_RETRY_MAX_MS = 30 * 60 * 1000;
+
 export const RECOVERY_HINT =
   'Delete the old device in the cloud console (or replace it, if it is not revoked), then run apra-fleet join with a new key.';
 
@@ -207,9 +193,9 @@ export function installedLlmProviders(readConfig: () => { providers: Record<stri
   }
 }
 
-/** Facts for a heartbeat: the join facts plus the installed LLM providers. */
+/** Facts for a heartbeat: the join facts plus the installed LLM providers and the member orders it takes. */
 export function collectHeartbeatFacts(): DeviceFacts {
-  return { ...collectDeviceFacts(), llmProviders: installedLlmProviders() };
+  return { ...collectDeviceFacts(), llmProviders: installedLlmProviders(), memberOrders: memberOrdersFact() };
 }
 
 export interface DeviceHealth {
@@ -335,6 +321,8 @@ export interface HeartbeatDeps {
   collectFacts(): DeviceFacts;
   /** Health block for this beat; omitted when absent, undefined or it throws. */
   collectHealth?(): Promise<DeviceHealth | undefined>;
+  /** The linked members' busy/idle for this beat; omitted when absent or it throws. */
+  collectMemberStatus?(deviceId: string): Record<string, CloudMemberStatus>;
   log(msg: string): void;
   /** Informational lines (basic-body fallback, ignored fields); defaults to log. */
   logInfo?(msg: string): void;
@@ -343,12 +331,48 @@ export interface HeartbeatDeps {
   now?(): number;
   /** Per-request timeout (default HEARTBEAT_TIMEOUT_MS). */
   timeoutMs?: number;
+  /**
+   * The reply's changeSeq, and its beadsSeq and ordersSeq when present, raw
+   * (the cloud device sync validates them). Never sends anything itself.
+   */
+  onChangeSeq?(changeSeq: unknown, beadsSeq?: unknown, ordersSeq?: unknown): void;
+  /** The reply's channel advertisement fields, raw (any may be undefined), on every good reply. */
+  onAdvert?(advert: { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown }): void;
+  /** Told at each beat the configured server accepted, with the credential it used. */
+  onAccepted?(credential: string): void;
+  /** The reply's `sprintTexts` (raw), null when the read body has none (an older cloud: off). Not called when the body could not be read. */
+  onSprintTexts?(raw: unknown): void;
+  /** The sprint orders: the runs and the supervisors a beat names, and the `runs` of the reply (raw). */
+  orders?: HeartbeatOrders;
+  /** The sync does not run, so nothing here takes an order. True: it is switched off. A text: it is switched on, but its start failed, and why ('': it starts now). Asked only when there is no `orders`. */
+  syncOff?(): boolean | string;
+}
+
+export interface HeartbeatOrders {
+  heartbeat(): { runs?: unknown[]; supervisors?: unknown[]; left?: string[]; problems?: unknown[] };
+  runsHint(runs: unknown): void;
+  /** `tell` is called when what heartbeat() says may have changed. */
+  subscribe?(tell: () => void): void;
 }
 
 export interface HeartbeatHandle {
   stop(): void;
+  /** The cloud accepted this credential elsewhere: a beat that waits after a refusal of it is sent at once (keepTrying only). */
+  accepted(credential: string): void;
   /** Sends one heartbeat now; resolves when it is done. */
   beat(): Promise<void>;
+}
+
+/**
+ * False when the reply was redirected or its final URL has another origin
+ * than the configured server. A reply without a URL (a test double) counts
+ * as the server's.
+ */
+function fromConfiguredServer(response: Response, server: string): boolean {
+  if (response.redirected === true) return false;
+  const url = typeof response.url === 'string' ? response.url : '';
+  if (!url) return true;
+  try { return new URL(url).origin === new URL(server).origin; } catch { return false; }
 }
 
 /** Drops the reply body unread (frees the connection); never throws. */
@@ -356,15 +380,27 @@ async function discardBody(response: Response): Promise<void> {
   try { await response.body?.cancel(); } catch { /* already consumed or none */ }
 }
 
-/** The `ignored` list of a tolerant cloud's reply, or [] (any other field is ignored). */
-async function readIgnored(response: Response): Promise<string[]> {
+/**
+ * The reply fields the device reads, from one read of the body: the `ignored`
+ * list of a tolerant cloud ([] when absent) and changeSeq (raw). Any other
+ * field is ignored.
+ */
+type ReplyAdvert = { channels: unknown; wsUrl: unknown; pingIntervalSec: unknown };
+const NO_ADVERT: ReplyAdvert = { channels: undefined, wsUrl: undefined, pingIntervalSec: undefined };
+
+/** sprintTexts is undefined only when the body could not be read: a read body without it says off (null). */
+const EMPTY_REPLY = { ignored: [] as string[], memberOrdersIgnored: false, changeSeq: undefined, beadsSeq: undefined, ordersSeq: undefined, runs: undefined, advert: NO_ADVERT, sprintTexts: undefined };
+
+async function readReply(response: Response): Promise<{ ignored: string[]; memberOrdersIgnored: boolean; changeSeq: unknown; beadsSeq: unknown; ordersSeq: unknown; runs: unknown; advert: ReplyAdvert; sprintTexts: unknown }> {
   try {
-    if (typeof response.json !== 'function') return [];
+    if (typeof response.json !== 'function') return EMPTY_REPLY;
     const body = await response.json();
-    const ignored = body && typeof body === 'object' ? (body as { ignored?: unknown }).ignored : undefined;
-    return Array.isArray(ignored) ? ignored.filter((p): p is string => typeof p === 'string').slice(0, 10) : [];
+    if (!body || typeof body !== 'object') return EMPTY_REPLY;
+    const o = body as { ignored?: unknown; changeSeq?: unknown; beadsSeq?: unknown; ordersSeq?: unknown; runs?: unknown; channels?: unknown; wsUrl?: unknown; pingIntervalSec?: unknown; sprintTexts?: unknown };
+    const ignored = Array.isArray(o.ignored) ? o.ignored.filter((p): p is string => typeof p === 'string').slice(0, 10) : [];
+    return { ignored, memberOrdersIgnored: Array.isArray(o.ignored) && o.ignored.includes('facts.memberOrders'), changeSeq: o.changeSeq, beadsSeq: o.beadsSeq, ordersSeq: o.ordersSeq, runs: o.runs, advert: { channels: o.channels, wsUrl: o.wsUrl, pingIntervalSec: o.pingIntervalSec }, sprintTexts: o.sprintTexts ?? null };
   } catch {
-    return [];
+    return EMPTY_REPLY;
   }
 }
 
@@ -379,20 +415,37 @@ async function readIgnored(response: Response): Promise<string[]> {
  * (facts without llmProviders, no health), so the device
  * stays Connected; the full body is tried again after LEGACY_RETRY_MS.
  * Every other non-2xx is logged once per failure streak and retried on the
- * next interval. A 401/403 means the credential was revoked or replaced:
- * beats stop until a new join stores a different credential.
+ * next interval. A refusal of the credential (readRefusal: 401, or a 403
+ * "forbidden") means it was revoked or replaced: beats stop until a new join
+ * stores a different credential. With the cloud device sync on (keepTrying) the
+ * refusal may be a passing one, and the cloud calls a device offline that sends
+ * no beat: the same credential is tried again at growing intervals, and at once
+ * when the cloud accepted it elsewhere. One log line for the refusal, none per try.
+ *
+ * announce (the server loop): the first accepted beat, and the first one after
+ * a refused credential was replaced, is one log line, so the fleet log shows
+ * that the connection works. A recovery from any other failure has its own
+ * line; a beat that works as the one before logs nothing.
  */
-function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { value: boolean } } {
+function createBeat(deps: HeartbeatDeps, announce = false, keepTrying = false): { beat(): Promise<void>; accepted(credential: string): void; stopped: { value: boolean }; busy(): boolean; said(): string } {
   let lastSentFacts: string | null = null;
   let lastCredential: string | null = null;
   let refusedCredential: string | null = null;
+  let refusals = 0;
+  let refusedUntil = Infinity;
   let legacyUntil = 0;
   let lastIgnored = '';
   // The fallback line is logged when the outcome changes, not on every hourly retry.
   let fallbackLogged = false;
   const info = (msg: string) => (deps.logInfo ?? deps.log)(msg);
   let failing = false;
+  /** The next accepted beat is logged as the first one. */
+  let announceNext = announce;
   let inFlight = false;
+  /** The problems of the last beat, also when it was not accepted: the next regular beat has them again. */
+  let problemsSaid = '[]';
+  /** Set while replies come from another origin than the configured server (logged once per run). */
+  let foreignLogged = false;
   const stopped = { value: false };
   const now = () => (deps.now ? deps.now() : Date.now());
 
@@ -414,7 +467,7 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
   async function beat(): Promise<void> {
     if (stopped.value || inFlight) return;
     const creds = deps.readCredentials();
-    if (!creds || creds.credential === refusedCredential) return;
+    if (!creds || (creds.credential === refusedCredential && now() < refusedUntil)) return;
     if (creds.credential !== lastCredential) {
       lastCredential = creds.credential;
       lastSentFacts = null;
@@ -428,16 +481,33 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
       let health: DeviceHealth | undefined;
       try { health = deps.collectHealth ? await deps.collectHealth() : undefined; } catch { health = undefined; }
 
-      // The shape an older, strict cloud accepts: facts with no provider list, nothing else.
-      const legacyFacts = facts ? { ...facts, llmProviders: [] } : undefined;
+      let memberStatus: Record<string, CloudMemberStatus> | undefined;
+      try { memberStatus = deps.collectMemberStatus?.(creds.deviceId); } catch { memberStatus = undefined; }
+
+      // The shape an older, strict cloud accepts: facts with no provider list, no attributes and no member orders, nothing else.
+      const { attributes: _attributes, memberOrders: _memberOrders, ...basicFacts } = facts ?? {} as DeviceFacts;
+      const legacyFacts = facts ? { ...basicFacts, llmProviders: [] } : undefined;
       const legacyJson = legacyFacts ? JSON.stringify(legacyFacts) : null;
       const legacyBody = () => (legacyJson !== null && legacyJson !== lastSentFacts ? { facts: legacyFacts } : {});
 
+      let orders: ReturnType<HeartbeatOrders['heartbeat']> = {};
+      try {
+        const off = deps.orders ? false : deps.syncOff?.();
+        orders = deps.orders ? deps.orders.heartbeat() : off === undefined || off === false ? {}
+          : { supervisors: [], problems: off === true ? [{ code: 'device_sync_off' }] : off ? [{ code: 'device_sync_failed', message: off }] : [] };
+      } catch { /* a beat without them */ }
+      // Idle is never a guess: work that a sprint of an order left there may still run.
+      for (const id of orders.left ?? []) if (memberStatus?.[id] === 'idle') memberStatus = { ...memberStatus, [id]: 'unknown' };
+      problemsSaid = JSON.stringify(orders.problems ?? []);
+      if (facts && orders.supervisors) facts = { ...facts, supervisors: orders.supervisors };
       const factsJson = facts ? JSON.stringify(facts) : null;
       const sendFacts = factsJson !== null && factsJson !== lastSentFacts;
       const fullBody = {
         ...(sendFacts ? { facts } : {}),
         ...(health ? { health } : {}),
+        ...(orders.runs ? { runs: orders.runs } : {}),
+        ...(memberStatus ? { memberStatus } : {}),
+        ...(orders.problems?.length ? { problems: orders.problems } : {}),
       };
 
       let legacy = now() < legacyUntil;
@@ -470,10 +540,24 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
         fail(err?.message ?? String(err));
         return;
       }
-      if (response.status === 401 || response.status === 403) {
-        await discardBody(response);
+      // A redirected or foreign-origin reply is not the cloud's word: nothing
+      // in it is taken, not even a refusal of the credential.
+      const trusted = fromConfiguredServer(response, creds.server);
+      if (!trusted && !foreignLogged) {
+        foreignLogged = true;
+        deps.log('cloud heartbeat: the reply came from another address than the configured server (a redirect); its change marker and channel list are ignored');
+      }
+      if (trusted && (response.status === 401 || response.status === 403) && (await readRefusal(response)).credentialRefused) {
+        const again = refusedCredential === creds.credential;
+        refusals = again ? refusals + 1 : 1;
         refusedCredential = creds.credential;
-        deps.log(`cloud heartbeat stopped: the device credential was refused (${response.status}), so it was revoked, deleted or replaced. ${RECOVERY_HINT}`);
+        refusedUntil = keepTrying ? now() + Math.min(REFUSED_RETRY_MAX_MS, HEARTBEAT_INTERVAL_MS * 2 ** Math.min(refusals - 1, 10)) : Infinity;
+        announceNext = announce;
+        if (!again) {
+          deps.log(keepTrying
+            ? `cloud heartbeat: the device credential was refused (${response.status}); it is tried again at growing intervals. If it stays refused, it was revoked, deleted or replaced. ${RECOVERY_HINT}`
+            : `cloud heartbeat stopped: the device credential was refused (${response.status}), so it was revoked, deleted or replaced. ${RECOVERY_HINT}`);
+        }
         return;
       }
       if (!response.ok) {
@@ -481,20 +565,56 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
         fail(`HTTP ${response.status}`);
         return;
       }
-      const ignored = await readIgnored(response);
+      refusedCredential = null;
+      const { ignored, memberOrdersIgnored, changeSeq, beadsSeq, ordersSeq, runs, advert, sprintTexts } = await readReply(response);
+      // A reply that was redirected, or that came from another origin than
+      // the configured server, still counts as a beat, but its change marker
+      // and channel list (which name the socket the credential is sent to)
+      // are not taken.
+      if (trusted) {
+        foreignLogged = false;
+        try { deps.onAccepted?.(creds.credential); } catch { /* never fails the beat */ }
+        // Before the markers, which start the round that uses it.
+        if (runs !== undefined && deps.orders) { try { deps.orders.runsHint(runs); } catch { /* never fails the beat */ } }
+        if ((changeSeq !== undefined || beadsSeq !== undefined || ordersSeq !== undefined) && deps.onChangeSeq) {
+          try {
+            if (ordersSeq !== undefined) deps.onChangeSeq(changeSeq, beadsSeq, ordersSeq);
+            else if (beadsSeq !== undefined) deps.onChangeSeq(changeSeq, beadsSeq);
+            else deps.onChangeSeq(changeSeq);
+          } catch { /* never fails the beat */ }
+        }
+        if (deps.onAdvert) {
+          try { deps.onAdvert(advert); } catch { /* never fails the beat */ }
+        }
+        // A late answer to the credential of an earlier join is no word of this one.
+        if (sprintTexts !== undefined && deps.onSprintTexts && deps.readCredentials()?.credential === creds.credential) {
+          try { deps.onSprintTexts(sprintTexts); } catch { /* never fails the beat */ }
+        }
+      }
       const ignoredKey = ignored.join(',');
       if (!legacy) fallbackLogged = false;
-      if (ignoredKey && ignoredKey !== lastIgnored) info(`cloud heartbeat: the cloud ignored ${ignored.join(', ')}`);
+      if (ignoredKey && ignoredKey !== lastIgnored) info(`cloud heartbeat: the cloud ignored ${ignored.map(logSafe).join(', ')}`);
       lastIgnored = ignoredKey;
-      if (sentFacts !== null) lastSentFacts = sentFacts;
+      // Facts without them do not count as sent: they go with every beat until the cloud takes them.
+      if (memberOrdersIgnored) lastSentFacts = null;
+      else if (sentFacts !== null) lastSentFacts = sentFacts;
       if (failing) deps.log('cloud heartbeat recovered');
+      else if (announceNext) info(HEARTBEAT_CONNECTED_LINE);
       failing = false;
+      announceNext = false;
     } finally {
       inFlight = false;
     }
   }
 
-  return { beat, stopped };
+  /** The cloud accepted this credential elsewhere: a refusal of it here may have been a passing one. */
+  function accepted(credential: string): void {
+    if (!keepTrying || refusedCredential !== credential) return;
+    refusedUntil = 0;
+    void beat();
+  }
+
+  return { beat, accepted, stopped, busy: () => inFlight, said: () => problemsSaid };
 }
 
 /**
@@ -502,19 +622,38 @@ function createBeat(deps: HeartbeatDeps): { beat(): Promise<void>; stopped: { va
  * the server runs. Credentials are re-read on every tick, so a join done
  * while the server runs takes effect within one interval, no restart needed.
  * Never throws; see createBeat for the body and the failure handling.
+ * keepTrying: the cloud device sync runs here.
  */
-export function startDeviceHeartbeat(deps: HeartbeatDeps): HeartbeatHandle {
-  const { beat, stopped } = createBeat(deps);
+export function startDeviceHeartbeat(deps: HeartbeatDeps, keepTrying = false): HeartbeatHandle {
+  const { beat, accepted, stopped, busy, said } = createBeat(deps, true, keepTrying);
   const timer = deps.setInterval(() => { void beat(); }, HEARTBEAT_INTERVAL_MS);
   timer.unref?.();
 
+  // A change of the problems is told soon, not only with the next regular beat.
+  let lastSoon = -Infinity;
+  let soon: ReturnType<typeof setTimeout> | null = null;
+  function problemsChanged(): void {
+    if (stopped.value || soon) return;
+    try { if (JSON.stringify(deps.orders?.heartbeat().problems ?? []) === said()) return; } catch { return; }
+    const wait = Math.max(busy() ? 1000 : 0, lastSoon + PROBLEMS_SOON_MS - performance.now());
+    if (wait > 0) {
+      soon = setTimeout(() => { soon = null; problemsChanged(); }, wait);
+      soon.unref?.();
+      return;
+    }
+    lastSoon = performance.now();
+    void beat();
+  }
+  deps.orders?.subscribe?.(problemsChanged);
+
   function stop(): void {
     stopped.value = true;
+    if (soon) clearTimeout(soon);
     deps.clearInterval(timer);
   }
 
   void beat();
-  return { stop, beat };
+  return { stop, beat, accepted };
 }
 
 /** Sends one heartbeat and resolves when it is done (used right after join). Never throws. */
@@ -523,11 +662,21 @@ export async function sendHeartbeatOnce(deps: Omit<HeartbeatDeps, 'setInterval' 
   try { await beat(); } catch { /* never fails the caller */ }
 }
 
-export const realHeartbeatDeps = (log: (msg: string) => void): HeartbeatDeps => ({
+export const realHeartbeatDeps = (
+  log: (msg: string) => void,
+  onChangeSeq?: (changeSeq: unknown, beadsSeq?: unknown, ordersSeq?: unknown) => void,
+  onAdvert?: (advert: ReplyAdvert) => void,
+  orders?: HeartbeatOrders,
+): HeartbeatDeps => ({
+  ...(orders ? { orders } : {}),
+  ...(onChangeSeq ? { onChangeSeq } : {}),
+  ...(onAdvert ? { onAdvert } : {}),
   fetch: (...a) => globalThis.fetch(...a),
   readCredentials: readDeviceCredentials,
   collectFacts: collectHeartbeatFacts,
   collectHealth: createHealthSampler(),
+  collectMemberStatus,
+  syncOff: () => !cloudDeviceSyncSwitchOn(),
   log,
   setInterval: (fn, ms) => setInterval(fn, ms),
   clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),

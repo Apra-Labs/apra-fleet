@@ -125,6 +125,44 @@ update_argv() {
   UPDATE_ARGS=(install --force --llm "$llm" --skill "$skill" --workflows "$wf")
 }
 
+# --- apra-fleet on the user's PATH ---
+# The shell a user of this platform has; the installer is told by SHELL, as a terminal does.
+FI_SH=/bin/bash; [ -n "$IS_MAC" ] && FI_SH=/bin/zsh
+STARTUP_FILES=".bashrc .bash_profile .bash_login .profile .zshrc .zprofile .zshenv"
+# cand_run <id> <logname> args... : the candidate, with ~/.local/bin off PATH, so that it must edit a start-up file
+cand_run() {
+  local id="$1" name="$2" p; shift 2
+  p=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$HOME/.local/bin" | paste -sd: -)
+  run "$id" "$name" env PATH="$p" SHELL="$FI_SH" "$HOME/cand" "$@"
+}
+# A new shell gets nothing from this one: only what login gives it, and the start-up files.
+new_shell() { env -i HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" TERM=dumb "$@" < /dev/null; }
+# bash started by sshd reads .bashrc although it is not interactive: BASH_ENV does the same here.
+plain_path() { new_shell BASH_ENV="$HOME/.bashrc" "$FI_SH" -c 'echo "$PATH"' 2>/dev/null; }
+path_before() {
+  local f; mkdir -p "$HOME/fi-path-before"
+  for f in $STARTUP_FILES; do [ -e "$HOME/$f" ] && cp "$HOME/$f" "$HOME/fi-path-before/$f"; done
+  PLAIN_BEFORE=$(plain_path)
+  log "start-up files before: $(ls -A "$HOME/fi-path-before" | tr '\n' ' ')"
+}
+# path_steps <id interactive> <id login> <id not interactive> <id uninstall>
+path_steps() {
+  local find='command -v apra-fleet && apra-fleet --version' f diff="" n=0
+  run "$1" new-shell new_shell "$FI_SH" -i -c "$find"
+  rec "$1" "new $FI_SH -i: apra-fleet --version" "$RC" "$(key "$LOG" '/apra-fleet$')" "$(ver_of "$LOG")"
+  run "$2" new-login-shell new_shell "$FI_SH" -l -i -c "$find"
+  rec "$2" "new $FI_SH -li: apra-fleet --version" "$RC" "$(key "$LOG" '/apra-fleet$')" "$(ver_of "$LOG")"
+  if [ "$(plain_path)" = "$PLAIN_BEFORE" ]; then rec "$3" "$FI_SH -c 'echo \$PATH' before/after" 0 same; else rec "$3" "$FI_SH -c 'echo \$PATH' before/after" 1 changed; fi
+  run "$4" uninstall "$AF" uninstall --yes --force
+  if [ -e "$HOME/.local/bin/apra-fleet" ] || [ -L "$HOME/.local/bin/apra-fleet" ]; then diff=" link"; n=1; fi
+  for f in $STARTUP_FILES; do
+    if [ -e "$HOME/fi-path-before/$f" ]; then cmp -s "$HOME/$f" "$HOME/fi-path-before/$f" || { diff="$diff $f"; n=$((n+1)); }
+    # A start-up file made by the installer stays, but empty.
+    elif [ -s "$HOME/$f" ]; then diff="$diff $f"; n=$((n+1)); fi
+  done
+  rec "$4" "apra-fleet uninstall --yes --force; compare link and start-up files" "$n" "left behind:${diff:- nothing}" "uninstall exit $RC"
+}
+
 log "pass $PASS start; whoami=$(whoami) HOME=$HOME"
 : > "$RES"
 cd "$HOME" || exit 1
@@ -136,13 +174,15 @@ A)
   command -v node > /dev/null 2>&1; rec A02 "command -v node" "$?" "$(command -v node || echo 'node not on PATH')"
   run A03 install-default "$HOME/cand" install; rec A03 "cand install" "$RC" "$(key "$LOG" 'fleet-se requires' '^Error')"
   if [ -e "$HOME/.apra-fleet" ]; then rec A04 "test ! -e ~/.apra-fleet" 1 "present: $(ls -A "$HOME/.apra-fleet" | tr '\n' ' ')"; else rec A04 "test ! -e ~/.apra-fleet" 0 "~/.apra-fleet absent"; fi
-  run A05 install-none "$HOME/cand" install --workflows none; INSTALL_LOG=$LOG
+  path_before
+  cand_run A05 install-none install --workflows none; INSTALL_LOG=$LOG
   rec A05 "cand install --workflows none" "$RC" "$(key "$LOG" 'installed successfully' 'systemd' '^Error')"
   svc_step A06 apra-fleet
   health_step A07
   http GET /ui; rec A08 "GET /ui" "$CODE" "$(grep -o -m1 'id="root"' "$BODY" || head -c 120 "$BODY")"
   http GET /api/fleet/members; rec A09 "GET /api/fleet/members (no credential)" "$CODE" "$(head -c 160 "$BODY")"
   run A10 status "$AF" status; rec A10 "apra-fleet status" "$RC" "$(key "$LOG" 'State:')"
+  path_steps A11 A12 A13 A14
   ;;
 B)
   prep_bin "$CAND" "$HOME/cand"
@@ -181,6 +221,7 @@ U)
   install_node U01
   prep_bin "$BASE" "$HOME/base"; prep_bin "$CAND" "$HOME/cand"
   run U02 base-version "$HOME/base" --version; rec U02 "base --version" "$RC" "$(head -n1 "$LOG")" "$(ver_of "$LOG")"
+  path_before
   run U03 base-install "$HOME/base" install; INSTALL_LOG=$LOG
   rec U03 "base install" "$RC" "$(key "$LOG" 'installed successfully' 'systemd' '^Error')"
   health_step U04
@@ -191,7 +232,7 @@ U)
   members_have_dummy; m=$?; secret_has_dummy; s=$?
   rec U07 "registry.json has fi-dummy; secret --list has fi_dummy_secret" "$((m + s))" "member=$([ $m = 0 ] && echo yes || echo no) secret=$([ $s = 0 ] && echo yes || echo no) fleet.key=$KEY_BEFORE"
   run U08 cand-version "$HOME/cand" --version; rec U08 "cand --version" "$RC" "$(head -n1 "$LOG")" "$(ver_of "$LOG")"
-  run U09 upgrade "$HOME/cand" install --force; INSTALL_LOG=$LOG
+  cand_run U09 upgrade install --force; INSTALL_LOG=$LOG
   rec U09 "cand install --force" "$RC" "$(key "$LOG" 'installed successfully' 'NOT running' 'systemd' '^Error')"
   health_step U10
   run U11 installed-version "$AF" --version; rec U11 "~/.apra-fleet/bin/apra-fleet --version" "$RC" "$(head -n1 "$LOG")" "$(ver_of "$LOG")"
@@ -203,11 +244,13 @@ U)
   svc_step U15 apra-fleet
   run U16 status "$AF" status; rec U16 "apra-fleet status" "$RC" "$(key "$LOG" 'State:')"
   run U17 update-check "$AF" update --check; rec U17 "apra-fleet update --check" "$RC" "$(key "$LOG" 'up to date' 'Update' 'Error')"
+  path_steps U18 U19 U20 U21
   ;;
 U2)
   # Since v0.4.3 a no-Node user holds a core-only install (--workflows none).
   prep_bin "$BASE" "$HOME/base"; prep_bin "$CAND" "$HOME/cand"
   run V01 base-version "$HOME/base" --version; rec V01 "base --version" "$RC" "$(head -n1 "$LOG")" "$(ver_of "$LOG")"
+  path_before
   run V02 base-install "$HOME/base" install --workflows none; INSTALL_LOG=$LOG
   rec V02 "base install --workflows none (no node)" "$RC" "$(key "$LOG" 'installed successfully' 'systemd' '^Error')"
   health_step V03
@@ -220,13 +263,14 @@ U2)
   rec V06 "cand install --force (no node)" "$RC" "$(key "$LOG" 'fleet-se requires' '^Error')"
   MANUAL_NOTE=""; http GET /health; rec V07 "GET /health" "$CODE" "$(head -c 200 "$BODY")" "$(ver_of "$BODY")"
   update_argv
-  run V08 update-argv-nonode "$HOME/cand" "${UPDATE_ARGS[@]}"; INSTALL_LOG=$LOG
+  cand_run V08 update-argv-nonode "${UPDATE_ARGS[@]}"; INSTALL_LOG=$LOG
   rec V08 "cand ${UPDATE_ARGS[*]} (no node)" "$RC" "$(key "$LOG" 'installed successfully' 'NOT running' 'systemd' '^Error')" "--workflows ${UPDATE_ARGS[7]}"
   health_step V09
   members_have_dummy; m=$?; secret_has_dummy; s=$?
   rec V10 "registry.json fi-dummy + secret --list fi_dummy_secret" "$((m + s))" "member=$([ $m = 0 ] && echo yes || echo no) secret=$([ $s = 0 ] && echo yes || echo no)"
   svc_step V11 apra-fleet
   run V12 status "$AF" status; rec V12 "apra-fleet status" "$RC" "$(key "$LOG" 'State:')"
+  path_steps V13 V14 V15 V16
   ;;
 *) log "unknown pass $PASS"; exit 2 ;;
 esac
