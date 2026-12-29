@@ -117,9 +117,10 @@ chmod +x apra-fleet-installer-linux-arm64 && ./apra-fleet-installer-linux-arm64
 | `~/.claude/skills/fleet/` | Fleet skill (MCP tool docs for Claude) |
 | `~/.claude/skills/pm/` | PM orchestration skill |
 | `~/.claude/skills/pm/cost.js` | CJS module with sprint cost functions, shipped with the PM skill (all providers with PM) |
+| `~/.claude/skills/fleet-kb/` | KB usage guide (all providers, same gating as fleet-sprint-cli; on Claude only when the fleet-kb plugin was not installed, since the plugin carries it as `/fleet-kb:kb`) |
 | `~/.claude/skills/fleet-sprint-cli/` | How to launch `apra-fleet workflow fleet-sprint` -- flag contract, preconditions, detached launch (all providers) |
 | `~/.claude/agents/` | PM role-agent files (planner, doer, reviewer, etc.), plus `schemas/` and `_shared/` -- written whenever PM is installed and the provider has an agents directory (not copilot). Codex gets them in `~/.codex/agents/` as Codex custom agents: each role is a `<role>.toml` file (`name`, `description`, `developer_instructions`) |
-| `~/.apra-fleet/claude-plugins/` | Local Claude Code plugin marketplace `apra-fleet-local` holding the fleet-status mod (Claude only; see below) |
+| `~/.apra-fleet/claude-plugins/` | Local Claude Code plugin marketplace `apra-fleet-local` holding the fleet-status mod and the fleet-kb plugin (Claude only; see below) |
 
 For other providers, these are written to that provider's skill/config directories. For example, for Antigravity (`agy`), settings are written to `~/.gemini/antigravity-cli/settings.json`, and hooks / MCP configs are merged into `~/.gemini/config/hooks.json` and `~/.gemini/config/mcp_config.json`. These configure the agy CLI you run the orchestrator in; agy members get their grants in their own agy project instead (see [Antigravity (agy) provider](agy-provider.md)).
 
@@ -299,9 +300,103 @@ For every provider, install never overwrites a statusLine you configured
 yourself: it only writes (or replaces) the entry that runs apra-fleet's own
 `fleet-statusline.sh`, and otherwise prints that your statusLine was kept.
 `apra-fleet uninstall` runs `claude plugin uninstall
-fleet-status@apra-fleet-local --scope user` and `claude plugin marketplace
+fleet-status@apra-fleet-local --scope user`, `claude plugin uninstall
+fleet-kb@apra-fleet-local --scope user` and `claude plugin marketplace
 remove apra-fleet-local` (best-effort), then deletes
 `~/.apra-fleet/claude-plugins/`.
+
+### The fleet-kb plugin (Claude Code)
+
+The same marketplace carries **fleet-kb**
+([plugins/claude-code/fleet-kb](../plugins/claude-code/fleet-kb/README.md)):
+a SessionStart hook that tells each interactive session its KB scope
+(its repository) on an install with a KB config, and a `/fleet-kb:kb`
+skill. Without a KB config (see below) the hook prints nothing, unless
+`FLEET_KB_HOOK=scope-only` asks for the scope line. After the mod installs, install runs:
+
+```bash
+claude plugin install fleet-kb@apra-fleet-local --scope user
+```
+
+The hook runs with node. Install writes the absolute path of that node into
+the installed `hooks/hooks.json` (the node apra-fleet runs on for an npm
+install, the node found on PATH for a single-executable build), so a session
+whose PATH has no node still runs it. On Windows the path is written unquoted,
+as its 8.3 short form when it has a space, so sh, Git Bash, PowerShell and
+cmd.exe all run it; with no short form install says so and writes a bare
+`node`. When the stored path is gone because node moved, the hook uses the
+`node` on PATH on Linux and macOS; on Windows it prints nothing. Either way it
+exits 0 (in `cmd` it exits 1), so sessions show no hook error; reinstall to store the new path.
+A single-executable build skips fleet-kb when Node.js is not on PATH
+(an update keeps the path an earlier install wrote).
+Its outcome is its own: a failure never affects the mod or the statusLine. The
+summary shows `Claude KB: fleet-kb installed` or `skipped: <reason>`.
+
+A copy of fleet-kb is also in the public Apra Labs plugin marketplace
+(`fleet-kb@apra`). Claude Code loads only one plugin of a given name, the one
+enabled first, so a leftover marketplace copy would keep running instead of
+this one. When Claude's user settings list `fleet-kb@apra`, install runs
+`claude plugin uninstall fleet-kb@apra --scope user` after
+fleet-kb@apra-fleet-local installs. A failure is printed with the command to
+run by hand and never fails the install. The marketplace copy printed the KB
+usage rules in every session; here the server sends them, and only when a KB
+config exists (see below). So when `fleet-kb@apra` was enabled and there is no
+KB config, install writes an empty one (`{}`, mode 0600). It sets nothing: the
+local KB stays in use, and `kb-setup --keep` treats it as no config. From then
+on every client connected to this install gets the rules, not only Claude
+Code, at about 500 tokens per session. A `[!] Your KB usage rules ... are kept`
+note at the end of the install output says so, with the full path of the empty
+file that stops them in every client (`usage-rules-off`, see below). When
+the install had no console (`apra-fleet update`) or stopped early, the next
+`apra-fleet status`, `start`, `stop` or `update` on a console prints that note
+once, if it is still true. An existing config is never changed. When `FLEET_KB_HOOK` or
+`APRA_FLEET_KB_RULES` had turned the rules off (in the environment, or in the
+`env` block of Claude's settings), or `fleet-kb@apra` was disabled, install
+turns them off in the server too. The two copies are kept identical
+apart from the interim note. A fingerprint test in the plugin pins this copy's
+content, so any change to it must update the pin, and the same change (and pin)
+goes to the marketplace copy; the test does not read the other copy.
+
+### KB usage rules for every client
+
+The rules are sent to every client, not only Claude Code. Whether the model sees them depends on
+the client: Claude Code shows MCP server instructions to the model; the Antigravity CLI does not,
+so a hook gives them there (item 4); for Codex, Copilot and OpenCode it is not verified.
+
+1. **MCP server instructions.** The apra-fleet MCP server sends the KB usage rules as the MCP
+   `instructions` of each full-scope session (the operator's own interactive or orchestrator
+   session, over HTTP or stdio), under 2,000 characters and naming no client, when this install
+   has a KB config (`~/.apra-fleet/data/knowledge/config.json`, written by `kb_setup`,
+   `apra-fleet kb profile` or `apra-fleet kb embedding`, or by install as above). Without one no rules are sent, so a
+   machine that never set up a KB is not told to use it; HTTP sessions check per session, the
+   stdio server at start. Member sessions --
+   every session fleet dispatches with `execute_prompt`, sprint roles included, connects with a
+   member token or `?member=` -- get none: their prompts carry their own KB procedure. An
+   interactive session on a machine whose MCP entry is a member entry gets none either. The text
+   is generated from the plugin's `serverInstructions()` by
+   `node scripts/gen-kb-usage-instructions.mjs` into
+   `src/services/knowledge/kb-usage-instructions.generated.ts`;
+   `tests/kb-usage-instructions.test.ts` fails when it is stale.
+   **To stop the rules** for every client, create an empty file `usage-rules-off` next to that
+   `config.json`. To get them back, first remove the switch that turned them off, if there is one
+   (`FLEET_KB_HOOK`, `APRA_FLEET_KB_RULES`, or a disabled `fleet-kb@apra`), then delete the file:
+   while the switch is set, the next install writes the file again. New sessions follow it (the stdio server reads it at
+   start). The KB itself keeps working. The hook's switches, such as `FLEET_KB_HOOK`, do not reach
+   the server on their own; the next `apra-fleet install` carries them over.
+2. **No duplicates in Claude Code.** When this build's fleet-kb plugin is installed, its hook
+   prints the session's KB scope (and any interim-copy notice) but not the rules, which the
+   server already sent.
+3. **The `fleet-kb` skill** is installed for every provider (see the table above).
+4. **Antigravity CLI (agy).** agy has a SessionStart hook event and fleet already writes agy's
+   global `~/.gemini/config/hooks.json`, so `install --llm agy` adds a hook named
+   `apra-fleet-kb` there that runs `~/.apra-fleet/hooks/fleet-kb-session-start.mjs --format=agy`
+   (the plugin's hook script) with the same node path as the Claude hook. It gives each agy
+   session its KB scope and the rules (the scope only while `usage-rules-off` exists), and nothing on
+   an install with no KB config or in a session fleet dispatched: fleet starts agy with
+   `APRA_FLEET_DISPATCHED=1`, which the hook reads. agy writes the server instructions to a file and shows the model
+   only a pointer to it, so the hook is what brings the rules to the model. A single-executable build skips it when Node.js is not on PATH, and
+   `apra-fleet uninstall` removes it. Codex, Copilot and OpenCode
+   get no session-start hook.
 
 ## Install for other providers (Antigravity, Codex, Copilot, OpenCode)
 
@@ -368,7 +463,7 @@ are written and how permission denials are reported is described in
 
 The built-in uninstall command surgically removes MCP registration,
 permissions, hooks, status line (only apra-fleet's own entry), the
-fleet-status Claude Code mod and its `~/.apra-fleet/claude-plugins/`
+fleet-status Claude Code mod, the fleet-kb plugin and their `~/.apra-fleet/claude-plugins/`
 marketplace, skill directories, and PM agent files
 (`~/.claude/agents/`, or the equivalent provider directory) without touching
 your other settings:

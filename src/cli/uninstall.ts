@@ -10,6 +10,7 @@ import type { LlmProvider } from '../types.js';
 import { agentInstallRecordPath, isApraFleetRunning, loadAgentAssets } from './install.js';
 import { installedAgentRelPath } from './agent-transform.js';
 import { getServiceManager } from '../services/service-manager/index.js';
+import { clearKbRulesNotes } from '../services/knowledge/kb-rules-notice.js';
 import {
   SUPERVISOR_WINDOWS_TASK_NAME,
   cleanupSupervisorService,
@@ -65,7 +66,7 @@ function run(cmd: string, opts?: Record<string, unknown>): void {
   execSync(cmd, { stdio: 'inherit', windowsHide: true, ...shellOpt, ...opts });
 }
 
-function cleanupSettings(paths: ProviderInstallConfig, dryRun: boolean): boolean {
+export function cleanupSettings(paths: ProviderInstallConfig, dryRun: boolean): boolean {
   const providerKey = paths.name === 'Antigravity' ? 'agy' : (paths.name.toLowerCase() as LlmProvider);
   const settings = readConfig(paths);
   let changed = false;
@@ -151,8 +152,15 @@ function cleanupSettings(paths: ProviderInstallConfig, dryRun: boolean): boolean
             }
           }
         }
+        // The fleet-kb SessionStart hook is its own top-level hook name.
+        if (hooksConfig['apra-fleet-kb'] !== undefined) {
+          console.log('  - Removing the fleet-kb SessionStart hook (apra-fleet-kb) from hooks.json');
+          if (!dryRun) delete hooksConfig['apra-fleet-kb'];
+          hooksChanged = true;
+          changed = true;
+        }
         if (hooksChanged && !dryRun) {
-          hooksConfig.hooks = hooksObj;
+          if (hooksConfig.hooks !== undefined || Object.keys(hooksObj).length > 0) hooksConfig.hooks = hooksObj;
           fs.writeFileSync(hooksFile, JSON.stringify(hooksConfig, null, 2) + '\n');
         }
       } catch {}
@@ -919,6 +927,13 @@ Options:
         if (!dryRun) fs.rmSync(supervisorSkillDir, { recursive: true, force: true });
         anythingRemoved = true;
       }
+      // fleet-kb skill (KB usage guide) -- same provider-agnostic install/removal.
+      const kbSkillDir = path.join(paths.configDir, 'skills', 'fleet-kb');
+      if (fs.existsSync(kbSkillDir)) {
+        console.log(`  - Removing fleet-kb skill: ${kbSkillDir}`);
+        if (!dryRun) fs.rmSync(kbSkillDir, { recursive: true, force: true });
+        anythingRemoved = true;
+      }
       // fleet-gateway-setup skill -- same provider-agnostic install/removal.
       const gatewaySkillDir = path.join(paths.configDir, 'skills', 'fleet-gateway-setup');
       if (fs.existsSync(gatewaySkillDir)) {
@@ -1011,6 +1026,7 @@ Options:
     }
     // Note: we don't remove FLEET_BASE/data to preserve logs/registry if user reinstalls.
     // But we should remove the install-config.json if it was a full uninstall.
+    clearKbRulesNotes(); // about rules that nothing sends any more
     const configPath = path.join(FLEET_BASE, 'data', 'install-config.json');
     if (fs.existsSync(configPath)) {
       try { fs.unlinkSync(configPath); } catch (e) { removalFailures.push({ path: configPath, error: e }); }

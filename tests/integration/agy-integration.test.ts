@@ -242,7 +242,7 @@ describe('AGY Integration Suite (agy-integration-tests)', () => {
       });
       expect(cmd).toContain('--add-dir "/home/user/my repo"');
       // The cd is retained so relative paths the agent builds still resolve.
-      expect(cmd.startsWith('cd "/home/user/my repo" && agy ')).toBe(true);
+      expect(cmd.startsWith('cd "/home/user/my repo" && APRA_FLEET_DISPATCHED=1 agy ')).toBe(true);
     });
   });
 

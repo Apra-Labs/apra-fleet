@@ -82,9 +82,15 @@ describe('gen-sea-config.mjs -- generated SEA manifest', () => {
   // (install.ts buildDevManifest) exactly, so the SEA binary and a dev/npm
   // install lay out the same plugin -- and never ship the authoring-only
   // generated type stubs, tests, or tsconfig.
-  it('claudePlugins section ships the fleet-status mod runtime files, same as the dev manifest', async () => {
+  it('claudePlugins section ships the fleet-status and fleet-kb runtime files, same as the dev manifest', async () => {
     const seaSection = (manifest as unknown as { claudePlugins: Record<string, string> }).claudePlugins;
     expect(Object.keys(seaSection).sort()).toEqual([
+      'fleet-kb/.claude-plugin/plugin.json',
+      'fleet-kb/LICENSE',
+      'fleet-kb/README.md',
+      'fleet-kb/hooks/hooks.json',
+      'fleet-kb/hooks/session-start.mjs',
+      'fleet-kb/skills/kb/SKILL.md',
       'fleet-status/.claude-plugin/plugin.json',
       'fleet-status/hooks/hooks.json',
       'fleet-status/hooks/register.tsx',
