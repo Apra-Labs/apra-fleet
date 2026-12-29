@@ -575,9 +575,6 @@ third-party verticals.
 | Cross-shell command construction for member-bound commands | [docs/cross-shell-command-construction.md](docs/cross-shell-command-construction.md) |
 | Knowledge Layer (setup, usage, provider swap) | [docs/knowledge-layer.md](docs/knowledge-layer.md) |
 | Code intelligence provider abstraction | [docs/code-intelligence-providers.md](docs/code-intelligence-providers.md) |
-| Hub-spoke cloud migration plan (historical; see tier-3 ownership ADR) | [docs/hub-spoke-master-plan.md](docs/hub-spoke-master-plan.md) |
-| Tier-3 ownership decision (fleet-dashboard vs `src/hub-service/`) | [docs/adr-tier3-ownership.md](docs/adr-tier3-ownership.md) |
-| Shared hub/dashboard API contract package | [packages/fleet-api-contract/README.md](packages/fleet-api-contract/README.md) |
 | Workflow engine internals (`agent()`/`parallel()`/`pipeline()`, journal, budget, pause/resume) | [packages/apra-fleet-workflow/docs/apra-fleet-workflow-architecture.md](packages/apra-fleet-workflow/docs/apra-fleet-workflow-architecture.md) |
 | Cooperative workflow pause/resume (engine, viewer, supervisor, fleet-sprint) | [docs/features/workflow-pause-resume.md](docs/features/workflow-pause-resume.md) |
 | Sprint run summary (`GET /state?summary=1`, published once per state, pulled by supervisor rows) | [docs/sprint-run-summary.md](docs/sprint-run-summary.md) |
@@ -1204,7 +1201,7 @@ which skills are installed, uninstalling, and self-updating.
 ## Quick install
 
 Installation is the default action of the downloaded installer -- just run it with no arguments
-(or double-click it on Windows). The installed `apra-fleet` run with no arguments shows a short
+(or double-click it on Windows). The installed binary run with no arguments shows a short
 help instead; `apra-fleet help --all` lists everything. To install again from it, run
 `apra-fleet install`.
 
@@ -3579,7 +3576,7 @@ The returned agent object has the fresh public IP. All subsequent SSH calls use 
 
 The idle manager runs in the background and checks all cloud members every 60 seconds.
 
-It stops only the EC2 instances of members registered with cloud settings. It never stops the apra-fleet server it runs in, so a device joined to a cloud workspace (`apra-fleet join`) stays up and keeps its heartbeat.
+It stops only the EC2 instances of members registered with cloud settings. It never stops the apra-fleet server it runs in.
 
 **Stop conditions (all must be true):**
 1. Member has been idle longer than `cloud_idle_timeout_min` (per-agent) or the global fallback
@@ -4739,11 +4736,6 @@ Extrapolating from what the architecture is clearly reaching toward:
 
 ## Long-term (3-12+ months)
 
-- **Hosted fleet / fleet-as-a-service on the hub-spoke foundation.** Once
-  spoke mode and dashboard RBAC exist, a managed hub is mostly an ops
-  problem, not an architecture problem. Multi-fleet federation
-  (hub-of-hubs) is the step after, and should stay speculative until at
-  least two independent hubs exist in practice.
 - **Workflows beyond software engineering.** The README already markets
   "any domain" (retail replenishment, logistics exceptions, intake
   triage); making that true requires the mid-term items first: a proven

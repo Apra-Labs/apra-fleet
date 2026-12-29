@@ -144,11 +144,6 @@ Extrapolating from what the architecture is clearly reaching toward:
 
 ## Long-term (3-12+ months)
 
-- **Hosted fleet / fleet-as-a-service on the hub-spoke foundation.** Once
-  spoke mode and dashboard RBAC exist, a managed hub is mostly an ops
-  problem, not an architecture problem. Multi-fleet federation
-  (hub-of-hubs) is the step after, and should stay speculative until at
-  least two independent hubs exist in practice.
 - **Workflows beyond software engineering.** The README already markets
   "any domain" (retail replenishment, logistics exceptions, intake
   triage); making that true requires the mid-term items first: a proven

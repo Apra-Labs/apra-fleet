@@ -193,7 +193,7 @@ export function fullHelp(serverVersion: string): string {
     '',
     'Help and version:',
     ...formLines([
-      ['', 'The installed apra-fleet shows the short help; the downloaded installer installs'],
+      ['', 'The installed binary shows the short help; the downloaded installer installs'],
       ['--llm <provider> | --skill <s> | --no-skill | --force', 'Short for install with that option'],
       ['help', 'Show the short help (also --help, -h)'],
       ['help <command>', "Show the help of one command (also '<command> --help')"],
