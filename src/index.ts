@@ -65,10 +65,6 @@ if (arg === 'install') {
     .then(m => m.runCloud(process.argv.slice(3)))
     .then(code => { process.exitCode = code; })
     .catch(err => { logError('cli', `Cloud settings failed: ${err.message}`); process.exit(1); });
-} else if (arg === 'spoke') {
-  import('./cli/spoke.js')
-    .then(m => m.runSpokeCli(process.argv.slice(3)))
-    .catch(err => { logError('cli', `Spoke failed: ${err.message}`); process.exit(1); });
 } else if (arg === 'update') {
   const rest = process.argv.slice(3);
   if (rest.includes('--help') || rest.includes('-h')) {

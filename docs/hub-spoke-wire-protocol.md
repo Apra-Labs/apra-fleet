@@ -10,9 +10,9 @@
 # Hub-Spoke Wire Protocol Design
 
 Status: design document, 2026-07-04. Answers docs/hub-spoke-master-plan.md
-section 11, beads item 1 (apra-fleet-us9.1). Scope: the outbound channel each
-machine's apra-fleet.exe (tier 2, the spoke) maintains to fleet.apralabs.com
-(tier 3, the hub). Does NOT cover the tier-1 <-> tier-2 localhost MCP transport
+section 11, beads item 1 (apra-fleet-us9.1). No apra-fleet command opens this
+channel. Scope: the outbound channel between each machine's apra-fleet.exe
+(tier 2, the spoke) and fleet.apralabs.com (tier 3, the hub). Does NOT cover the tier-1 <-> tier-2 localhost MCP transport
 (that is `src/services/http-transport.ts`, unchanged by this document) or the
 persistence backend (that is the ADR, apra-fleet-us9.3).
 

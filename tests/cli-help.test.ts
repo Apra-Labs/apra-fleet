@@ -204,6 +204,18 @@ describe('the help texts', () => {
     for (const t of texts) expect(t).not.toMatch(/\b(join|cloud|spoke)\b/i);
   });
 
+  it('spoke is an unknown command, and nothing in src imports its code', () => {
+    for (const args of [['spoke'], ['spoke', 'some-id'], ['spoke', '--help'], ['help', 'spoke']]) {
+      const r = cli(args);
+      expect([r.status, r.stdout, r.stderr.trimEnd()], args.join(' ')).toEqual([1, '', "Error: unknown command 'spoke'\n\nRun 'apra-fleet --help' for usage."]);
+    }
+    const src = path.join(ROOT, 'src');
+    const importers = fs.readdirSync(src, { recursive: true, encoding: 'utf8' }).filter(f => f.endsWith('.ts'))
+      .filter(f => /['"`][^'"`\n]*\/(spoke|relay-executor)\.js['"`]/.test(fs.readFileSync(path.join(src, f), 'utf8')))
+      .map(f => f.replace(/\\/g, '/'));
+    expect(importers).toEqual(['cli/spoke.ts']); // it imports relay-executor
+  });
+
   it('help forms: same text as --help, errors for an unknown command', () => {
     const run = (...a: string[]) => { const { status, stdout, stderr } = cli(a); return { status, stdout, stderr }; };
     expect(run('help')).toEqual(run('--help'));

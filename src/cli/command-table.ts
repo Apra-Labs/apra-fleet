@@ -158,9 +158,7 @@ const MORE_GROUPS: readonly Group[] = [
 ];
 
 /** They work and have their own --help, but no help text and no suggestion names them. */
-export const HIDDEN_COMMANDS: readonly string[] = ['join', 'cloud', 'spoke'];
-const SPOKE_HELP = `Usage: apra-fleet spoke <origin-member-id>
-  <origin-member-id>: the hub member this machine acts as when originating relayed requests.`;
+export const HIDDEN_COMMANDS: readonly string[] = ['join', 'cloud'];
 
 /** `secrets` is another spelling of `secret`. */
 export function canonicalCommand(name: string): string {
@@ -302,7 +300,6 @@ export function earlyAnswer(args: readonly string[], serverVersion: string): Ear
     const sub = KB_COMMANDS.find(c => c.name === rest[0]);
     return sub?.help && wantsHelp(rest.slice(1), sub.help) ? { out: commandHelp(sub, 'apra-fleet kb '), code: 0 } : null;
   }
-  if (command === 'spoke') return wantsHelp(rest) ? { out: SPOKE_HELP, code: 0 } : null;
   // --stdio and --transport are the old spelling of `run`.
   const name = command === '--stdio' || command === '--transport' ? 'run' : command;
   const found = PUBLIC_COMMANDS.find(c => c.name === name);

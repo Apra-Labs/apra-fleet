@@ -1,5 +1,9 @@
 /**
- * `apra-fleet spoke` (apra-fleet-jfn): runs this machine as an outbound
+ * NOT CONNECTED TO ANY COMMAND: kept as a reference. It carries out the
+ * commands it receives without checking a signature, so it must not be
+ * connected as it is. tests/cli-help.test.ts fails when src imports it.
+ *
+ * Spoke mode (apra-fleet-jfn): runs this machine as an outbound
  * hub-connected spoke, composing the pieces built across
  * apra-fleet-us9.6/us9.7/us9.12 into one running process:
  *  - hub-client.ts: the outbound SSE connection, presence, heartbeat.

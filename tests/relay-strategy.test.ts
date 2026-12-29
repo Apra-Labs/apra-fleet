@@ -37,10 +37,10 @@ describe('getStrategy dispatch', () => {
 describe('RelayStrategy', () => {
   afterEach(() => setRelayContext(null));
 
-  it('throws a clear error when no relay context is configured (not running in spoke mode)', async () => {
+  it('throws a clear error when no relay context is configured (no command opens one)', async () => {
     setRelayContext(null);
     const strategy = new RelayStrategy(makeRelayAgent());
-    await expect(strategy.execCommand('ls')).rejects.toThrow(/not running in spoke mode/);
+    await expect(strategy.execCommand('ls')).rejects.toThrow(/reached through a relay connection, which this version of apra-fleet does not open/);
   });
 
   it('throws a clear error when the agent has no relayMemberId configured', async () => {
@@ -171,7 +171,7 @@ describe('RelayStrategy', () => {
 
   it('transferFiles (apra-fleet-8yn) requires a relay context, same as execCommand', async () => {
     const strategy = new RelayStrategy(makeRelayAgent());
-    await expect(strategy.transferFiles(['a'])).rejects.toThrow(/not running in spoke mode/);
+    await expect(strategy.transferFiles(['a'])).rejects.toThrow(/reached through a relay connection, which this version of apra-fleet does not open/);
   });
 
   it('transferFiles reports success for each file sent, and per-file failure without throwing', async () => {
