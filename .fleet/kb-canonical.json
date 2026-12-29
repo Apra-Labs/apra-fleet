@@ -79,7 +79,7 @@
       "id": "252f47de-fa7b-4eba-bd6e-8a4a52cb8ca5",
       "type": "knowledge",
       "title": "Bumping the pinned bd version: change every pin site, not only src/cli/beads-pin.ts",
-      "summary": "Find every copy with git grep -nE '@beads/bd@[0-9]|BEADS_REQ' and change them together with BEADS_VERSION in src/cli/beads-pin.ts and the engine copy in fleet-sprint/tool-version-pin.mjs (dolt-settle.test.mjs fails if that one differs). tests/apra-pm-beads-pin.test.ts fails on a stale specifier or BEADS_REQ in tracked scripts, sources, workflows and docs. At sprint start verifyPinnedToolVersions checks every member before any beads set-up or pull: a bd off the pinned major.minor throws VERSION_MISMATCH, a missing bd MISSING_TOOL.",
+      "summary": "Change BEADS_VERSION in src/cli/beads-pin.ts, every pin that git grep -nE '@beads/bd@[0-9]|BEADS_REQ' finds (it includes the engine copy in fleet-sprint/tool-version-pin.mjs; leave apra-pm/docs/beads-1.1.0-migration.md alone), and item B05 (title and keyline) in tests/integration/fresh-install/checklist.json, which that grep misses. tests/apra-pm-beads-pin.test.ts fails on a stale one, dolt-settle.test.mjs on a differing engine copy. At sprint start verifyPinnedToolVersions checks every member before any beads set-up or pull: a bd off the pinned major.minor throws VERSION_MISMATCH, a missing bd MISSING_TOOL.",
       "symbols": [
         "BEADS_VERSION",
         "verifyPinnedToolVersions",
@@ -90,7 +90,8 @@
         "src/cli/beads-pin.ts",
         "packages/apra-fleet-se/fleet-sprint/tool-version-pin.mjs",
         "tests/apra-pm-beads-pin.test.ts",
-        "packages/apra-fleet-se/apra-pm/install.mjs"
+        "packages/apra-fleet-se/apra-pm/install.mjs",
+        "tests/integration/fresh-install/checklist.json"
       ],
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-29T16:40:31.859Z",
@@ -98,14 +99,15 @@
         "packages/apra-fleet-se/apra-pm/install.mjs": "d3218733a53080933ef25dfdad49a0c423d29738",
         "packages/apra-fleet-se/fleet-sprint/tool-version-pin.mjs": "27e415395dba0cebd928ca9197aee7ec9c6fcaad",
         "src/cli/beads-pin.ts": "469cff148fcbce33b2bd1eca0dd8f2e343d4d0f7",
-        "tests/apra-pm-beads-pin.test.ts": "4add7b0dc85da6c5ba21dbcdacd96425e249c408"
+        "tests/apra-pm-beads-pin.test.ts": "4add7b0dc85da6c5ba21dbcdacd96425e249c408",
+        "tests/integration/fresh-install/checklist.json": "f37bc1d36b0ecd7a0d723842c61af593ab8df6fd"
       }
     },
     {
       "id": "28becfc4-666c-47e4-bdca-93b43b53fa3e",
       "type": "knowledge",
       "title": "Changing the env-file profile list or removal rules: edit src/cli/auth.ts as well as src/os",
-      "summary": "setApiKeyInProfiles in src/cli/auth.ts (auth --api-key) keeps its own copy of the shell profile list and of the export-line removal patterns in src/os linux.ts and macos.ts (envProfileFiles, unsetEnvSedExpr). Change both, or the operator path and the member path handle different profiles. Keep one deliberate difference: auth.ts turns a line starting with the export into a no-op so an enclosing if block stays valid, while the member sed deletes it. Both write the key to ~/.apra-fleet/env/NAME and add one envSourceLine(NAME) per profile.",
+      "summary": "On Linux/macOS, setApiKeyInProfiles in src/cli/auth.ts (auth --api-key) keeps its own copy of the shell profile list (envProfileFiles in src/os/linux.ts and macos.ts) and of the removal patterns (unsetEnvSedExpr and envSourceLineSedExpr in src/os/os-commands.ts). Change both, or the operator path and the member path handle different profiles. Keep one deliberate difference: auth.ts turns a line starting with the export into a no-op so an enclosing if block stays valid, while the member sed deletes it. Both write the key to ~/.apra-fleet/env/NAME and add one envSourceLine(NAME) per profile.",
       "symbols": [
         "setApiKeyInProfiles",
         "migrateProfileContent",
@@ -116,14 +118,16 @@
       "source_files": [
         "src/cli/auth.ts",
         "src/os/linux.ts",
-        "src/os/macos.ts"
+        "src/os/macos.ts",
+        "src/os/os-commands.ts"
       ],
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-29T16:40:31.859Z",
       "source_file_hashes": {
         "src/cli/auth.ts": "abb9a53c140b68bb6bae7246b21ceac21eeb7c5c",
         "src/os/linux.ts": "8d7a3c15b48d084a33fbe55e32e15c6d31bcacb3",
-        "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd"
+        "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
+        "src/os/os-commands.ts": "5234a9b1384e8a08c5c24dc7129ed0fa5a0987ba"
       }
     },
     {
@@ -162,12 +166,14 @@
       "source_files": [
         "packages/apra-fleet-se/fleet-sprint/vcs-providers/dolt.mjs",
         "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs",
-        "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt"
+        "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs"
       ],
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-29T16:40:31.859Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "1852e3762f2cd9e3fd335f860a92f388621c816f",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "c160b1e4ddc8eac909d67a2487be905035837ea6",
         "packages/apra-fleet-se/fleet-sprint/vcs-providers/dolt.mjs": "06217cba40ec697cc5b32d724e4dd1a955e78c2d",
         "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt": "a1aac5765342b30ba84702799b45a208e3a50dd2"
       }
@@ -333,7 +339,7 @@
       "id": "6f39672f-7e51-4269-8ff9-6117a8943f60",
       "type": "knowledge",
       "title": "kb_bible_commit removes bible entries the maintainer KB holds as superseded or invalidated",
-      "summary": "With a SQLite project KB, every kb_bible_commit call, even with no ids, removes bible entries that SqliteProvider.getRetirementReasons reports as superseded or invalidated (superseded_at set, or content_hash = invalidated) and lists them in removed and the commit message. So kb_invalidate on a maintainer drops matching CONFIRMED entries from the bible at its next commit. A merely stale entry is not removed. kb_export stays additive. Over the http KB provider the entry merge and this removal are skipped (bible_skipped).",
+      "summary": "With a SQLite project KB, every kb_bible_commit call, even with no ids, removes bible entries that SqliteProvider.getRetirementReasons reports as superseded or invalidated (superseded_at set, or content_hash = invalidated) and lists them in removed and the commit message. So kb_invalidate with ids on a maintainer drops matching CONFIRMED entries from the bible at its next commit. A merely stale entry is not removed. kb_export stays additive. Over the http KB provider the entry merge and this removal are skipped (bible_skipped).",
       "symbols": [
         "getRetirementReasons",
         "kbBibleCommit"
@@ -483,6 +489,27 @@
       }
     },
     {
+      "id": "80600097-e669-4b64-92df-a3847677699b",
+      "type": "learning",
+      "title": "NoDefaultCurrentDirectoryInExePath: child_process reads it from the parent env, cmd.exe from its own env",
+      "summary": "On Windows, whether a bare program name given to child_process is looked up in the spawn cwd depends on NoDefaultCurrentDirectoryInExePath in the PARENT process env. The spawn env option does not affect that lookup, so planted-exe tests must change process.env (delete it, then restore it). A spawned cmd.exe reads the variable from its own env and then skips its cwd for bare command names. Every resolveWindowsCommand plan sets it in the child env (NO_CWD_EXE_SEARCH_ENV) as a backstop for cmd.exe and for anything the child starts by bare name: keep it, even though the program itself is an absolute path.",
+      "symbols": [
+        "resolveWindowsExecutable",
+        "resolveWindowsCommand",
+        "NO_CWD_EXE_SEARCH_ENV"
+      ],
+      "source_files": [
+        "src/os/windows-command.ts",
+        "src/os/windows-executable.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-12-29T16:40:31.859Z",
+      "source_file_hashes": {
+        "src/os/windows-command.ts": "1a1f98839965437764bdef5aab7612390b35a8d1",
+        "src/os/windows-executable.ts": "db8c03250ee8a692692d4ddc6d31bcc0a6084c68"
+      }
+    },
+    {
       "id": "8672df56-841f-4c14-8e15-f3c6926063f2",
       "type": "knowledge",
       "title": "fleet-sprint: create child beads only through beads-children.mjs createChildBeadWithAllocatedId",
@@ -513,7 +540,7 @@
       "id": "8fdf21fa-e64c-43d2-a22a-edfd21bd6791",
       "type": "knowledge",
       "title": "Git credential helper on a member: get path and command from gitCredentialHelperRead, never by hand",
-      "summary": "Call OsCommands.gitCredentialHelperRead(label, memberId): it returns the right command and path for the member's OS and shell. The deployed helper has three shapes: linux/macos write an extensionless script under $HOME; Windows PowerShell writes a .bat under $env:USERPROFILE, run with the & call operator; Windows Git Bash writes a .bat under $HOME, run as a quoted path in bash.",
+      "summary": "Call OsCommands.gitCredentialHelperRead(label, memberId): it returns the right command and path for the member's OS and shell. The deployed helper has three shapes: linux/macos write an extensionless script under $HOME; Windows PowerShell writes a .bat under $env:USERPROFILE, run with the & call operator; Windows Git Bash writes a .bat under $HOME, run as a quoted path in bash. Its output is the plaintext token: run it only from server code, never in a command whose output a caller sees.",
       "symbols": [
         "gitCredentialHelperWrite",
         "gitCredentialHelperRead",
@@ -843,6 +870,29 @@
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/decision-wait.mjs": "03456f75d228f71f81fe79406bc6539511006b1f",
         "packages/apra-fleet-workflow/src/workflow/index.mjs": "39704b9162f4ccb2644cc95e669ba91300491570"
+      }
+    },
+    {
+      "id": "f40ed9c2-9dd5-4b32-a216-db902c79ddb2",
+      "type": "knowledge",
+      "title": "Server-to-client MCP requests should ride the tool call's own request context",
+      "summary": "To ask the client something during a tool call (e.g. roots/list), use the handler's extra.sendRequest so the request rides that call's POST SSE stream; a server-level request with no related request can be silently dropped over Streamable HTTP when no standalone GET stream is open.",
+      "symbols": [
+        "SessionRootsCache",
+        "createRootsCache",
+        "registerAllTools"
+      ],
+      "source_files": [
+        "src/services/session-roots.ts",
+        "src/services/tool-registry.ts",
+        "tests/kb-code-scope-roots.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2026-11-04T06:17:05.558Z",
+      "source_file_hashes": {
+        "src/services/session-roots.ts": "48741c41796a78755b0bc1f53fc173653c619e56",
+        "src/services/tool-registry.ts": "6227bf8b39d6553a33e22a76f65b68eea9679ed9",
+        "tests/kb-code-scope-roots.test.ts": "35584cde2348cbc59caf0c4cfb7ac8aaafc8b756"
       }
     },
     {
@@ -2121,7 +2171,8 @@
         "src/cli/beads-pin.ts",
         "packages/apra-fleet-se/fleet-sprint/tool-version-pin.mjs",
         "tests/apra-pm-beads-pin.test.ts",
-        "packages/apra-fleet-se/apra-pm/install.mjs"
+        "packages/apra-fleet-se/apra-pm/install.mjs",
+        "tests/integration/fresh-install/checklist.json"
       ]
     },
     {
@@ -2480,7 +2531,8 @@
       "evidence_files": [
         "packages/apra-fleet-se/fleet-sprint/vcs-providers/dolt.mjs",
         "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs",
-        "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt"
+        "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs"
       ]
     },
     {
@@ -3199,7 +3251,7 @@
       "id": "bd2d257d-a830-4df1-a66e-0f499050aa94",
       "at": "2026-12-29T16:40:31.859Z",
       "reason": "withdrawn",
-      "note": "Low value: Very narrow, mostly repeated by the doc comment on the function, and close to 09bc449f.",
+      "note": "Low value: Very narrow, and mostly repeated by the doc comment on the function.",
       "evidence_files": [
         "packages/apra-fleet-se/fleet-sprint/se-posix.mjs",
         "packages/apra-fleet-se/fleet-sprint/se-windows.mjs",
@@ -3210,7 +3262,7 @@
       "id": "bfa6c813-acc1-48aa-8d60-1ce818b0bb86",
       "at": "2026-12-29T16:40:31.859Z",
       "reason": "withdrawn",
-      "note": "Low value: Restates the comment. The failure itself is a Git Bash behaviour the repository records but I did not test. An agent learns this where it is needed, or the task is rare.",
+      "note": "Low value: Restates the comment in the code it cites.",
       "evidence_files": [
         "src/services/gitbash-command-delivery.ts",
         "src/services/ssh.ts",
@@ -3506,12 +3558,10 @@
       "id": "da7d0105-e454-43d0-b12f-c27d00e7f337",
       "at": "2026-12-29T16:40:31.859Z",
       "reason": "withdrawn",
-      "note": "Low value: True and hard to guess, but the task almost never comes up and existing tests can be copied. An agent learns this where it is needed, or the task is rare.",
+      "note": "Corrected and re-issued as 80600097-e669-4b64-92df-a3847677699b: the earlier text stated a detail the code does not support.",
       "evidence_files": [
-        "src/os/windows-executable.ts",
         "src/os/windows-command.ts",
-        "src/os/git-executable.ts",
-        "tests/git-executable.test.ts"
+        "src/os/windows-executable.ts"
       ]
     },
     {
@@ -3653,7 +3703,7 @@
       "id": "e19d301e-f47d-498b-af86-5125b119256f",
       "at": "2026-12-29T16:40:31.859Z",
       "reason": "withdrawn",
-      "note": "Low value: One place; it also suggests kill -0, which #48 says roles may not run. An agent learns this where it is needed, or the task is rare.",
+      "note": "Low value: One place, and it suggests kill -0, which the kill rules deny to LLM roles.",
       "evidence_files": [
         "src/tools/monitor-task.ts",
         "tests/tools-windows-command-safety.test.ts"
@@ -3873,17 +3923,6 @@
         "src/cli/operator-auth.ts",
         "src/os/windows.ts",
         "src/os/linux.ts"
-      ]
-    },
-    {
-      "id": "f40ed9c2-9dd5-4b32-a216-db902c79ddb2",
-      "at": "2026-12-29T16:40:31.859Z",
-      "reason": "withdrawn",
-      "note": "Low value: One place; the task almost never comes up. An agent learns this where it is needed, or the task is rare.",
-      "evidence_files": [
-        "src/services/session-roots.ts",
-        "src/services/tool-registry.ts",
-        "tests/kb-code-scope-roots.test.ts"
       ]
     },
     {
