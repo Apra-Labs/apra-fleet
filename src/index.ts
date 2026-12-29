@@ -350,6 +350,8 @@ async function startStdioServer() {
   // Load onboarding state once at server startup (in-memory singleton)
   const { loadOnboardingState, resetSessionFlags } = await import('./services/onboarding.js');
   const { VERBATIM_INSTRUCTIONS } = await import('./onboarding/text.js');
+  const { sessionInstructions } = await import('./services/knowledge/kb-session-instructions.js');
+  const { kbUsageRulesWanted } = await import('./services/knowledge/kb-config.js');
   const { getAllAgents: getAgentsForStartup } = await import('./services/registry.js');
   // Pass current member count so upgrade detection works: existing registry + no onboarding.json -> skip banner
   loadOnboardingState(getAgentsForStartup().length);
@@ -370,7 +372,9 @@ async function startStdioServer() {
     { name: `apra fleet server ${serverVersion}`, version: versionNum },
     {
       capabilities: { logging: {} },
-      instructions: VERBATIM_INSTRUCTIONS,
+      // The stdio server is only ever the operator's own (member sessions connect over HTTP).
+      // Read once: a KB set up later reaches this process on its next start.
+      instructions: sessionInstructions({ memberSession: false, rulesWanted: kbUsageRulesWanted(), base: VERBATIM_INSTRUCTIONS }),
     },
   );
 
@@ -553,6 +557,8 @@ async function startHttpServer() {
       url: handle.url,
       version: serverVersion,
       startedAt: new Date().toISOString(),
+      // This build can send the KB usage rules: the fleet-kb hook then leaves them to it.
+      sendsKbRules: true,
       // kb_* and code_* tools accept repo_folder (kb-repo-folder-input.ts);
       // a session plugin reads this instead of guessing from the version.
       kb_repo_folder: true,

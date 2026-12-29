@@ -1217,7 +1217,7 @@ describe('server.json of a started server', { timeout: GIT_HEAVY_TIMEOUT_MS * 3 
     }
   }, GIT_HEAVY_TIMEOUT_MS);
 
-  it('contains kb_repo_folder: true', async () => {
+  it('contains kb_repo_folder: true, beside sendsKbRules: true', async () => {
     if (!fs.existsSync(DIST_INDEX)) throw new Error(`built server missing at ${DIST_INDEX}: run npm run build first`);
     const dataDir = path.join(scratch, 'server');
     fs.mkdirSync(dataDir, { recursive: true });
@@ -1231,7 +1231,7 @@ describe('server.json of a started server', { timeout: GIT_HEAVY_TIMEOUT_MS * 3 
     child.stderr?.on('data', d => { serverOut += d; });
     const serverJson = path.join(dataDir, 'server.json');
     const deadline = Date.now() + 60_000;
-    type ServerInfo = { pid: number; port: number; kb_repo_folder?: unknown };
+    type ServerInfo = { pid: number; port: number; kb_repo_folder?: unknown; sendsKbRules?: unknown };
     const readInfo = (): ServerInfo | undefined => {
       try { return JSON.parse(fs.readFileSync(serverJson, 'utf-8')) as ServerInfo; } catch { return undefined; }
     };
@@ -1244,5 +1244,6 @@ describe('server.json of a started server', { timeout: GIT_HEAVY_TIMEOUT_MS * 3 
     expect(info.pid).toBe(child.pid);
     expect(info.port).toBe(port);
     expect(info.kb_repo_folder).toBe(true);
+    expect(info.sendsKbRules).toBe(true);
   });
 });
