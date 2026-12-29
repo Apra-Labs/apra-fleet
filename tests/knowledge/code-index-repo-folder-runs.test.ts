@@ -390,6 +390,7 @@ describe('analyze runs with repo_folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () 
         expect(out.isError).toBe(true);
         expect(out.structured?.heal).toBe('started');
         await waitFor('sprockets-wt automatic run to end', () => statusFile(co.wt)?.phase === 'done');
+        for (const s of spawnsOf('sprockets-wt')) await waitFor(`sprockets-wt pid ${s.pid} to exit`, () => !isRunning(s));
         const paused = await callJson(client, 'code_status', { repo_folder: 'sprockets-wt' });
         expect(paused.autoReindexPaused?.logPath).toBe(sharedLog);
 
@@ -493,6 +494,7 @@ describe('analyze runs with repo_folder', { timeout: GIT_HEAVY_TIMEOUT_MS }, () 
         expect(out.structured?.heal).toBe('started');
         await waitFor('studs automatic run to end', () => spawnsOf('studs').length === 2 && statusFile(co.main)?.result === 'failed');
         expect(spawnsOf('studs')).toHaveLength(2);
+        for (const s of spawnsOf('studs')) await waitFor(`studs pid ${s.pid} to exit`, () => !isRunning(s));
 
         const paused = await callJson(viaReal, 'code_status');
         expect(paused.autoReindexPaused?.result).toBe('failed');
@@ -622,10 +624,6 @@ describe('two worktrees with repo_folder never build at once', { timeout: GIT_HE
     };
     // This test process stands in for the other server's live analyze.
     const livePid = process.pid;
-    const exited = spawnSync(process.execPath, ['-e', '']);
-    expect(exited.status).toBe(0);
-    const deadPid = exited.pid!;
-    expect(isPidAlive(deadPid)).toBe(false);
 
     await withFakeNpx(async () => {
       recordOtherServerRun(livePid, '');
@@ -649,6 +647,11 @@ describe('two worktrees with repo_folder never build at once', { timeout: GIT_HE
       await finishRun('hinges-wt', co.wt);
       resetMarkers('hinges-wt');
 
+      // Ended just now: the pid of an older process may already belong to another program.
+      const exited = spawnSync(process.execPath, ['-e', '']);
+      expect(exited.status).toBe(0);
+      const deadPid = exited.pid!;
+      expect(isPidAlive(deadPid)).toBe(false);
       recordOtherServerRun(deadPid, '');
       const afterDead = await callJson(client, 'code_reindex', { repo_folder: 'hinges-wt' });
       expect(afterDead.outcome).toBe('started');
