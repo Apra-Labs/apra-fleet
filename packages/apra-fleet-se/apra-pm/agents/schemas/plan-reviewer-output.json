@@ -25,8 +25,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "minLength": 1,
-            "description": "A task id, a feature id, or plan for the whole plan. When the plan rounds run out, tasks named here are deferred and the rest is developed; a finding on a feature, on plan or on any id not in taskAssignments blocks the whole plan instead."
+            "description": "A task id, a feature id, or plan for the whole plan. When the plan rounds run out, tasks named here are deferred and the rest is developed; a finding on a feature, on plan or on any id that is not an open task of this sprint blocks the whole plan instead."
           },
           "kind": {
             "type": "string",
@@ -60,7 +59,7 @@
     },
     "taskAssignments": {
       "type": "array",
-      "description": "One entry per open task, on both verdicts. A finding on a task you leave out here counts as an objection to the whole plan.",
+      "description": "One entry per open task, on both verdicts.",
       "items": {
         "type": "object",
         "required": ["id", "bucket", "model"],

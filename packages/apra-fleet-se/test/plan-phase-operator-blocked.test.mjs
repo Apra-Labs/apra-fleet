@@ -164,6 +164,13 @@ test('plan-cap exhaustion, task only: that task is deferred and the plan proceed
     assert.equal(deferred.length, 1);
 });
 
+test('plan-cap exhaustion: a contested task missing from taskAssignments is deferred too, the plan is not rejected', async () => {
+    const scope = [...SCOPE, { id: 'x-9', status: 'open', issue_type: 'task', dependencies: [] }];
+    const { out, err } = await exhaustPlanRounds([finding('x-1'), finding('x-9')], { scope });
+    assert.ok(!err, err && err.stack);
+    assert.deepEqual(out.planCapDeferredIds, ['x-1', 'x-9']);
+});
+
 test('plan-cap exhaustion: a finding on a feature held by an open decision does not make a task finding plan-wide', async () => {
     const allBeads = [...SCOPE, { id: 'x-feature', status: 'open', dependencies: [] },
         { id: 'x-dec', status: 'deferred', issue_type: 'decision', labels: ['human'], dependencies: [{ depends_on_id: 'x-feature', type: 'discovered-from' }] }];
@@ -189,6 +196,7 @@ test('planner JSON still malformed after repairs: logged, planned once, and the 
     const out = await h.run();
     assert.equal(out.lastVerdict.verdict, 'APPROVED');
     assert.equal(h.rec.dispatches.length, 2, 'one planner dispatch, one plan-reviewer dispatch');
+    assert.deepEqual(h.rec.dispatches.map((d) => d.options.repairOnlyInSession), [true, undefined], 'planning is never re-asked in a fresh session');
     assert.ok(h.rec.logs.some((l) => l.startsWith('WARN: Planner:') && l.includes('continuing with its reply text (3 replies)')), h.rec.logs.join('\n'));
 });
 

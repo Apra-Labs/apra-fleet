@@ -445,7 +445,7 @@ const FALLBACK_planReviewerVerdict = {
             items: {
                 type: 'object',
                 properties: {
-                    id: { type: 'string', minLength: 1 },
+                    id: { type: 'string' },
                     kind: {
                         type: 'string',
                         enum: [
@@ -1061,9 +1061,17 @@ const OUTPUT_SCHEMA_MAJOR_VERSION = 1;
 export const plannerReport = resolveOutputSchema('planner', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_plannerReport);
 export const planReviewerVerdict = resolveOutputSchema('plan-reviewer', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_planReviewerVerdict);
 export const reviewerVerdict = resolveOutputSchema('reviewer', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_reviewerVerdict);
-// The final review runs the reviewer role, whose instructions ask for toolUse:
-// reported the same way as in a per-round review.
-if (reviewerVerdict.properties.toolUse) finalVerdict.properties.toolUse = reviewerVerdict.properties.toolUse;
+// The final review runs the reviewer role, whose instructions ask for toolUse.
+// Described as in a per-round review but not enforced: like kb_captures, a
+// malformed report must never void the verdict.
+if (reviewerVerdict.properties.toolUse) {
+    const { description, properties } = reviewerVerdict.properties.toolUse;
+    finalVerdict.properties.toolUse = {
+        description,
+        properties: Object.fromEntries(Object.entries(properties).map(([name, p]) =>
+            [name, { description: [p.enum ? `One of: ${p.enum.join(', ')}.` : '', p.description].filter(Boolean).join(' ') }])),
+    };
+}
 export const doerReport = resolveOutputSchema('doer', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_doerReport);
 export const deployerReport = resolveOutputSchema('deployer', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_deployerReport);
 export const integReport = resolveOutputSchema('integ-test-runner', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_integReport);

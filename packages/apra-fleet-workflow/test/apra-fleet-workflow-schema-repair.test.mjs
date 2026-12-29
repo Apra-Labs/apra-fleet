@@ -640,3 +640,38 @@ describe('onInvalidOutput hands the caller each reply that failed validation', (
         assert.deepStrictEqual(seen, ['prose only', '{"value": 1}']);
     });
 });
+
+describe('repairOnlyInSession: a prompt with side effects is never re-asked in a fresh session', () => {
+    const run = async (sessionId, opts) => {
+        const calls = [];
+        const invalid = [];
+        const wf = new FleetWorkflow(createMockFleetApi(async (payload) => {
+            calls.push(payload);
+            const text = calls.length === 1 ? 'Planned 3 tasks.' : '{"value": "ok"}';
+            return { content: [{ text }], structuredContent: { response: text, ...(sessionId ? { sessionId } : {}) } };
+        }));
+        const outcome = await wf.agent('plan', { member_name: KNOWN_MEMBER, schema: SCHEMA, onInvalidOutput: (t) => invalid.push(t), ...opts })
+            .then((value) => ({ value }), (err) => ({ err }));
+        return { ...outcome, calls, invalid };
+    };
+
+    test('no session id reported: one dispatch, the reply is handed over and AgentOutputError is thrown', async () => {
+        const r = await run(null, { repairOnlyInSession: true });
+        assert.ok(r.err instanceof AgentOutputError, String(r.err));
+        assert.match(r.err.message, /after 1 attempt\(s\) \(0 repair\(s\) exhausted\)/);
+        assert.strictEqual(r.calls.length, 1);
+        assert.deepStrictEqual(r.invalid, ['Planned 3 tasks.']);
+    });
+
+    test('a reported session is resumed for the repair', async () => {
+        const r = await run('sess-1', { repairOnlyInSession: true });
+        assert.deepStrictEqual(r.value, { value: 'ok' });
+        assert.deepStrictEqual(r.calls.map((c) => c.resume), [false, 'sess-1']);
+    });
+
+    test('control: without the option the repair still goes to a fresh session', async () => {
+        const r = await run(null, {});
+        assert.deepStrictEqual(r.value, { value: 'ok' });
+        assert.strictEqual(r.calls.length, 2);
+    });
+});

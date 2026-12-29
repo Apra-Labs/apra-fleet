@@ -54,12 +54,14 @@
  * selects the fallback, which is why the two cases cannot be conflated.
  *
  * @param {{ notes?: string, findings?: Array<{ id?: string }>, taskAssignments?: Array<{ id?: string }> }} verdict
- * @param {{ nonBlockingIds?: Iterable<string> }} [opts] ids held for an
- *   operator decision: a finding on one is non-blocking, so it never makes the
- *   verdict plan-wide
+ * @param {{ nonBlockingIds?: Iterable<string>, scopeTaskIds?: Iterable<string> }} [opts]
+ *   nonBlockingIds: ids held for an operator decision; a finding on one is
+ *   non-blocking, so it never makes the verdict plan-wide. scopeTaskIds: the
+ *   open tasks as beads has them; a finding on one the reviewer left out of
+ *   taskAssignments is still a finding on a known task, and is returned last.
  * @returns {string[]} the subset of taskAssignments ids the verdict calls out
  */
-export function extractContestedBeadIds(verdict, { nonBlockingIds = [] } = {}) {
+export function extractContestedBeadIds(verdict, { nonBlockingIds = [], scopeTaskIds = [] } = {}) {
     if (!verdict || !Array.isArray(verdict.taskAssignments)) {
         return [];
     }
@@ -68,10 +70,11 @@ export function extractContestedBeadIds(verdict, { nonBlockingIds = [] } = {}) {
         .filter((id) => typeof id === 'string' && id.length > 0);
 
     if (Array.isArray(verdict.findings)) {
-        const namedIds = new Set(verdict.findings.map((f) => f && f.id));
-        const known = new Set([...allIds, ...nonBlockingIds]);
+        const namedIds = new Set(verdict.findings.map((f) => (f && typeof f.id === 'string' ? f.id.trim() : null)));
+        const taskIds = [...new Set([...allIds, ...scopeTaskIds])];
+        const known = new Set([...taskIds, ...nonBlockingIds]);
         if ([...namedIds].some((id) => !known.has(id))) return [];
-        return allIds.filter((id) => namedIds.has(id));
+        return taskIds.filter((id) => namedIds.has(id));
     }
 
     return contestedBeadIdsFromNotesProse(verdict.notes, allIds);

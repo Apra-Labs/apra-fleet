@@ -360,3 +360,21 @@ test('no concrete apra-fleet bead id appears in the plan-reviewer contract or sc
 // instead performed manually once, outside the committed suite, with the
 // result recorded in this bead's closing report: see that report for the
 // exact revert applied and the observed pass/fail outcome of each check.
+
+test('a finding on an open task the reviewer left out of taskAssignments stays confined to that task', () => {
+    const contestedFor = (ids, scopeTaskIds) => extractContestedBeadIds({
+        verdict: 'CHANGES_NEEDED',
+        notes: '',
+        findings: ids.map((id) => ({ id, kind: 'task_size', detail: 'd' })),
+        taskAssignments: TASKS,
+    }, { scopeTaskIds });
+
+    assert.deepStrictEqual(contestedFor(['BD-30', 'BD-14'], ['BD-14', 'BD-30']), ['BD-14', 'BD-30']);
+    assert.deepStrictEqual(contestedFor(['BD-31', 'BD-14'], ['BD-14', 'BD-30']), [], 'an id beads does not know as a task is plan-wide');
+    assert.deepStrictEqual(contestedFor([' BD-14 '], []), ['BD-14'], 'surrounding spaces do not make a task finding plan-wide');
+});
+
+test('an empty finding id is still a valid verdict: the engine reads it as plan-wide, no re-ask is spent on it', () => {
+    const verdict = { verdict: 'CHANGES_NEEDED', notes: 'n', findings: [{ id: '', kind: 'other', detail: 'd' }], taskAssignments: TASKS };
+    assert.equal(validateVerdict('planReviewerVerdict', verdict).valid, true);
+});

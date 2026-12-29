@@ -486,6 +486,7 @@ export async function runPlanPhase({
     // objection plan-wide: extractContestedBeadIds returns no contested id.
     let planCapDeferredIds = [];
     let operatorHeldIds = [];
+    let scopeTaskIds = [];
     if (!planApproved && typeof bdListScoped === 'function' && lastVerdict && !lastVerdict.dispatchFailed) {
         // Contested beads all held by an OPEN decision/human bead in scope
         // (not only this run's sprintState set-asides) are non-blocking, like
@@ -493,6 +494,7 @@ export async function runPlanPhase({
         const scopeBeads = await bdListScoped('');
         const { heldIds } = operatorHeldBeadIds(scopeBeads, sprintState, typeof fetchAllBeads === 'function' ? await fetchAllBeads() : null);
         operatorHeldIds = [...heldIds];
+        scopeTaskIds = scopeBeads.filter((b) => b && b.issue_type === 'task' && b.status !== 'closed').map((b) => b.id);
         if (onlyDecisionSetAsideFindings(lastVerdict, sprintState, extractContestedBeadIds, heldIds)) {
             log(`[fleet-sprint] Plan C${cycle}: after ${planningRounds} round(s), CHANGES_NEEDED names only bead(s) held by an open operator decision ` +
                 `[${namedFindingIds(lastVerdict, extractContestedBeadIds).join(', ')}] -- treated as non-blocking; the plan proceeds.`);
@@ -500,14 +502,16 @@ export async function runPlanPhase({
         }
     }
     if (!planApproved) {
-        const allTaskIds = (lastVerdict && Array.isArray(lastVerdict.taskAssignments))
+        const assignedTaskIds = (lastVerdict && Array.isArray(lastVerdict.taskAssignments))
             ? lastVerdict.taskAssignments.map((a) => a && a.id).filter((id) => typeof id === 'string' && id.length > 0)
             : [];
         // A bead set aside for a pending decision is never deferred here: its
         // decision bead already holds it, and the answer releases it.
         const decisionHeld = decisionSetAsideEntries(sprintState);
-        const contestedIds = extractContestedBeadIds(lastVerdict, { nonBlockingIds: [...decisionHeld.keys(), ...operatorHeldIds] })
+        const contestedIds = extractContestedBeadIds(lastVerdict, { nonBlockingIds: [...decisionHeld.keys(), ...operatorHeldIds], scopeTaskIds })
             .filter((id) => !decisionHeld.has(id));
+        // A contested task the reviewer left out of taskAssignments counts too.
+        const allTaskIds = [...new Set([...assignedTaskIds, ...contestedIds])];
         const wholePlanContested = allTaskIds.length === 0
             || contestedIds.length === 0
             || contestedIds.length >= allTaskIds.length;

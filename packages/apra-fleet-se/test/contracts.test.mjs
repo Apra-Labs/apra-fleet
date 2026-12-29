@@ -419,9 +419,13 @@ describe('withoutSchemaFileMetadata', () => {
 });
 
 describe('finalVerdict asks for what the final review prompt and the reviewer role ask for', () => {
-    test('toolUse is the per-round reviewer field, and optional', () => {
+    test('toolUse is described as in a per-round review, optional, and never voids the verdict', () => {
         assert.ok(SCHEMAS.finalVerdict.properties.toolUse, 'finalVerdict must declare toolUse');
-        assert.strictEqual(SCHEMAS.finalVerdict.properties.toolUse, SCHEMAS.reviewerVerdict.properties.toolUse);
+        const names = (schema) => Object.keys(schema.properties.toolUse.properties);
+        assert.deepStrictEqual(names(SCHEMAS.finalVerdict), names(SCHEMAS.reviewerVerdict));
+        for (const toolUse of ['kb used', { kb: 'yes' }, null, []]) {
+            assert.strictEqual(validateVerdict('finalVerdict', { verdict: 'PASS', notes: 'ok', toolUse }).valid, true, JSON.stringify(toolUse));
+        }
         assert.ok(!SCHEMAS.finalVerdict.required.includes('toolUse'));
         assert.strictEqual(validateVerdict('finalVerdict', { verdict: 'PASS', notes: 'ok', toolUse: { kb: 'used', code: 'used' } }).valid, true);
     });

@@ -814,11 +814,13 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             }
             if (opts.onDispatchWindow) await opts.onDispatchWindow('before');
             // policy.unvalidatedTextFallback: the role's real work is not in
-            // its reply, so its invalid replies are kept (used below).
+            // its reply, so its invalid replies are kept (used below), and it
+            // is re-asked only in the session that did the work: a fresh one
+            // would get the whole prompt again and could do the work twice.
             const invalidReplies = [];
             const inFlight = agent(dispatchedPrompt, {
                 ...options,
-                ...(policy.unvalidatedTextFallback ? { onInvalidOutput: (text) => invalidReplies.push(text) } : {}),
+                ...(policy.unvalidatedTextFallback ? { onInvalidOutput: (text) => invalidReplies.push(text), repairOnlyInSession: true } : {}),
                 watchdogLease,
                 member_name: member,
             });

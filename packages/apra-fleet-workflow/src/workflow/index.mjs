@@ -385,6 +385,10 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  *   Optional best-effort callback, only with `schema`: invoked with each reply that failed
  *   validation, as the member wrote it. Lets a caller whose member did its real work elsewhere
  *   fall back to the text when every repair fails. A throwing callback never breaks the dispatch.
+ * @property {boolean} [repairOnlyInSession]
+ *   Only with `schema`: re-ask for a valid reply only by resuming the session that gave the
+ *   invalid one. When the provider reported no session id, no repair is dispatched and the
+ *   AgentOutputError is thrown at once. For a prompt whose side effects must not run twice.
  * @property {(toolErrors: object, meta: { member?: string, agent?: string }) => void} [onToolErrors]
  *   Optional best-effort callback invoked with execute_prompt's structuredContent.toolErrors
  *   (the member's tool-call errors during the dispatch; see ToolErrorsReport in
@@ -1708,7 +1712,7 @@ export class FleetWorkflow extends EventEmitter {
                         }
                     }
 
-                    if (attempt < maxRepairs) {
+                    if (attempt < maxRepairs && (!opts.repairOnlyInSession || failedAttemptSessionId)) {
                         // Bounded repair: re-dispatch to the SAME member with
                         // a self-contained prompt (ajv errors + the original
                         // prompt/schema reattached as reference, but NOT the
@@ -1747,8 +1751,8 @@ export class FleetWorkflow extends EventEmitter {
                     const allUnparseable = extraction.attempts.length === 0 || extraction.attempts.every((a) => a.parseError);
                     const attemptCount = attempt + 1;
                     const message = allUnparseable
-                        ? `[Workflow Error] LLM failed to return parseable JSON for structured output after ${attemptCount} attempt(s) (${maxRepairs} repair(s) exhausted).`
-                        : `[Workflow Error] LLM returned non-compliant JSON. Validation failed after ${attemptCount} attempt(s) (${maxRepairs} repair(s) exhausted): ${errorsText}`;
+                        ? `[Workflow Error] LLM failed to return parseable JSON for structured output after ${attemptCount} attempt(s) (${attempt} repair(s) exhausted).`
+                        : `[Workflow Error] LLM returned non-compliant JSON. Validation failed after ${attemptCount} attempt(s) (${attempt} repair(s) exhausted): ${errorsText}`;
                     const validationErrors = extraction.attempts
                         .filter((a) => a.validationErrors)
                         .flatMap((a) => a.validationErrors);
@@ -1762,7 +1766,7 @@ export class FleetWorkflow extends EventEmitter {
                         details: {
                             text,
                             attempts: attemptCount,
-                            repairs: maxRepairs,
+                            repairs: attempt,
                             errorsText,
                             validationErrors: validationErrors.length > 0 ? validationErrors : undefined
                         },
