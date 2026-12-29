@@ -157,8 +157,13 @@ describe('start, stop, restart, status', () => {
 
   it('stop without arguments still stops the server and records the stop', async () => {
     const posts = await startStandIn();
-    const r = cli(['stop']);
-    expect(r.status, r.all).toBe(0);
+    // Not spawnSync: while this process is blocked it does not reap the stand-in,
+    // which then still counts as alive on Linux and macOS.
+    const stop = spawn(process.execPath, [DIST_INDEX, 'stop'], { cwd: home, stdio: ['ignore', 'pipe', 'pipe'], env: cliEnv() });
+    let all = '';
+    for (const s of [stop.stdout, stop.stderr]) s.on('data', (d) => { all += d; });
+    const status = await new Promise((resolve) => { stop.once('close', resolve); });
+    expect(status, all).toBe(0);
     expect(fs.readFileSync(posts, 'utf8')).toBe('/shutdown');
     expect(Object.keys(snapshot()).some(f => /stopped/i.test(f))).toBe(true);
   }, 40_000);
