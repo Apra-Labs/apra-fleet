@@ -111,6 +111,14 @@ function nextNote(): string {
 
 const uri = (dir: string) => pathToFileURL(dir).href;
 
+/**
+ * The server runs in this process. Git work that blocks it for longer than the
+ * keep-alive time leaves idle connections that the server closes as soon as it
+ * runs again; a request sent on one of them at that moment is reset. This gives
+ * both sides the time to drop them.
+ */
+const letIdleConnectionsClose = () => new Promise<void>((resolve) => { setTimeout(resolve, 250); });
+
 /** An MCP SDK client that declares the roots capability and answers roots/list with `roots`. */
 async function connectWithRoots(roots: string[], member?: string): Promise<Client> {
   const url = new URL(`http://127.0.0.1:${handle.port}/mcp`);
@@ -389,7 +397,7 @@ describe('repo_folder with the code tools', { timeout: GIT_HEAVY_TIMEOUT_MS }, (
   const configPath = path.join(os.homedir(), '.apra-fleet', 'data', 'code-intelligence', 'config.json');
   let noOrigin = '';
 
-  beforeAll(() => {
+  beforeAll(async () => {
     // Automatic index builds off: no call below may start an analyze.
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
     fs.writeFileSync(configPath, JSON.stringify({ provider: 'gitnexus', autoReindex: { enabled: false } }));
@@ -400,6 +408,7 @@ describe('repo_folder with the code tools', { timeout: GIT_HEAVY_TIMEOUT_MS }, (
     git(noOrigin, 'add', '-A');
     git(noOrigin, 'commit', '-q', '-m', 'init');
     noOrigin = fs.realpathSync.native(noOrigin);
+    await letIdleConnectionsClose();
   }, GIT_HEAVY_TIMEOUT_MS);
 
   afterAll(() => {
@@ -532,13 +541,14 @@ async function connectWithoutRoots(): Promise<Client> {
 describe('the repo_folder error-text table', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let noOriginRoot = '';
 
-  beforeAll(() => {
+  beforeAll(async () => {
     noOriginRoot = path.join(scratch, 'noorigin-root');
     fs.mkdirSync(noOriginRoot);
     git(noOriginRoot, 'init', '-q');
     fs.writeFileSync(path.join(noOriginRoot, 'README.md'), 'noorigin\n');
     git(noOriginRoot, 'add', '-A');
     git(noOriginRoot, 'commit', '-q', '-m', 'init');
+    await letIdleConnectionsClose();
   }, GIT_HEAVY_TIMEOUT_MS);
 
   it('offered roots, none in a git repository, supported tool: names repo_folder, no git init, no git remote add origin', async () => {
@@ -694,7 +704,7 @@ describe('the Repository reply line and the kb call log line', { timeout: GIT_HE
   let plain = '';
   let withUserinfo = '';
 
-  beforeAll(() => {
+  beforeAll(async () => {
     plain = path.join(parent, 'reply-plain');
     fs.mkdirSync(plain);
     git(plain, 'init', '-q');
@@ -703,6 +713,7 @@ describe('the Repository reply line and the kb call log line', { timeout: GIT_HE
     git(plain, 'commit', '-q', '-m', 'init');
     plain = fs.realpathSync.native(plain);
     withUserinfo = gitRepo(path.join(parent, 'reply-creds'), `https://user:${FAKE_TOKEN}@example.test/creds-${RUN}.git`);
+    await letIdleConnectionsClose();
   }, GIT_HEAVY_TIMEOUT_MS);
 
   it('repo_folder widgets: exactly one extra text item names the repository and the real folder', async () => {
@@ -769,8 +780,9 @@ function kbCallLogLine(marker: string): string {
 describe('the store follows the folder origin and the call log line cannot be forged', { timeout: GIT_HEAVY_TIMEOUT_MS }, () => {
   let rotating = '';
 
-  beforeAll(() => {
+  beforeAll(async () => {
     rotating = gitRepo(path.join(parent, 'rotating'), originOf('rotating'));
+    await letIdleConnectionsClose();
   }, GIT_HEAVY_TIMEOUT_MS);
 
   it('an origin change moves repo_folder calls to the new origin store, and setting it back finds the entry again', async () => {
@@ -921,10 +933,11 @@ describe('every repo_folder tool answers for the requested repository', { timeou
   const configPath = path.join(os.homedir(), '.apra-fleet', 'data', 'code-intelligence', 'config.json');
   const REPOSITORY_LINE = () => `Repository: example.test/widgets-${RUN} (${repos.widgets})`;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     // Automatic index builds off: no call below may start an analyze.
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
     fs.writeFileSync(configPath, JSON.stringify({ provider: 'gitnexus', autoReindex: { enabled: false } }));
+    await letIdleConnectionsClose();
   }, GIT_HEAVY_TIMEOUT_MS);
 
   afterAll(() => {
@@ -1029,12 +1042,13 @@ describe('a context-cache capture with repo_folder hashes the file inside that r
   const CACHED = 'src/ctx-only.ts';
   let ctxRepo = '';
 
-  beforeAll(() => {
+  beforeAll(async () => {
     ctxRepo = gitRepo(path.join(parent, 'ctxcache'), originOf('ctxcache'));
     fs.mkdirSync(path.join(ctxRepo, 'src'), { recursive: true });
     fs.writeFileSync(path.join(ctxRepo, CACHED), 'export const cached = 1;\n');
     git(ctxRepo, 'add', '-A');
     git(ctxRepo, 'commit', '-q', '-m', 'ctx-only file');
+    await letIdleConnectionsClose();
   }, GIT_HEAVY_TIMEOUT_MS);
 
   it('fresh after the capture, stale after the file changes and is committed', async () => {

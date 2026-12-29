@@ -25,11 +25,15 @@ import { findExecutableOnPath, samePath, splitPath } from '../utils/find-on-path
 import { selfInvocationLines } from './install-guard.js';
 import { BIN_DIR, readInstallConfig, writeUserPathRecord, type UserPathRecord } from './config.js';
 
-/** Upper bound for all registry work of one step. */
-const REGISTRY_TIME_LIMIT_MS = 15_000;
+/**
+ * Upper bound for all registry work of one step. It is only reached when
+ * PowerShell hangs: a read and a write take about 10 s together on an idle
+ * computer and more than 45 s on one whose processors are all busy.
+ */
+const REGISTRY_TIME_LIMIT_MS = 120_000;
 
 /** Kept back from that limit to look what a write that did not answer has done. */
-const RECHECK_TIME_LIMIT_MS = 4_000;
+const RECHECK_TIME_LIMIT_MS = 30_000;
 
 /** The longest value a Windows process can hold in one environment variable. */
 const WINDOWS_PATH_MAX = 32_767;
@@ -695,7 +699,7 @@ export function runUserPathStep(opts: UserPathStepOptions): UserPathStepResult {
     const added = r.changed && r.shells !== 'none' && !r.shadow;
     return { added, ...(added && r.shells !== 'all' ? { only: r.shells as 'login' | 'not-login' } : {}), ...(r.failed ? { failed: true } : {}), notes };
   } catch (err) {
-    return { added: false, failed: true, notes: [`apra-fleet could not be put on PATH (${message(err)}). Use the full path: ${binaryPath(d)}`] };
+    return { added: false, failed: true, notes: [`apra-fleet could not be put on PATH (${message(err)}). Use the full path: ${binaryPath(d)}. To try PATH again: ${pathAgain(d)}`] };
   }
 }
 

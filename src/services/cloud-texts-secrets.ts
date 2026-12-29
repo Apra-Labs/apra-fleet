@@ -11,7 +11,7 @@
  *  - provider keys stored for this user (~/.apra-fleet/env)
  *  - environment variables of this server with the name of a secret
  *
- * Not here, and named in docs/secret-variables.md: what other programs keep
+ * Not here: what other programs keep
  * (sign-ins of provider command lines, git sign-ins on a member) and secrets
  * given to a tool as plain text; those are found only by their shape.
  *

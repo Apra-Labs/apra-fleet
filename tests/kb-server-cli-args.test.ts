@@ -12,7 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseKbServerArgs, KB_SERVER_USAGE } from '../src/commands/kb-server.js';
-import { topLevelHelp } from '../src/cli/top-level-help.js';
+import { fullHelp } from '../src/cli/command-table.js';
 
 const DIST_INDEX = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'index.js');
 const FLAGS = ['--port <n>', '--generate-token', '--db <path>', '--token-file <path>', '--help', '-h'];
@@ -44,8 +44,8 @@ describe('help texts', () => {
   it('kb-server usage names every flag', () => {
     for (const f of FLAGS) expect(KB_SERVER_USAGE).toContain(f);
   });
-  it('top-level help lists kb-server and its flags', () => {
-    const h = topLevelHelp('9.9.9');
+  it('help --all lists kb-server and its flags', () => {
+    const h = fullHelp('9.9.9');
     expect(h).toContain('kb-server');
     for (const f of ['--port', '--generate-token', '--db', '--token-file']) expect(h).toContain(f);
   });

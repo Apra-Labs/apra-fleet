@@ -799,8 +799,7 @@ KB call with no restart of the fleet server or any provider.
 Secrets are per host: each host that runs the fleet server needs the secret.
 A remote member can get its copy, and its KB config, from the orchestrator with
 [`provision_kb_auth`](#remote-members-provision_kb_auth); otherwise it needs its
-own refresher. With fleet.apralabs.com, all members of a fleet will share
-secrets through the cloud workspace.
+own refresher.
 
 **Per-host refreshers.** `apra-fleet secret --set NAME -y` reads the
 new value from stdin, so a refresher is a token command piped into it. Here

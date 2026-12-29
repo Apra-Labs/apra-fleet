@@ -1154,9 +1154,8 @@ defaults, re-setting and `network_policy`, see
 [Storing and re-setting a secret](../../../docs/secret-variables.md#storing-and-re-setting-a-secret).
 `credentialStoreList()` takes no arguments and returns names and metadata
 only, never values (a JSON array of `{ name, scope, ... }` entries; extract
-it with `parseToolJson()`). A secret of the cloud workspace has `scope: "cloud"`,
-with `temporary: true` when it is kept in memory only; `unavailable` (a text)
-says why an entry cannot be used now. `credentialStoreDelete({ name })` removes one.
+it with `parseToolJson()`). `unavailable` (a text) says why an entry cannot be
+used now. `credentialStoreDelete({ name })` removes one.
 `credentialStoreUpdate({ name, members?, ttl_seconds?, network_policy? })`
 changes metadata without re-entering the secret.
 

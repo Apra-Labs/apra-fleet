@@ -32,8 +32,10 @@ which skills are installed, uninstalling, and self-updating.
 
 ## Quick install
 
-Installation is the default action -- just run the binary with no arguments (or double-click it
-on Windows).
+Installation is the default action of the downloaded installer -- just run it with no arguments
+(or double-click it on Windows). The installed binary run with no arguments shows a short
+help instead; `apra-fleet help --all` lists everything. To install again from it, run
+`apra-fleet install`.
 
 **macOS (Apple Silicon)**
 ```bash

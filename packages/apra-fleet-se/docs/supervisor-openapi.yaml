@@ -1349,7 +1349,7 @@ paths:
 
   # ---------------------------------------------------------------------
   # Sprint orders of the cloud (cloud-orders.mjs): local-only, for the fleet
-  # server of this computer. supervisor-api.md "Sprint orders of the cloud"
+  # server of this computer.
   # ---------------------------------------------------------------------
   /api/cloud-orders:
     get:

@@ -2,11 +2,14 @@
 
 import fs from 'node:fs';
 import { serverVersion } from './version.js';
-import { topLevelHelp } from './cli/top-level-help.js';
+import { canonicalCommand, earlyAnswer, shortHelp, unknownCommandText, unknownKbCommandText } from './cli/command-table.js';
 import { getDeliveryInfo } from './delivery-mode.js';
 import { logLine, logError } from './utils/log-helpers.js';
 
 // --- CLI dispatch (before MCP server imports to keep --version fast) ---
+if (process.argv.length > 2) process.argv[2] = canonicalCommand(process.argv[2]);
+const early = earlyAnswer(process.argv.slice(2), serverVersion);
+if (early && 'args' in early) process.argv.splice(2, process.argv.length, ...early.args);
 const arg = process.argv[2];
 
 if (arg === '--version' || arg === '-v') {
@@ -17,9 +20,11 @@ if (arg === '--version' || arg === '-v') {
   process.exit(0);
 }
 
-if (arg === '--help' || arg === '-h') {
-  console.log(topLevelHelp(serverVersion));
-  process.exit(0);
+// Help, and arguments a server command does not know: answered before any command runs.
+if (early && 'code' in early) {
+  if ('out' in early) console.log(early.out);
+  else console.error(early.err);
+  process.exit(early.code);
 }
 
 if (arg === 'install') {
@@ -60,10 +65,6 @@ if (arg === 'install') {
     .then(m => m.runCloud(process.argv.slice(3)))
     .then(code => { process.exitCode = code; })
     .catch(err => { logError('cli', `Cloud settings failed: ${err.message}`); process.exit(1); });
-} else if (arg === 'spoke') {
-  import('./cli/spoke.js')
-    .then(m => m.runSpokeCli(process.argv.slice(3)))
-    .catch(err => { logError('cli', `Spoke failed: ${err.message}`); process.exit(1); });
 } else if (arg === 'update') {
   const rest = process.argv.slice(3);
   if (rest.includes('--help') || rest.includes('-h')) {
@@ -193,7 +194,7 @@ ${m.KB_SERVER_USAGE}`);
       .then(code => process.exit(code))
       .catch(err => { logError('cli', `kb import failed: ${err.message}`); process.exit(1); });
   } else {
-    console.error(`Error: unknown kb subcommand '${subCmd}'`);
+    console.error(unknownKbCommandText(subCmd));
     process.exit(1);
   }
 } else if (arg === 'git-credential' && process.argv[3] === '--from-server') {
@@ -273,12 +274,14 @@ ${m.KB_SERVER_USAGE}`);
   // Install flags forwarded directly so `apra-fleet --llm opencode` works as a short
   // form of `apra-fleet install --llm opencode`. Use slice(2) -- no 'install' to skip.
   //
-  // Default (no flags) only runs the installer for the SEA binary, where double-clicking
-  // is the expected install UX. In npm/dev mode, no-args defaults to starting the MCP
+  // Default (no flags) only runs the installer for a downloaded SEA binary, where double-clicking
+  // is the expected install UX; the installed one shows the short help. In npm/dev mode, no-args defaults to starting the MCP
   // server (old behavior) -- install.cjs owns the npm install path.
-  import('./cli/install.js').then(({ isSea }) => {
+  import('./cli/install.js').then(async ({ isSea }) => {
     if (arg === undefined && !isSea()) {
       startHttpServer();
+    } else if (arg === undefined && (await import('./cli/config.js')).isInstalledBinary()) {
+      console.log(shortHelp(serverVersion));
     } else {
       import('./cli/install.js')
         .then(m => m.runInstall(process.argv.slice(2)))
@@ -286,8 +289,7 @@ ${m.KB_SERVER_USAGE}`);
     }
   });
 } else {
-  console.error(`Error: unknown option '${arg}'`);
-  console.error(`\nRun 'apra-fleet --help' for usage.`);
+  console.error(unknownCommandText(arg));
   process.exit(1);
 }
 

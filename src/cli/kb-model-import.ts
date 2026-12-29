@@ -161,6 +161,10 @@ function configuredBuiltin(): EmbeddingProfile {
 
 /** Run `kb model <args>`; resolves to the process exit code. */
 export async function runKbModel(args: string[], io: Io = defaultIo, opts: KbModelImportOptions = {}): Promise<number> {
+  if (args[0] === '--help' || args[0] === '-h') {
+    io.log(KB_MODEL_IMPORT_USAGE);
+    return 0;
+  }
   if (args[0] !== 'import') {
     io.error(args.length === 0 ? KB_MODEL_IMPORT_USAGE : `Error: unknown kb model subcommand '${args[0]}'`);
     if (args.length > 0) io.error(KB_MODEL_IMPORT_USAGE);

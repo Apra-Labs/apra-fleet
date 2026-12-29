@@ -14,8 +14,8 @@ By default, fleet uses the **HTTP+SSE transport** -- clients connect over HTTP a
 receive server-push notifications over Server-Sent Events (SSE).
 
 ```bash
-apra-fleet start                 # Start HTTP server (default)
-apra-fleet start --transport http # Explicitly use HTTP
+apra-fleet start                 # Start the HTTP server in the background
+apra-fleet run                   # Run the HTTP server in this terminal
 ```
 
 When the server starts, it writes a `server.json` file to its data dir (`~/.apra-fleet/data/`,
@@ -121,8 +121,8 @@ immediately to fleet events without polling.
 Existing fleets can continue using the stdio transport:
 
 ```bash
-apra-fleet start --transport stdio # Use legacy stdio transport
-apra-fleet start --stdio            # Alias for --transport stdio
+apra-fleet run --transport stdio # Use legacy stdio transport
+apra-fleet --stdio               # Alias for run --transport stdio
 ```
 
 When you run `apra-fleet install --transport stdio`, the MCP config keeps the old
@@ -160,6 +160,10 @@ apra-fleet stop     # graceful shutdown: POST /shutdown, poll, force-kill fallba
 apra-fleet restart  # stop then start
 apra-fleet status   # state, PID, port, uptime, version, and OS service status
 ```
+
+They take no arguments. An argument they do not know is an error, and nothing is
+done. (`start` ignores `--transport http|stdio` and `--stdio`: it always starts
+the HTTP server.)
 
 `install` and `uninstall` include service registration. Running
 `apra-fleet install` on a packaged binary with the HTTP transport (the default)

@@ -11,6 +11,7 @@
 // quarantined to pending proposals either way.
 
 import type { KbImportReport } from '../tools/kb-import.js';
+import { wantsHelp } from './command-table.js';
 
 export interface KbImportArgs {
   repo?: string;
@@ -116,6 +117,10 @@ export async function kbImportCmd(importFn: KbImportFn, args: string[]): Promise
 // -- top-level dispatch (resolves the real kb_import tool) --
 
 export async function runKbImport(args: string[]): Promise<number> {
+  if (wantsHelp(args, { valueFlags: ['--repo', '--path', '--ref', '--base-branch'] })) {
+    console.log(KB_IMPORT_USAGE);
+    return 0;
+  }
   const { kbImport } = await import('../tools/kb-import.js');
   return kbImportCmd(kbImport, args);
 }

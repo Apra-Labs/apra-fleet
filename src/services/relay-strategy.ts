@@ -64,7 +64,7 @@ export class RelayStrategy implements AgentStrategy {
   private requireRelayContext() {
     const ctx = getRelayContext();
     if (!ctx) {
-      throw new Error('This machine is not running in spoke mode -- no relay connection configured (see src/cli/spoke.ts).');
+      throw new Error(`Member "${this.agent.friendlyName}" is reached through a relay connection, which this version of apra-fleet does not open.`);
     }
     return ctx;
   }
