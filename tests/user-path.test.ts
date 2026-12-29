@@ -145,7 +145,8 @@ describe('Windows user Path', () => {
     reg.fail = 'access denied';
     const r = step();
     expect(r.added).toBe(false);
-    expect(r.notes).toEqual([`apra-fleet could not be put on PATH (access denied). Use the full path: ${BIN}\\apra-fleet.exe`]);
+    expect(r.notes).toEqual([expect.stringContaining(`apra-fleet could not be put on PATH (access denied). Use the full path: ${BIN}\\apra-fleet.exe. To try PATH again: `)]);
+    expect(r.notes[0]).toMatch(/apra-fleet\.exe"? install --path/);
     expect(removeRecordedUserPath(false)).toMatchObject({ removed: [], failed: [expect.stringContaining('access denied')] });
     // --no-path that could not finish keeps the entry on record for the uninstall.
     step({ flag: 'no-path' });
@@ -531,7 +532,7 @@ describe.runIf(usable)('Linux and macOS', () => {
 
   it('a file system that refuses is a note, not an exception', () => {
     use({ fs: { ...d.fs, symlinkSync: () => { throw new Error('EROFS: read-only file system'); } } });
-    expect(step()).toEqual({ added: false, failed: true, notes: [`apra-fleet could not be put on PATH (EROFS: read-only file system). Use the full path: ${BINARY()}`] });
+    expect(step()).toEqual({ added: false, failed: true, notes: [expect.stringMatching(/^apra-fleet could not be put on PATH \(EROFS: read-only file system\)\. Use the full path: .*\. To try PATH again: .* install --path/)] });
     expect(record()).toBeUndefined();
   });
 
