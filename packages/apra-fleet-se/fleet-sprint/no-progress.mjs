@@ -87,6 +87,20 @@ export async function isNoProgressCycle({ cycle, previous, current, developRanLa
 }
 
 /**
+ * True when a cycle that changed nothing is waiting by design and so is never
+ * a no-progress cycle: a deploy failure is being retried, or an operator
+ * decision is pending (recorded in sprint state or held by the decision
+ * channel) or answered and queued for the next Develop round.
+ * @param {{ lastDeployFailure?: unknown, pendingDecisionCount?: number, decisionWait?: { hasPending: () => boolean, hasQueuedAnswers: () => boolean }|null }} opts
+ * @returns {boolean}
+ */
+export function isWaitingByDesign({ lastDeployFailure = null, pendingDecisionCount = 0, decisionWait = null } = {}) {
+    if (lastDeployFailure !== null && lastDeployFailure !== undefined) return true;
+    if (pendingDecisionCount > 0) return true;
+    return Boolean(decisionWait && (decisionWait.hasPending() || decisionWait.hasQueuedAnswers()));
+}
+
+/**
  * Why one bead cannot move: held by open children (e.g. a gap bug), blocked by
  * an open bead, claimed in progress, or simply not dispatchable.
  *

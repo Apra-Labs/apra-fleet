@@ -19,7 +19,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runDevelopLoopScenario, withScenarioMarkers } from './helpers/mock-sprint-harness.mjs';
-import { NO_PROGRESS_CARRY_OVER_EXIT } from '../fleet-sprint/no-progress.mjs';
+import { NO_PROGRESS_CARRY_OVER_EXIT, isWaitingByDesign } from '../fleet-sprint/no-progress.mjs';
 
 const assignedIds = (prompt) => {
     const match = prompt.match(/Assigned bead ids \(comma-separated\):\s*(.+)/);
@@ -120,4 +120,14 @@ test('(b) control: a gap bug that is ready is developed, so no cycle is no-progr
         assert.equal(run.finalBeadsById.get(run.epicBeadId).status, 'closed', 'the parent was verified');
         assert.equal(run.result.verdict, 'PASS', JSON.stringify(run.result));
     });
+});
+
+test('(c) a cycle waiting on an operator decision -- pending in state, held by the decision channel, or answered and queued -- is never no-progress', () => {
+    const channel = (pending, queued) => ({ hasPending: () => pending, hasQueuedAnswers: () => queued });
+    assert.equal(isWaitingByDesign({}), false, 'nothing pending: not waiting');
+    assert.equal(isWaitingByDesign({ decisionWait: channel(false, false) }), false, 'an idle decision channel: not waiting');
+    assert.equal(isWaitingByDesign({ lastDeployFailure: { cycle: 2, notes: 'deploy failed' } }), true, 'a deploy failure being retried');
+    assert.equal(isWaitingByDesign({ pendingDecisionCount: 1 }), true, 'a decision recorded in sprint state');
+    assert.equal(isWaitingByDesign({ decisionWait: channel(true, false) }), true, 'a decision the channel still holds');
+    assert.equal(isWaitingByDesign({ decisionWait: channel(false, true) }), true, 'an answer queued for the next Develop round');
 });
