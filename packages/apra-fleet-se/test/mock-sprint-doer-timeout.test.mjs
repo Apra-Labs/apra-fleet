@@ -2,9 +2,9 @@
 // A doer streak that ends with max_total_time (apra-fleet-lqdz.3/.4/.5):
 //
 //   * is dispatched exactly once in its round (no identical retry);
-//   * when it pushed a commit, the round is followed by a Review over the new
-//     tip instead of being skipped (and a round whose tip did not move gets no
-//     review);
+//   * a round in which it was the only streak gets no Review, even when it
+//     pushed a commit (as before: the bead stays open and is reviewed once a
+//     later round closes it);
 //   * is re-dispatched once more on the next round with CHANGED input -- an
 //     escalated tier and a prompt naming the timeout;
 //   * a second timeout on the same bead sets it aside with the typed reason
@@ -34,7 +34,7 @@ const timeoutFailure = (usage) => ({
 const tipA = 'a'.repeat(40);
 const tipB = 'b'.repeat(40);
 
-test('(a) a timed-out doer is not retried in its round; its new tip is reviewed; the redo is escalated and names the timeout; a second timeout sets the bead aside', async () => {
+test('(a) a timed-out doer is not retried in its round; its round gets no review; the redo is escalated and names the timeout; a second timeout sets the bead aside', async () => {
     await withScenarioMarkers('doer max_total_time', async () => {
         const doerCalls = [];
         const events = [];
@@ -62,10 +62,9 @@ test('(a) a timed-out doer is not retried in its round; its new tip is reviewed;
 
         // Exactly one dispatch per round, then set aside: two doer dispatches in all.
         assert.equal(doerCalls.length, 2, `doer dispatches: ${JSON.stringify(doerCalls.map((c) => c.model))}`);
-        // The first round's pushed tip is reviewed before the second round.
-        assert.deepEqual(events.slice(0, 3), ['doer', 'review', 'doer'], JSON.stringify(events));
+        // No round review between the two doer dispatches: the round closed nothing.
+        assert.deepEqual(events.slice(0, 2), ['doer', 'doer'], JSON.stringify(events));
         assert.ok(run.logs.some((l) => /Not retrying within this round \(reason 'max_total_time'/.test(l)), 'the no-retry decision is logged');
-        assert.ok(run.logs.some((l) => /every streak failed, but the sprint branch tip moved/.test(l) && l.includes(taskId)), 'the tip-moved review is logged');
         // The redo differs: escalated tier, prompt names the timeout.
         assert.equal(doerCalls[0].model, 'standard');
         assert.equal(doerCalls[1].model, 'premium', 'the redo runs one tier up');

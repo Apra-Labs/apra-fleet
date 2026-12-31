@@ -191,7 +191,7 @@ import { NEEDS_EXTERNAL_EVIDENCE_CYCLE_LIMIT, recordInconclusiveVerifyCycle, sti
 import { runIntegTestPhase, applyVerifyGapAccounting, applyReopenedVerifyCloseGuard } from './phases/integ-test.mjs';
 // Reviewer-reopen records for the verify-close reopen guard (header of that
 // module states the implicated-path rule).
-import { recordReviewerReopen, resolvePendingReopenShas } from './verify-reopen-guard.mjs';
+import { recordReviewerReopen, resolvePendingReopenShas, exemptReviewerReopen, hasAttributedCode } from './verify-reopen-guard.mjs';
 import { runReReviewPhase } from './phases/re-review.mjs';
 // apra-fleet-3swo.6.6: the next two phase() boundaries -- the sprint's closing
 // Final Review and the once-per-sprint Regression Test. Final Review runs from
@@ -3660,6 +3660,9 @@ async function runSprintCycle(context) {
         // landed late) is caught up exactly once more.
         if (sprintState && sprintState.reviewedScopeIds instanceof Set) sprintState.reviewedScopeIds.delete(String(id));
     }
+    function exemptReopen(id, why) {
+        exemptReviewerReopen(reopenRecords, id, why);
+    }
     function thrashingBeadIds() {
         return [...reopenCounts.entries()]
             .filter(([, count]) => count > REOPEN_THRASH_LIMIT)
@@ -4780,7 +4783,7 @@ async function runSprintCycle(context) {
                 devRounds, streakOutcomes, readyTitleById,
                 lastReviewVerdict, reviewedThisCycle, pendingRejectedNewTasks, lastBuildFailing,
                 belowGoalOnlySkippedIds: reviewBelowGoalOnlyIds,
-                dispatchReview, bdListScoped, goalMax, recordReopen,
+                dispatchReview, bdListScoped, goalMax, recordReopen, exemptReopen,
                 workedOnIds: workedOnBeadIds,
                 childIdAllocator, sprintMutexId,
                 computeChildFloor, createChildBeadWithAllocatedId,
@@ -5091,6 +5094,13 @@ async function runSprintCycle(context) {
                     reopenRecords, verifyGapCounts, integFailures, deferredVerifyIds,
                     parseBdJson, VERIFY_GAP_LIMIT,
                     answeredIds: reopenGuardAnsweredIds,
+                    hasCode: (() => {
+                        let rows = null;
+                        return async (id) => {
+                            if (rows === null) rows = await bdListScoped('--json');
+                            return hasAttributedCode(id, rows, workedOnBeadIds);
+                        };
+                    })(),
                     raiseDecision: decisionWait ? async ({ id, record, gapCount }) => {
                         const scopeBeads = await bdListScoped('');
                         const recorded = await gitSync.withOpenSyncBracket(() => recordPendingDecision({
@@ -5499,7 +5509,7 @@ async function runSprintCycle(context) {
                 rejectedNewTasks,
                 lastReviewVerdict, reviewedThisCycle, pendingRejectedNewTasks, lastBuildFailing,
                 belowGoalOnlySkippedIds: reviewBelowGoalOnlyIds,
-                dispatchReview, bdListScoped, goalMax, recordReopen,
+                dispatchReview, bdListScoped, goalMax, recordReopen, exemptReopen,
                 workedOnIds: workedOnBeadIds,
                 childIdAllocator, sprintMutexId,
                 computeChildFloor, createChildBeadWithAllocatedId,
@@ -5716,7 +5726,7 @@ async function runSprintCycle(context) {
             budget,
             dispatchReview, bdListScoped, goalMax,
             workedOnIds: workedOnBeadIds,
-            recordReopen,
+            recordReopen, exemptReopen,
             childIdAllocator, sprintMutexId,
             computeChildFloor, createChildBeadWithAllocatedId,
             trackRejectedNewTaskForResurfacing, clearResubmittedNewTask,

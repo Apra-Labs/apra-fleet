@@ -40,7 +40,8 @@
 // needs-external-evidence carry-over forces the sprint verdict to FAIL: the
 // bead's acceptance was never verified. A deferred-bounce-cap carry-over also
 // forces FAIL: the bead's acceptance was proven failing on every pass. A
-// reopened-unchanged carry-over forces FAIL and names the reviewer finding.
+// reopened-unchanged carry-over names the reviewer finding and what to do,
+// but like a plain deferred one leaves the verdict to the other gates.
 // A plain deferred carry-over is named only; the verdict stays with the other
 // gates, like any other deferred bead.
 //
@@ -78,15 +79,17 @@ export function markBounceCapDeferral(deferred, id, reason) {
 /**
  * Records a reviewer-reopened verify-routed bead the reopen guard stopped
  * re-dispatching at the verify-gap cap (./verify-reopen-guard.mjs). The
- * entry forces the verdict to FAIL and survives syncDeferredVerifyIds while
- * the bead is open.
+ * entry names the bead as unfinished (it does not force FAIL by itself) and
+ * survives syncDeferredVerifyIds while the bead is open.
  *
  * @param {Map<string, string|object>} deferred mutated in place
  * @param {string} id
  * @param {string} reason names the reviewer finding
  */
 export function markReopenGuardCarryOver(deferred, id, reason) {
-    deferred.set(id, { reason, bounceCap: true, reopenGuard: true });
+    // Not a bounce-cap entry: it names the bead as unfinished but never
+    // forces FAIL by itself (the bead stays open; the other gates decide).
+    deferred.set(id, { reason, reopenGuard: true });
 }
 
 /** True for an entry recorded by markReopenGuardCarryOver. */
@@ -238,7 +241,8 @@ export function formatVerifyCarryOverNotes(carryOver) {
     if (unchanged.length > 0) {
         parts.push(
             `Carried over as ${REOPENED_UNCHANGED} (a reviewer reopened the bead and Integration Test kept closing it with no ` +
-            `new commit on a non-metadata path since the reopen; the reviewer finding stands and the bead stays open): ` +
+            `new commit on a non-metadata path since the reopen; the reviewer finding stands, the bead stays open and is ` +
+            `unfinished): ` +
             unchanged.map((e) => `${e.id} -- ${e.reason}`).join('; ') + '. ' +
             'To finish it: commit a code change that addresses the finding and run another sprint; or, if the code is ' +
             'already right, close the bead by hand with a note saying why the finding does not apply.'

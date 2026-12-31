@@ -37,9 +37,17 @@
 // filed gap bug. When the count reaches the verify-gap limit the bead is
 // escalated (phases/integ-test.mjs applyReopenedVerifyCloseGuard): a
 // NEEDS-DECISION through the decisions channel when the run has one, or --
-// with no decision channel -- a carry-over (REOPENED_UNCHANGED) that forces
-// the sprint verdict to FAIL and names the reviewer finding. Never a silent
-// close and never a bare stall.
+// with no decision channel -- the bead stays open as a carry-over
+// (REOPENED_UNCHANGED) that names the reviewer finding and what to do; it is
+// reported unfinished but does not force FAIL by itself. Never a silent close
+// and never a bare stall.
+//
+// EXEMPT. The guard never applies where no commit on the bead is expected to
+// answer the reopen: a verification-only bead (closed on evidence), a bead
+// whose criteria went back to the planner (replan), a container whose reopen
+// filed a fix task (the task carries the work and gets its own review), and a
+// bead with no code attributed to it this run (neither it nor a descendant
+// was worked on by a doer).
 //
 // Everything in this file is pure; the git and bd commands are issued by
 // phases/integ-test.mjs and runner.js.
@@ -140,6 +148,74 @@ export function recordReviewerReopen(records, id, { reason = '', site = '', cycl
         cycle,
         member,
     });
+}
+
+/**
+ * Marks a recorded reviewer reopen as exempt from the guard, with the reason
+ * logged when its next Integration Test close stands. Used where the finding
+ * is not answered by a commit on the reopened bead itself: its acceptance
+ * criteria were sent back to the planner (replan), or a fix task was filed
+ * under it and carries the work. A later reviewer reopen records anew.
+ *
+ * @param {Map<string, object>} records mutated in place
+ * @param {string} id
+ * @param {string} why
+ */
+export function exemptReviewerReopen(records, id, why) {
+    const rec = records && records.get(String(id));
+    if (rec) rec.exempt = why;
+}
+
+/**
+ * True when `id` or one of its descendants (by `.parent` in `rows`) is in
+ * `workedOnIds` -- the beads a doer was dispatched on this run. A bead with
+ * none has no code attributed to it in this run (a verification-only bead, a
+ * container verified on its children's earlier work), so no commit can be
+ * expected to answer a reopen of it.
+ *
+ * @param {string} id
+ * @param {{ id: string, parent?: string|null }[]} rows
+ * @param {Set<string>} workedOnIds
+ * @returns {boolean}
+ */
+export function hasAttributedCode(id, rows, workedOnIds) {
+    if (!(workedOnIds instanceof Set) || workedOnIds.size === 0) return false;
+    const children = new Map();
+    for (const r of rows || []) {
+        if (!r || r.parent === undefined || r.parent === null || r.parent === '') continue;
+        const p = String(r.parent);
+        if (!children.has(p)) children.set(p, []);
+        children.get(p).push(String(r.id));
+    }
+    const seen = new Set();
+    const stack = [String(id)];
+    while (stack.length > 0) {
+        const cur = stack.pop();
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        if (workedOnIds.has(cur)) return true;
+        for (const c of children.get(cur) || []) stack.push(c);
+    }
+    return false;
+}
+
+/**
+ * Why a reviewer-reopened bead's Integration Test close stands without a new
+ * commit, or null when the guard applies. Exempt: a verification-only bead
+ * (`liveEvidenceLabel`: its acceptance is evidence, not code), a record
+ * marked by exemptReviewerReopen, and a bead with no code attributed to it
+ * this run (`hasCode` false).
+ *
+ * @param {{ bead?: { labels?: string[] }|null, record: object, hasCode: boolean, liveEvidenceLabel: string }} opts
+ * @returns {string|null}
+ */
+export function reopenGuardExemption({ bead, record, hasCode, liveEvidenceLabel }) {
+    if (bead && Array.isArray(bead.labels) && bead.labels.includes(liveEvidenceLabel)) {
+        return 'it is a verification-only bead, closed on evidence, not code';
+    }
+    if (record && typeof record.exempt === 'string' && record.exempt) return record.exempt;
+    if (!hasCode) return 'no code is attributed to it in this run, so no commit is expected to answer the reopen';
+    return null;
 }
 
 /**

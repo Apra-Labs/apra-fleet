@@ -76,7 +76,7 @@ import { dispatchRole, secondaryMaxTurns } from '../dispatch-role.mjs';
 import { classifyVerifySet, LIVE_EVIDENCE_LABEL } from '../beads-scope.mjs';
 import { markBounceCapDeferral, markReopenGuardCarryOver } from '../verify-carry-over.mjs';
 import {
-    reopenCommitLogCommand, parseReopenCommitLog, implicatedCommits, reopenRefusalNote,
+    reopenCommitLogCommand, parseReopenCommitLog, implicatedCommits, reopenRefusalNote, reopenGuardExemption,
 } from '../verify-reopen-guard.mjs';
 import { stageCommandBodyMemberSide } from '../member-provisioning.mjs';
 import { removeStagedBody } from '../decisions.mjs';
@@ -584,8 +584,9 @@ export async function applyVerifyGapAccounting({
  *     the reviewer finding, and its verify gap count increments. At
  *     VERIFY_GAP_LIMIT it escalates: `raiseDecision` (the decisions channel)
  *     files a NEEDS-DECISION when the run has one; when it has none, or the
- *     decision could not be recorded, the bead becomes a reopened-unchanged
- *     carry-over that forces the verdict FAIL naming the finding.
+ *     decision could not be recorded, the bead stays open and becomes a
+ *     reopened-unchanged carry-over: named in the verdict notes as unfinished,
+ *     with what to do, but it does not force FAIL by itself.
  *
  * @param {object} state
  * @returns {Promise<{ refusedIds: string[], acceptedIds: string[], escalated: { id: string, via: 'decision'|'carry-over' }[] }>}
@@ -612,6 +613,9 @@ export async function applyReopenedVerifyCloseGuard({
     raiseDecision = null,
     // Bead ids whose guard decision an operator already answered.
     answeredIds = null,
+    // async (id) => true when the bead or a descendant was worked on by a doer
+    // this run (verify-reopen-guard.mjs hasAttributedCode). Absent: assume so.
+    hasCode = null,
 }) {
     const out = { refusedIds: [], acceptedIds: [], escalated: [] };
     const candidates = [...new Set(dispatchedIds || [])].filter((id) => reopenRecords && reopenRecords.has(id));
@@ -619,10 +623,12 @@ export async function applyReopenedVerifyCloseGuard({
     const logBySha = new Map();
     for (const id of candidates) {
         let status;
+        let bead;
         try {
             const raw = await command(`bd show ${id} --json`, { member_name: backlogMember, silent: true });
             const parsed = parseBdJson(raw, `bd show ${id} --json`);
-            status = (Array.isArray(parsed) ? parsed[0] : parsed)?.status;
+            bead = Array.isArray(parsed) ? parsed[0] : parsed;
+            status = bead?.status;
         } catch (err) {
             const note = `Reopen guard could not read ${id} after Integration Test C${cycle}, so whether it was closed on unchanged code is unchecked: ${err && err.message ? err.message : String(err)}`;
             log(`WARN: ${note}`);
@@ -631,6 +637,17 @@ export async function applyReopenedVerifyCloseGuard({
         }
         if (status !== 'closed') continue;
         const record = reopenRecords.get(id);
+        let attributed = true;
+        if (typeof hasCode === 'function') {
+            try { attributed = Boolean(await hasCode(id)); } catch { attributed = true; }
+        }
+        const exempt = reopenGuardExemption({ bead, record, hasCode: attributed, liveEvidenceLabel: LIVE_EVIDENCE_LABEL });
+        if (exempt) {
+            log(`Reopen guard: ${id} closed by Integration Test C${cycle} after the reviewer reopen${record.sha ? ` at ${record.sha}` : ''} -- close accepted: ${exempt}.`);
+            reopenRecords.delete(id);
+            out.acceptedIds.push(id);
+            continue;
+        }
         if (!record.sha) {
             const note = `Reopen guard: ${id} was closed by Integration Test C${cycle} after a reviewer reopen, but the reopen commit was never read, so the close could not be checked for new work and stands.`;
             log(`WARN: ${note}`);
@@ -718,7 +735,7 @@ export async function applyReopenedVerifyCloseGuard({
             (record.reason ? `; reviewer finding: ${record.reason}` : '');
         if (deferredVerifyIds) markReopenGuardCarryOver(deferredVerifyIds, id, reason);
         out.escalated.push({ id, via: 'carry-over' });
-        log(`Reopen guard cap: ${id} reached the verify-gap limit (${VERIFY_GAP_LIMIT}) on unchanged code and ${answered ? 'its decision was already answered' : 'the run has no decision channel'} -- carried over as reopened-unchanged; the sprint verdict will be FAIL.`);
+        log(`Reopen guard cap: ${id} reached the verify-gap limit (${VERIFY_GAP_LIMIT}) on unchanged code and ${answered ? 'its decision was already answered' : 'the run has no decision channel'} -- left open and carried over as reopened-unchanged (reported unfinished; the verdict is left to the other gates).`);
     }
     return out;
 }
