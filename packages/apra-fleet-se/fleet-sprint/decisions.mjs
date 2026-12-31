@@ -312,7 +312,11 @@ function normalizePriority(priority) {
  * @param {Function} [opts.log]
  * @returns {Promise<object|null>} the pending-decision record, or null when one was already pending
  */
-export async function recordPendingDecision({ sprintState, decision, raisedBy, cycle, round = null, command, member, scopeBeads = [], log = () => {}, onRejected = null }) {
+// holdsRun false: the decision is filed and its bead set aside exactly as
+// always, but the run never waits for it in decision-wait (decision-wait.mjs
+// holding()): it goes on with the other work or ends at the set-aside stall,
+// whose text carries the question.
+export async function recordPendingDecision({ sprintState, decision, raisedBy, cycle, round = null, command, member, scopeBeads = [], log = () => {}, onRejected = null, holdsRun = true }) {
     sprintState.pendingDecisions = sprintState.pendingDecisions instanceof Map ? sprintState.pendingDecisions : new Map();
     sprintState.doctorBlockedIds = sprintState.doctorBlockedIds instanceof Map ? sprintState.doctorBlockedIds : new Map();
     const pending = sprintState.pendingDecisions;
@@ -393,6 +397,7 @@ export async function recordPendingDecision({ sprintState, decision, raisedBy, c
         notification: {},
     };
     if (decision.category) record.category = decision.category;
+    if (holdsRun === false) record.holdsRun = false;
     if (decision.newInformation) record.newInformation = decision.newInformation;
     if (priorAnswers.length > 0) record.priorDecisionIds = priorAnswers.map((p) => p.decisionId);
     attachLineage(record, scopeBeads);

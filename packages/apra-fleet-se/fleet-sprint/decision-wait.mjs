@@ -310,8 +310,10 @@ export function createDecisionWait({
     // has no answer path (polling reads decision beads; bd human respond and
     // recordDecisionAnswer both respond on one), so waiting on it could never
     // end: it does not hold the run, and a stall on it throws
-    // StalledSprintError naming it with its full question, as before.
-    const holding = () => settingAside().filter((d) => d.decisionBeadId);
+    // StalledSprintError naming it with its full question, as before. A
+    // decision filed with holdsRun false (decisions.mjs recordPendingDecision)
+    // never holds the run either: the stall ends it with the question named.
+    const holding = () => settingAside().filter((d) => d.decisionBeadId && d.holdsRun !== false);
 
     const publish = (state) => {
         const pending = [...pendingMap().values()].map((d) => ({

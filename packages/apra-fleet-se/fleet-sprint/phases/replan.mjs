@@ -248,6 +248,9 @@ export async function runReplanPhase({
                 blockedRecord = await gitSync.withOpenSyncBracket(() => recordPendingDecision({
                     sprintState, decision: request.decision, raisedBy: `planner (Replan C${cycle} R${devRounds})`,
                     cycle, round: devRounds, command, member: backlogMember, scopeBeads, log,
+                    // Bounded: the run never waits on this question; the
+                    // bead stays set aside and the end text names it.
+                    holdsRun: false,
                 }));
             }
             if (recorded || blockedRecord) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });

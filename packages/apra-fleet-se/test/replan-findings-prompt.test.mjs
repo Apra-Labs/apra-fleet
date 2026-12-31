@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import { runReplanPhase } from '../fleet-sprint/phases/replan.mjs';
 import { REPLAN_FINDINGS_MAX_LENGTH } from '../fleet-sprint/prompts.mjs';
 import { createRecordingCtx } from './helpers/dispatch-role-harness.mjs';
+import { createDecisionWait } from '../fleet-sprint/decision-wait.mjs';
+import { recordPendingDecision } from '../fleet-sprint/decisions.mjs';
+import { evaluateSetAsideStall, formatSetAsideStallMessage } from '../fleet-sprint/set-aside.mjs';
 
 // apra-fleet-i4ku.2 -- verification for apra-fleet-i4ku.1's fix: the scoped
 // in-cycle replan dispatch told the planner to "read the reviewer feedback
@@ -226,6 +229,32 @@ describe('scoped replan: a BLOCKED planner', () => {
         assert.equal([...sprintState.pendingDecisions.values()][0].question, NOTES);
         assert.equal(outcome.approved, false);
         assert.ok(replanIds.has(FLAGGED_ID), 'the bead was not re-planned');
+    });
+
+    test('its question never holds the run: decision-wait has nothing to wait for, and the set-aside stall ends the run naming the question', async () => {
+        const { sprintState } = await runBlocked();
+        const waitFor = (state) => createDecisionWait({
+            sprintState: state, requestPause: () => { throw new Error('must not pause'); }, requestResume: async () => {},
+            command: async () => '', member: 'm',
+        });
+        assert.equal(sprintState.pendingDecisions.size, 1, 'the question is still filed');
+        assert.equal(waitFor(sprintState).hasPending(), false, 'nothing the run would park on');
+        const stall = evaluateSetAsideStall({
+            openIds: [FLAGGED_ID, 'dep'], integBoundIds: new Set(), verifyBlockedIds: new Set(),
+            doctorBlockedIds: sprintState.doctorBlockedIds, deploySetAside: null, stuckIds: new Map(), permissionBlockedIds: new Map(),
+        });
+        assert.ok(stall, 'with nothing else open the run stops at the set-aside stall');
+        assert.ok(formatSetAsideStallMessage(stall, { where: 'C1', scope: 'x' }).includes(NOTES), 'the end text names the question');
+
+        // Control: any other operator decision still holds the run, as on main.
+        const other = {};
+        await recordPendingDecision({
+            sprintState: other, raisedBy: 'doer', cycle: 1, round: 1, member: 'm',
+            command: async (cmd) => (cmd.startsWith('bd create') ? 'x-dec2' : cmd.startsWith('bd list') ? '[]' : '/tmp/f'),
+            decision: { beadId: 'x-9', question: 'CSV or JSON for the export?', options: [{ id: 'a', text: 'CSV.' }, { id: 'b', text: 'JSON.' }], recommendation: 'a' },
+            scopeBeads: [{ id: 'x-9', status: 'open', dependencies: [] }],
+        });
+        assert.equal(waitFor(other).hasPending(), true);
     });
 
     test('its own decision, returned because the operator already answered it, is not asked again as notes', async () => {
