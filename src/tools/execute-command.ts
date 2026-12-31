@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { gzipSync } from 'node:zlib';
 import { z } from 'zod';
 import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
@@ -20,7 +21,7 @@ import { markDetached, finishDetached, type DetachedDispatch } from '../services
 import { preflightCheck } from '../services/preflight-check.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import { findSecretTokens, legacyTokenWarning, redactSecretTokens } from '../services/secret-token.js';
-import { knownSecretForms, redactSecretValues } from '../utils/redact-known-secrets.js';
+import { knownSecretForms, mayRepeatCommand, redactSecretValues, secretPieceSpellings } from '../utils/redact-known-secrets.js';
 import type { Agent } from '../types.js';
 import type { OsCommands } from '../os/index.js';
 
@@ -243,10 +244,11 @@ function egressDenied(name: string): ExecuteCommandResult {
 /**
  * Replace credential values in output with [REDACTED] (never the secret name):
  * the raw value and every escaped/encoded form of it (knownSecretForms), so a
- * shell that echoes the substituted command line back is masked too.
+ * shell that echoes the substituted command line back is masked too. `pieces`:
+ * also what is left of a value in an error that cuts or wraps the command.
  */
-function redactOutput(output: string, credentials: ResolvedCredential[]): string {
-  return redactSecretValues(output, credentials.map((c) => c.plaintext), '[REDACTED]');
+function redactOutput(output: string, credentials: ResolvedCredential[], pieces = true): string {
+  return redactSecretValues(output, credentials.map((c) => c.plaintext), '[REDACTED]', pieces);
 }
 
 /**
@@ -531,9 +533,12 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
         maxRetries: input.max_retries ?? 3,
         activityIntervalSec: 300,
         redactForms,
+        pieceForms: credentials.flatMap((c) => secretPieceSpellings(c.plaintext)),
         commandShell: bashTask ? 'bash' : 'powershell',
       });
-      const scriptB64 = Buffer.from(wrapperScript, 'utf-8').toString('base64');
+      // Compressed: the launch is one command line, and Windows allows 32,767
+      // characters, of which each one here costs almost three.
+      const scriptB64 = gzipSync(Buffer.from(wrapperScript, 'utf-8'), { level: 9 }).toString('base64');
       const taskDir = `$env:USERPROFILE\\.fleet-tasks\\${taskId}`;
       const runPs1 = `${taskDir}\\run.ps1`;
       // $env:USERPROFILE is expanded HERE, in the launcher's environment, and
@@ -556,7 +561,8 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
           'if (-not $bashExe -and $env:FLEET_TASK_BASH -and (Test-Path -LiteralPath $env:FLEET_TASK_BASH)) { $bashExe = $env:FLEET_TASK_BASH }',
           `if (-not $bashExe) { Write-Error "could not resolve the Git Bash executable that runs this member's commands"; exit 1 }`,
         ] : []),
-        `[IO.File]::WriteAllBytes("${runPs1}", [Convert]::FromBase64String('${scriptB64}'))`,
+        `$gz = New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,[Convert]::FromBase64String('${scriptB64}'))), [IO.Compression.CompressionMode]::Decompress)`,
+        `$file = [IO.File]::Create("${runPs1}"); try { $gz.CopyTo($file) } finally { $file.Dispose(); $gz.Dispose() }`,
         `$result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "${escapeWindowsArg(psCommandLine)}"; CurrentDirectory = "${bashTask ? taskDir : escapeWindowsArg(folder)}" }`,
         `if ($result.ReturnValue -ne 0) { Write-Error "Win32_Process.Create failed with code $($result.ReturnValue)"; exit 1 }`,
         // Deliberately NOT the FLEET_PID: marker -- that label is matched by
@@ -596,8 +602,13 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
         maxRetries: input.max_retries ?? 3,
         activityIntervalSec: 300,
         redactForms,
+        pieceForms: credentials.flatMap((c) => secretPieceSpellings(c.plaintext)),
       });
-      const scriptB64 = Buffer.from(wrapperScript).toString('base64');
+      // Linux allows 128 KiB for one argument, so a wrapper with long secrets
+      // (keys) goes compressed; any other one needs no gzip on the member.
+      const plainB64 = Buffer.from(wrapperScript).toString('base64');
+      const compress = plainB64.length > 64 * 1024;
+      const scriptB64 = compress ? gzipSync(Buffer.from(wrapperScript), { level: 9 }).toString('base64') : plainB64;
 
       // Create task dir, decode + write wrapper script, chmod -- in the
       // FOREGROUND, so a failure there fails the launch (a trailing `&` on the
@@ -611,7 +622,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
         folder,
         // umask 077: run.sh embeds the resolved command (credentials included).
         `umask 077 && mkdir -p ${d} && ` +
-        `printf '%s' '${scriptB64}' | base64 -d > ${d}/run.sh && ` +
+        `printf '%s' '${scriptB64}' | base64 -d ${compress ? '| gzip -dc ' : ''}> ${d}/run.sh && ` +
         `chmod +x ${d}/run.sh || { echo "could not write the task wrapper to ${d}" >&2; exit 1; }; ` +
         `nohup bash ${d}/run.sh > /dev/null 2>&1 & ` +
         `FLEET_TASK_LAUNCH_PID=$!; echo "TASK_PID:$FLEET_TASK_LAUNCH_PID"; ` +
@@ -709,18 +720,17 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     detachedEnd = { outcome: result.code === 0 ? 'ok' : 'failed', exitCode: result.code };
     touchAgent(agent.id); // T7: idle manager resets its timer via touchAgent
 
-    const parts: string[] = [];
-    if (result.stdout) parts.push(result.stdout);
-    if (result.stderr) parts.push(`[stderr]\n${result.stderr}`);
-    const rawOutput = parts.join('\n') || '(no output)';
-
-    // Redact credential values from output. Structured stdout/stderr are
-    // redacted independently (not just the combined display text) so a
+    // Redact credential values from output, each stream on its own, so a
     // programmatic caller reading structuredContent never sees a secret that
-    // the text channel would have masked.
-    const output = credentials.length > 0 ? redactOutput(rawOutput, credentials) : rawOutput;
-    const redactedStdout = credentials.length > 0 ? redactOutput(result.stdout ?? '', credentials) : (result.stdout ?? '');
-    const redactedStderr = credentials.length > 0 ? redactOutput(result.stderr ?? '', credentials) : (result.stderr ?? '');
+    // the text channel would have masked. Whether to look for pieces is one
+    // decision for both: the error may be on one stream and a piece on the other.
+    const pieces = credentials.length > 0 && mayRepeatCommand(result);
+    const redactedStdout = redactOutput(result.stdout ?? '', credentials, pieces);
+    const redactedStderr = redactOutput(result.stderr ?? '', credentials, pieces);
+    const parts: string[] = [];
+    if (redactedStdout) parts.push(redactedStdout);
+    if (redactedStderr) parts.push(`[stderr]\n${redactedStderr}`);
+    const output = parts.join('\n') || '(no output)';
 
     releaseBusy();
 

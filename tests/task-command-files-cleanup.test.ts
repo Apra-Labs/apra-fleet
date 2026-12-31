@@ -55,9 +55,9 @@ describe('task wrapper deletes its command-bearing files at task end', () => {
 });
 
 describe('the stop step deletes the command-bearing files after the kill', () => {
-  it('POSIX stop command removes main.cmd, restart.cmd and run.sh', () => {
+  it('POSIX stop command removes main.cmd, restart.cmd, run.sh and mask.list', () => {
     const { command } = stopTaskStep('cleanup-t1', false);
-    for (const f of ['main.cmd', 'restart.cmd', 'run.sh']) expect(command).toContain(`~/.fleet-tasks/cleanup-t1/${f}`);
+    for (const f of ['main.cmd', 'restart.cmd', 'run.sh', 'mask.list']) expect(command).toContain(`~/.fleet-tasks/cleanup-t1/${f}`);
     expect(command.indexOf('rm -f')).toBeGreaterThan(command.indexOf('_fleet_kill_tree "$k"'));
   });
 
@@ -72,7 +72,7 @@ describe('the stop step deletes the command-bearing files after the kill', () =>
     try {
       const dir = path.join(home, '.fleet-tasks', 'cleanup-t1');
       fs.mkdirSync(dir, { recursive: true });
-      for (const f of ['main.cmd', 'restart.cmd', 'run.sh']) fs.writeFileSync(path.join(dir, f), 'echo x');
+      for (const f of ['main.cmd', 'restart.cmd', 'run.sh', 'mask.list']) fs.writeFileSync(path.join(dir, f), 'echo x');
       fs.writeFileSync(path.join(dir, 'task.pid'), '99999999');
       const r = spawnSync('bash', ['-c', stopTaskStep('cleanup-t1', false).command], { env: { ...process.env, HOME: home }, encoding: 'utf8' });
       expect(r.stdout).toContain('stopped');

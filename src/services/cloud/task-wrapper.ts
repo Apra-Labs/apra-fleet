@@ -7,6 +7,7 @@
  *       activityIntervalSec while the main PID is alive — keeps idle manager from
  *       stopping the instance during active work.
  */
+import { cutSecretEnds } from '../../utils/redact-known-secrets.js';
 import { escapePowerShellArgInner } from '../../utils/shell-escape.js';
 
 export interface TaskConfig {
@@ -19,10 +20,18 @@ export interface TaskConfig {
    * Text forms of the secret values substituted into command/restartCommand
    * (knownSecretForms in src/utils/redact-known-secrets.ts). Every line the
    * command writes, and every error the wrapper logs, has each form replaced
-   * with [REDACTED] before it reaches task.log. Forms containing a line break
-   * cannot occur within one log line and are skipped.
+   * with [REDACTED] before it reaches task.log. A form containing a line break
+   * cannot occur within one log line; its longer lines are masked instead.
    */
   redactForms?: string[];
+  /**
+   * The spellings whose pieces are masked as well (secretPieceSpellings): an
+   * error of a PowerShell the command starts repeats it cut or wrapped. The
+   * rules are those of redactSecretPieces, line by line, because the log is
+   * written while the task runs, and in every line, because nobody knows yet
+   * whether the task will fail.
+   */
+  pieceForms?: string[];
   /**
    * Windows wrapper only: the shell that runs the command, the same one plain
    * execute_command uses for the member (isPosixShell). 'bash' runs it with
@@ -36,8 +45,100 @@ export interface TaskConfig {
 export const TASK_LOG_REDACTION_MASK = '[REDACTED]';
 
 function lineSafeForms(forms: string[] | undefined): string[] {
-  return (forms ?? []).filter((f) => f.length > 0 && !/[\r\n]/.test(f));
+  const out = new Set<string>();
+  for (const f of forms ?? []) {
+    const lines = f.split(/\r?\n/);
+    if (lines.length === 1) { if (f) out.add(f); continue; }
+    for (const l of lines) if (l.trim().length >= 16 && !l.includes('-----')) out.add(l);
+  }
+  return [...out].sort((a, b) => b.length - a.length);
 }
+
+/** Longer spellings are left out: too much for a script on a command line. */
+const PIECE_FORM_MAX = 4096;
+
+/**
+ * The filter of the bash wrapper: redactSecretPieces for one line at a time, in
+ * plain awk (gawk, mawk, BusyBox, macOS). Its first argument is a file with one
+ * value a line: F and S masked whole, P in pieces, A and E a start and an end that
+ * may show next to a cut; "." ends it. Works on bytes (LC_ALL=C).
+ * A masked piece holds a group of 4 characters that begins at every 4th
+ * position of the line, so only those are looked up in G; W and X hold the
+ * pieces of 8 and 12. win() reads through a small copy, because some awks
+ * measure the whole line again on every substr.
+ */
+const MASK_AWK = String.raw`
+function worth(s) { gsub(/./, "&\n", s); return distinct(s) > 2 }
+function distinct(s,  a, n, i, c, seen) { n = split(s, a, "\n"); c = 0; for (i = 1; i < n; i++) if (!(a[i] in seen)) { seen[a[i]] = 1; c++ } return c }
+function plain(s) { return s ~ /^[-_. ]?([A-Z]?[a-z]+|[A-Z]+|[0-9]+)[-_. ]?$/ }
+function win(p, n) { if (p < cb || p + n > cb + 4000) { cb = p; C = substr(L, p, 4096) } return substr(C, p - cb + 1, n) }
+function hit(p) { if (win(p, 8) in W) return 8; if (win(p, 12) in X) return 12; return 0 }
+function tail(p) { return index(TAIL, win(p, 1)) } # inside a character of several bytes
+function mark(a, b) { if (!(a in mk) || b > mk[a]) mk[a] = b; marks++ }
+function left(p,  n) { for (n = 15; n >= 4; n--) if (n <= p && (substr(L, p - n + 1, n) in A)) { mark(p - n + 1, p + 1); return } }
+function right(p,  n) { for (n = 15; n >= 4; n--) if (p + n - 1 <= len && (substr(L, p, n) in E)) { mark(p, p + n); return } }
+function hide(  i, s, k, q, e, g, np, p, c, d, r, last, Z) {
+  len = length(L); marks = 0; split("", mk); cb = 1; C = substr(L, 1, 4096); e = 1
+  for (i = 1; i + 3 <= len; i += 4) {
+    if (i + 4 <= e || !(win(i, 4) in G)) continue
+    for (s = (i - 4 > e ? i - 4 : e); s <= i; s++) if ((k = hit(s))) {
+      e = s + k
+      for (q = s + 1; q <= e; q++) if ((k = hit(q)) && q + k > e) e = q + k
+      mark(s, e)
+      p = s - 1; q = e
+      for (g = 1; g <= 3; g++) { while (p > 0 && tail(p)) p--; left(--p); q++; while (q <= len && tail(q)) q++; right(q) }
+      break
+    }
+  }
+  for (i = 1; i <= ns; i++) for (p = 1; (k = index(substr(L, p), S[i])); p = q + 1) { q = p + k - 1; mark(q, q + length(S[i])) }
+  np = split(L, Z, CUT); p = 1
+  for (i = 1; i < np; i++) {
+    c = p + length(Z[i]); d = c + 3
+    if (win(c, 1) == ".") while (win(d, 1) == ".") d++
+    left(c - 1); if (win(c - 1, 1) == " ") left(c - 2)
+    right(d); if (win(d, 1) == " ") right(d + 1)
+    p = d
+  }
+  for (q = len; q > 0 && index(" \t\r", substr(L, q, 1)); q--) ;
+  left(q)
+  match(L, /^[ \t]*([+][ \t]|[0-9]*[ \t]*[|][ \t])?[ \t]*/); right(RLENGTH + 1)
+  if (!marks) return
+  r = ""; last = 1; e = 0
+  for (i = 1; i <= len; i++) if (i in mk) {
+    if (e && i <= last) { if (mk[i] > last) last = mk[i]; continue }
+    r = r substr(L, last, i - last) M; last = mk[i]; e = 1
+  }
+  L = r substr(L, last)
+}
+BEGIN {
+  M = "${TASK_LOG_REDACTION_MASK}"; CUT = "[.][.][.]+|\342\200\246| [.] "
+  for (i = 128; i < 192; i++) TAIL = TAIL sprintf("%c", i)
+  while ((getline l < ARGV[1]) > 0) {
+    k = substr(l, 1, 1); v = substr(l, 2); n = length(v); done = (l == ".")
+    if (k == "F") F[++nf] = v
+    else if (k == "S") S[++ns] = v
+    else if (k == "A") A[v] = 1
+    else if (k == "E") E[v] = 1
+    else if (k == "P") for (i = 1; i + 3 <= n; i++) {
+      G[substr(v, i, 4)] = 1; w = substr(v, i, 8)
+      if (length(w) == 8 && !plain(w) && worth(w)) W[w] = 1
+      w = substr(v, i, 12)
+      if (length(w) == 12 && worth(w)) X[w] = 1
+    }
+  }
+  if (!done || !nf) exit 3
+  ARGV[1] = ""
+}
+{
+  L = $0
+  for (i = 1; i <= nf; i++) if ((p = index(L, F[i]))) {
+    r = ""
+    while (p) { r = r substr(L, 1, p - 1) M; L = substr(L, p + length(F[i])); p = index(L, F[i]) }
+    L = r L
+  }
+  hide(); print L; fflush()
+}
+`;
 
 /**
  * Generate a self-contained bash wrapper script for a long-running task.
@@ -60,25 +161,39 @@ export function generateTaskWrapper(config: TaskConfig): string {
   // plain string concatenation for shell $VAR references to avoid
   // TypeScript template-literal interpolation of ${...}.
   const D = '$';   // single $ — used for bash variable references
-  // Secret redaction on write: the command's output passes through a bash
-  // builtin filter (no secret ever lands in an argv) before task.log.
+  // Secret redaction on write: the command's output passes through one awk
+  // process before task.log. The values reach it in an owner-only file, never
+  // in an argv. Without a working awk the output is dropped, not shown.
   const forms = lineSafeForms(config.redactForms);
+  const pieceForms = (config.pieceForms ?? []).filter((f) => f.length <= PIECE_FORM_MAX);
+  const { starts, ends } = cutSecretEnds(pieceForms);
+  const maskList = [
+    ...forms.map((f) => 'F' + f),
+    ...pieceForms.map((f) => (f.length < 16 ? 'S' : 'P') + f),
+    ...starts.map((f) => 'A' + f),
+    ...ends.map((f) => 'E' + f),
+    '.',
+  ].join('\n') + '\n';
+  const decodeTo = (file: string, text: string) =>
+    'printf \'%s\' \'' + Buffer.from(text, 'utf-8').toString('base64') + '\' | base64 -d > "' + D + 'TASK_DIR/' + file + '"';
   const redactLines: string[] = forms.length === 0 ? [] : [
-    '# Redact the substituted secret values from everything written to task.log',
-    'REDACT_FORMS=()',
-    ...forms.map((f) => 'REDACT_FORMS+=("$(printf \'%s\' \'' + Buffer.from(f, 'utf-8').toString('base64') + '\' | base64 -d)")'),
+    '# Redact the substituted secret values, whole and in pieces, from everything written to task.log',
+    decodeTo('mask.list', maskList),
+    decodeTo('mask.awk', MASK_AWK),
+    'MASK=(awk)',
+    '# mawk waits for a full buffer unless told not to: the log would lag behind the task',
+    'case "' + D + '(awk -W version 2>/dev/null < /dev/null || true)" in mawk*) MASK=(awk -W interactive) ;; esac',
     'redact_stream() {',
-    '  local line s',
-    '  while IFS= read -r line || [ -n "' + D + 'line" ]; do',
-    '    for s in "' + D + '{REDACT_FORMS[@]}"; do line="' + D + '{line//"' + D + 's"/' + TASK_LOG_REDACTION_MASK + '}"; done',
-    '    printf \'%s\\n\' "' + D + 'line"',
-    '  done',
+    '  LC_ALL=C "' + D + '{MASK[@]}" -f "' + D + 'TASK_DIR/mask.awk" "' + D + 'TASK_DIR/mask.list" && return 0',
+    '  echo "[fleet-task] the rest of the output is not shown: awk is missing or failed, so it could not be checked for secrets"',
+    '  cat > /dev/null',
     '}',
     '',
   ];
+  // PIPESTATUS: the command's own exit code, whatever the filter returns.
   const runTo = (file: string) => forms.length === 0
     ? 'bash "' + D + 'TASK_DIR/' + file + '" >> "' + D + 'TASK_DIR/task.log" 2>&1 || EXIT_CODE=' + D + '?'
-    : 'bash "' + D + 'TASK_DIR/' + file + '" 2>&1 | redact_stream >> "' + D + 'TASK_DIR/task.log" || EXIT_CODE=' + D + '?';
+    : 'bash "' + D + 'TASK_DIR/' + file + '" 2>&1 | redact_stream >> "' + D + 'TASK_DIR/task.log" || EXIT_CODE=' + D + '{PIPESTATUS[0]}';
   const lines: string[] = [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
@@ -162,7 +277,7 @@ export function generateTaskWrapper(config: TaskConfig): string {
     'kill ' + D + 'ACTIVITY_PID 2>/dev/null || true',
     '',
     '# Remove PID file, the command files and this script (it embeds the command)',
-    'rm -f "' + D + 'TASK_DIR/task.pid" "' + D + 'TASK_DIR/main.cmd" "' + D + 'TASK_DIR/restart.cmd" "' + D + 'TASK_DIR/run.sh"',
+    'rm -f "' + D + 'TASK_DIR/task.pid" "' + D + 'TASK_DIR/main.cmd" "' + D + 'TASK_DIR/restart.cmd" "' + D + 'TASK_DIR/run.sh" "' + D + 'TASK_DIR/mask.list" "' + D + 'TASK_DIR/mask.awk"',
     '',
     'if [ ' + D + 'EXIT_CODE -eq 0 ]; then',
     '  update_status "completed" 0 ' + D + 'RETRIES',
@@ -203,6 +318,7 @@ export function generateTaskWrapperWindows(config: TaskConfig): string {
   const taskId = escapePowerShellArgInner(config.taskId);
   const bash = config.commandShell === 'bash';
   const forms = lineSafeForms(config.redactForms);
+  const pieceForms = (config.pieceForms ?? []).filter((f) => f.length <= PIECE_FORM_MAX);
   const log = '"$TaskDir\\task.log"';
 
   // One run of the command ($MainCmd or $RestartCmd). Output reaches task.log
@@ -215,7 +331,7 @@ export function generateTaskWrapperWindows(config: TaskConfig): string {
       // terminating error; the exit code is bash's own.
       return [
         `${ind}try {`,
-        `${ind}  & $BashExe --noprofile --norc ($${which}File -replace '\\\\', '/') 2>&1 | ForEach-Object { Protect-TaskText "$_" } | Out-File -FilePath ${log} -Append`,
+        `${ind}  & $BashExe --noprofile --norc ($${which}File -replace '\\\\', '/') 2>&1 | ForEach-Object { $t = "$_"; if ($Look -and $Look.IsMatch($t)) { Protect-TaskText $t } else { $t } } | Out-File -FilePath ${log} -Append`,
         `${ind}  $ExitCode = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 1 }`,
         `${ind}} catch {`,
         `${ind}  Write-TaskError $_`,
@@ -225,7 +341,10 @@ export function generateTaskWrapperWindows(config: TaskConfig): string {
     }
     const invoke = forms.length === 0
       ? `Invoke-Expression $${which}Cmd 3>&1 4>&1 5>&1 6>&1 1>> ${log}`
-      : `Invoke-Expression $${which}Cmd 3>&1 4>&1 5>&1 6>&1 | Out-String -Stream | ForEach-Object { Protect-TaskText $_ } | Out-File -FilePath ${log} -Append`;
+      // Text and messages are redacted before Out-String can wrap them. An
+      // error the command merged into its output (2>&1) is logged as its
+      // message only: its default text repeats the command line in pieces.
+      : `Invoke-Expression $${which}Cmd 3>&1 4>&1 5>&1 6>&1 | ForEach-Object { if ($_ -is [string] -and -not $Look.IsMatch($_)) { $_ } else { Format-TaskItem $_ } } | Out-String -Stream | ForEach-Object { if ($Look.IsMatch($_)) { Protect-TaskText $_ } else { $_ } } | Out-File -FilePath ${log} -Append`;
     return [
       `${ind}try {`,
       `${ind}  $ErrorActionPreference = "Stop"`,
@@ -276,14 +395,82 @@ export function generateTaskWrapperWindows(config: TaskConfig): string {
     '',
     '# Redact the substituted secret values from everything written to task.log',
     `$RedactForms = @(foreach ($b in @(${forms.map((f) => `'${Buffer.from(f, 'utf-8').toString('base64')}'`).join(', ')})) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) })`,
-    `function Protect-TaskText([string]$Text) { foreach ($f in $RedactForms) { $Text = $Text.Replace($f, '${TASK_LOG_REDACTION_MASK}') }; $Text }`,
-    '# A parse error is logged as its positions and messages only: its default',
-    '# text quotes the command line, which holds the substituted values.',
-    'function Write-TaskError($Err) {',
+    '# Mask the pieces of a value that a cut or wrapped error leaves, by the rules of',
+    '# redactSecretPieces: 8 characters, 12 of a plain word or number; at a cut or a',
+    '# line end the start or end of a value from 4. $Quick finds the few places to',
+    '# look at: every piece holds one of its groups of 4 characters.',
+    `$PieceForms = @(foreach ($b in @(${pieceForms.map((f) => `'${Buffer.from(f, 'utf-8').toString('base64')}'`).join(', ')})) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) })`,
+    '$LongForms = @($PieceForms | Where-Object { $_.Length -ge 16 }); $ShortForms = @($PieceForms | Where-Object { $_.Length -lt 16 })',
+    "function Test-Plain($s) { $s -cmatch '^[-_. ]?([A-Z]?[a-z]+|[A-Z]+|[0-9]+)[-_. ]?$' }",
+    "function Test-Worth($s) { $s -cnotmatch '^(.)\\1*(.)?(\\1|\\2)*$' }",
+    '$Quick = $null; $CutStart = $null; $CutEnd = $null',
+    'if ($LongForms.Count) {',
+    '  $g = New-Object "System.Collections.Generic.Dictionary[string,System.Collections.Generic.HashSet[string]]"',
+    '  foreach ($f in $LongForms) { for ($i = 0; $i + 4 -le $f.Length; $i += 4) {',
+    '    $a = $f.Substring($i, 1); if (-not $g.ContainsKey($a)) { $g[$a] = New-Object "System.Collections.Generic.HashSet[string]" }',
+    '    [void]$g[$a].Add([regex]::Escape($f.Substring($i + 1, 3)))',
+    '  } }',
+    "  $Quick = New-Object regex ('(?=' + (@(foreach ($a in $g.Keys) { [regex]::Escape($a) + '(?:' + ($g[$a] -join '|') + ')' }) -join '|') + ')'), 'Compiled, CultureInvariant'",
+    '}',
+    'if ($PieceForms.Count) {',
+    '  $heads = @(); $tails = @()',
+    '  foreach ($f in $PieceForms) { $n = if ($f.Length -lt 16) { $f.Length - 1 } else { 11 }; for (; $n -ge 4; $n--) {',
+    '    $a = $f.Substring(0, $n); $b = $f.Substring($f.Length - $n)',
+    '    if ((Test-Worth $a) -and ($n -ge 8 -or -not (Test-Plain $a))) { $heads += $a }',
+    '    if ((Test-Worth $b) -and ($n -ge 8 -or -not (Test-Plain $b))) { $tails += $b }',
+    '  } }',
+    "  $alt = { param($v) '(?:' + (@($v | Sort-Object Length -Descending | Select-Object -Unique | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')' }",
+    "  if ($heads.Count) { $CutStart = New-Object regex ((& $alt $heads) + '(?=\\s*$| ?(?:\\.{3}|\\u2026))'), 'Compiled, CultureInvariant' }",
+    "  if ($tails.Count) { $CutEnd = New-Object regex ('(?:(?<=(?:\\.{3}|\\u2026) ?)|(?<=^\\s*(?:\\+ |\\d*\\s*\\| )?\\s*))' + (& $alt $tails)), 'Compiled, CultureInvariant' }",
+    '}',
+    '# $Look: one test that tells for most lines that there is nothing to mask',
+    '$Look = $null',
+    'if ($RedactForms.Count -or $PieceForms.Count) {',
+    '  $any = @(foreach ($f in @($RedactForms) + $ShortForms) { [regex]::Escape($f.Substring(0, [Math]::Min(12, $f.Length))) })',
+    '  foreach ($x in $Quick, $CutStart, $CutEnd) { if ($x) { $any += $x.ToString() } }',
+    "  $Look = New-Object regex (($any | Select-Object -Unique) -join '|'), 'Compiled, CultureInvariant'",
+    '}',
+    'function Hide-TaskPieces([string]$Text) {',
+    `  foreach ($f in $ShortForms) { $Text = $Text.Replace($f, '${TASK_LOG_REDACTION_MASK}') }`,
+    '  if ($Quick) {',
+    '    $out = $null; $last = 0; $end = 0',
+    '    foreach ($m in $Quick.Matches($Text)) {',
+    '      for ($i = [Math]::Max($end, $m.Index - 4); $i -le $m.Index -and $i + 8 -le $Text.Length; $i++) {',
+    '        $n = 8; $p = $Text.Substring($i, 8)',
+    '        if (Test-Plain $p) { $n = 12; if ($i + 12 -gt $Text.Length) { continue }; $p = $Text.Substring($i, 12) }',
+    '        $in = $null; foreach ($f in $LongForms) { if ($f.Contains($p)) { $in = $f; break } }',
+    '        if (-not $in -or -not (Test-Worth $p)) { continue }',
+    '        while ($i + $n -lt $Text.Length -and $in.Contains($Text.Substring($i, $n + 1))) { $n++ }',
+    '        if ($null -eq $out) { $out = New-Object Text.StringBuilder }',
+    `        if ($i -gt $last -or $last -eq 0) { [void]$out.Append($Text.Substring($last, $i - $last)); [void]$out.Append('${TASK_LOG_REDACTION_MASK}') }`,
+    '        $last = $end = $i + $n; break',
+    '      }',
+    '    }',
+    '    if ($null -ne $out) { $Text = $out.Append($Text.Substring($last)).ToString() }',
+    '  }',
+    `  if ($CutStart) { $Text = $CutStart.Replace($Text, '${TASK_LOG_REDACTION_MASK}') }`,
+    `  if ($CutEnd) { $Text = $CutEnd.Replace($Text, '${TASK_LOG_REDACTION_MASK}') }`,
+    '  $Text',
+    '}',
+    `function Protect-TaskText([string]$Text) {`,
+    '  if (-not $Look -or -not $Look.IsMatch($Text)) { return $Text }',
+    `  foreach ($f in $RedactForms) { $Text = $Text.Replace($f, '${TASK_LOG_REDACTION_MASK}') }`,
+    '  if ($PieceForms.Count) { Hide-TaskPieces $Text } else { $Text }',
+    '}',
+    '# An error is logged as its message only (a parse error: its positions and',
+    '# messages): its default text quotes the command line, which holds the',
+    '# substituted values.',
+    'function Format-TaskError($Err) {',
     '  if ($Err.Exception -is [System.Management.Automation.ParseException]) {',
     '    $Text = (@($Err.Exception.Errors) | ForEach-Object { "parse error at line $($_.Extent.StartLineNumber) char $($_.Extent.StartColumnNumber): $($_.Message)" }) -join [Environment]::NewLine',
     '  } else { $Text = "$Err" }',
-    `  Protect-TaskText $Text | Out-File -FilePath ${log} -Append`,
+    '  Protect-TaskText $Text',
+    '}',
+    `function Write-TaskError($Err) { Format-TaskError $Err | Out-File -FilePath ${log} -Append }`,
+    'function Format-TaskItem($Item) {',
+    '  if ($Item -is [System.Management.Automation.ErrorRecord]) { Format-TaskError $Item }',
+    '  elseif ($Item -is [string] -or $Item -is [System.Management.Automation.InformationalRecord] -or $Item -is [System.Management.Automation.InformationRecord]) { Protect-TaskText "$Item" }',
+    '  else { $Item }',
     '}',
     '',
     "$StartedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')",

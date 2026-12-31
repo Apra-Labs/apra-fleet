@@ -9,6 +9,7 @@ import { cloudSignInEndText, listVcsCredentials } from '../services/vcs-credenti
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import type { Agent } from '../types.js';
 import { redactSecret, TOKEN_REDACTION } from '../utils/redact-secret.js';
+import { mayRepeatCommand, redactSecretPieces } from '../utils/redact-known-secrets.js';
 import { isSafeGitCredentialScope } from '../os/os-commands.js';
 import { resolveVcsCredential, describeVcsCredential, provisionFixFor, parseCredentialUrl, type ResolvedVcsCredential } from '../services/vcs-credential-resolve.js';
 
@@ -444,8 +445,10 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
    * start redacting an unrelated string (a GitHub helper's username is the
    * very common literal 'x-access-token') out of its own output.
    */
-  const redactCredentials = (output: string): { text: string; count: number } => {
-    const t = redactSecret(output, token, TOKEN_REDACTION);
+  const redactCredentials = (output: string, search = true): { text: string; count: number } => {
+    const whole = redactSecret(output, token, TOKEN_REDACTION);
+    const pieces = search ? redactSecretPieces(whole.text, [token], TOKEN_REDACTION) : { text: whole.text, count: 0 };
+    const t = { text: pieces.text, count: whole.count + pieces.count };
     if (!needsUsername) return t;
     const u = redactSecret(t.text, username, USERNAME_REDACTION);
     return { text: u.text, count: t.count + u.count };
@@ -479,8 +482,9 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
   // STEP 4 -- defence in depth: the command itself may echo the credential
   // back (a curl -v, a git error quoting the remote URL), so scrub both
   // streams before anything is returned.
-  const outRedacted = redactCredentials(stdout);
-  const errRedacted = redactCredentials(stderr);
+  const search = mayRepeatCommand({ code, stdout, stderr });
+  const outRedacted = redactCredentials(stdout, search);
+  const errRedacted = redactCredentials(stderr, search);
 
   return execResult(
     `[OK] Ran credential-requiring command on "${agent.friendlyName}" (exit ${code}) with ${credentialText}${forUrl}.`,
