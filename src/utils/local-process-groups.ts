@@ -49,7 +49,7 @@ export function processStartTime(pid: number): string | null {
   } catch { /* no procfs, or not running */ }
   if (process.platform === 'linux') return null;
   try {
-    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).trim();
+    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000, windowsHide: true }).trim();
     return out || null;
   } catch {
     return null;

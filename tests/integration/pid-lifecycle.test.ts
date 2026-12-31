@@ -1,11 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import os from 'node:os';
-import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, resultText } from '../test-helpers.js';
+import { makeTestLocalAgent, backupAndResetRegistry, restoreRegistry, resultText, decodePowerShellEncodedCommand } from '../test-helpers.js';
 import { addAgent } from '../../src/services/registry.js';
 import { executePrompt } from '../../src/tools/execute-prompt.js';
 import { getStoredPid, clearStoredPid, setStoredPid } from '../../src/utils/agent-helpers.js';
 import { resetCliVersionCache } from '../../src/services/session-mcp-config.js';
 import type { Agent, SSHExecResult } from '../../src/types.js';
+
+// A Windows member's kill is the PowerShell-encoded tree kill (killPid):
+// read the pid from its decoded script; other hosts' commands are plain.
+const plain = (c: string): string => (c.startsWith('powershell -EncodedCommand ') ? decodePowerShellEncodedCommand(c) : c);
 
 const mockExecCommand = vi.fn<(cmd: string, timeout?: number, maxTotalMs?: number, onPidCaptured?: (pid: number) => void) => Promise<SSHExecResult>>();
 
@@ -98,7 +102,7 @@ describe('PID lifecycle — integration (T12)', () => {
     //   calls[2] = second executePrompt's kill cmd (kills 1111)
     //   calls[3] = second executePrompt's main cmd (success; the version is cached)
     expect(mockExecCommand).toHaveBeenCalledTimes(4);
-    expect(mockExecCommand.mock.calls[2][0]).toContain('1111');
+    expect(plain(mockExecCommand.mock.calls[2][0])).toContain(process.platform === 'win32' ? '$fkRoot = 1111' : '1111');
   });
 
   it('PID is cleared after successful completion', async () => {
@@ -155,8 +159,8 @@ describe('PID lifecycle — integration (T12)', () => {
     //   calls[3] = kill(4444)        -- PID from the failing main cmd, killed before retry
     //   calls[4] = retry cmd         -- success
     expect(mockExecCommand).toHaveBeenCalledTimes(5);
-    expect(mockExecCommand.mock.calls[0][0]).toContain('3333');
+    expect(plain(mockExecCommand.mock.calls[0][0])).toContain(process.platform === 'win32' ? '$fkRoot = 3333' : '3333');
     expect(mockExecCommand.mock.calls[1][0]).toContain('--version');
-    expect(mockExecCommand.mock.calls[3][0]).toContain('4444');
+    expect(plain(mockExecCommand.mock.calls[3][0])).toContain(process.platform === 'win32' ? '$fkRoot = 4444' : '4444');
   });
 });
