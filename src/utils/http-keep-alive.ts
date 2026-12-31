@@ -13,7 +13,12 @@ import type http from 'node:http';
  */
 export const SERVER_KEEP_ALIVE_TIMEOUT_MS = 65_000;
 
-/** Applies SERVER_KEEP_ALIVE_TIMEOUT_MS; headersTimeout must stay above it. */
+/**
+ * Applies SERVER_KEEP_ALIVE_TIMEOUT_MS. headersTimeout is set just above it, so
+ * a kept-alive connection that starts its next request late is not cut off
+ * by the header timer first. A server using this must drop connections that
+ * go idle during its close (closeIdleConnections), or close waits this long.
+ */
 export function holdIdleConnections<T extends http.Server>(server: T): T {
   server.keepAliveTimeout = SERVER_KEEP_ALIVE_TIMEOUT_MS;
   server.headersTimeout = SERVER_KEEP_ALIVE_TIMEOUT_MS + 1_000;

@@ -205,9 +205,6 @@ function sanitizeErrorPayload(payload) {
  * @param {number} status
  * @param {any} payload
  */
-/** How long the supervisor keeps an idle keep-alive connection (see start()). */
-export const SERVER_KEEP_ALIVE_TIMEOUT_MS = 65_000;
-
 export function sendJson(res, status, payload) {
     const body = JSON.stringify((status >= 400 ? sanitizeErrorPayload(payload) : payload) ?? {});
     res.writeHead(status, {
@@ -216,6 +213,9 @@ export function sendJson(res, status, payload) {
     });
     res.end(body);
 }
+
+/** How long the supervisor keeps an idle keep-alive connection (see start()). */
+export const SERVER_KEEP_ALIVE_TIMEOUT_MS = 65_000;
 
 /**
  * Creates (but does not start) the always-on supervisor. Returns a handle whose

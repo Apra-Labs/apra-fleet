@@ -1039,6 +1039,18 @@ function findActivityById(state, id) {
 // for).
 export { HTML_TEMPLATE };
 
+/** A path segment that is not valid %-encoding: the caller's mistake (400). */
+class BadRequestAddress extends Error {}
+
+/** decodeURIComponent for one part of the request address; a malformed escape is a BadRequestAddress. */
+function decodeAddressPart(text) {
+    try {
+        return decodeURIComponent(text);
+    } catch {
+        throw new BadRequestAddress('bad request address');
+    }
+}
+
 /**
  * Creates a live dashboard viewer HTTP server for a workflow run.
  * @param {import('../workflow/index.mjs').FleetWorkflow} workflow
@@ -1061,18 +1073,6 @@ export { HTML_TEMPLATE };
  * @param {Array} [opts.dashboardExtensions] - Dashboard widget extensions
  * @param {Object} [opts.env] - Environment variables (defaults to process.env)
  */
-/** A path segment that is not valid %-encoding: the caller's mistake (400). */
-class BadRequestAddress extends Error {}
-
-/** decodeURIComponent for one part of the request address; a malformed escape is a BadRequestAddress. */
-function decodeAddressPart(text) {
-    try {
-        return decodeURIComponent(text);
-    } catch {
-        throw new BadRequestAddress('bad request address');
-    }
-}
-
 export function createDashboardViewer(workflow, opts = {}) {
     const port = (typeof opts.port === 'number') ? opts.port : 8080;
     const host = (typeof opts.host === 'string' && opts.host) ? opts.host : '127.0.0.1';

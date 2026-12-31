@@ -1,8 +1,10 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import net from 'node:net';
+import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { createHttpTransport, type HttpTransportHandle } from '../src/services/http-transport.js';
 import { SERVER_KEEP_ALIVE_TIMEOUT_MS } from '../src/utils/http-keep-alive.js';
+import { memberSecretHeaders } from './test-helpers.js';
 
 // A request the client has already sent on a kept-alive connection must be
 // answered even when the server's event loop is stalled just then. With Node's
@@ -21,10 +23,12 @@ function stall(ms: number): void {
 const REQUEST = 'GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n';
 
 describe('fleet server keep-alive', () => {
-  it('holds idle connections for SERVER_KEEP_ALIVE_TIMEOUT_MS', async () => {
+  it('tells clients it holds idle connections for SERVER_KEEP_ALIVE_TIMEOUT_MS', async () => {
     const handle = await createHttpTransport({ registerTools: () => {}, preferredPort: 0 });
     handles.push(handle);
-    expect(SERVER_KEEP_ALIVE_TIMEOUT_MS).toBeGreaterThan(60_000);
+    const res = await fetch(`http://127.0.0.1:${handle.port}/health`);
+    await res.text();
+    expect(res.headers.get('keep-alive')).toBe(`timeout=${SERVER_KEEP_ALIVE_TIMEOUT_MS / 1000}`);
   });
 
   it('answers a request sent on a kept-alive connection while the server was stalled', async () => {
@@ -59,5 +63,49 @@ describe('fleet server keep-alive', () => {
     const outcome = await Promise.race([answered(2).then(() => 'answered'), closed]);
     socket.destroy();
     expect(outcome).toBe('answered');
+  }, 30_000);
+});
+
+describe('fleet server close with a kept-alive client', () => {
+  // A client that follows the Keep-Alive hint (Node's agent, undici) keeps its
+  // connection open after close() ends the session's stream. close() must not
+  // wait the keep-alive timeout for that connection.
+  it('finishes within seconds although a session stream ended during close', async () => {
+    const handle = await createHttpTransport({ registerTools: () => {}, preferredPort: 0 });
+    const agent = new http.Agent({ keepAlive: true });
+    const base = { host: '127.0.0.1', port: handle.port, path: '/mcp', agent };
+    const headers = { ...memberSecretHeaders(), Accept: 'application/json, text/event-stream' };
+    try {
+      const sid = await new Promise<string>((resolve, reject) => {
+        const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+          params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'keep-alive-close', version: '1' } } });
+        const req = http.request({ ...base, method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' } }, (res) => {
+          res.resume();
+          res.on('end', () => resolve(String(res.headers['mcp-session-id'] ?? '')));
+        });
+        req.on('error', reject);
+        req.end(body);
+      });
+      expect(sid).not.toBe('');
+      // The session's event stream stays open until close() ends it.
+      const streamEnded = new Promise<void>((resolve, reject) => {
+        const req = http.request({ ...base, method: 'GET', headers: { ...headers, 'mcp-session-id': sid } }, (res) => {
+          expect(res.statusCode).toBe(200);
+          res.resume();
+          res.on('end', () => resolve());
+          res.on('close', () => resolve());
+        });
+        req.on('error', reject);
+        req.end();
+      });
+      await new Promise((r) => setTimeout(r, 200));
+      const t0 = Date.now();
+      await handle.close();
+      const took = Date.now() - t0;
+      await streamEnded;
+      expect(took).toBeLessThan(3_000);
+    } finally {
+      agent.destroy();
+    }
   }, 30_000);
 });
