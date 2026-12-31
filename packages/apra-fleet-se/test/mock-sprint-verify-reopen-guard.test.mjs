@@ -35,7 +35,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runCmd, runDevelopLoopScenario, withScenarioMarkers, mockCmdResult } from './helpers/mock-sprint-harness.mjs';
 import { applyReopenedVerifyCloseGuard } from '../fleet-sprint/phases/integ-test.mjs';
-import { recordReviewerReopen, exemptReviewerReopen, hasAttributedCode, hasNoCodeFixTask } from '../fleet-sprint/verify-reopen-guard.mjs';
+import { recordReviewerReopen, exemptReviewerReopen, hasAttributedCode, hasNoCodeFixTask, reopenGuardScopeReaders } from '../fleet-sprint/verify-reopen-guard.mjs';
 import { REOPEN_FIX_TITLE_PREFIX } from '../fleet-sprint/beads-transitions.mjs';
 import { LIVE_EVIDENCE_LABEL } from '../fleet-sprint/beads-scope.mjs';
 import {
@@ -345,4 +345,22 @@ test('(5) an answered guard decision is never asked again: a later refusal on un
     assert.deepEqual(out.escalated, [{ id: 'b-1', via: 'carry-over' }]);
     assert.equal(statusById.get('b-1'), 'open');
     assert.ok(reopenRecords.has('b-1'), 'the guard keeps checking the bead');
+});
+
+test('unit: the runner\'s guard readers count a closed doer child as code work (the scope is read with every status)', async () => {
+    // bdListScoped semantics: '' is the full snapshot, closed included; any
+    // filter (e.g. '--json') is bd list's default, open beads only.
+    const all = [
+        { id: 'root', parent: null, status: 'open', title: 'Root' },
+        { id: 'kid', parent: 'root', status: 'closed', title: 'Task: kid' },
+    ];
+    const calls = [];
+    const bdListScoped = async (args) => { calls.push(args); return args ? all.filter((r) => r.status !== 'closed') : all; };
+    const readers = reopenGuardScopeReaders({
+        bdListScoped, workedOnIds: new Set(['kid']),
+        liveEvidenceLabel: LIVE_EVIDENCE_LABEL, fixTitlePrefix: REOPEN_FIX_TITLE_PREFIX,
+    });
+    assert.equal(await readers.hasCode('root'), true, 'the closed doer child counts');
+    assert.equal(await readers.noCodeFixTask('root'), false);
+    assert.deepEqual(calls, [''], 'one all-status read, shared by both readers');
 });

@@ -290,3 +290,21 @@ export function reopenRefusalNote({ record, cycle, gapCount, limit }) {
         `bead reopened (verify gap ${gapCount}/${limit}).${finding} A note or evidence alone does not clear a reviewer ` +
         `reopen: address the finding with a code change.`;
 }
+
+/**
+ * The guard's scope readers (hasCode, noCodeFixTask) over ONE read of the
+ * sprint scope with every status: a verify-routed container's children are
+ * all closed by definition, so an open-only read would make every container
+ * look code-free and exempt.
+ *
+ * @param {{ bdListScoped: (args: string) => Promise<object[]>, workedOnIds: Set<string>, liveEvidenceLabel: string, fixTitlePrefix: string }} opts
+ * @returns {{ hasCode: (id: string) => Promise<boolean>, noCodeFixTask: (id: string) => Promise<boolean> }}
+ */
+export function reopenGuardScopeReaders({ bdListScoped, workedOnIds, liveEvidenceLabel, fixTitlePrefix }) {
+    let rows = null;
+    const scope = async () => { if (rows === null) rows = await bdListScoped(''); return rows; };
+    return {
+        hasCode: async (id) => hasAttributedCode(id, await scope(), workedOnIds),
+        noCodeFixTask: async (id) => hasNoCodeFixTask(id, await scope(), { liveEvidenceLabel, fixTitlePrefix }),
+    };
+}
