@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createSupervisor } from '../src/supervisor/server.mjs';
+import { createSupervisor, SERVER_KEEP_ALIVE_TIMEOUT_MS } from '../src/supervisor/server.mjs';
 
 function get(port, path) {
     return new Promise((resolve, reject) => {
@@ -29,6 +29,24 @@ test('GET // answers 400 and the supervisor keeps serving', async () => {
         assert.equal(bad.status, 400);
         assert.deepEqual(JSON.parse(bad.text), { error: 'bad request address' });
         assert.equal((await get(sup.port, '/api/health')).status, 200);
+    });
+});
+
+test('a malformed %-escape in a pattern route segment answers 400, not 500', async () => {
+    await withSupervisor({}, async (sup) => {
+        sup.route('GET', '/api/things/:id', async (req, res) => { res.end('found'); });
+        const bad = await get(sup.port, '/api/things/%zz');
+        assert.equal(bad.status, 400);
+        assert.deepEqual(JSON.parse(bad.text), { error: 'bad request address' });
+        assert.equal((await get(sup.port, '/api/things/a%20b')).text, 'found');
+    });
+});
+
+test('idle connections are held well past a stalled event loop', async () => {
+    await withSupervisor({}, async (sup) => {
+        assert.equal(sup.server.keepAliveTimeout, SERVER_KEEP_ALIVE_TIMEOUT_MS);
+        assert.ok(sup.server.headersTimeout > SERVER_KEEP_ALIVE_TIMEOUT_MS);
+        assert.ok(SERVER_KEEP_ALIVE_TIMEOUT_MS > 60_000);
     });
 });
 

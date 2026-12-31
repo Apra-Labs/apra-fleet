@@ -10,6 +10,7 @@ import { startKbServer } from '../src/commands/kb-server.js';
 import { FLEET_DIR } from '../src/paths.js';
 import { encryptPassword } from '../src/utils/crypto.js';
 import { memberSecretHeaders } from './test-helpers.js';
+import { SERVER_KEEP_ALIVE_TIMEOUT_MS } from '../src/utils/http-keep-alive.js';
 
 // A throw in an async request handler must end that request, not the process.
 // Without the guard each case leaves an unhandled rejection and the request
@@ -92,6 +93,8 @@ describe('servers survive a failing request', () => {
       const server = await startKbServer(0, false);
       servers.push(server);
       const port = (server.address() as net.AddressInfo).port;
+      // Idle connections outlast a stalled loop (see tests/http-keep-alive.test.ts).
+      expect(server.keepAliveTimeout).toBe(SERVER_KEEP_ALIVE_TIMEOUT_MS);
       const status = await new Promise<number>((resolve, reject) => {
         const req = http.get({ host: '127.0.0.1', port, path: '/health', headers: { Host: 'not a host' }, timeout: 5000 },
           res => { res.resume(); resolve(res.statusCode!); });

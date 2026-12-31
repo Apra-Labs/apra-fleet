@@ -13,6 +13,10 @@ import { DEFAULT_HOST, resolveServerPort } from '../paths.js';
 import { serverVersion } from '../version.js';
 import { logLine, shortSid } from '../utils/log-helpers.js';
 import { guardRequestHandler } from '../utils/http-request-guard.js';
+import { holdIdleConnections } from '../utils/http-keep-alive.js';
+
+/** While close() waits, how often connections that went idle are dropped. */
+const IDLE_DROP_INTERVAL_MS = 100;
 import { recordShutdown } from './server-lifecycle.js';
 import { getOrCreateMemberAccessSecret, memberAccessSecretMatches, secretsEqual, memberAccessSecretPath, readMemberAccessSecret, MEMBER_SECRET_HEADER } from './member-access-secret.js';
 import { sessionInstructions } from './knowledge/kb-session-instructions.js';
@@ -358,7 +362,7 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
     res.end(JSON.stringify({ error: 'server shutting down', detail: 'This apra-fleet server is stopping. Retry shortly.' }));
   }
 
-  const httpServer = http.createServer(guardRequestHandler('http', async (req, res) => {
+  const httpServer = holdIdleConnections(http.createServer(guardRequestHandler('http', async (req, res) => {
     const url = req.url ?? '/';
 
     if (url === '/health' && req.method === 'GET') {
@@ -744,7 +748,7 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
 
     res.writeHead(405);
     res.end('Method not allowed');
-  }));
+  })));
 
   // Subscribe to fleet events and broadcast to connected sessions in the SAME
   // workspace only. All events on this bus originate from the local
@@ -837,8 +841,16 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
           sessionRegistry.unregister(o.workspaceId, ORCHESTRATOR_SESSION_ID);
         }
       }
+      // server.close() drops only the connections idle at this moment. Closing
+      // the sessions above ends their open streams and in-flight replies, and
+      // each such keep-alive connection would then sit idle for the whole
+      // keep-alive timeout and hold the close. Drop them as they go idle.
+      const dropIdle = setInterval(() => httpServer.closeIdleConnections(), IDLE_DROP_INTERVAL_MS);
       return new Promise((resolve, reject) => {
-        httpServer.close((err) => (err ? reject(err) : resolve()));
+        httpServer.close((err) => {
+          clearInterval(dropIdle);
+          if (err) reject(err); else resolve();
+        });
       });
     },
   };

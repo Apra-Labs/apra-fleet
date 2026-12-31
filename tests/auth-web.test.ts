@@ -96,6 +96,24 @@ describe('auth-web (local browser credential UI)', () => {
     if (handle.kind === 'launched') handle.close();
   });
 
+  it('a failure while storing the value answers the form again and keeps serving', async () => {
+    let calls = 0;
+    const { handle, urlPromise } = launchCaptured((v) => {
+      calls++;
+      if (calls === 1) throw new Error('encryption failed');
+      return { ok: v === 'second' };
+    });
+    const url = await urlPromise;
+    const first = await request(url, { method: 'POST', body: 'value=first' });
+    expect(first.status).toBe(400);
+    expect(first.body).toContain('The value could not be stored');
+    expect(first.body).not.toContain('encryption failed');
+    const second = await request(url, { method: 'POST', body: 'value=second' });
+    expect(second.status).toBe(200);
+    expect(calls).toBe(2);
+    if (handle.kind === 'launched') handle.close();
+  });
+
   it('rejects non-loopback Host headers (DNS-rebinding defense)', async () => {
     const { handle, urlPromise } = launchCaptured(() => ({ ok: true }));
     const url = await urlPromise;

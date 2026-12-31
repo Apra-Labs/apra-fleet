@@ -17,6 +17,7 @@ import { CitedFilterError } from '../services/knowledge/cited-filter.js';
 import { KB_LOCAL_CAPABILITIES, localKbCapabilities } from '../services/knowledge/kb-local-capabilities.js';
 import type { KBEntry, KBEntryInput, Confidence } from '../services/knowledge/types.js';
 import { guardRequestHandler } from '../utils/http-request-guard.js';
+import { holdIdleConnections } from '../utils/http-keep-alive.js';
 
 // my-beads-db-0cd.15 (reopened): startKbServer is an exported library function
 // that tests/knowledge/kb-server.test.ts imports and calls IN-PROCESS. The
@@ -645,6 +646,7 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
     }
   }));
 
+  holdIdleConnections(server);
   server.on('close', releaseOwnedProvider);
 
   // Poll the token file by path (stat-free content compare) so in-place writes

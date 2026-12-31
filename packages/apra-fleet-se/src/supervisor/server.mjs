@@ -214,6 +214,9 @@ export function sendJson(res, status, payload) {
     res.end(body);
 }
 
+/** How long the supervisor keeps an idle keep-alive connection (see start()). */
+export const SERVER_KEEP_ALIVE_TIMEOUT_MS = 65_000;
+
 /**
  * Creates (but does not start) the always-on supervisor. Returns a handle whose
  * `start()`/`stop()` own the full lifecycle; `route()` lets later tasks register
@@ -374,7 +377,12 @@ export function createSupervisor(deps = {}) {
             const m = pr.regex.exec(path);
             if (!m) continue;
             const params = {};
-            pr.paramNames.forEach((name, i) => { params[name] = decodeURIComponent(m[i + 1]); });
+            try {
+                pr.paramNames.forEach((name, i) => { params[name] = decodeURIComponent(m[i + 1]); });
+            } catch {
+                // A malformed %-escape in a path segment: the caller's mistake.
+                return { badAddress: true };
+            }
             return { handler: pr.handler, params };
         }
         return null;
@@ -464,6 +472,11 @@ export function createSupervisor(deps = {}) {
             const matched = matchPattern(method, path);
             if (!matched) {
                 sendJson(res, 404, { error: `no route for ${method} ${path}` });
+                return;
+            }
+            if (matched.badAddress) {
+                if (typeof req.resume === 'function') req.resume();
+                sendJson(res, 400, { error: 'bad request address' });
                 return;
             }
             await matched.handler(req, res, { url, params: matched.params, auth });
@@ -663,6 +676,12 @@ export function createSupervisor(deps = {}) {
                 try { res.destroy(); } catch { /* already gone */ }
             });
         });
+
+        // Keep idle connections well past a stalled event loop: with Node's
+        // 5 s default, a loop stalled at that moment drops a request a client
+        // has already sent on a kept-alive connection (ECONNRESET).
+        server.keepAliveTimeout = SERVER_KEEP_ALIVE_TIMEOUT_MS;
+        server.headersTimeout = SERVER_KEEP_ALIVE_TIMEOUT_MS + 1000;
 
         await new Promise((resolve, reject) => {
             const onError = (err) => {

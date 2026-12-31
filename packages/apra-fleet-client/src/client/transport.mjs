@@ -16,11 +16,11 @@ import { fetch as undiciFetch, Agent as UndiciAgent } from 'undici';
 const sseDispatcher = new UndiciAgent({
     headersTimeout: 0,
     bodyTimeout: 0,
-    // Stay BELOW Node's http-server default keepAliveTimeout (5000ms): a
-    // pooled connection the server has just decided to close can otherwise
-    // be picked for reuse in the race window, failing the request at the
-    // socket level ("fetch failed", cause ECONNRESET) -- observed live as
-    // sporadic command/dispatch failures (stabilization log Issue 13).
+    // Used only when the server sends no Keep-Alive hint. When it does (the
+    // fleet server and the supervisor send timeout=65), undici keeps an idle
+    // connection for the hint minus 2 s, so it lets go before the server does.
+    // A pooled connection the server has just decided to close can otherwise
+    // be picked for reuse ("fetch failed", cause ECONNRESET).
     keepAliveTimeout: 4000,
 });
 
