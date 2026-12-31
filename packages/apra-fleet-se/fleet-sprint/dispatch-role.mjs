@@ -23,6 +23,8 @@ import {
 } from './errors.mjs';
 import { AgentOutputError, AgentDispatchError, FleetTransportError, WorkflowError } from '@apralabs/apra-fleet-workflow';
 import { describeRefusedCall } from './member-provisioning.mjs';
+import { redactCommandSecrets } from './vcs-providers/index.mjs';
+import { redactUrlUserinfo } from './vcs-auth.mjs';
 
 // =============================================================================
 // apra-fleet-3swo.5.3 -- dispatchRole(ctx, roleName, opts): the ONE dispatch
@@ -1670,9 +1672,15 @@ function inconclusiveOf(policy, lastErr) {
     // The raw non-compliant payload (agent()'s details.text) is kept,
     // bounded, so a repair exhaustion can be diagnosed afterwards.
     if (errorClass === 'schema' && typeof lastErr.details?.text === 'string') {
-        record.candidate = lastErr.details.text.length > INCONCLUSIVE_CANDIDATE_MAX_CHARS
-            ? `${lastErr.details.text.slice(0, INCONCLUSIVE_CANDIDATE_MAX_CHARS)}...[truncated, ${lastErr.details.text.length} chars total]`
-            : lastErr.details.text;
+        // The agent's own reply, logged for diagnosis: credentials masked
+        // (the engine's command/token redaction, URL userinfo) like every
+        // other agent text the engine logs.
+        const text = lastErr.details.text;
+        const cut = text.length > INCONCLUSIVE_CANDIDATE_MAX_CHARS ? text.slice(0, INCONCLUSIVE_CANDIDATE_MAX_CHARS) : text;
+        const safe = redactCommandSecrets(redactUrlUserinfo(cut));
+        record.candidate = text.length > INCONCLUSIVE_CANDIDATE_MAX_CHARS
+            ? `${safe}...[truncated, ${text.length} chars total]`
+            : safe;
     }
     return record;
 }

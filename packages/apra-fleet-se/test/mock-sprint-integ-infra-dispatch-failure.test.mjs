@@ -225,7 +225,7 @@ test('mock sprint: an integ runner that never returns a schema-valid report is r
             reviewerHandler: approveReviewer,
             // Every dispatch AND every schema-repair re-ask returns JSON
             // that is not the integ report shape.
-            integHandler: async () => ({ content: [{ text: JSON.stringify({ rawIntegGarbage: 'SCHEMA-GARBAGE-MARKER' }) }] }),
+            integHandler: async () => ({ content: [{ text: JSON.stringify({ rawIntegGarbage: 'SCHEMA-GARBAGE-MARKER', env: 'DEPLOY_TOKEN=plain-secret-value-123' }) }] }),
         });
 
         check(!result.error, `Scenario should not throw on schema-repair exhaustion: ${result.error ? result.error.message : ''}`);
@@ -240,6 +240,11 @@ test('mock sprint: an integ runner that never returns a schema-valid report is r
         check(
             result.logs.some((m) => m.includes('raw non-compliant candidate') && m.includes('SCHEMA-GARBAGE-MARKER')),
             `Expected the raw candidate payload to be persisted in the log, logs: ${JSON.stringify(result.logs)}`
+        );
+        // The raw reply is redacted before it is logged.
+        check(
+            !result.logs.some((m) => m.includes('plain-secret-value-123')) && result.logs.some((m) => m.includes('DEPLOY_TOKEN=***')),
+            `Expected the credential in the raw candidate to be masked, logs: ${JSON.stringify(result.logs.filter((m) => m.includes('candidate')))}`
         );
     });
 });
