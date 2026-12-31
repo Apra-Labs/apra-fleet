@@ -433,11 +433,9 @@ export const GUARDED_MODULES = [
     // scans clean under itself and every other guard rather than needing a
     // GUARD_REGISTRATION_EXEMPT carve-out.
     'explicit-id-create-guard.mjs',
-    // apra-fleet-zrjl.1 / apra-fleet-lqdz.1: pure helpers (no-progress cycle
-    // detection and the planning-input fingerprint). No command() or agent()
-    // site: zero baseline.
+    // apra-fleet-zrjl.1: pure helpers (no-progress cycle detection). No
+    // command() or agent() site: zero baseline.
     'no-progress.mjs',
-    'plan-fingerprint.mjs',
     // The process-killing command set the engine never grants (pure matching
     // helpers used by member-provisioning.mjs). No command() or agent() site:
     // zero baseline.
