@@ -25,7 +25,7 @@ const row = (i: number) => {
   return { id: `foo-a${i}`, title: `Use ${all[i % all.length]} and ${other[(i + 2) % other.length]}`, description: `${other[i % other.length]}${all[(i + 1) % all.length]} ghp_${'A'.repeat(30)}`, labels: [all[0], 'plain', i], nested: { deep: [other[0]], none: null } };
 };
 const eachByItself = (v: unknown): unknown => {
-  if (typeof v === 'string') return redactTokenShapes(redactSecretValues(v, VALUES.filter((x) => x.length >= 8), SNAPSHOT_REDACTION), SNAPSHOT_REDACTION);
+  if (typeof v === 'string') return redactTokenShapes(redactSecretValues(v, VALUES.filter((x) => x.length >= 8), SNAPSHOT_REDACTION, false), SNAPSHOT_REDACTION);
   if (Array.isArray(v)) return v.map(eachByItself);
   return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, eachByItself(x)])) : v;
 };

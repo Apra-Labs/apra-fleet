@@ -11,6 +11,7 @@
  * Fake values only. The live wrapper runs use temp task folders and a temp
  * HOME; nothing reads a real data dir.
  */
+import { gunzipSync } from 'node:zlib';
 import { execFileSync, execSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -62,7 +63,7 @@ function decodeLaunch(cmd: string): string {
 function runPs1Of(launch: string): string {
   const m = decodeLaunch(launch).match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)\)/);
   if (!m) throw new Error('no run.ps1 in the launch');
-  return Buffer.from(m[1], 'base64').toString('utf-8');
+  return gunzipSync(Buffer.from(m[1], 'base64')).toString('utf-8');
 }
 
 /** $MainCmd as run.ps1 decodes it. */
@@ -202,6 +203,21 @@ describe('monitor_task logTail', () => {
     const out = JSON.parse(await monitorTask({ member_id: member.id, task_id: taskId } as any));
     expect(out.logTail).toContain('[REDACTED]');
     expect(out.logTail).not.toContain(MARK);
+  });
+
+  it.each([['completed', 0, false], ['failed', 1, true], ['running', null, true]] as const)('pieces of a value in the log of a %s task', async (status, exitCode, masked) => {
+    const member = makeTestAgent({ os: 'windows', shell: 'gitbash' } as any);
+    addAgent(member);
+    const taskId = `task-piece-${status}`;
+    registerTaskCredentials(taskId, [{ name: 'X', plaintext: MARK }]);
+    mockExecCommand.mockImplementation(async (cmd: string) => {
+      const s = decodeLaunch(cmd);
+      if (s.includes('task.log')) return { stdout: `id ${MARK.slice(2, 16)}`, stderr: '', code: 0 };
+      if (s.includes('status.json')) return { stdout: JSON.stringify({ status, exitCode }), stderr: '', code: 0 };
+      return { stdout: 'alive', stderr: '', code: 0 };
+    });
+    const out = JSON.parse(await monitorTask({ member_id: member.id, task_id: taskId } as any));
+    expect(out.logTail).toBe(masked ? 'id [REDACTED]' : `id ${MARK.slice(2, 16)}`);
   });
 });
 

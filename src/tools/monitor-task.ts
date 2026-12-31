@@ -8,7 +8,7 @@ import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { awsProvider } from '../services/cloud/aws.js';
 import { getTaskCredentials, getTaskSecretChanges, type TaskSecretChange } from '../services/credential-store.js';
 import { parseGpuUtilization } from '../utils/gpu-parser.js';
-import { redactSecretValues } from '../utils/redact-known-secrets.js';
+import { mayRepeatCommand, redactSecretValues } from '../utils/redact-known-secrets.js';
 import type { Agent } from '../types.js';
 
 export const monitorTaskSchema = z.object({
@@ -73,7 +73,7 @@ export function stopTaskStep(taskId: string, isWindows: boolean): { command: str
       `kids=$(pgrep -P "$p" 2>/dev/null); kill -9 "$p" 2>/dev/null; ` +
       `_fleet_kill_tree() { for c in $(pgrep -P "$1" 2>/dev/null); do _fleet_kill_tree "$c"; done; kill -9 "$1" 2>/dev/null; }; ` +
       `for k in $kids; do _fleet_kill_tree "$k"; done; ` +
-      `rm -f ~/.fleet-tasks/${taskId}/main.cmd ~/.fleet-tasks/${taskId}/restart.cmd ~/.fleet-tasks/${taskId}/run.sh; echo stopped; ` +
+      `rm -f ~/.fleet-tasks/${taskId}/main.cmd ~/.fleet-tasks/${taskId}/restart.cmd ~/.fleet-tasks/${taskId}/run.sh ~/.fleet-tasks/${taskId}/mask.list; echo stopped; ` +
       `else echo 'no task.pid: the task is not running'; fi`,
     description: `kill of the PID in ${pidFile} (the task wrapper, which ends its retry loop), then of that wrapper's child process trees`,
   };
@@ -219,8 +219,10 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
     : '';
 
   // The wrapper already redacts on write; this masks the raw value and every
-  // escaped/encoded form again, for logs written before that.
-  const logTail = redactSecretValues(rawLogTail, getTaskCredentials(input.task_id).map((c) => c.plaintext), '[REDACTED]');
+  // escaped/encoded form again, for logs written before that. Pieces of a
+  // value too, unless the task succeeded without a PowerShell error.
+  const pieces = mayRepeatCommand({ code: statusData.status === 'completed' ? 0 : 1, stdout: rawLogTail });
+  const logTail = redactSecretValues(rawLogTail, getTaskCredentials(input.task_id).map((c) => c.plaintext), '[REDACTED]', pieces);
 
   // Secrets bound at launch whose current value differs (read side-effect
   // free: no expired-entry deletion, no member-scope check).
