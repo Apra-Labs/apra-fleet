@@ -314,6 +314,7 @@ export class ClaudeProvider implements ProviderAdapter {
     if (model) {
       cmd += ` --model "${escapeDoubleQuoted(model)}"`;
     }
+    if (opts.settingsPath) cmd += ` ${this.launchSettingsFlag(opts.settingsPath, true)}`;
     // Denied tools (variadic too, so after the positional prompt).
     if (opts.deniedTools?.length) cmd += ` ${this.deniedToolsFlag(opts.deniedTools)}`;
     // Per-session member MCP config. Appended LAST: --mcp-config is variadic,
@@ -328,6 +329,10 @@ export class ClaudeProvider implements ProviderAdapter {
    *  so the same double quoting serves bash and PowerShell. */
   deniedToolsFlag(names: string[]): string {
     return `--disallowedTools "${names.join(',')}"`;
+  }
+
+  launchSettingsFlag(absPath: string, posix: boolean): string {
+    return `--settings ${posix ? quotePosixPath(absPath) : quotePwshPath(absPath.replace(/\//g, '\\'))}`;
   }
 
   mcpConfigFlag(absPath: string, posix: boolean): string {

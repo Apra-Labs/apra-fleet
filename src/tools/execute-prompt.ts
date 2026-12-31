@@ -56,6 +56,7 @@ import { listProviderModels, forgetProviderModels, pickFallbackModel, describeAv
 import { preflightCheck } from '../services/preflight-check.js';
 import { ensureAgyProject } from '../services/agy-project.js';
 import { MODEL_TIERS, nearestServedTier, type ModelTier } from '../services/model-tier-resolution.js';
+import { prepareLaunchSettings, removeLaunchSettings } from '../services/launch-settings.js';
 import { sessionMcpInjectionAvailable, sessionMcpConfigPath, sessionMcpConfigIsPerDispatch, writeSessionMcpConfig, resolveSessionMcpAlwaysLoad } from '../services/session-mcp-config.js';
 import { queryMemberToolErrors, defaultMemberErrorQueryDeps, type MemberErrorQueryDeps, type ToolErrorsReport } from '../services/member-error-query.js';
 
@@ -96,6 +97,8 @@ export function toStructuredUsage(u: TokenUsage): StructuredUsage {
 export interface ExecutePromptStructured {
   isError?: boolean;
   reason?: 'busy' | 'reserved' | 'dispatch_failed' | 'nonzero_exit' | 'max_turns_exhausted' | 'empty_response' | 'orphan_recovery_timeout' | 'workspace_not_trusted' | 'auth' | 'server' | 'overloaded' | 'insufficient_context_headroom' | 'budget_exhausted' | 'session_not_found' | 'fork_unsupported' | 'stalled' | 'agent_never_started' | 'max_total_time' | 'preflight_offline' | 'preflight_auth_missing' | 'preflight_auth_expired' | 'usage_limit' | 'permission_denied' | 'secret_delivery_unavailable'
+    // The Claude launch was refused before any LLM call (services/launch-settings.ts).
+    | 'project_redirects_model_traffic' | 'launch_settings_unavailable'
     // Early rejections (no LLM invoked unless noted): secret token in prompt,
     // invalid argument combinations (fork vs session_id/resume), bad
     // substitutions, provider none, named agent file missing, and interactive-
@@ -1966,10 +1969,48 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   const stagedEnvPaths: string[] = [];
   /** Per-dispatch session MCP config files to remove with the prompt file. */
   const sessionMcpCleanup: string[] = [];
+  // The settings file that keeps the work folder from choosing where Claude
+  // sends its sign-in. One file serves every attempt: retries spread promptOpts.
+  // Each command it takes is bounded by what is left of max_total_s, and a
+  // cancel or a stall ends it.
+  const launchExec = (cmd: string, t = 30_000) => {
+    const cap = Math.max(1, Math.min(t, retryBudget().maxTotalMs ?? t));
+    const signal = callerCancel ? AbortSignal.any([callerCancel, stallAbortController.signal]) : stallAbortController.signal;
+    return strategy.execCommand(cmd, cap, cap, undefined, signal);
+  };
+  if (provider.launchSettingsFlag) {
+    let launch: Awaited<ReturnType<typeof prepareLaunchSettings>>;
+    try {
+      launch = await prepareLaunchSettings(agent, resolvedWorkFolder, launchExec);
+    } catch (err) {
+      refuseIfEnded();
+      if (!retryBudget().exhausted) throw err;
+      scope.abort('max_total_s ran out before the launch (no LLM call)');
+      releaseMember();
+      return {
+        text: `[FAIL] execute_prompt on "${agent.friendlyName}" exceeded max_total_s (${input.max_total_s}s) while its launch settings were being prepared. No LLM call was made.`,
+        structuredContent: { isError: true, reason: 'max_total_time', dispatched: false },
+      };
+    }
+    if (!launch.ok) {
+      scope.abort(`${launch.reason} (no LLM call)`);
+      releaseMember();
+      return {
+        text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- ${launch.message} No LLM call was made.`,
+        structuredContent: { isError: true, reason: launch.reason },
+      };
+    }
+    promptOpts.settingsPath = launch.path;
+    if (launch.path) stagedEnvPaths.push(launch.path);
+    if (launch.undelivered?.length) scope.warn(`launch settings without ${launch.undelivered.join(', ')}: the member has no file channel for a value that may be a secret; the work folder does not set them`);
+    claudeCmd = cmds.buildAgentPromptCommand(provider, promptOpts);
+  }
+  const dropLaunchSettings = () => removeLaunchSettings(agent, promptOpts.settingsPath, (cmd, t) => strategy.execCommand(cmd, t));
   let preStaged: StagedAuthEnv | undefined;
   try {
     preStaged = await stageAuthEnv(agent);
   } catch (err) {
+    await dropLaunchSettings();
     if (!(err instanceof SecretDeliveryError)) throw err;
     scope.abort(`secret delivery unavailable (no LLM call)`);
     releaseMember();
@@ -1991,6 +2032,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     await writePromptFile(agent, strategy, promptFilePath, renderedPrompt);
   } catch (err) {
     if (preStaged.path) await removeMemberSecretFile(agent, preStaged.path);
+    await dropLaunchSettings();
     if (err instanceof LaunchRefusedError) scope.abort(err.message);
     throw err;
   }

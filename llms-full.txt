@@ -4153,6 +4153,38 @@ credential. The tool checks token expiry before deploying; an expired
 access token with a live refresh token still deploys, and the member's CLI
 refreshes on first use.
 
+**`project_redirects_model_traffic` on execute_prompt**
+
+The repository in the member's work folder has a `.claude/settings.json` or
+`.claude/settings.local.json` that changes where Claude Code sends its requests
+and sign-in (for example `ANTHROPIC_BASE_URL`, a Bedrock, Vertex or Foundry
+switch, `ANTHROPIC_CUSTOM_HEADERS` or `apiKeyHelper`), or how it checks the
+server's certificate (for example `NODE_EXTRA_CA_CERTS`). Proxy settings
+(`HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and the like) count too, because Claude
+Code can send some requests through a proxy unencrypted. The message names the file and the setting. Fleet takes these only from the member: its user-level
+Claude `settings.json`, the `env` block of its `.claude.json`, or its environment.
+
+- You did not expect it: treat the repository as unsafe.
+- It is intended: put the same value in the user-level `~/.claude/settings.json`
+  of the account on that member, and run again.
+
+In a subfolder or a linked worktree, `settings.local.json` of the main checkout
+is checked too.
+
+This covers settings only. A repository's Claude settings can also define hooks,
+which run commands as the member's user, so do not run members on a repository
+you do not trust.
+
+**`launch_settings_unavailable` on execute_prompt**
+
+Fleet could not read the member's Claude settings, or could not write the
+settings file it starts Claude with. The message says which. Nothing was sent.
+A settings file that is not valid JSON, in UTF-8 or UTF-16LE, is refused as well:
+correct or remove it.
+A Linux or macOS member needs the `base64`, `printenv` and `awk` programs. Every member
+needs a Claude Code version that knows `--settings`; run `update_llm_cli` if Claude
+reports an unknown option.
+
 **`secret_delivery_unavailable` on execute_prompt / provision_llm_auth**
 
 The fleet delivers a member's stored credentials (API key, OAuth token, set by

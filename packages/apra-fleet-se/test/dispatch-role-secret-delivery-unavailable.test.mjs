@@ -57,6 +57,23 @@ describe('dispatch retry loop and secret_delivery_unavailable', () => {
         });
     }
 
+    for (const role of ROLES) {
+        test(`${role}: a repository that redirects model traffic is dispatched once, detail surfaced`, async () => {
+            const refused = new AgentDispatchError(
+                'Agent dispatch failed: .claude/settings.json: env.ANTHROPIC_BASE_URL',
+                { details: { reason: 'project_redirects_model_traffic' } },
+            );
+            assert.equal(isNonRetryableDispatchError(refused), true);
+            assert.equal(isAuthDispatchError(refused), false);
+            const { ctx, rec } = createRecordingCtx({ responses: [refused] });
+            let thrown = null;
+            try { await dispatchRole(ctx, role, ROLE_CALL_OPTS[role]); } catch (e) { thrown = e; }
+            assert.equal(rec.dispatches.length, 1, `${role}: expected one attempt`);
+            assert.equal(rec.authHeals.length, 0);
+            assert.match(rec.logs.join('\n') + (thrown?.message ?? ''), /env\.ANTHROPIC_BASE_URL/);
+        });
+    }
+
     test('a transient failure in the same harness is still retried', async () => {
         const { ctx, rec } = createRecordingCtx({ responses: [busyError(), 'DONE'] });
         await dispatchRole(ctx, 'doer', ROLE_CALL_OPTS.doer);

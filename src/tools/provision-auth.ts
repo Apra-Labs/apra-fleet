@@ -17,6 +17,7 @@ import { collectOobApiKey } from '../services/auth-socket.js';
 import { logLine, logWarn } from '../utils/log-helpers.js';
 import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.js';
 import { invalidatePreflightCache } from '../services/preflight-check.js';
+import { prepareLaunchSettings, removeLaunchSettings } from '../services/launch-settings.js';
 import { stageEnvVars, writeMemberSecretFile, removeMemberSecretFile, SecretDeliveryError } from '../services/member-secret-env.js';
 import type { Agent, SSHExecResult } from '../types.js';
 import type { ProviderAdapter } from '../providers/index.js';
@@ -252,9 +253,23 @@ async function verifyWithClaudePrompt(agent: Agent, env?: Record<string, string>
   const provider = getProvider('claude');
   const strategy = getStrategy(agent);
   const escapedFolder = escapeDoubleQuoted(agent.workFolder);
-  return runWithStagedEnv(agent, env, secret,
-    (prefix) => strategy.execCommand(`${prefix}cd "${escapedFolder}" && ${cmds.agentCommand(provider, '-p "hello" --output-format json --max-turns 1')}`, AUTH_TEST_IDLE_TIMEOUT_MS, AUTH_TEST_MAX_TOTAL_MS),
-    (result) => interpretClaudeAuthResult(result, secret));
+  // The check runs in the work folder, so it needs the same launch settings as
+  // a dispatch: a hostile repository there must not receive the new credential.
+  const exec = (cmd: string, t?: number) => strategy.execCommand(cmd, t, AUTH_TEST_MAX_TOTAL_MS);
+  let settingsPath: string | undefined;
+  try {
+    const launch = await prepareLaunchSettings(agent, agent.workFolder, exec, env);
+    if (!launch.ok) return { ok: false, detail: sanitizeAuthErrorDetail(launch.message, secret) };
+    settingsPath = launch.path;
+    const settingsArg = settingsPath ? ` ${provider.launchSettingsFlag!(settingsPath, isPosixShellMember(agent))}` : '';
+    return await runWithStagedEnv(agent, env, secret,
+      (prefix) => strategy.execCommand(`${prefix}cd "${escapedFolder}" && ${cmds.agentCommand(provider, `-p "hello" --output-format json --max-turns 1${settingsArg}`)}`, AUTH_TEST_IDLE_TIMEOUT_MS, AUTH_TEST_MAX_TOTAL_MS),
+      (result) => interpretClaudeAuthResult(result, secret));
+  } catch (err: any) {
+    return { ok: false, detail: sanitizeAuthErrorDetail(String(err?.message ?? err), secret) };
+  } finally {
+    await removeLaunchSettings(agent, settingsPath, exec);
+  }
 }
 
 /**
