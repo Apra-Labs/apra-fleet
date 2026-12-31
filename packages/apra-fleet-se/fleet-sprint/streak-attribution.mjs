@@ -52,15 +52,22 @@ export function attributionMismatchLine({ streakIds, report, durability, unclose
  * the engine already closed once this run (`alreadyEngineClosed`), so a
  * reviewer reopen is reworked by a doer rather than re-closed in a loop.
  *
- * @param {{ report?: { status?: string, closedIds?: unknown[] }|null, unclosedIds: string[], durability?: { localClosed?: string[] }|null, tipBefore?: string|null, tipAfter?: string|null, alreadyEngineClosed?: Set<string> }} opts
+ * @param {{ report?: { status?: string, closedIds?: unknown[], blockedIds?: unknown[], liveEvidenceIds?: unknown[] }|null, unclosedIds: string[], durability?: { localClosed?: string[] }|null, tipBefore?: string|null, tipAfter?: string|null, alreadyEngineClosed?: Set<string> }} opts
  * @returns {string[]}
  */
 export function verifiedPresentUnclosed({ report, unclosedIds, durability, tipBefore, tipAfter, alreadyEngineClosed = new Set() }) {
     if (!report || report.status !== 'VERIFY' || !Array.isArray(report.closedIds)) return [];
     if (!tipBefore || !tipAfter || tipBefore === tipAfter) return [];
     const claimed = new Set(report.closedIds.map(String));
+    // A bead the same report also names as blocked or as needing live
+    // evidence was left open on purpose: the report contradicts itself, so
+    // the engine never closes it.
+    const leftOpen = new Set([
+        ...(Array.isArray(report.blockedIds) ? report.blockedIds : []),
+        ...(Array.isArray(report.liveEvidenceIds) ? report.liveEvidenceIds : []),
+    ].map(String));
     const localClosed = new Set((durability && durability.localClosed) || []);
-    return unclosedIds.filter((id) => claimed.has(id) && !localClosed.has(id) && !alreadyEngineClosed.has(id));
+    return unclosedIds.filter((id) => claimed.has(id) && !leftOpen.has(id) && !localClosed.has(id) && !alreadyEngineClosed.has(id));
 }
 
 /** Actor names that can be passed as a double-quoted `--actor` value on any member shell. */

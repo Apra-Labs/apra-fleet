@@ -164,6 +164,8 @@ test('verifiedPresentUnclosed: only a VERIFY-claimed, still-open bead of a dispa
     assert.deepEqual(verifiedPresentUnclosed({ ...base, report: { status: 'BLOCKED', closedIds: ['x'] } }), []);
     assert.deepEqual(verifiedPresentUnclosed({ ...base, durability: { localClosed: ['x'] } }), ['y'], 'a local-only close is a publish problem, not this case');
     assert.deepEqual(verifiedPresentUnclosed({ ...base, alreadyEngineClosed: new Set(['y']) }), ['x'], 'never closed by the engine twice');
+    assert.deepEqual(verifiedPresentUnclosed({ ...base, report: { status: 'VERIFY', closedIds: ['x', 'y'], blockedIds: ['x'], liveEvidenceIds: ['y'] } }), [],
+        'a bead the same report names as blocked or needing live evidence was left open on purpose');
 });
 
 test('engineCloseCommand closes on behalf of the holder, never with --force', () => {

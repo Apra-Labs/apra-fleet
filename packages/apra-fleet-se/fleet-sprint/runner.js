@@ -5070,6 +5070,14 @@ async function runSprintCycle(context) {
             // It runs even after an infra-inconclusive dispatch: a close the
             // runner made before its envelope was lost is still a close.
             {
+                // An answered reopen-guard decision is binding: once its bead
+                // is released, the guard never refuses that bead's close again
+                // on the same reopen (a later reviewer reopen records anew).
+                for (const id of [...reopenGuardDecisionIds]) {
+                    if (sprintState.doctorBlockedIds instanceof Map && sprintState.doctorBlockedIds.has(id)) continue;
+                    reopenRecords.delete(id);
+                    reopenGuardDecisionIds.delete(id);
+                }
                 const guard = await applyReopenedVerifyCloseGuard({
                     log, command, cycle, backlogMember,
                     integMember: getMemberForRole('integ-test-runner'),
@@ -5296,9 +5304,12 @@ async function runSprintCycle(context) {
         // repeating Plan/Review/Integ. Evaluated before the stall detector
         // below so the run ends with Final Review rather than an abort. Not
         // while a failed deploy is being re-attempted or an operator decision
-        // is pending: those cycles wait by design.
+        // is pending or answered but not yet applied (an answer is applied at
+        // the next Develop round and releases its beads): those cycles wait
+        // by design.
         {
-            const waitingByDesign = lastDeployFailure !== null || collectPendingDecisions(sprintState).length > 0;
+            const waitingByDesign = lastDeployFailure !== null || collectPendingDecisions(sprintState).length > 0
+                || Boolean(decisionWait && (decisionWait.hasPending() || decisionWait.hasQueuedAnswers()));
             const eligibleVerifyIds = verifySetThisCycle.filter((id) => !needsEvidenceVerifyIds.has(id) && !deferredVerifyIds.has(id));
             const currentSnapshot = { openAtGoalIds: openAtGoal.map((b) => String(b.id)).sort() };
             const unverifiedVerifyIds = stillOpenVerifyIdsForExit({
