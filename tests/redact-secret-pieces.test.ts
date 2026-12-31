@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mayRepeatCommand, redactSecretPieces, redactSecretValues } from '../src/utils/redact-known-secrets.js';
+import { knownSecretForms, mayRepeatCommand, redactKnownSecrets, redactSecretPieces, redactSecretValues } from '../src/utils/redact-known-secrets.js';
 import { longestPiece, REDACTED as M, MADE_UP_TOKEN as TOKEN } from './helpers/secret-pieces.js';
 
 const clean = (text: string, ...secrets: string[]) => redactSecretValues(text, secrets, M);
@@ -93,6 +93,15 @@ describe('pieces of a longer secret in a PowerShell error', () => {
       "'Lm4Rt8Wn3' is not recognized as an internal or external command,\r\noperable program or batch file.", 'The system cannot find the path specified.', '3Yc6 was unexpected at this time.',
     ]) expect(mayRepeatCommand({ code: 0, stdout, stderr: '' }), stdout).toBe(true);
     for (const stdout of ['3 lines changed', 'outline 4: done', 'build ok, 0 errors']) expect(mayRepeatCommand({ code: 0, stdout, stderr: '' }), stdout).toBe(false);
+  });
+
+  it('masks a secret of several lines in JSON output', () => {
+    const key = `-----BEGIN PRIVATE KEY-----\n${'Kq7Zp2xVb9Lm4Rt8'.repeat(4)}\n${'Wn3Yc6Hd1Js5Gf0P'.repeat(4)}\n-----END PRIVATE KEY-----`;
+    expect(redactSecretValues(JSON.stringify({ key, n: 1 }), [key], M, false)).toBe(JSON.stringify({ key: M, n: 1 }));
+    expect(redactKnownSecrets(JSON.stringify({ key }), [key])).not.toContain('Kq7Zp2');
+    // One more form, and none for a value that JSON writes as it is.
+    expect(knownSecretForms([key])).toContain(JSON.stringify(key).slice(1, -1));
+    expect(new Set(knownSecretForms([TOKEN])).size).toBe(knownSecretForms([TOKEN]).length);
   });
 
   it('masks the password of a secret URL or connection string, also a short one and one with @ or /', () => {

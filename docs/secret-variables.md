@@ -122,6 +122,11 @@ Three limits:
 | `setup_git_app` | `private_key_path` | If the resolved value starts with `-----BEGIN`, it is used as PEM content directly |
 | `execute_command` | `command`, `restart_command` | Resolved server-side, then replaced by `[REDACTED]` in the output (the secret name is never shown). An error of a shell can repeat a part of the command: PowerShell cuts or wraps it, and after a quoting mistake bash names a piece of the value as a command it cannot find. So in the output of a failed command, and in any output with stderr or such an error, pieces (8 characters or more) of a secret of 16 characters or more are replaced too. So a file name that shares 8 characters with the secret can lose them there. Of a secret of 8 to 15 characters, only the start or end next to a cut ("...") or a wrap is replaced besides the whole value; a secret under 8 characters is replaced only as a whole. The log of a `long_running` task is masked by the same rules, in every line, as it is written; on a POSIX member that needs `awk`, without which the output is left out of the log. Masking only guards against accidents: a command that may use a secret can always print it in another form, or test guesses against the mask. In other output any secret is replaced only as a whole: a program that prints half of a secret, or wraps it, shows it |
 
+The keys and tokens stored for a member (`provision_llm_auth`) are in the environment of its
+commands and prompts. Their values are replaced by `[REDACTED]` by the same rules in the output and
+log lines of `execute_command`, `monitor_task` and `execute_prompt`. Values under 8 characters,
+plain addresses, folders, regions and model names stay readable.
+
 `execute_prompt` deliberately does NOT resolve these tokens: a prompt
 containing `{{secret.NAME}}` is rejected outright, since secrets must never
 reach an LLM prompt. Use `execute_command` instead.

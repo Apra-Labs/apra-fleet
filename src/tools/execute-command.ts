@@ -5,7 +5,7 @@ import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell, isPosixShell, touchAgent } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
-import { stageAuthEnv, removeMemberSecretFile, SecretDeliveryError, type StagedAuthEnv } from '../services/member-secret-env.js';
+import { maskResult, stageAuthEnv, removeMemberSecretFile, SecretDeliveryError, type StagedAuthEnv } from '../services/member-secret-env.js';
 import { markBusy, noteDetachedTask } from '../services/member-busy.js';
 import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { generateTaskWrapper, generateTaskWrapperWindows } from '../services/cloud/task-wrapper.js';
@@ -21,7 +21,8 @@ import { markDetached, finishDetached, type DetachedDispatch } from '../services
 import { preflightCheck } from '../services/preflight-check.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import { findSecretTokens, legacyTokenWarning, redactSecretTokens } from '../services/secret-token.js';
-import { knownSecretForms, mayRepeatCommand, redactSecretValues, secretPieceSpellings } from '../utils/redact-known-secrets.js';
+import { storedEnvSecrets } from '../utils/auth-env.js';
+import { knownSecretForms, redactSecretValues, secretPieceSpellings } from '../utils/redact-known-secrets.js';
 import type { Agent } from '../types.js';
 import type { OsCommands } from '../os/index.js';
 
@@ -244,11 +245,11 @@ function egressDenied(name: string): ExecuteCommandResult {
 /**
  * Replace credential values in output with [REDACTED] (never the secret name):
  * the raw value and every escaped/encoded form of it (knownSecretForms), so a
- * shell that echoes the substituted command line back is masked too. `pieces`:
- * also what is left of a value in an error that cuts or wraps the command.
+ * shell that echoes the substituted command line back is masked too, and what
+ * is left of a value in an error that cuts or wraps the command.
  */
-function redactOutput(output: string, credentials: ResolvedCredential[], pieces = true): string {
-  return redactSecretValues(output, credentials.map((c) => c.plaintext), '[REDACTED]', pieces);
+function redactOutput(output: string, secrets: string[]): string {
+  return redactSecretValues(output, secrets, '[REDACTED]');
 }
 
 /**
@@ -458,6 +459,10 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     mergeCredentials(credentials, restartTokenResult.credentials);
   }
 
+  // Everything to mask in what the member returns: the secrets of the command and
+  // the member's stored auth env vars, which its commands have in their environment.
+  const secrets = [...credentials.map((c) => c.plaintext), ...storedEnvSecrets(agent)];
+
   if (legacyWarnings.length > 0) {
     logWarn('execute_command', legacyWarnings.join('; '), agent);
   }
@@ -650,7 +655,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
         const raw = (launchResult.stderr || '').trim() || (launchResult.stdout || '').trim()
           || `launch command exited with code ${launchResult.code} without confirming the task started`;
         // Redact credential values from any surfaced launch output (H2).
-        const detail = capForLog(credentials.length > 0 ? redactOutput(raw, credentials) : raw);
+        const detail = capForLog(redactOutput(raw, secrets));
         scope.fail(`launch exit=${launchResult.code}`);
         return execFailureResult(
           `Failed to launch task on "${agent.friendlyName}" (exit ${launchResult.code}): the task did not start.\n${detail}`,
@@ -663,7 +668,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     } catch (err: any) {
       const isOffline = agent.agentType !== 'local' && !!(err.message && /ssh|network|econnrefused|ehostunreach|connection timed out/i.test(err.message));
       releaseBusy(isOffline ? 'offline' : 'idle');
-      const message = redactOutput(String(err?.message ?? err), credentials);
+      const message = redactOutput(String(err?.message ?? err), secrets);
       return execFailureResult(`Failed to launch task on "${agent.friendlyName}": ${message}`, classifyExecFailure(err), message);
     } finally {
       releaseBusy();
@@ -724,9 +729,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     // programmatic caller reading structuredContent never sees a secret that
     // the text channel would have masked. Whether to look for pieces is one
     // decision for both: the error may be on one stream and a piece on the other.
-    const pieces = credentials.length > 0 && mayRepeatCommand(result);
-    const redactedStdout = redactOutput(result.stdout ?? '', credentials, pieces);
-    const redactedStderr = redactOutput(result.stderr ?? '', credentials, pieces);
+    const { stdout: redactedStdout, stderr: redactedStderr } = maskResult({ ...result, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }, secrets);
     const parts: string[] = [];
     if (redactedStdout) parts.push(redactedStdout);
     if (redactedStderr) parts.push(`[stderr]\n${redactedStderr}`);
@@ -760,7 +763,7 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     releaseBusy(isOffline ? 'offline' : 'idle');
     detachedEnd = { outcome: 'failed', reason: classifyExecFailure(err) };
     // A transport error can carry member output (a relayed error does).
-    const message = redactOutput(String(err?.message ?? err), credentials);
+    const message = redactOutput(String(err?.message ?? err), secrets);
     scope.abort(message);
     return execFailureResult(`Failed to execute command on "${agent.friendlyName}": ${message}`, classifyExecFailure(err), message);
   } finally {

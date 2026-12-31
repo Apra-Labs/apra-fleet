@@ -142,6 +142,23 @@ describe.runIf(!!bash)('the bash wrapper on given lines', () => {
     expect(Date.now() - t0).toBeLessThan(30_000);
   }, 90_000);
 
+  it('masks at every cut of a line that starts with one', async () => {
+    const t = TOKEN;
+    expect(await printed([`... a ....${t.slice(-6)} b ${t.slice(0, 5)}... c`, `...${t.slice(-6)}...${t.slice(0, 5)} ... d`], t))
+      .toBe(`... a ....${M} b ${M}... c\n...${M}...${M} ... d\n`);
+  }, 60_000);
+
+  it('masks the end of a short value with characters of several bytes', async () => {
+    const t = [...'\u6f22\u5b57\u30d1\u30b9\u30ef\u30fc\u30c9\u79d8\u5bc6\u9375\u3042\u3044\u3046'].join('');
+    expect(await printed([`x ....${t.slice(3)} y`, `x ${t.slice(0, 10)}... y`], t)).toBe(`x ....${M} y\nx ${M}... y\n`);
+  }, 60_000);
+
+  it.each([SHORT, TOKEN])('masks a task that prints its own mask list (%s)', async (secret) => {
+    const log = await taskLog('posix', 'cat ~/.fleet-tasks/*/mask.list; grep -r . ~/.fleet-tasks/*/mask.list /dev/null', secret);
+    expect(log.split('\n').length).toBeGreaterThan(20);
+    expect(longestPiece(log, secret), log).toBeLessThan(4);
+  }, 60_000);
+
   it('a value with characters that are special to a shell pattern', async () => {
     const t = 'a*b?[c]\\d$e"f\'g`h!i(j)k{l}m';
     const log = await printed([`At line:1 X=${t.slice(0, 20)} ...`, `... ${t.slice(6)}`], t);

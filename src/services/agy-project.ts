@@ -18,7 +18,7 @@ import { getStrategy } from './strategy.js';
 import { updateAgent } from './registry.js';
 import { buildAgyNodeCommand, AGY_DISPATCH_ENV, AGY_MODEL_FOR_TIER } from '../providers/agy.js';
 import { getModelOverride } from './user-config.js';
-import { stageAuthEnv, removeMemberSecretFile } from './member-secret-env.js';
+import { maskStoredEnv, stageAuthEnv, removeMemberSecretFile } from './member-secret-env.js';
 import { logLine, logWarn } from '../utils/log-helpers.js';
 
 export type AgyExecFn = (command: string, timeoutMs?: number) => Promise<SSHExecResult>;
@@ -475,7 +475,7 @@ async function provisionAgyProjectOutcome(
   return withMachineLock(agent, async () => {
     const staged = await stageAuthEnv(agent);
     try {
-      const outcome = parseAgyNewProjectOutcome(await exec(staged.prefix + cmd, NEW_PROJECT_EXEC_TIMEOUT_MS));
+      const outcome = parseAgyNewProjectOutcome(await maskStoredEnv(agent, () => exec(staged.prefix + cmd, NEW_PROJECT_EXEC_TIMEOUT_MS)));
       if (outcome.modelFallback) {
         logWarn('agy_project', agyProjectFallbackWarning(agent, outcome.modelFallback), agent);
       }

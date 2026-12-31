@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import type { Agent } from '../types.js';
+import type { Agent, SSHExecResult } from '../types.js';
 import { isPosixShellMember } from '../utils/agent-helpers.js';
-import { decryptAuthEnvVars, buildAuthEnvFileContent, buildAuthEnvSourcePrefix } from '../utils/auth-env.js';
+import { decryptAuthEnvVars, buildAuthEnvFileContent, buildAuthEnvSourcePrefix, storedEnvSecrets } from '../utils/auth-env.js';
+import { mayRepeatCommand, redactSecretValues } from '../utils/redact-known-secrets.js';
 import { getStrategy } from './strategy.js';
 
 /**
@@ -66,6 +67,31 @@ export interface StagedAuthEnv {
  */
 export async function stageAuthEnv(agent: Agent): Promise<StagedAuthEnv> {
   return stageEnvVars(agent, decryptAuthEnvVars(agent));
+}
+
+/** Runs a command that got the member's stored auth env vars and masks their
+ *  values in its output, or in the message of the error it throws. */
+export async function maskStoredEnv(agent: Agent, run: () => Promise<SSHExecResult>): Promise<SSHExecResult> {
+  const secrets = storedEnvSecrets(agent);
+  if (secrets.length === 0) return run();
+  try {
+    return maskResult(await run(), secrets);
+  } catch (err) {
+    if (!(err instanceof Error)) throw err;
+    const message = redactSecretValues(err.message, secrets, '[REDACTED]');
+    // The same error object: callers tell errors apart by class and fields.
+    // Defined, not assigned: some errors have a read-only message.
+    if (message === err.message || Reflect.defineProperty(err, 'message', { value: message, writable: true, configurable: true })) throw err;
+    throw new Error(message);
+  }
+}
+
+/** Masks `secrets` in both streams of a result. */
+export function maskResult(result: SSHExecResult, secrets: string[]): SSHExecResult {
+  if (secrets.length === 0) return result;
+  const pieces = mayRepeatCommand(result);
+  const mask = (text: string) => (text ? redactSecretValues(text, secrets, '[REDACTED]', pieces) : text);
+  return { ...result, stdout: mask(result.stdout), stderr: mask(result.stderr) };
 }
 
 /** stageAuthEnv for an explicit set of values (e.g. a key being provisioned). */

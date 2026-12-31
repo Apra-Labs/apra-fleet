@@ -63,21 +63,22 @@ const PIECE_FORM_MAX = 4096;
  * value a line: F and S masked whole, P in pieces, A and E a start and an end that
  * may show next to a cut; "." ends it. Works on bytes (LC_ALL=C).
  * A masked piece holds a group of 4 characters that begins at every 4th
- * position of the line, so only those are looked up in G; W and X hold the
- * pieces of 8 and 12. win() reads through a small copy, because some awks
+ * position of the line, so only those are looked up in G; W holds the
+ * pieces of 8, and X those of 12 whose first 8 are not in W. win() reads through a small copy, because some awks
  * measure the whole line again on every substr.
  */
 const MASK_AWK = String.raw`
 function worth(s) { gsub(/./, "&\n", s); return distinct(s) > 2 }
 function distinct(s,  a, n, i, c, seen) { n = split(s, a, "\n"); c = 0; for (i = 1; i < n; i++) if (!(a[i] in seen)) { seen[a[i]] = 1; c++ } return c }
 function plain(s) { return s ~ /^[-_. ]?([A-Z]?[a-z]+|[A-Z]+|[0-9]+)[-_. ]?$/ }
-function win(p, n) { if (p < cb || p + n > cb + 4000) { cb = p; C = substr(L, p, 4096) } return substr(C, p - cb + 1, n) }
+function win(p, n) { if (p < 1) return ""; if (p < cb || p + n > cb + 4000) { cb = p; C = substr(L, p, 4096) } return substr(C, p - cb + 1, n) }
 function hit(p) { if (win(p, 8) in W) return 8; if (win(p, 12) in X) return 12; return 0 }
 function tail(p) { return index(TAIL, win(p, 1)) } # inside a character of several bytes
 function mark(a, b) { if (!(a in mk) || b > mk[a]) mk[a] = b; marks++ }
-function left(p,  n) { for (n = 15; n >= 4; n--) if (n <= p && (substr(L, p - n + 1, n) in A)) { mark(p - n + 1, p + 1); return } }
-function right(p,  n) { for (n = 15; n >= 4; n--) if (p + n - 1 <= len && (substr(L, p, n) in E)) { mark(p, p + n); return } }
-function hide(  i, s, k, q, e, g, np, p, c, d, r, last, Z) {
+function left(p,  n) { for (n = AL; n >= 4; n--) if (n <= p && (win(p - n + 1, n) in A)) { mark(p - n + 1, p + 1); return } }
+function right(p,  n) { for (n = EL; n >= 4; n--) if (p + n - 1 <= len && (win(p, n) in E)) { mark(p, p + n); return } }
+function out(a, b,  n) { for (; a < b; a += n) { n = (b - a > 4000 ? 4000 : b - a); printf "%s", win(a, n) } }
+function hide(  i, s, k, q, e, g, np, p, c, d, last, Z) {
   len = length(L); marks = 0; split("", mk); cb = 1; C = substr(L, 1, 4096); e = 1
   for (i = 1; i + 3 <= len; i += 4) {
     if (i + 4 <= e || !(win(i, 4) in G)) continue
@@ -102,13 +103,13 @@ function hide(  i, s, k, q, e, g, np, p, c, d, r, last, Z) {
   for (q = len; q > 0 && index(" \t\r", substr(L, q, 1)); q--) ;
   left(q)
   match(L, /^[ \t]*([+][ \t]|[0-9]*[ \t]*[|][ \t])?[ \t]*/); right(RLENGTH + 1)
-  if (!marks) return
-  r = ""; last = 1; e = 0
+  if (!marks) { print L; return }
+  last = 1; e = 0
   for (i = 1; i <= len; i++) if (i in mk) {
     if (e && i <= last) { if (mk[i] > last) last = mk[i]; continue }
-    r = r substr(L, last, i - last) M; last = mk[i]; e = 1
+    out(last, i); printf "%s", M; last = mk[i]; e = 1
   }
-  L = r substr(L, last)
+  out(last, len + 1); print ""
 }
 BEGIN {
   M = "${TASK_LOG_REDACTION_MASK}"; CUT = "[.][.][.]+|\342\200\246| [.] "
@@ -117,11 +118,11 @@ BEGIN {
     k = substr(l, 1, 1); v = substr(l, 2); n = length(v); done = (l == ".")
     if (k == "F") F[++nf] = v
     else if (k == "S") S[++ns] = v
-    else if (k == "A") A[v] = 1
-    else if (k == "E") E[v] = 1
+    else if (k == "A") { A[v] = 1; if (n > AL) AL = n }
+    else if (k == "E") { v = substr(v, 4); E[v] = 1; if (n - 3 > EL) EL = n - 3 }
     else if (k == "P") for (i = 1; i + 3 <= n; i++) {
       G[substr(v, i, 4)] = 1; w = substr(v, i, 8)
-      if (length(w) == 8 && !plain(w) && worth(w)) W[w] = 1
+      if (length(w) == 8 && !plain(w) && worth(w)) { W[w] = 1; continue }
       w = substr(v, i, 12)
       if (length(w) == 12 && worth(w)) X[w] = 1
     }
@@ -136,7 +137,7 @@ BEGIN {
     while (p) { r = r substr(L, 1, p - 1) M; L = substr(L, p + length(F[i])); p = index(L, F[i]) }
     L = r L
   }
-  hide(); print L; fflush()
+  hide(); fflush()
 }
 `;
 
@@ -171,7 +172,8 @@ export function generateTaskWrapper(config: TaskConfig): string {
     ...forms.map((f) => 'F' + f),
     ...pieceForms.map((f) => (f.length < 16 ? 'S' : 'P') + f),
     ...starts.map((f) => 'A' + f),
-    ...ends.map((f) => 'E' + f),
+    // After a cut mark, so that a task that prints this file shows no end of a value either.
+    ...ends.map((f) => 'E...' + f),
     '.',
   ].join('\n') + '\n';
   const decodeTo = (file: string, text: string) =>

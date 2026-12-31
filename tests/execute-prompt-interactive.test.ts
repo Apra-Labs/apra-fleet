@@ -3,6 +3,7 @@ import { makeTestAgent, backupAndResetRegistry, restoreRegistry, resultText } fr
 import { addAgent } from '../src/services/registry.js';
 import { executePrompt, inFlightAgents } from '../src/tools/execute-prompt.js';
 import { respondToMessage } from '../src/tools/respond-to-message.js';
+import { encryptPassword } from '../src/utils/crypto.js';
 import { stopPrompt } from '../src/tools/stop-prompt.js';
 import { sessionRegistry } from '../src/services/session-registry.js';
 import { getTokenIssuer } from '../src/services/token-issuer.js';
@@ -118,6 +119,39 @@ describe('executePrompt -- interactive routing (apra-fleet-2xs.8)', () => {
     expect(resultText(result)).toContain('all done, here is the summary');
     expect(inFlightAgents.has(memberId)).toBe(false);
     expect(mockExecCommand).not.toHaveBeenCalled();
+  });
+
+  it('masks the stored auth values of the member in the reply of an interactive session', async () => {
+    const member = makeTestAgent({ friendlyName: 'interactive-member', encryptedEnvVars: { ANTHROPIC_API_KEY: encryptPassword('sk-ant-api03-Kq7Zp2xVb9Lm4Rt8') } });
+    memberId = member.id;
+    addAgent(member);
+
+    const notification = vi.fn().mockResolvedValue(undefined);
+    const workspaceId = getTokenIssuer().workspaceId();
+    sessionRegistry.register({
+      member_id: memberId,
+      workspace_id: workspaceId,
+      role: 'doer',
+      work_folder: member.workFolder,
+      server: { server: { notification } } as any,
+      status: 'online',
+      channelCapable: true,
+    });
+
+    const promptPromise = executePrompt({ member_id: memberId, prompt: 'do the thing', resume: false, timeout_s: 5 });
+
+    // Let the send_message push land, then the member "responds" via
+    // respond_to_message with the msgid it received in the notification.
+    await vi.waitFor(() => expect(notification).toHaveBeenCalledTimes(1));
+    const msgid = notification.mock.calls[0][0].params.meta.msgid;
+    expect(typeof msgid).toBe('string');
+
+    const respondResult = await respondToMessage({ reply_to: msgid, content: 'the key is sk-ant-api03-Kq7Zp2xVb9Lm4Rt8' });
+    expect(JSON.parse(respondResult)).toEqual({ ok: true });
+
+    const result = await promptPromise;
+    expect(resultText(result)).toContain('the key is [REDACTED]');
+    expect(JSON.stringify(result)).not.toContain('Kq7Zp2');
   });
 
   it('runs the project-level agent shadow check on interactive dispatches and surfaces its warning', async () => {

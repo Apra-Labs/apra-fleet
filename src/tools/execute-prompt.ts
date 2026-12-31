@@ -13,7 +13,8 @@ import { updateAgent, getAgent } from '../services/registry.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { isRetryable, authErrorAdvice, workspaceNotTrustedAdvice, type PromptErrorCategory } from '../utils/prompt-errors.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
-import { stageAuthEnv, removeMemberSecretFile, SecretDeliveryError, type StagedAuthEnv } from '../services/member-secret-env.js';
+import { storedEnvSecrets } from '../utils/auth-env.js';
+import { maskResult, maskStoredEnv, stageAuthEnv, removeMemberSecretFile, SecretDeliveryError, type StagedAuthEnv } from '../services/member-secret-env.js';
 import { writeStatusline } from '../services/statusline.js';
 import { getModelOverride } from '../services/user-config.js';
 import { ensureCloudReady } from '../services/cloud/lifecycle.js';
@@ -768,7 +769,8 @@ async function executePromptInteractive(
   noteDispatchPid(agent.id, sprintId, sessionRegistry.get(workspaceId, agent.id)?.pid ?? sessionRegistry.lastKnownPid(workspaceId, agent.id) ?? null, parsed.msgid);
 
   try {
-    const response = await waitForInteractiveResponse(agent, workspaceId, parsed.msgid, timeoutS * 1000, scope);
+    const reply = await waitForInteractiveResponse(agent, workspaceId, parsed.msgid, timeoutS * 1000, scope);
+    const response = maskResult({ stdout: reply, stderr: '', code: 0 }, storedEnvSecrets(agent)).stdout;
     scope.ok('interactive response received');
     let output = `[RESULT] Response from ${agent.friendlyName}:\n\n${response}`;
     if (heuristicWarningSuffix) output += heuristicWarningSuffix;
@@ -2179,7 +2181,8 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     tap.attempt = { agent, providerName: provider.name, sessionId };
     // The member's git credential helpers reach every git the LLM session
     // starts through the dispatch environment (src/services/vcs-git-env.ts).
-    return strategy.execCommand(vcsGitEnvPrefix(agent) + staged.prefix + cmd, attemptTimeoutMs, attemptMaxTotalMs, onPidCaptured, dispatchSignal, { llmDispatch: true });
+    const { prefix } = staged;
+    return maskStoredEnv(agent, () => strategy.execCommand(vcsGitEnvPrefix(agent) + prefix + cmd, attemptTimeoutMs, attemptMaxTotalMs, onPidCaptured, dispatchSignal, { llmDispatch: true }));
   };
   const isMaxTotalKill = (err: unknown): boolean => {
     const msg = (err as { message?: unknown })?.message;
@@ -2749,7 +2752,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
       if (recovery.status === 'recovered' && recovery.stdout) {
         // Feed the durable output through the normal provider parse path,
         // exactly as if it had arrived on the original channel.
-        const recoveredResult: SSHExecResult = { stdout: recovery.stdout, stderr: result.stderr ?? '', code: 0 };
+        const recoveredResult = maskResult({ stdout: recovery.stdout, stderr: result.stderr ?? '', code: 0 }, storedEnvSecrets(agent));
         const recoveredParsed = parseDispatch(recoveredResult);
         if (recoveredParsed.result && recoveredParsed.result.trim() !== '') {
           scope.info(`recovered the real result from the durable output file after a false-alarm empty_response (waited ${Math.round((recovery.waitedMs ?? 0) / 1000)}s)`);

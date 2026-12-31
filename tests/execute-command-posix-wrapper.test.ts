@@ -299,5 +299,21 @@ describe.skipIf(!bash.path)('secret substitution survives the eval payload byte-
       expect(r.status).toBe(0);
       expect(body(r, kind)).toBe(`[${secret}]<${secret}><auth-ok>`);
     });
+
+    it(`${kind.label}: a piece in a bash error that a pipe turns into a success is masked`, async () => {
+      const member = makeTestAgent({ ...kind.overrides, workFolder: shellPath(dir) });
+      addAgent(member);
+      credentialSet(name, 'Kq7Zp2xVb9;Lm4Rt8Wn3Yc6Hd1', false, 'allow');
+      let raw = '';
+      mockExecCommand.mockImplementationOnce(async (cmd) => {
+        const r = run(bash.path!, cmd);
+        raw = r.stdout;
+        return { stdout: r.stdout, stderr: r.stderr, code: r.status ?? 1 };
+      });
+      const result = await executeCommand({ member_id: member.id, command: `(X='{{secret.${name}}}' ./tool) 2>&1 | tail -5`, timeout_s: 5 } as any) as any;
+      expect(raw).toContain('Lm4Rt8Wn3Yc6Hd1');
+      expect(result.structuredContent).toMatchObject({ exitCode: 0, stdout: expect.stringContaining('[REDACTED]: command not found') });
+      expect(JSON.stringify(result)).not.toContain('Lm4Rt');
+    });
   }
 });
