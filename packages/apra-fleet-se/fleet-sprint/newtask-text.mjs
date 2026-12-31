@@ -38,12 +38,15 @@
  * contested set is what the caller treats as whole-plan contested, and it is
  * returned in two cases:
  *   - `findings` is empty: the contract's explicit plan-wide signal;
- *   - any finding is not on a known task (a feature, `plan`, an unknown or
- *     missing id). Such an objection cannot be settled by deferring tasks, so
- *     returning only the task findings next to it would drop it and send an
- *     unapproved plan to Develop. A feature is deliberately not mapped to its
- *     own tasks: a coverage or missing-test finding is about work that is in
- *     no task yet.
+ *   - any finding is not on a known task (a feature or other bead that still
+ *     has open children, `plan`, an unknown or missing id). Such an objection
+ *     cannot be settled by deferring tasks, so returning only the task findings
+ *     next to it would drop it and send an unapproved plan to Develop. A
+ *     feature is deliberately not mapped to its own tasks: a coverage or
+ *     missing-test finding is about work that is in no task yet. At the plan
+ *     cap the caller passes every open leaf bead in scope as a known task
+ *     (scopeTaskIds), so a feature with no open children, or a leaf bug, is
+ *     deferred like a task.
  * Otherwise the result is a SUBSET of the in-scope task ids, in
  * taskAssignments order -- exactly what the notes scan returned.
  *
@@ -57,7 +60,8 @@
  * @param {{ nonBlockingIds?: Iterable<string>, scopeTaskIds?: Iterable<string> }} [opts]
  *   nonBlockingIds: ids held for an operator decision; a finding on one is
  *   non-blocking, so it never makes the verdict plan-wide. scopeTaskIds: the
- *   open tasks as beads has them; a finding on one the reviewer left out of
+ *   open leaf beads in scope (tasks, leaf bugs, features with no open
+ *   children); a finding on one the reviewer left out of
  *   taskAssignments is still a finding on a known task, and is returned last.
  * @returns {string[]} the subset of taskAssignments ids the verdict calls out
  */

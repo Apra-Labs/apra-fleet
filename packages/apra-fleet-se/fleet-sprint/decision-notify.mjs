@@ -219,8 +219,13 @@ export async function prepareDecisionNotify({ config, fleetApi, log = () => {} }
 
 /** Plain-text notification body: bead, full question, every option, recommendation, how to answer. */
 export function formatNotificationBody(decision, { dashboardUrl, readPollIntervalMs = decisionReadPollIntervalMs() } = {}) {
+    // A decision filed with holdsRun false (a BLOCKED scoped re-plan) never
+    // pauses the run, so its text must not promise an in-run pickup.
+    const holds = decision.holdsRun !== false;
     const lines = [
-        `A sprint is waiting for an operator decision on bead ${decision.beadId}.`,
+        holds
+            ? `A sprint is waiting for an operator decision on bead ${decision.beadId}.`
+            : `A sprint needs an operator decision on bead ${decision.beadId}. The sprint does not wait for it: it goes on with its other work, and the next run or a relaunch uses the answer.`,
         '',
         'Question:',
         decision.question,
@@ -233,12 +238,18 @@ export function formatNotificationBody(decision, { dashboardUrl, readPollInterva
         '',
         'How to answer:',
     ];
-    if (decision.decisionBeadId) {
+    if (decision.decisionBeadId && !holds) {
+        lines.push(`- bd human respond ${decision.decisionBeadId} "<chosen option id and any instructions>" (this run does not wait for it; the next run or a relaunch uses the answer)`);
+    } else if (decision.decisionBeadId) {
         lines.push(`- bd human respond ${decision.decisionBeadId} "<chosen option id and any instructions>" (the paused sprint picks the answer up within ${formatInterval(readPollIntervalMs)} and resumes on its own)`);
     } else {
         lines.push('- the decision bead could not be filed; record the decision in the work bead notes and re-run the sprint');
     }
-    if (dashboardUrl) lines.push(`- or answer in the sprint dashboard (resumes the run at once): ${dashboardUrl}`);
+    if (dashboardUrl) {
+        lines.push(holds
+            ? `- or answer in the sprint dashboard (resumes the run at once): ${dashboardUrl}`
+            : `- or answer in the sprint dashboard while this run is still going: ${dashboardUrl}`);
+    }
     lines.push('', SECRET_VALUE_WARNING);
     return lines.join('\n');
 }

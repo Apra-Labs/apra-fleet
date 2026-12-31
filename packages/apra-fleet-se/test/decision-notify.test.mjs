@@ -151,6 +151,19 @@ test('the how-to-answer text says a bd human respond answer is picked up within 
     assert.ok(custom.includes('picks the answer up within 90 seconds'), custom);
 });
 
+test('a decision that does not hold the run says the run does not wait and the next run uses the answer; other decisions keep their text', () => {
+    const d = { ...record(), holdsRun: false };
+    const body = formatNotificationBody(d, { dashboardUrl: 'http://localhost:8787/s' });
+    assert.match(body, /does not wait for it/);
+    assert.ok(body.includes('the next run or a relaunch uses the answer'), body);
+    assert.doesNotMatch(body, /is waiting for an operator decision|picks the answer up|resumes/, body);
+    assert.ok(body.includes('bd human respond x-dec'), body);
+    const holding = formatNotificationBody(record(), { dashboardUrl: 'http://localhost:8787/s' });
+    assert.ok(holding.includes('A sprint is waiting for an operator decision'), holding);
+    assert.ok(holding.includes('picks the answer up within 5 minutes and resumes on its own'), holding);
+    assert.ok(holding.includes('(resumes the run at once)'), holding);
+});
+
 const failureModes = {
     'not configured': { config: undefined, reason: NO_CHANNEL_REASON, expectCalls: 0 },
     'tool error': { fakes: { message: async () => { throw new Error('boom message'); }, email: async () => ({ isError: true, content: [{ text: 'smtp down' }] }) }, reason: ['boom message', 'smtp down'] },
