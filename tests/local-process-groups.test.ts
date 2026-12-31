@@ -1,29 +1,32 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   trackLocalProcessGroup,
   releaseLocalProcessGroup,
   trackedLocalProcessGroups,
   killTrackedLocalProcessGroupsSync,
+  setTrackedStartTimeForTest,
+  processStartTime,
 } from '../src/utils/local-process-groups.js';
 
-// Local POSIX dispatches run in a process group of their own, so a signal to
-// the server's group no longer reaches them: the server must end those
-// groups itself when it exits. POSIX only (no process groups on Windows).
+// A local POSIX LLM dispatch runs in a process group of its own, so a signal
+// to the server's group no longer reaches it: the server ends that group
+// itself when it exits, but only while the dispatch's own process still runs.
+// execute_command (long_running included) and anything a finished agent
+// backgrounded survive the server as on main. POSIX only. No test here
+// depends on timing: every wait is on a condition.
 
 const isWindows = process.platform === 'win32';
-const here = path.dirname(fileURLToPath(import.meta.url));
-const moduleUrl = pathToFileURL(path.join(here, '..', 'src', 'utils', 'local-process-groups.ts')).href;
 
-function alive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch { return false; }
+/** Alive and not a zombie. */
+function running(pid: number): boolean {
+  try { process.kill(pid, 0); } catch { return false; }
+  return processStartTime(pid) !== null;
 }
-function groupAlive(pgid: number): boolean {
-  try { process.kill(-pgid, 0); return true; } catch { return false; }
-}
-async function waitFor(cond: () => boolean, ms = 3000): Promise<boolean> {
+async function until(cond: () => boolean, ms = 15_000): Promise<boolean> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (cond()) return true;
@@ -31,66 +34,82 @@ async function waitFor(cond: () => boolean, ms = 3000): Promise<boolean> {
   }
   return cond();
 }
+/** First line of a stream that matches `re` (waits on the data, not a clock). */
+function lineMatching(stream: NodeJS.ReadableStream, re: RegExp): Promise<RegExpMatchArray> {
+  return new Promise((resolve, reject) => {
+    let buf = '';
+    stream.on('data', (d) => {
+      buf += String(d);
+      const m = buf.match(re);
+      if (m) resolve(m);
+    });
+    stream.on('end', () => reject(new Error(`stream ended without ${re}: ${buf}`)));
+  });
+}
 
 const strays: number[] = [];
 afterEach(() => {
-  for (const pgid of strays.splice(0)) { try { process.kill(-pgid, 'SIGKILL'); } catch { /* gone */ } }
+  for (const pid of strays.splice(0)) {
+    try { process.kill(-pid, 'SIGKILL'); } catch { /* not a group */ }
+    try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+  }
 });
 
-describe.skipIf(isWindows)('local dispatch process groups end with the server', () => {
-  it('kills a tracked group, including a descendant whose parent already exited', async () => {
-    // The leader starts a background sleep and exits at once: the sleep is
-    // re-parented but stays in the leader's group.
-    const child = spawn('sh', ['-c', 'sleep 30 & echo $!; exit 0'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+describe.skipIf(isWindows)('local LLM dispatch process groups (registry)', () => {
+  it('ends a tracked group whose leader still runs, descendants included', async () => {
+    const child = spawn('sh', ['-c', 'sleep 300 & echo $!; wait'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
     strays.push(child.pid!);
-    let out = '';
-    child.stdout!.on('data', (d) => { out += String(d); });
+    const [, bg] = await lineMatching(child.stdout!, /(\d+)\n/);
+    strays.push(Number(bg));
     trackLocalProcessGroup(child.pid);
-    await new Promise((r) => child.on('close', r));
-    const orphan = Number(out.trim());
-    expect(alive(orphan)).toBe(true);
-    releaseLocalProcessGroup(child.pid);
-    expect(trackedLocalProcessGroups()).toContain(child.pid); // still has a live member
+    expect(trackedLocalProcessGroups()).toContain(child.pid);
     killTrackedLocalProcessGroupsSync();
-    expect(await waitFor(() => !alive(orphan))).toBe(true);
+    expect(await until(() => !running(Number(bg)))).toBe(true);
     expect(trackedLocalProcessGroups()).not.toContain(child.pid);
   });
 
-  it('forgets a group once nothing in it is left', async () => {
-    const child = spawn('sh', ['-c', 'exit 0'], { detached: true, stdio: 'ignore' });
+  it('leaves alone what a finished dispatch backgrounded: its group is dropped when the leader exits', async () => {
+    // The leader waits on stdin, so it is tracked while it runs; closing
+    // stdin ends it (no timing involved).
+    const child = spawn('sh', ['-c', 'nohup sleep 300 >/dev/null 2>&1 & echo $!; read _x'], { detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const exited = new Promise((r) => child.once('exit', r));
+    strays.push(child.pid!);
+    const [, bg] = await lineMatching(child.stdout!, /(\d+)\n/);
+    strays.push(Number(bg));
     trackLocalProcessGroup(child.pid);
-    await new Promise((r) => child.on('close', r));
-    await waitFor(() => !groupAlive(child.pid!));
-    releaseLocalProcessGroup(child.pid);
-    expect(trackedLocalProcessGroups()).not.toContain(child.pid);
+    expect(trackedLocalProcessGroups()).toContain(child.pid);
+    child.stdin!.end();
+    await exited;
+    releaseLocalProcessGroup(child.pid); // what LocalStrategy does on the leader's exit
+    killTrackedLocalProcessGroupsSync();
+    expect(running(Number(bg))).toBe(true);
   });
 
-  for (const how of ['normal exit', 'SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
-    it(`a server process that ends by ${how} takes its local dispatch groups with it`, async () => {
-      // A stand-in server: tracks one detached dispatch group, installs a
-      // signal handler that exits (as installShutdownHandlers' graceful path
-      // does), prints the dispatch's pid, then exits or waits for the signal.
-      const script = [
-        `const { spawn } = await import('node:child_process');`,
-        `const m = await import(${JSON.stringify(moduleUrl)});`,
-        `for (const s of ['SIGTERM','SIGINT','SIGHUP']) process.on(s, () => process.exit(0));`,
-        `const c = spawn('sh', ['-c', 'sleep 30 & sleep 30 & wait'], { detached: true, stdio: 'ignore' });`,
-        `m.trackLocalProcessGroup(c.pid);`,
-        `console.log(c.pid);`,
-        how === 'normal exit' ? `setTimeout(() => process.exit(0), 200);` : `setInterval(() => {}, 1000);`,
-      ].join('\n');
-      const server = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
-      let out = '';
-      server.stdout!.on('data', (d) => { out += String(d); });
-      expect(await waitFor(() => /\d+/.test(out), 10_000)).toBe(true);
-      const pgid = Number(out.trim().split('\n')[0]);
-      strays.push(pgid);
-      expect(groupAlive(pgid)).toBe(true);
-      if (how !== 'normal exit') server.kill(how);
-      await new Promise((r) => server.on('close', r));
-      expect(await waitFor(() => !groupAlive(pgid))).toBe(true);
-    }, 20_000);
-  }
+  it('a leader that exited without release is still never signalled (start time no longer matches)', async () => {
+    // The leader waits on stdin, so it is tracked while it runs; closing
+    // stdin ends it (no timing involved).
+    const child = spawn('sh', ['-c', 'nohup sleep 300 >/dev/null 2>&1 & echo $!; read _x'], { detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const exited = new Promise((r) => child.once('exit', r));
+    strays.push(child.pid!);
+    const [, bg] = await lineMatching(child.stdout!, /(\d+)\n/);
+    strays.push(Number(bg));
+    trackLocalProcessGroup(child.pid);
+    expect(trackedLocalProcessGroups()).toContain(child.pid);
+    child.stdin!.end();
+    await exited;
+    killTrackedLocalProcessGroupsSync();
+    expect(running(Number(bg))).toBe(true);
+  });
+
+  it('pid reuse: a group whose leader is now another process is never signalled', async () => {
+    const other = spawn('sleep', ['300'], { detached: true, stdio: 'ignore' });
+    strays.push(other.pid!);
+    await until(() => running(other.pid!));
+    trackLocalProcessGroup(other.pid);
+    setTrackedStartTimeForTest(other.pid!, 'a-different-process');
+    killTrackedLocalProcessGroupsSync();
+    expect(running(other.pid!)).toBe(true);
+  });
 
   it('never tracks pid 0/1 or the server itself', () => {
     trackLocalProcessGroup(0);
@@ -103,9 +122,86 @@ describe.skipIf(isWindows)('local dispatch process groups end with the server', 
   });
 });
 
-describe.skipIf(!isWindows)('local dispatch process groups on Windows', () => {
-  it('tracks nothing (no process groups are created there)', () => {
-    trackLocalProcessGroup(4242);
-    expect(trackedLocalProcessGroups()).toEqual([]);
+// A stand-in server built from dist/: runs commands through the real
+// LocalStrategy, prints the pids it needs to, then exits the way a server
+// does. Needs `npm run build` first (as server-lifecycle.test.ts does).
+const distStrategy = new URL('../dist/services/strategy.js', import.meta.url);
+
+/** Collects a stream's text; `wait(re)` resolves once the text so far matches. */
+function collect(stream: NodeJS.ReadableStream) {
+  let buf = '';
+  let ended = false;
+  const waiters: Array<() => void> = [];
+  stream.on('data', (d) => { buf += String(d); for (const w of waiters.splice(0)) w(); });
+  stream.on('end', () => { ended = true; for (const w of waiters.splice(0)) w(); });
+  const wait = (re: RegExp): Promise<RegExpMatchArray> => new Promise((resolve, reject) => {
+    const check = () => {
+      const m = buf.match(re);
+      if (m) return resolve(m);
+      if (ended) return reject(new Error(`output ended without ${re}: ${buf}`));
+      waiters.push(check);
+    };
+    check();
   });
+  return { wait };
+}
+
+function standInServer(body: string[]) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-lpg-'));
+  const script = [
+    `const { getStrategy } = await import(${JSON.stringify(distStrategy.href)});`,
+    `for (const s of ['SIGTERM','SIGINT','SIGHUP']) process.on(s, () => process.exit(0));`,
+    `const agent = { id: 'lpg-test', friendlyName: 'lpg-test', agentType: 'local', os: ${JSON.stringify(process.platform === 'darwin' ? 'macos' : 'linux')}, workFolder: ${JSON.stringify(work)} };`,
+    `const strategy = getStrategy(agent);`,
+    ...body,
+  ].join('\n');
+  const server = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, APRA_FLEET_DATA_DIR: work },
+  });
+  return { server, out: collect(server.stdout!) };
+}
+
+describe.skipIf(isWindows)('local process groups across a server exit (dist/)', () => {
+  it('dist/ is built', () => {
+    expect(fs.existsSync(distStrategy), 'dist/ missing -- run npm run build first').toBe(true);
+  });
+
+  for (const how of ['exit', 'SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    it(`server ends by ${how}: a running LLM dispatch is ended, a long_running-style command survives`, async () => {
+      const { server, out } = standInServer([
+        // execute_command shape (long_running launches with nohup ... &): no own group, not tracked.
+        `const cmd = await strategy.execCommand('nohup sleep 300 >/dev/null 2>&1 & echo CMD=$!', 10000);`,
+        `console.log(cmd.stdout.trim());`,
+        // A running agent CLI (LLM dispatch): own group, tracked while it runs.
+        `const agentPid = await new Promise((resolve) => {`,
+        `  strategy.execCommand('echo FLEET_PID:$$; exec sleep 300', 600000, undefined, resolve, undefined, { llmDispatch: true }).catch(() => {});`,
+        `});`,
+        `console.log('AGENT=' + agentPid);`,
+        how === 'exit' ? `process.exit(0);` : `console.log('READY'); setInterval(() => {}, 1000);`,
+      ]);
+      const [, cmdPid] = await out.wait(/CMD=(\d+)/);
+      const [, agentPid] = await out.wait(/AGENT=(\d+)/);
+      strays.push(Number(cmdPid), Number(agentPid));
+      if (how !== 'exit') {
+        await out.wait(/READY/);
+        server.kill(how);
+      }
+      await new Promise((r) => server.once('close', r));
+      expect(await until(() => !running(Number(agentPid)))).toBe(true);
+      expect(running(Number(cmdPid))).toBe(true);
+    }, 30_000);
+  }
+
+  it('a service a finished LLM dispatch backgrounded survives the server exit', async () => {
+    const { server, out } = standInServer([
+      `const r = await strategy.execCommand('nohup sleep 300 >/dev/null 2>&1 & echo SVC=$!', 10000, undefined, undefined, undefined, { llmDispatch: true });`,
+      `console.log(r.stdout.trim());`,
+      `process.exit(0);`,
+    ]);
+    const [, svc] = await out.wait(/SVC=(\d+)/);
+    strays.push(Number(svc));
+    await new Promise((r) => server.once('close', r));
+    expect(running(Number(svc))).toBe(true);
+  }, 30_000);
 });

@@ -2137,7 +2137,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     tap.attempt = { agent, providerName: provider.name, sessionId };
     // The member's git credential helpers reach every git the LLM session
     // starts through the dispatch environment (src/services/vcs-git-env.ts).
-    return strategy.execCommand(vcsGitEnvPrefix(agent) + staged.prefix + cmd, attemptTimeoutMs, attemptMaxTotalMs, onPidCaptured, dispatchSignal);
+    return strategy.execCommand(vcsGitEnvPrefix(agent) + staged.prefix + cmd, attemptTimeoutMs, attemptMaxTotalMs, onPidCaptured, dispatchSignal, { llmDispatch: true });
   };
   const isMaxTotalKill = (err: unknown): boolean => {
     const msg = (err as { message?: unknown })?.message;

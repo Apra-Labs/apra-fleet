@@ -110,8 +110,20 @@ export function killLocalProcessTreeAsync(posixKillCommand: string, shell?: stri
   });
 }
 
+/** Per-call options for execCommand. */
+export interface ExecCommandOptions {
+  /**
+   * The command is an LLM dispatch (the execute_prompt agent CLI). On a local
+   * POSIX host only such a command gets a process group of its own, tracked
+   * so the server ends it on exit while the agent CLI still runs. Every other
+   * command (execute_command, long_running launches, probes) spawns exactly
+   * as before, so what it backgrounds survives the server as on main.
+   */
+  llmDispatch?: boolean;
+}
+
 export interface AgentStrategy {
-  execCommand(command: string, timeoutMs?: number, maxTotalMs?: number, onPidCaptured?: (pid: number) => void, abortSignal?: AbortSignal): Promise<SSHExecResult>;
+  execCommand(command: string, timeoutMs?: number, maxTotalMs?: number, onPidCaptured?: (pid: number) => void, abortSignal?: AbortSignal, options?: ExecCommandOptions): Promise<SSHExecResult>;
   transferFiles(localPaths: string[], destinationPath?: string, abortSignal?: AbortSignal): Promise<TransferResult>;
   receiveFiles(remotePaths: string[], localDestination: string, abortSignal?: AbortSignal): Promise<TransferResult>;
   /** Delete files relative to the agent's workFolder. Best-effort -- errors are silently ignored. */
@@ -257,19 +269,19 @@ export function removeLocalCommandFile(filePath: string): void {
 class LocalStrategy implements AgentStrategy {
   constructor(private agent: Agent) {}
 
-  async execCommand(command: string, timeoutMs = 30000, maxTotalMs?: number, onPidCaptured?: (pid: number) => void, abortSignal?: AbortSignal): Promise<SSHExecResult> {
+  async execCommand(command: string, timeoutMs = 30000, maxTotalMs?: number, onPidCaptured?: (pid: number) => void, abortSignal?: AbortSignal, options?: ExecCommandOptions): Promise<SSHExecResult> {
     // Set when an oversized Git Bash command is delivered through a temp
     // file; deleted in the finally below on every exit path (close, nonzero
     // exit, spawn error, timeouts, abort, a synchronous throw).
     let commandFile: string | undefined;
     try {
-      return await this.execCommandInner(command, timeoutMs, maxTotalMs, onPidCaptured, abortSignal, (p) => { commandFile = p; });
+      return await this.execCommandInner(command, timeoutMs, maxTotalMs, onPidCaptured, abortSignal, (p) => { commandFile = p; }, options?.llmDispatch === true);
     } finally {
       if (commandFile) removeLocalCommandFile(commandFile);
     }
   }
 
-  private async execCommandInner(command: string, timeoutMs: number, maxTotalMs: number | undefined, onPidCaptured: ((pid: number) => void) | undefined, abortSignal: AbortSignal | undefined, onCommandFile: (p: string) => void): Promise<SSHExecResult> {
+  private async execCommandInner(command: string, timeoutMs: number, maxTotalMs: number | undefined, onPidCaptured: ((pid: number) => void) | undefined, abortSignal: AbortSignal | undefined, onCommandFile: (p: string) => void, llmDispatch = false): Promise<SSHExecResult> {
     // FLEET_PID marker value, once seen (the Git Bash tree kill roots at it).
     let capturedPid: number | undefined;
     const pidMarker = createPidMarkerFilter(command, (pid) => {
@@ -289,16 +301,20 @@ class LocalStrategy implements AgentStrategy {
         onCommandFile(file);
         spawnCommand = gitBashSourceCommand(file);
       }
-      // POSIX host: the dispatch gets a process group of its own (detached ->
-      // setsid), so a timeout/stall/cancel kill can signal the whole group --
-      // including a descendant whose parent already exited and that no
-      // parent-pid walk can find (apra-fleet-lqdz.9). Without it the command
-      // shares the fleet server's group, which the kill must never signal.
-      const ownGroup = process.platform !== 'win32';
+      // POSIX host, LLM dispatch only: the agent CLI gets a process group of
+      // its own (detached -> setsid), so a timeout/stall/cancel kill can
+      // signal the whole group -- including a descendant whose parent already
+      // exited and that no parent-pid walk can find (apra-fleet-lqdz.9).
+      // Every other command shares the fleet server's group exactly as on
+      // main, so a long_running task or a service it starts is never tied to
+      // the server's lifetime.
+      const ownGroup = llmDispatch && process.platform !== 'win32';
       const child = spawn(spawnCommand, { shell: shell ?? true, cwd: this.agent.workFolder, env, windowsHide: true, ...(ownGroup ? { detached: true } : {}) });
       // A signal to the server's group no longer reaches this group, so the
-      // server ends it itself when it exits (local-process-groups.ts).
+      // server ends it itself when it exits -- only while this agent CLI is
+      // still running (local-process-groups.ts).
       if (ownGroup) trackLocalProcessGroup(child.pid);
+      if (ownGroup) child.once('exit', () => releaseLocalProcessGroup(child.pid));
       const agentId = this.agent.id;
 
       // child.kill() only signals the immediate spawned process (the shell

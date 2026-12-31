@@ -22,7 +22,7 @@ vi.mock('../src/services/statusline.js', () => ({
 }));
 
 const { realExec } = vi.hoisted(() => ({
-  realExec: { fn: null as null | ((cmd: string, t?: number, m?: number, p?: (pid: number) => void, s?: AbortSignal) => Promise<SSHExecResult>) },
+  realExec: { fn: null as null | ((cmd: string, t?: number, m?: number, p?: (pid: number) => void, s?: AbortSignal, o?: { llmDispatch?: boolean }) => Promise<SSHExecResult>) },
 }));
 
 vi.mock('../src/services/strategy.js', async (importOriginal) => {
@@ -30,9 +30,9 @@ vi.mock('../src/services/strategy.js', async (importOriginal) => {
   return {
     ...actual,
     getStrategy: () => ({
-      execCommand: (cmd: string, t?: number, m?: number, onPid?: (pid: number) => void, signal?: AbortSignal) =>
-        // The main dispatch passes onPidCaptured; setup/cleanup calls do not.
-        onPid ? realExec.fn!(cmd, t, m, onPid, signal) : Promise.resolve({ stdout: '', stderr: '', code: 0 }),
+      execCommand: (cmd: string, t?: number, m?: number, onPid?: (pid: number) => void, signal?: AbortSignal, o?: { llmDispatch?: boolean }) =>
+        // The main dispatch passes onPidCaptured (and llmDispatch); setup/cleanup calls do not.
+        onPid ? realExec.fn!(cmd, t, m, onPid, signal, o) : Promise.resolve({ stdout: '', stderr: '', code: 0 }),
       testConnection: vi.fn(),
       transferFiles: vi.fn(),
       close: vi.fn(),
@@ -133,7 +133,11 @@ describe.skipIf(isWindows)('execute_prompt max_total_s reaps the whole member pr
     // Ignore the provider command; run the fake agent under the same
     // FLEET_PID wrapper buildAgentPromptCommand puts around a provider CLI.
     const fake = cmds.wrapPidCapture(`"${process.execPath}" "${path.join(tmpDir, 'agent.js')}" ${mode} "${out}"`);
-    realExec.fn = (_cmd, t, m, p, s) => strategy.execCommand(fake, t, m, p, s);
+    realExec.fn = (_cmd, t, m, p, s, o) => {
+      // execute_prompt marks its dispatch as an LLM dispatch (own process group).
+      expect(o).toEqual({ llmDispatch: true });
+      return strategy.execCommand(fake, t, m, p, s, o);
+    };
 
     // A process the test starts OUTSIDE the dispatch: must survive the reap.
     sibling = spawn(process.execPath, ['-e', 'setInterval(function () {}, 1000)'], { stdio: 'ignore' });
