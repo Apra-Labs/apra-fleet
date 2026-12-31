@@ -193,6 +193,29 @@ describe.skipIf(isWindows)('local process groups across a server exit (dist/)', 
     }, 30_000);
   }
 
+  it('a non-LLM command that ignores TERM times out without blocking the event loop, and settles only once it is dead', async () => {
+    const { server, out } = standInServer([
+      `let ticks = 0; let pid = 0;`,
+      `const timer = setInterval(() => { ticks++; }, 50);`,
+      `const p = strategy.execCommand("trap '' TERM; echo FLEET_PID:$$; while :; do sleep 0.2; done", 500, undefined, (n) => { pid = n; });`,
+      `try { await p; console.log('RESOLVED'); } catch (e) {`,
+      // A zombie (dead, not yet reaped) counts as dead.
+      `  const fs = await import('node:fs');`,
+      `  let alive = true; try { process.kill(pid, 0); try { alive = !/\\) Z/.test(fs.readFileSync('/proc/' + pid + '/stat', 'utf8')); } catch { /* no /proc */ } } catch { alive = false; }`,
+      `  console.log('REJECTED ticks=' + ticks + ' alive=' + alive + ' pid=' + pid);`,
+      `}`,
+      `clearInterval(timer); process.exit(0);`,
+    ]);
+    const [, ticks, alive, pid] = await out.wait(/REJECTED ticks=(\d+) alive=(\w+) pid=(\d+)/);
+    strays.push(Number(pid));
+    await new Promise((r) => server.once('close', r));
+    // The kill waits out a TERM grace (about 2 s) before KILL: a synchronous
+    // kill would freeze the interval for all of it.
+    expect(Number(ticks)).toBeGreaterThan(20);
+    expect(Number(pid)).toBeGreaterThan(0);
+    expect(alive).toBe('false');
+  }, 30_000);
+
   it('a service a finished LLM dispatch backgrounded survives the server exit', async () => {
     const { server, out } = standInServer([
       `const r = await strategy.execCommand('nohup sleep 300 >/dev/null 2>&1 & echo SVC=$!', 10000, undefined, undefined, undefined, { llmDispatch: true });`,

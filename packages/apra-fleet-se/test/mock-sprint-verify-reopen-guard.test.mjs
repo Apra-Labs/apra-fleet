@@ -12,14 +12,16 @@
 // the sprint root (no reopen yet, accepted), the exit check reads 0 open and
 // Re-Review reopens the root with FINDING, filing one fix task under it. C3 a
 // doer closes the fix task without a commit and Integration Test closes the
-// root again.
+// root again. The runner's own code-attribution check runs (its children,
+// closed by doers, count as code work).
 //
-//   (1) a container whose reopen filed a fix task is exempt: its close stands
-//       with no new commit, no commit log is read, the sprint can PASS.
+//   (1) the root has code and nothing changed since the reopen: the close is
+//       refused, the root reopened with a note and left open (unfinished).
 //
 // Function level (applyReopenedVerifyCloseGuard driven directly):
 //   (A) a verification-only (live-evidence) bead: the close stands
-//   (B) a record marked exempt (fix task filed / replan): the close stands
+//   (B) a record marked exempt (replan), or a container whose reopen fix
+//       task is verification-only: the close stands
 //   (C) a bead with no code attributed to it this run: the close stands
 //   (2) a guarded bead whose only later commits touch .fleet/ and .beads/ is
 //       refused (path-scoped); (4) one with a src/ commit is accepted
@@ -33,7 +35,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runCmd, runDevelopLoopScenario, withScenarioMarkers, mockCmdResult } from './helpers/mock-sprint-harness.mjs';
 import { applyReopenedVerifyCloseGuard } from '../fleet-sprint/phases/integ-test.mjs';
-import { recordReviewerReopen, exemptReviewerReopen, hasAttributedCode } from '../fleet-sprint/verify-reopen-guard.mjs';
+import { recordReviewerReopen, exemptReviewerReopen, hasAttributedCode, hasNoCodeFixTask } from '../fleet-sprint/verify-reopen-guard.mjs';
+import { REOPEN_FIX_TITLE_PREFIX } from '../fleet-sprint/beads-transitions.mjs';
 import { LIVE_EVIDENCE_LABEL } from '../fleet-sprint/beads-scope.mjs';
 import {
     buildVerifyCarryOver, REOPENED_UNCHANGED, syncDeferredVerifyIds, applyVerifyCarryOverVerdictGate, markReopenGuardCarryOver,
@@ -120,18 +123,22 @@ async function runReopenScenario(tag, { historyFor, maxCycles, onWorkflow }) {
 
 const refusedLines = (run, id) => run.logs.filter((l) => REFUSED_RE.test(l) && l.includes(` of ${id} `));
 
-test('(1) a Re-Review reopen that filed a fix task: the container is exempt and its next Integration Test close stands with no new commit', async () => {
-    await withScenarioMarkers('reopen guard: fix task exempt', async () => {
-        const { run, gitLogs, integCloses } = await runReopenScenario('rguard1', { historyFor: () => '', maxCycles: 3 });
+test('(1) a Re-Review-reopened code container closed again by Integration Test with no new commit is refused, reopened and left open as unfinished', async () => {
+    await withScenarioMarkers('reopen guard: unchanged HEAD', async () => {
+        const { run, gitLogs } = await runReopenScenario('rguard1', { historyFor: () => '', maxCycles: 3 });
         const root = run.epicBeadId;
-        assert.ok(!run.error, `the run finishes: ${errText(run)}`);
-        assert.equal(refusedLines(run, root).length, 0, `nothing refused: ${run.logs.filter((l) => /Reopen guard/.test(l)).join('\n')}`);
-        assert.equal(gitLogs.length, 0, 'an exempt close reads no commit log');
-        assert.ok(integCloses() >= 2, 'Integration Test closed the root again after the reopen');
-        assert.ok(run.logs.some((l) => l.startsWith(`Reopen guard: ${root} closed by Integration Test`) && /close accepted: a fix task was filed under it/.test(l)),
-            'the exemption is logged with its reason');
-        assert.equal(run.finalBeadsById.get(root).status, 'closed');
-        assert.equal(run.result && run.result.verdict, 'PASS', `the sprint can PASS as on main: ${JSON.stringify(run.result)}`);
+        assert.ok(gitLogs.length >= 1, 'the guard read the commit log after the reopen (no exemption applied)');
+        assert.ok(!run.logs.some((l) => l.includes(`Reopen guard: ${root} closed by Integration Test`) && /close accepted/.test(l)),
+            `no exemption: ${run.logs.filter((l) => /Reopen guard/.test(l)).join('\n')}`);
+        const refused = refusedLines(run, root);
+        assert.equal(refused.length, 1, `exactly one refusal in C3: ${run.logs.filter((l) => /Reopen guard/.test(l)).join('\n')}`);
+        assert.match(refused[0], /verify gap 1\/2/);
+        assert.ok(refused[0].includes(FINDING), 'the refusal names the reviewer finding');
+        const rootBead = run.finalBeadsById.get(root);
+        assert.notEqual(rootBead.status, 'closed', 'the root is left open (unfinished)');
+        assert.ok(String(rootBead.notes || '').includes(FINDING), `the reopen note names the finding: ${rootBead.notes}`);
+        assert.match(String(rootBead.notes || ''), /address the finding with a code change/, 'the note says what to do');
+        assert.notEqual(run.result && run.result.verdict, 'PASS', `the sprint is not PASS with the root open: ${JSON.stringify(run.result)}`);
     });
 });
 
@@ -220,7 +227,7 @@ const guardedRecord = (opts = {}) => {
     if (opts.exempt) exemptReviewerReopen(reopenRecords, 'b-1', opts.exempt);
     return reopenRecords;
 };
-const runGuard = async ({ labels, history, exempt, hasCode } = {}) => {
+const runGuard = async ({ labels, history, exempt, hasCode, noCodeFixTask } = {}) => {
     const statusById = new Map([['b-1', 'closed']]);
     const { command, commands } = fakeBd(statusById, { labels, history });
     const reopenRecords = guardedRecord({ exempt });
@@ -230,6 +237,7 @@ const runGuard = async ({ labels, history, exempt, hasCode } = {}) => {
         dispatchedIds: ['b-1'], reopenRecords, verifyGapCounts: new Map(), integFailures: [], deferredVerifyIds: new Map(),
         parseBdJson: (raw) => JSON.parse(raw), VERIFY_GAP_LIMIT: 2,
         ...(hasCode !== undefined ? { hasCode: async () => hasCode } : {}),
+        ...(noCodeFixTask !== undefined ? { noCodeFixTask: async () => noCodeFixTask } : {}),
     });
     return { out, statusById, commands, logs, reopenRecords };
 };
@@ -244,12 +252,29 @@ test('(A) a verification-only (live-evidence) bead a reviewer reopened: its Inte
     assert.ok(logs.some((l) => /verification-only bead/.test(l)));
 });
 
-test('(B) a reopen marked exempt (a fix task carries the finding, or the criteria went to the planner): the close stands', async () => {
-    const { out, statusById, commands, logs } = await runGuard({ exempt: 'a fix task was filed under it and carries the reviewer finding', hasCode: true });
+test('(B) a reopen marked exempt (its criteria went to the planner): the close stands', async () => {
+    const { out, statusById, commands, logs } = await runGuard({ exempt: 'its acceptance criteria went back to the planner (replan)', hasCode: true });
     assert.deepEqual(out.acceptedIds, ['b-1']);
     assert.equal(statusById.get('b-1'), 'closed');
     assert.equal(readLog(commands), false);
-    assert.ok(logs.some((l) => /close accepted: a fix task was filed/.test(l)));
+    assert.ok(logs.some((l) => /close accepted: its acceptance criteria went back to the planner/.test(l)));
+});
+
+test('(B) a container whose reopen fix task is verification-only (needs no code change): the close stands; an ordinary fix task does not exempt', async () => {
+    const yes = await runGuard({ noCodeFixTask: true, hasCode: true });
+    assert.deepEqual(yes.out.acceptedIds, ['b-1']);
+    assert.ok(yes.logs.some((l) => /reopen fix task is verification-only/.test(l)));
+    const no = await runGuard({ noCodeFixTask: false, hasCode: true });
+    assert.deepEqual(no.out.refusedIds, ['b-1']);
+});
+
+test('unit: hasNoCodeFixTask needs a reopen fix task under the bead marked verification-only', () => {
+    const opts = { liveEvidenceLabel: LIVE_EVIDENCE_LABEL, fixTitlePrefix: REOPEN_FIX_TITLE_PREFIX };
+    const fix = { id: 'f1', parent: 'root', title: `${REOPEN_FIX_TITLE_PREFIX} root` };
+    assert.equal(hasNoCodeFixTask('root', [{ ...fix, labels: [LIVE_EVIDENCE_LABEL] }], opts), true);
+    assert.equal(hasNoCodeFixTask('root', [{ ...fix, labels: [] }], opts), false);
+    assert.equal(hasNoCodeFixTask('root', [{ ...fix, title: 'Task: other', labels: [LIVE_EVIDENCE_LABEL] }], opts), false);
+    assert.equal(hasNoCodeFixTask('other', [{ ...fix, labels: [LIVE_EVIDENCE_LABEL] }], opts), false);
 });
 
 test('(C) a bead with no code attributed to it this run: the close stands', async () => {

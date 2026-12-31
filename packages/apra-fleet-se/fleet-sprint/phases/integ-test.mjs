@@ -616,6 +616,9 @@ export async function applyReopenedVerifyCloseGuard({
     // async (id) => true when the bead or a descendant was worked on by a doer
     // this run (verify-reopen-guard.mjs hasAttributedCode). Absent: assume so.
     hasCode = null,
+    // async (id) => true when a reopen fix task under it is verification-only
+    // (verify-reopen-guard.mjs hasNoCodeFixTask). Absent: assume not.
+    noCodeFixTask = null,
 }) {
     const out = { refusedIds: [], acceptedIds: [], escalated: [] };
     const candidates = [...new Set(dispatchedIds || [])].filter((id) => reopenRecords && reopenRecords.has(id));
@@ -637,11 +640,25 @@ export async function applyReopenedVerifyCloseGuard({
         }
         if (status !== 'closed') continue;
         const record = reopenRecords.get(id);
-        let attributed = true;
-        if (typeof hasCode === 'function') {
-            try { attributed = Boolean(await hasCode(id)); } catch { attributed = true; }
+        // Cheap checks first; the scope reads only when they do not decide.
+        let exempt = reopenGuardExemption({ bead, record, liveEvidenceLabel: LIVE_EVIDENCE_LABEL });
+        if (!exempt) {
+            let noCodeFix = false;
+            let attributed = true;
+            if (typeof noCodeFixTask === 'function') {
+                try { noCodeFix = Boolean(await noCodeFixTask(id)); } catch (err) {
+                    noCodeFix = false;
+                    log(`Reopen guard: reading the fix tasks of ${id} failed (${err && err.message}) -- treated as none verification-only.`);
+                }
+            }
+            if (!noCodeFix && typeof hasCode === 'function') {
+                try { attributed = Boolean(await hasCode(id)); } catch (err) {
+                    attributed = true;
+                    log(`Reopen guard: reading the code attribution of ${id} failed (${err && err.message}) -- treated as code work.`);
+                }
+            }
+            exempt = reopenGuardExemption({ bead, record, hasCode: attributed, noCodeFixTask: noCodeFix, liveEvidenceLabel: LIVE_EVIDENCE_LABEL });
         }
-        const exempt = reopenGuardExemption({ bead, record, hasCode: attributed, liveEvidenceLabel: LIVE_EVIDENCE_LABEL });
         if (exempt) {
             log(`Reopen guard: ${id} closed by Integration Test C${cycle} after the reviewer reopen${record.sha ? ` at ${record.sha}` : ''} -- close accepted: ${exempt}.`);
             reopenRecords.delete(id);

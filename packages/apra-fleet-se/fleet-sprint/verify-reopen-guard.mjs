@@ -45,9 +45,10 @@
 // EXEMPT. The guard never applies where no commit on the bead is expected to
 // answer the reopen: a verification-only bead (closed on evidence), a bead
 // whose criteria went back to the planner (replan), a container whose reopen
-// filed a fix task (the task carries the work and gets its own review), and a
-// bead with no code attributed to it this run (neither it nor a descendant
-// was worked on by a doer).
+// fix task is marked verification-only (its acceptance needs no code), and a
+// bead with no code attributed to it this run (neither it nor a descendant,
+// closed ones included, was worked on by a doer). An ordinary fix task closed
+// with no commit does not clear the container's reopen.
 //
 // Everything in this file is pure; the git and bd commands are issued by
 // phases/integ-test.mjs and runner.js.
@@ -154,8 +155,8 @@ export function recordReviewerReopen(records, id, { reason = '', site = '', cycl
  * Marks a recorded reviewer reopen as exempt from the guard, with the reason
  * logged when its next Integration Test close stands. Used where the finding
  * is not answered by a commit on the reopened bead itself: its acceptance
- * criteria were sent back to the planner (replan), or a fix task was filed
- * under it and carries the work. A later reviewer reopen records anew.
+ * criteria were sent back to the planner (replan). A later reviewer reopen
+ * records anew.
  *
  * @param {Map<string, object>} records mutated in place
  * @param {string} id
@@ -200,20 +201,47 @@ export function hasAttributedCode(id, rows, workedOnIds) {
 }
 
 /**
+ * True when the newest reopen fix task directly under `id` (title starting
+ * with `fixTitlePrefix`) is marked verification-only (`liveEvidenceLabel`): its
+ * acceptance needs no code change, so no commit is expected to answer the
+ * reopen of `id`. A fix task without that mark is ordinary work: closing it
+ * with no commit does not clear the container's reopen.
+ *
+ * @param {string} id
+ * @param {{ id: string, parent?: string|null, title?: string, labels?: string[] }[]} rows
+ * @param {{ liveEvidenceLabel: string, fixTitlePrefix: string }} opts
+ * @returns {boolean}
+ */
+export function hasNoCodeFixTask(id, rows, { liveEvidenceLabel, fixTitlePrefix }) {
+    // Only the newest fix task speaks for the current reopen: an older
+    // verification-only one, from an earlier reopen, does not exempt a later
+    // finding.
+    let newest = null;
+    for (const r of rows || []) {
+        if (!r || String(r.parent ?? '') !== String(id)) continue;
+        if (typeof r.title !== 'string' || !r.title.startsWith(fixTitlePrefix)) continue;
+        if (!newest || String(r.created_at ?? '') >= String(newest.created_at ?? '')) newest = r;
+    }
+    return !!newest && Array.isArray(newest.labels) && newest.labels.includes(liveEvidenceLabel);
+}
+
+/**
  * Why a reviewer-reopened bead's Integration Test close stands without a new
  * commit, or null when the guard applies. Exempt: a verification-only bead
  * (`liveEvidenceLabel`: its acceptance is evidence, not code), a record
- * marked by exemptReviewerReopen, and a bead with no code attributed to it
- * this run (`hasCode` false).
+ * marked by exemptReviewerReopen (replan), a container whose reopen fix task
+ * is verification-only (`noCodeFixTask`), and a bead with no code attributed
+ * to it this run (`hasCode` false).
  *
- * @param {{ bead?: { labels?: string[] }|null, record: object, hasCode: boolean, liveEvidenceLabel: string }} opts
+ * @param {{ bead?: { labels?: string[] }|null, record: object, hasCode?: boolean, noCodeFixTask?: boolean, liveEvidenceLabel: string }} opts
  * @returns {string|null}
  */
-export function reopenGuardExemption({ bead, record, hasCode, liveEvidenceLabel }) {
+export function reopenGuardExemption({ bead, record, hasCode = true, noCodeFixTask = false, liveEvidenceLabel }) {
     if (bead && Array.isArray(bead.labels) && bead.labels.includes(liveEvidenceLabel)) {
         return 'it is a verification-only bead, closed on evidence, not code';
     }
     if (record && typeof record.exempt === 'string' && record.exempt) return record.exempt;
+    if (noCodeFixTask) return 'its reopen fix task is verification-only: the finding needs no code change';
     if (!hasCode) return 'no code is attributed to it in this run, so no commit is expected to answer the reopen';
     return null;
 }

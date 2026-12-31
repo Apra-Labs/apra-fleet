@@ -345,11 +345,12 @@ class LocalStrategy implements AgentStrategy {
         killLocalProcessTree(child.pid, cmds.killPid(child.pid), shell, msysTreeKill);
       }
 
-      // Stop the command and its whole process tree. POSIX host: the
-      // group-aware TERM -> grace -> KILL tree kill runs async and takes the
-      // wrapper with it, so the wrapper is NOT killed first (its pid is the
+      // Stop the command and its whole process tree. POSIX host (every local
+      // command, LLM dispatch or not): the TERM -> grace -> KILL tree kill
+      // runs async -- never blocking the server's event loop through its
+      // grace period -- and takes the wrapper with it, so the wrapper is NOT killed first (its pid is the
       // root the kill walks from); the belt-and-suspenders SIGKILL follows the
-      // kill. Its survivors are tracked for the tool result. The call settles
+      // kill. An LLM dispatch's survivors are tracked for the tool result. The call settles
       // (`onStopped`) only once the kill has finished (bounded by
       // KILL_TREE_TIMEOUT_MS), so a caller that retries after a timeout never
       // overlaps the old command; the child's own close/error while stopping
@@ -358,12 +359,12 @@ class LocalStrategy implements AgentStrategy {
       let stopping = false;
       function stopChild(onStopped: () => void) {
         if (settled || stopping) return;
-        if (ownGroup && child.pid !== undefined) {
+        if (process.platform !== 'win32' && child.pid !== undefined) {
           stopping = true;
           clearTimeout(inactivityTimer);
           if (maxTotalTimer) clearTimeout(maxTotalTimer);
           const outcome = killLocalProcessTreeAsync(cmds.killPid(child.pid), shell);
-          trackTreeKill(agentId, outcome);
+          if (ownGroup) trackTreeKill(agentId, outcome);
           void outcome.then(() => {
             if (child.exitCode === null && child.signalCode === null) {
               try { child.kill('SIGKILL'); } catch { /* best-effort */ }

@@ -191,7 +191,7 @@ import { NEEDS_EXTERNAL_EVIDENCE_CYCLE_LIMIT, recordInconclusiveVerifyCycle, sti
 import { runIntegTestPhase, applyVerifyGapAccounting, applyReopenedVerifyCloseGuard } from './phases/integ-test.mjs';
 // Reviewer-reopen records for the verify-close reopen guard (header of that
 // module states the implicated-path rule).
-import { recordReviewerReopen, resolvePendingReopenShas, exemptReviewerReopen, hasAttributedCode } from './verify-reopen-guard.mjs';
+import { recordReviewerReopen, resolvePendingReopenShas, exemptReviewerReopen, hasAttributedCode, hasNoCodeFixTask } from './verify-reopen-guard.mjs';
 import { runReReviewPhase } from './phases/re-review.mjs';
 // apra-fleet-3swo.6.6: the next two phase() boundaries -- the sprint's closing
 // Final Review and the once-per-sprint Regression Test. Final Review runs from
@@ -306,7 +306,7 @@ import {
 // not reimplemented there.
 import {
     isReviewerContractViolation, applyGuardedReopens,
-    parseIdWithReasonEntry, normalizeReviewerVerdict,
+    parseIdWithReasonEntry, normalizeReviewerVerdict, REOPEN_FIX_TITLE_PREFIX,
 } from './beads-transitions.mjs';
 // The verdict/newTask text surface: extractContestedBeadIds, SAFE_TEXT_RE,
 // normalizeTierToken and the pending-rejected-newTask resurfacing pipeline
@@ -5094,11 +5094,14 @@ async function runSprintCycle(context) {
                     reopenRecords, verifyGapCounts, integFailures, deferredVerifyIds,
                     parseBdJson, VERIFY_GAP_LIMIT,
                     answeredIds: reopenGuardAnsweredIds,
-                    hasCode: (() => {
+                    // Every status (closed children included): a verify-routed
+                    // container's children are all closed by definition.
+                    ...(() => {
                         let rows = null;
-                        return async (id) => {
-                            if (rows === null) rows = await bdListScoped('--json');
-                            return hasAttributedCode(id, rows, workedOnBeadIds);
+                        const scope = async () => { if (rows === null) rows = await bdListScoped(''); return rows; };
+                        return {
+                            hasCode: async (id) => hasAttributedCode(id, await scope(), workedOnBeadIds),
+                            noCodeFixTask: async (id) => hasNoCodeFixTask(id, await scope(), { liveEvidenceLabel: LIVE_EVIDENCE_LABEL, fixTitlePrefix: REOPEN_FIX_TITLE_PREFIX }),
                         };
                     })(),
                     raiseDecision: decisionWait ? async ({ id, record, gapCount }) => {
@@ -5509,7 +5512,7 @@ async function runSprintCycle(context) {
                 rejectedNewTasks,
                 lastReviewVerdict, reviewedThisCycle, pendingRejectedNewTasks, lastBuildFailing,
                 belowGoalOnlySkippedIds: reviewBelowGoalOnlyIds,
-                dispatchReview, bdListScoped, goalMax, recordReopen, exemptReopen,
+                dispatchReview, bdListScoped, goalMax, recordReopen,
                 workedOnIds: workedOnBeadIds,
                 childIdAllocator, sprintMutexId,
                 computeChildFloor, createChildBeadWithAllocatedId,

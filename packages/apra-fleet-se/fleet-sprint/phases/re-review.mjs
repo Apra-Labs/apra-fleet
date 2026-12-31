@@ -135,9 +135,6 @@ export async function runReReviewPhase({
     // one of them is applied, not deferred (see isDeferredScopeReopen).
     workedOnIds,
     recordReopen,
-    // (id, why) => marks a recorded reviewer reopen exempt from the verify
-    // reopen guard (../verify-reopen-guard.mjs exemptReviewerReopen).
-    exemptReopen = null,
     childIdAllocator,
     sprintMutexId,
     computeChildFloor,
@@ -219,7 +216,7 @@ export async function runReReviewPhase({
     // A reopened CONTAINER whose children are all closed would be routed
     // verify-only next cycle: file one child fix task carrying the reviewer's
     // reason (a leaf, or a container with an open child, is untouched).
-    const fixTaskParents = await fileReopenFixTasks({
+    await fileReopenFixTasks({
         reopenedIds: [...reopenedIds],
         reasonFor: () => reReviewVerdict.notes,
         site: `Re-Review C${cycle}`, goal: validated.goal,
@@ -233,11 +230,6 @@ export async function runReReviewPhase({
             });
         },
     });
-    // The fix task carries the finding (and gets its own Review): the
-    // container's own next close is not held to a new commit on it.
-    for (const id of Array.isArray(fixTaskParents) ? fixTaskParents : []) {
-        if (typeof exemptReopen === 'function') exemptReopen(id, 'a fix task was filed under it and carries the reviewer finding');
-    }
     // A NEEDS-DECISION verdict: same handling as the per-round Review phase
     // (../decisions.mjs); a closed bead was reopened just above through the
     // same guarded reopen call (reviewerReopenEntries).
