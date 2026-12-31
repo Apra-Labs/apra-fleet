@@ -6,6 +6,7 @@ import {
     isNonRetryableDispatchError,
     DETERMINISTIC_REJECTION_REASONS,
     isAuthDispatchError,
+    PROJECT_REDIRECTS_MODEL_TRAFFIC_REASON,
     SECRET_DELIVERY_UNAVAILABLE_REASON,
     SECRET_DELIVERY_UNAVAILABLE_REMEDY,
     isPostDispatchSyncFailure,
@@ -1452,6 +1453,13 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             if (!completedButSyncFailed && err?.details?.reason === SECRET_DELIVERY_UNAVAILABLE_REASON) {
                 ctx.log(`${roleLabel} dispatch failed: member '${member}' cannot receive its stored credentials (${SECRET_DELIVERY_UNAVAILABLE_REASON}); not retrying. Remedy: ${SECRET_DELIVERY_UNAVAILABLE_REMEDY}. Detail: ${err.message}`);
                 if (!err.message.includes(SECRET_DELIVERY_UNAVAILABLE_REMEDY)) err.message += ` [${SECRET_DELIVERY_UNAVAILABLE_REMEDY}]`;
+                if (retry.rethrowsUnhealedNonRetryable) throw err;
+                break;
+            }
+            // Refused because the target repository's own settings redirect the
+            // member's model traffic: every attempt refuses again, on every ladder.
+            if (!completedButSyncFailed && err?.details?.reason === PROJECT_REDIRECTS_MODEL_TRAFFIC_REASON) {
+                ctx.log(`${roleLabel} dispatch refused on member '${member}' (${PROJECT_REDIRECTS_MODEL_TRAFFIC_REASON}); not retrying. Detail: ${err.message}`);
                 if (retry.rethrowsUnhealedNonRetryable) throw err;
                 break;
             }

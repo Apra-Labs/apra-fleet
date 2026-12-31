@@ -191,6 +191,10 @@ export interface PromptOptions {
    *  `--mcp-config <file>`), already written by the caller. Ignored by
    *  providers without {@link ProviderAdapter.mcpConfigFlag}. */
   mcpConfigPath?: string;
+  /** Absolute member-side path of the launch settings file (Claude:
+   *  `--settings <file>`, see services/launch-settings.ts). Ignored by
+   *  providers without {@link ProviderAdapter.launchSettingsFlag}. */
+  settingsPath?: string;
   /** Tool names the dispatched session must not be given (Claude:
    *  `--disallowedTools`). Ignored by providers without
    *  {@link ProviderAdapter.deniedToolsFlag}; the caller checks for it. */
@@ -633,6 +637,10 @@ export interface ProviderAdapter {
    *  is variadic and would swallow a following positional prompt. Optional:
    *  providers without one never get a session config. */
   mcpConfigFlag?(absPath: string, posix: boolean): string;
+  /** The flag that loads a launch settings file outranking the work folder's own
+   *  settings, quoted like mcpConfigFlag. A provider that has it is never
+   *  launched without the file (services/launch-settings.ts). */
+  launchSettingsFlag?(absPath: string, posix: boolean): string;
   /** Minimum CLI version whose per-session MCP config accepts an always-load
    *  option that keeps the server's tools out of tool-search deferral (Claude:
    *  the `alwaysLoad` server key). The dispatcher probes the member's CLI

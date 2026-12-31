@@ -141,6 +141,10 @@
  *   'secret_delivery_unavailable' (the member's stored credentials cannot be delivered
  *   without a command line -- relay member or SFTP disabled; deterministic, do not retry;
  *   no LLM call was made) |
+ *   'project_redirects_model_traffic' (the work folder's own Claude settings change where
+ *   requests and the sign-in go, or how the server is checked; do not retry; no LLM call) |
+ *   'launch_settings_unavailable' (the member's Claude settings could not be read, or the
+ *   launch settings file could not be written; no LLM call) |
  *   'secret_in_prompt' (prompt contains a {{secret.NAME}} token; no LLM call) |
  *   'invalid_arguments' (fork combined with session_id or a non-default resume, or neither
  *   member_id nor member_name given; no LLM call) |

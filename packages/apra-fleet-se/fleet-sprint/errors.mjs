@@ -774,6 +774,12 @@ export const SECRET_DELIVERY_UNAVAILABLE_REMEDY = 'enable SFTP on the member, or
 export const DETERMINISTIC_REJECTION_REASONS = Object.freeze([
     'secret_in_prompt', 'invalid_arguments', 'substitution_failed', 'provider_none', 'agent_file_not_found',
 ]);
+
+// The work folder's own settings change where the member's LLM CLI sends its
+// requests and sign-in, so the server refused the launch (no LLM call). Only a
+// person can say whether that is intended; every attempt refuses again.
+export const PROJECT_REDIRECTS_MODEL_TRAFFIC_REASON = 'project_redirects_model_traffic';
+
 // The member's LLM CLI refused the model and the server's own one-shot
 // fallback (the first model the CLI lists) found nothing it accepts.
 // Deterministic -- the model setting does not change between attempts -- so
@@ -796,6 +802,7 @@ export function isNonRetryableDispatchError(err) {
         || reason === 'preflight_auth_missing' || reason === 'preflight_auth_expired'
         || reason === SECRET_DELIVERY_UNAVAILABLE_REASON
         || reason === SECRET_REFUSED_REASON
+        || reason === PROJECT_REDIRECTS_MODEL_TRAFFIC_REASON
         || reason === INVALID_MODEL_DISPATCH_REASON
         || DETERMINISTIC_REJECTION_REASONS.includes(reason)) return true;
     return NON_RETRYABLE_DISPATCH_RE.test(String(err?.message ?? ''));
