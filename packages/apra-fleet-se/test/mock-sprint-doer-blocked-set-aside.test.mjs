@@ -258,21 +258,62 @@ test('mock sprint: a BLOCKED report with an explicit empty blockedIds sets nothi
     });
 });
 
-test('mock sprint: a single-bead dispatch reported BLOCKED with blockedIds omitted sets that bead aside', async () => {
+// The single-bead case is also the missing-secret case: the mock doer handles a
+// missing secret the way the schema attached to its dispatch says. Under an
+// earlier contract that was an operator decision (NEEDS-DECISION), which filed a
+// decision bead and parked the run with no time limit; now it is BLOCKED, so the
+// bead stays open, nothing is filed for an operator, and the run ends with a
+// stall that names the missing secret.
+const SECRET_NOTES = 'missing secret PACKAGE_PUBLISH_TOKEN: needed to publish the package; it must be available on this member.';
+const missingSecretIsBlocked = (prompt) => /BLOCKED: [^.]*missing secret/.test(prompt);
+
+test('mock sprint: a single-bead dispatch reported BLOCKED with blockedIds omitted sets that bead aside; for a missing secret the run never parks and its stall names the secret', { timeout: 180_000 }, async () => {
     resetSyncMemo();
     await withScenarioMarkers('doer blocked single omitted', async () => {
+        const contracts = [];
+        let decisionPauses = 0;
         const scenario = await runDevelopLoopScenario('dbsa-single', {
             members: ['local'],
             taskSpecs: [{ title: 'Task: single omitted' }],
-            doerHandler: async () => ({ content: [{ text: JSON.stringify({ status: 'BLOCKED', closedIds: [], notes: 'Missing toolchain.' }) }] }),
+            onWorkflow: async (workflow) => {
+                workflow.on('pause:requested', (e) => {
+                    if (e.source !== 'needs_decision') return;
+                    decisionPauses += 1;
+                    // Reaching this is the defect: stop at once instead of
+                    // waiting for an answer nobody gives.
+                    workflow.requestStop('test: parked awaiting an operator decision for a missing secret');
+                });
+            },
+            doerHandler: async ({ opts }) => {
+                const [id] = assignedIds(opts);
+                if (missingSecretIsBlocked(opts.prompt)) {
+                    contracts.push('BLOCKED');
+                    return { content: [{ text: JSON.stringify({ status: 'BLOCKED', closedIds: [], notes: SECRET_NOTES }) }] };
+                }
+                contracts.push('NEEDS-DECISION');
+                return { content: [{ text: JSON.stringify({
+                    status: 'NEEDS-DECISION', closedIds: [], notes: SECRET_NOTES,
+                    decision: {
+                        beadId: id, category: 'environment',
+                        question: 'The bead needs the secret PACKAGE_PUBLISH_TOKEN to publish the package. Is it available now?',
+                        options: [{ id: 'a', text: 'It is now available: carry on.' }, { id: 'b', text: 'Leave this work out.' }],
+                        recommendation: 'a',
+                    },
+                }) }] };
+            },
             reviewerHandler: approve,
         });
         const only = scenario.tasks[0].id;
+        assert.deepEqual(contracts, ['BLOCKED'], 'the schema attached to the doer dispatch says a missing secret is BLOCKED');
+        assert.equal(decisionPauses, 0, 'the run never parks awaiting an operator decision');
+        assert.deepEqual(scenario.commandLog.filter((c) => typeof c === 'string' && c.includes('-t decision')), [], 'no decision bead is filed');
         const entries = setAsideEntries(scenario.logs);
         assert.deepEqual(Object.keys(entries), [only], JSON.stringify(entries));
         assert.equal(entries[only].kind, 'blocked');
         assert.equal(doerDispatches(scenario).length, 1, 'the set-aside bead is dispatched exactly once');
+        assert.notEqual(scenario.finalBeadsById.get(only).status, 'closed', 'the bead stays open');
         check(scenario.error && scenario.error.code === 'SPRINT_STALLED', `expected the set-aside stall, got: ${scenario.error ? scenario.error.message : 'no error'}`);
         assert.deepEqual(scenario.error.blockerIds, [only]);
+        check(scenario.error.message.includes('missing secret PACKAGE_PUBLISH_TOKEN'), `the stall names the missing secret: ${scenario.error.message}`);
     });
 });

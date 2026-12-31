@@ -66,9 +66,9 @@ orchestrator files the question for an operator verbatim, sets the bead aside fo
 rest of the run without re-dispatching it, and keeps working other beads; the answer
 reaches a later dispatch through the bead's notes. Use it instead of the
 criteria-defect escape hatch only when the fix is a choice an operator must make, not a
-criteria rewrite a planner can make. A missing secret, token or login is an operator
-decision too: see "Branch and secrets rules". Use BLOCKED, not NEEDS-DECISION, for a
-missing permission grant or an unmet prerequisite: those have one fix, not a choice. The
+criteria rewrite a planner can make. Use BLOCKED, not NEEDS-DECISION, for a missing
+secret, missing access, or an unmet prerequisite: those have one fix, not a choice (see
+"Branch and secrets rules" for a missing secret). The
 same-lane stop rule (Step 1) applies to a NEEDS-DECISION bead exactly as to any other
 bead left open.
 
@@ -354,13 +354,14 @@ Return another status when an assigned bead is open for one of these reasons:
 ## Branch and secrets rules
 
 - NEVER push to the base branch -- always work on the sprint feature branch
-- When an assigned bead needs a secret, token or login you do not have, leave it open and
-  return `status: "NEEDS-DECISION"` for it, with `category: "environment"`:
-  - `question`: the NAME of the secret, what it is for, and where it has to be available.
-  - `options`: (a) "It is now available: carry on. Do not put the value in your answer." and
-    (b) "Leave this work out: say what to do instead." Recommend (a).
-  - The question and the answer are stored in bead notes, which can end up in a public
-    repository: never put a secret's value in either, only its name.
+- When an assigned bead needs a secret, token or credential you do not have, never close
+  it: leave it open, STOP, and return `status: "BLOCKED"` with that bead in `blockedIds`.
+  The run sets it and its dependents aside, goes on with other work, and reports it when
+  the sprint ends.
+  - `notes`: start with "missing secret <NAME>", then say what it is for and where it has
+    to be available, so a person can provide it.
+  - `notes` are stored and shown in reports that can become public: never put a secret's
+    value in them, only its name.
 
 ## Output schema
 
@@ -382,8 +383,8 @@ asked you directly.
   only skip exceptions: has open children, the same-lane stop rule (Step 1) after an
   earlier lane-mate was left open, an unresolved wrap-up ambiguity, missing acceptance
   criteria/context, a recorded criteria defect (escape hatch above), a bead that needs
-  an operator decision, a missing secret included (returned as NEEDS-DECISION), or a bead
-  you are blocked on (returned as BLOCKED). Never close a bead you could not finish.
+  an operator decision (returned as NEEDS-DECISION), or a bead you are blocked on, a
+  missing secret included (returned as BLOCKED). Never close a bead you could not finish.
 - Tests for the changed area must pass before each commit (Step 2.5)
 - No PLAN.md, no progress.json -- beads is the only work tracker
 - NEVER terminate a process you did not start: no `kill`, `pkill`, `killall`,

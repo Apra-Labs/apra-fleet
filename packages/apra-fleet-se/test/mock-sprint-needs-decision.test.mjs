@@ -156,17 +156,17 @@ test('unit: recordPendingDecision files a human-labelled decision bead, appends 
     assert.equal(commands.length, before, 'no bd call for the duplicate');
 });
 
-test('unit: a missing secret reported by a doer is filed for a human with a warning never to write its value; the bead and its dependents are set aside, other beads are not', async () => {
+test('unit: a doer decision is filed for a human with a warning never to write a secret value; the bead and its dependents are set aside, other beads are not', async () => {
     const report = {
-        status: 'NEEDS-DECISION', closedIds: [], notes: 'Stopped: DEPLOY_TOKEN is not available here.',
+        status: 'NEEDS-DECISION', closedIds: [], notes: 'Stopped: the criteria can be met in two ways.',
         decision: {
             beadId: 'x-1', category: 'environment',
-            question: 'The bead needs the secret DEPLOY_TOKEN to publish the package; it must be available on this member. Is it available now?',
+            question: 'The package can be published to the staging registry (a) or the production registry (b); the bead does not say which. Which one?',
             options: [
-                { id: 'a', text: 'It is now available: carry on. Do not put the value in your answer.' },
-                { id: 'b', text: 'Leave this work out: say what to do instead.' },
+                { id: 'a', text: 'Publish to the staging registry.' },
+                { id: 'b', text: 'Publish to the production registry.' },
             ],
-            recommendation: 'a, because the bead cannot be finished without it.',
+            recommendation: 'a, because nothing in the sprint needs the production registry yet.',
         },
     };
     const { valid, errors } = validateVerdict('doerReport', report);
