@@ -610,6 +610,8 @@ export async function applyReopenedVerifyCloseGuard({
     // async ({ id, record, gapCount }) => truthy when a NEEDS-DECISION was
     // recorded; absent when the run has no decision channel.
     raiseDecision = null,
+    // Bead ids whose guard decision an operator already answered.
+    answeredIds = null,
 }) {
     const out = { refusedIds: [], acceptedIds: [], escalated: [] };
     const candidates = [...new Set(dispatchedIds || [])].filter((id) => reopenRecords && reopenRecords.has(id));
@@ -696,7 +698,10 @@ export async function applyReopenedVerifyCloseGuard({
         integFailures.push({ cycle, notes: note, bugsFiled: [], reopenGuardRefused: id });
         if (gapCount < VERIFY_GAP_LIMIT) continue;
         let decided = false;
-        if (typeof raiseDecision === 'function') {
+        // An operator already answered this bead's guard decision: binding,
+        // never asked again -- the refusal goes to the carry-over below.
+        const answered = Boolean(answeredIds && answeredIds.has(id));
+        if (!answered && typeof raiseDecision === 'function') {
             try {
                 decided = Boolean(await raiseDecision({ id, record, gapCount }));
             } catch (err) {
@@ -709,10 +714,11 @@ export async function applyReopenedVerifyCloseGuard({
             continue;
         }
         const reason = `Integration Test closed it ${gapCount} time(s) with no commit on a non-metadata path since the reviewer reopen at ${record.sha}` +
+            (answered ? ', after an operator already answered its decision' : '') +
             (record.reason ? `; reviewer finding: ${record.reason}` : '');
         if (deferredVerifyIds) markReopenGuardCarryOver(deferredVerifyIds, id, reason);
         out.escalated.push({ id, via: 'carry-over' });
-        log(`Reopen guard cap: ${id} reached the verify-gap limit (${VERIFY_GAP_LIMIT}) on unchanged code and the run has no decision channel -- carried over as reopened-unchanged; the sprint verdict will be FAIL.`);
+        log(`Reopen guard cap: ${id} reached the verify-gap limit (${VERIFY_GAP_LIMIT}) on unchanged code and ${answered ? 'its decision was already answered' : 'the run has no decision channel'} -- carried over as reopened-unchanged; the sprint verdict will be FAIL.`);
     }
     return out;
 }

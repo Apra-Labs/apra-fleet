@@ -288,3 +288,26 @@ test('unit: implicated paths are every path outside the engine metadata prefixes
     assert.deepEqual(implicatedCommits(parsed.commits).map((c) => c.sha), ['bbbbbbb']);
     assert.throws(() => reopenCommitLogCommand('HEAD; rm -rf /'), /not a commit sha/);
 });
+
+test('(5) an answered guard decision is never asked again: a later refusal on unchanged code is a reopened-unchanged carry-over', async () => {
+    const statusById = new Map([['b-1', 'closed']]);
+    const { command } = fakeBd(statusById);
+    const reopenRecords = new Map();
+    recordReviewerReopen(reopenRecords, 'b-1', { reason: FINDING, site: 'Re-Review C2', member: 'm1' });
+    reopenRecords.get('b-1').sha = 'abcdef1234567';
+    reopenRecords.get('b-1').pending = false;
+    const deferredVerifyIds = new Map();
+    const raised = [];
+    const out = await applyReopenedVerifyCloseGuard({
+        log: () => {}, command, cycle: 5, backlogMember: 'm1', integMember: 'm2',
+        dispatchedIds: ['b-1'], reopenRecords, verifyGapCounts: new Map([['b-1', 2]]), integFailures: [], deferredVerifyIds,
+        parseBdJson: (raw) => JSON.parse(raw), VERIFY_GAP_LIMIT: 2,
+        answeredIds: new Set(['b-1']),
+        raiseDecision: async (req) => { raised.push(req); return { decisionId: 'decision-2-b-1' }; },
+    });
+    assert.equal(raised.length, 0, 'the answered decision is not asked again');
+    assert.deepEqual(out.refusedIds, ['b-1'], 'the close on unchanged code is still refused');
+    assert.deepEqual(out.escalated, [{ id: 'b-1', via: 'carry-over' }]);
+    assert.equal(statusById.get('b-1'), 'open');
+    assert.ok(reopenRecords.has('b-1'), 'the guard keeps checking the bead');
+});

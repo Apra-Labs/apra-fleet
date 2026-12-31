@@ -176,7 +176,7 @@ import { runDevelopPhase, plannedDoerTiers } from './phases/develop.mjs';
 import { runReviewPhase, runReviewCatchUpPhase } from './phases/review.mjs';
 import { runDeployPhase, latestDeployFailure, formatDeployFailureReason, formatDeploySetAsideNotes, DEPLOY_RETRY_CYCLE_LIMIT, shouldRetryDeployInCycle, repeatedDeployFailureEnd } from './phases/deploy.mjs';
 import { collectSetAsideEntries, evaluateSetAsideStall, formatSetAsideStallMessage, stuckBehindSetAside, collectWaitEntries, closedWorkThisRun, stallSettlementSummary, buildSetAsideCarryOver, buildPlanRejectedCarryOver, formatCarryOverNotes } from './set-aside.mjs';
-import { openAtGoalLeafIds, isNoProgressCycle, noProgressReason, buildNoProgressCarryOver } from './no-progress.mjs';
+import { openAtGoalLeafIds, isNoProgressCycle, isWaitingByDesign, noProgressReason, buildNoProgressCarryOver } from './no-progress.mjs';
 import { NEEDS_EXTERNAL_EVIDENCE_CYCLE_LIMIT, recordInconclusiveVerifyCycle, stillOpenVerifyIdsForExit, syncDeferredVerifyIds, buildVerifyCarryOver, formatVerifyCarryOverNotes, isReopenGuardEntry } from './verify-carry-over.mjs';
 // apra-fleet-3swo.6.8: the next two phase() boundaries -- the per-cycle Integ
 // Test and the Re-Review that Cycle Evaluation dispatches when the goal-
@@ -3632,6 +3632,9 @@ async function runSprintCycle(context) {
     // Beads the reopen guard escalated to a NEEDS-DECISION (kept out of
     // Integration Test while that decision holds them aside).
     const reopenGuardDecisionIds = new Set();
+    // Beads whose reopen-guard decision the operator already answered: never
+    // asked again (see the guard call at Cycle Evaluation).
+    const reopenGuardAnsweredIds = new Set();
     async function resolveReopenShas() {
         if (![...reopenRecords.values()].some((r) => r && r.pending)) return;
         const unresolved = await resolvePendingReopenShas(reopenRecords, async (member) => {
@@ -5070,13 +5073,16 @@ async function runSprintCycle(context) {
             // It runs even after an infra-inconclusive dispatch: a close the
             // runner made before its envelope was lost is still a close.
             {
-                // An answered reopen-guard decision is binding: once its bead
-                // is released, the guard never refuses that bead's close again
-                // on the same reopen (a later reviewer reopen records anew).
+                // An answered reopen-guard decision is binding and is never
+                // asked again. The answer is free text the engine does not
+                // interpret, so the guard keeps checking the bead: an operator
+                // who accepts it closes it (no Integration Test close to
+                // refuse); a later refusal on unchanged code goes straight to
+                // the reopened-unchanged carry-over instead of a new decision.
                 for (const id of [...reopenGuardDecisionIds]) {
                     if (sprintState.doctorBlockedIds instanceof Map && sprintState.doctorBlockedIds.has(id)) continue;
-                    reopenRecords.delete(id);
                     reopenGuardDecisionIds.delete(id);
+                    reopenGuardAnsweredIds.add(id);
                 }
                 const guard = await applyReopenedVerifyCloseGuard({
                     log, command, cycle, backlogMember,
@@ -5084,6 +5090,7 @@ async function runSprintCycle(context) {
                     dispatchedIds: integVerifyOutcome.dispatchedIds,
                     reopenRecords, verifyGapCounts, integFailures, deferredVerifyIds,
                     parseBdJson, VERIFY_GAP_LIMIT,
+                    answeredIds: reopenGuardAnsweredIds,
                     raiseDecision: decisionWait ? async ({ id, record, gapCount }) => {
                         const scopeBeads = await bdListScoped('');
                         const recorded = await gitSync.withOpenSyncBracket(() => recordPendingDecision({
@@ -5308,8 +5315,9 @@ async function runSprintCycle(context) {
         // the next Develop round and releases its beads): those cycles wait
         // by design.
         {
-            const waitingByDesign = lastDeployFailure !== null || collectPendingDecisions(sprintState).length > 0
-                || Boolean(decisionWait && (decisionWait.hasPending() || decisionWait.hasQueuedAnswers()));
+            const waitingByDesign = isWaitingByDesign({
+                lastDeployFailure, pendingDecisionCount: collectPendingDecisions(sprintState).length, decisionWait,
+            });
             const eligibleVerifyIds = verifySetThisCycle.filter((id) => !needsEvidenceVerifyIds.has(id) && !deferredVerifyIds.has(id));
             const currentSnapshot = { openAtGoalIds: openAtGoal.map((b) => String(b.id)).sort() };
             const unverifiedVerifyIds = stillOpenVerifyIdsForExit({
