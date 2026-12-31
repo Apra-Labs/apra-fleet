@@ -239,7 +239,9 @@ export function formatVerifyCarryOverNotes(carryOver) {
         parts.push(
             `Carried over as ${REOPENED_UNCHANGED} (a reviewer reopened the bead and Integration Test kept closing it with no ` +
             `new commit on a non-metadata path since the reopen; the reviewer finding stands and the bead stays open): ` +
-            unchanged.map((e) => `${e.id} -- ${e.reason}`).join('; ') + '.'
+            unchanged.map((e) => `${e.id} -- ${e.reason}`).join('; ') + '. ' +
+            'To finish it: commit a code change that addresses the finding and run another sprint; or, if the code is ' +
+            'already right, close the bead by hand with a note saying why the finding does not apply.'
         );
     }
     if (deferred.length > 0) {

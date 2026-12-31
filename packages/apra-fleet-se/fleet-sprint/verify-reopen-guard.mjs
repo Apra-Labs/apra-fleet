@@ -183,5 +183,6 @@ export function reopenRefusalNote({ record, cycle, gapCount, limit }) {
     const finding = record.reason ? ` Reviewer finding: ${record.reason}` : '';
     return `[fleet-sprint C${cycle}] Integration Test closed this bead, but no commit after the reviewer reopen at ` +
         `${record.sha}${record.site ? ` (${record.site})` : ''} touches a non-metadata path, so the close was refused and the ` +
-        `bead reopened (verify gap ${gapCount}/${limit}).${finding}`;
+        `bead reopened (verify gap ${gapCount}/${limit}).${finding} A note or evidence alone does not clear a reviewer ` +
+        `reopen: address the finding with a code change.`;
 }
