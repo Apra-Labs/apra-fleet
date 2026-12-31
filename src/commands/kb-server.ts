@@ -16,6 +16,7 @@ import { requireSqliteProject } from '../services/knowledge/require-sqlite-proje
 import { CitedFilterError } from '../services/knowledge/cited-filter.js';
 import { KB_LOCAL_CAPABILITIES, localKbCapabilities } from '../services/knowledge/kb-local-capabilities.js';
 import type { KBEntry, KBEntryInput, Confidence } from '../services/knowledge/types.js';
+import { guardRequestHandler } from '../utils/http-request-guard.js';
 
 // my-beads-db-0cd.15 (reopened): startKbServer is an exported library function
 // that tests/knowledge/kb-server.test.ts imports and calls IN-PROCESS. The
@@ -260,10 +261,8 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
   process.stderr.write('[kb-server] project=' + serverProject + '\n');
 
   let lastTokenWarning: string | undefined;
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer(guardRequestHandler('kb-server', async (req, res) => {
     const ip = getClientIp(req);
-    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-    const pathname = url.pathname;
     const method = req.method || 'GET';
 
     // Rate limiting
@@ -271,6 +270,14 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
       res.setHeader('Retry-After', '60');
       return jsonResponse(res, 429, { error: 'Rate limit exceeded', code: 'RATE_LIMIT' });
     }
+
+    let url: URL;
+    try {
+      url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      return jsonResponse(res, 400, { error: 'Bad request address or Host header', code: 'BAD_REQUEST' });
+    }
+    const pathname = url.pathname;
 
     // Health check (no auth required)
     if (pathname === '/health' && method === 'GET') {
@@ -636,7 +643,7 @@ export async function startKbServer(port: number, generateToken: boolean, dbPath
       }
       return jsonResponse(res, 500, { error: 'Internal server error', code: 'INTERNAL_ERROR' });
     }
-  });
+  }));
 
   server.on('close', releaseOwnedProvider);
 

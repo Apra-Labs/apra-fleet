@@ -1491,7 +1491,7 @@ export function createDashboardViewer(workflow, opts = {}) {
         moveStateToOldRuns();
     });
 
-    const server = http.createServer((req, res) => {
+    const handleRequest = (req, res) => {
         // Cross-site request forgery guard (request-guard.mjs): this server
         // listens on a loopback port any visited web page could POST to, and
         // its POST routes stop/pause the run or record an operator answer. A
@@ -1748,6 +1748,22 @@ export function createDashboardViewer(workflow, opts = {}) {
         } else {
             res.writeHead(404);
             res.end();
+        }
+    };
+
+    // This server runs inside the process that runs the workflow, so a throw
+    // while answering must end that request, never the run.
+    const server = http.createServer((req, res) => {
+        try {
+            handleRequest(req, res);
+        } catch (err) {
+            // decodeURIComponent on a malformed %-escape in the address.
+            const badAddress = err instanceof URIError;
+            if (!badAddress) console.error('[Viewer] request failed:', err && err.stack ? err.stack : err);
+            if (res.writableEnded) return;
+            if (res.headersSent) { res.destroy(); return; }
+            res.writeHead(badAddress ? 400 : 500, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', Connection: 'close' });
+            res.end(JSON.stringify({ error: badAddress ? 'bad request address' : 'internal viewer error' }));
         }
     });
 

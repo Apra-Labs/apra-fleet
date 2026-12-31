@@ -398,10 +398,19 @@ export function createSupervisor(deps = {}) {
      */
     async function handleRequest(req, res) {
         const method = (req.method || 'GET').toUpperCase();
-        const url = new URL(req.url || '/', `http://localhost:${port}`);
-        const path = url.pathname;
+        let path = '(unparsed address)';
 
         try {
+            let url;
+            try {
+                url = new URL(req.url || '/', `http://localhost:${port}`);
+            } catch {
+                // A request line such as `GET //` has no valid address.
+                if (typeof req.resume === 'function') req.resume();
+                sendJson(res, 400, { error: 'bad request address' });
+                return;
+            }
+            path = url.pathname;
             // Authentication first (a no-op in `none` mode): a request with an
             // X-Fleet-Identity header must verify, an unsigned one must come
             // from loopback. The 401 body is constant.
@@ -646,7 +655,14 @@ export function createSupervisor(deps = {}) {
         }
 
         const factory = deps.createServer ?? ((h) => http.createServer(h));
-        server = factory((req, res) => { handleRequest(req, res); });
+        // http.createServer ignores the returned promise: anything that escapes
+        // handleRequest's own catch must end this request, not the process.
+        server = factory((req, res) => {
+            handleRequest(req, res).catch((err) => {
+                logError('[supervisor] request handling failed:', err && err.stack ? err.stack : err);
+                try { res.destroy(); } catch { /* already gone */ }
+            });
+        });
 
         await new Promise((resolve, reject) => {
             const onError = (err) => {

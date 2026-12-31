@@ -75,9 +75,6 @@ while running. On macOS / Linux a SIGHUP is logged and ignored when the
 supervisor has no terminal on stdin/stdout (a detached launch), and only an
 attached terminal's hangup stops it. Check `GET /api/health` afterwards.
 
-(From a source checkout of apra-fleet the same file is
-`packages/apra-fleet-se/bin/serve.mjs`.)
-
 Start it from INSIDE the target project (any folder under it): the
 supervisor resolves the project's `.beads` by walking up from its cwd,
 exactly like `bd`. Starting from elsewhere: pass `--beads-dir <project
