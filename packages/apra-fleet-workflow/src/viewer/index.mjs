@@ -1061,6 +1061,18 @@ export { HTML_TEMPLATE };
  * @param {Array} [opts.dashboardExtensions] - Dashboard widget extensions
  * @param {Object} [opts.env] - Environment variables (defaults to process.env)
  */
+/** A path segment that is not valid %-encoding: the caller's mistake (400). */
+class BadRequestAddress extends Error {}
+
+/** decodeURIComponent for one part of the request address; a malformed escape is a BadRequestAddress. */
+function decodeAddressPart(text) {
+    try {
+        return decodeURIComponent(text);
+    } catch {
+        throw new BadRequestAddress('bad request address');
+    }
+}
+
 export function createDashboardViewer(workflow, opts = {}) {
     const port = (typeof opts.port === 'number') ? opts.port : 8080;
     const host = (typeof opts.host === 'string' && opts.host) ? opts.host : '127.0.0.1';
@@ -1553,8 +1565,8 @@ export function createDashboardViewer(workflow, opts = {}) {
             // during normal polling -- against the LIVE, full-fidelity
             // `state` object (never the leaned /state projection).
             const match = req.url.match(/^\/extensions\/([^/]+)\/detail\/([^/]+)$/);
-            const extId = decodeURIComponent(match[1]);
-            const itemId = decodeURIComponent(match[2]);
+            const extId = decodeAddressPart(match[1]);
+            const itemId = decodeAddressPart(match[2]);
             const ext = dashboardExtensions.find((e) => e.id === extId);
             const detail = (ext && typeof ext.detailLookup === 'function')
                 ? ext.detailLookup(state, itemId)
@@ -1579,13 +1591,25 @@ export function createDashboardViewer(workflow, opts = {}) {
             // extension or action; an unknown extension/action is a 404, a
             // malformed or oversized body a 400, a throwing action a 500.
             const match = req.url.match(/^\/extensions\/([^/]+)\/actions\/([^/]+)$/);
-            const extId = decodeURIComponent(match[1]);
-            const actionId = decodeURIComponent(match[2]);
+            const extId = decodeAddressPart(match[1]);
+            const actionId = decodeAddressPart(match[2]);
             const ext = dashboardExtensions.find((e) => e.id === extId);
             const action = ext && ext.actions && Object.prototype.hasOwnProperty.call(ext.actions, actionId) ? ext.actions[actionId] : null;
+            // The body is serialised before the status line goes out, so an action
+            // whose body cannot be serialised still gets an answer (500).
             const reply = (status, body) => {
+                if (res.writableEnded) return;
+                if (res.headersSent) { res.destroy(); return; }
+                let text;
+                try {
+                    text = JSON.stringify(body);
+                } catch (err) {
+                    console.error('[Viewer] extension action body cannot be serialised:', err && err.message ? err.message : err);
+                    status = 500;
+                    text = JSON.stringify({ error: 'action failed' });
+                }
                 res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-                res.end(JSON.stringify(body));
+                res.end(text);
             };
             if (typeof action !== 'function') {
                 reply(404, { error: 'action not found', extension: extId, action: actionId });
@@ -1642,7 +1666,7 @@ export function createDashboardViewer(workflow, opts = {}) {
             // expands a truncated activity in the dashboard -- never during
             // normal polling. 404s (not a crash) for an unknown id, or one
             // with nothing to fetch beyond what's already inline.
-            const id = decodeURIComponent(req.url.slice('/activities/'.length, req.url.length - '/output'.length));
+            const id = decodeAddressPart(req.url.slice('/activities/'.length, req.url.length - '/output'.length));
             let full = getFullOutput(id);
             if (!full) {
                 const act = findActivityById(state, id);
@@ -1757,8 +1781,9 @@ export function createDashboardViewer(workflow, opts = {}) {
         try {
             handleRequest(req, res);
         } catch (err) {
-            // decodeURIComponent on a malformed %-escape in the address.
-            const badAddress = err instanceof URIError;
+            // Only a malformed %-escape in the address is the caller's fault; any
+            // other error, a URIError from a hook included, is ours and logged.
+            const badAddress = err instanceof BadRequestAddress;
             if (!badAddress) console.error('[Viewer] request failed:', err && err.stack ? err.stack : err);
             if (res.writableEnded) return;
             if (res.headersSent) { res.destroy(); return; }

@@ -13,6 +13,7 @@ import { DEFAULT_HOST, resolveServerPort } from '../paths.js';
 import { serverVersion } from '../version.js';
 import { logLine, shortSid } from '../utils/log-helpers.js';
 import { guardRequestHandler } from '../utils/http-request-guard.js';
+import { holdIdleConnections } from '../utils/http-keep-alive.js';
 import { recordShutdown } from './server-lifecycle.js';
 import { getOrCreateMemberAccessSecret, memberAccessSecretMatches, secretsEqual, memberAccessSecretPath, readMemberAccessSecret, MEMBER_SECRET_HEADER } from './member-access-secret.js';
 import { sessionInstructions } from './knowledge/kb-session-instructions.js';
@@ -358,7 +359,7 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
     res.end(JSON.stringify({ error: 'server shutting down', detail: 'This apra-fleet server is stopping. Retry shortly.' }));
   }
 
-  const httpServer = http.createServer(guardRequestHandler('http', async (req, res) => {
+  const httpServer = holdIdleConnections(http.createServer(guardRequestHandler('http', async (req, res) => {
     const url = req.url ?? '/';
 
     if (url === '/health' && req.method === 'GET') {
@@ -744,7 +745,7 @@ export async function createHttpTransport(options: HttpTransportOptions): Promis
 
     res.writeHead(405);
     res.end('Method not allowed');
-  }));
+  })));
 
   // Subscribe to fleet events and broadcast to connected sessions in the SAME
   // workspace only. All events on this bus originate from the local

@@ -204,7 +204,15 @@ export function launchAuthWeb(
           res.end(formPage(prompt, isApiKey, token, 'Value must not be empty.'));
           return;
         }
-        const result = onSubmit(value);
+        // onSubmit stores the value (it may encrypt or write a file). Its
+        // failure must not end the server: answer with the form again.
+        let result: { ok: boolean; error?: string };
+        try {
+          result = onSubmit(value);
+        } catch (err) {
+          logError('auth_web', `storing the value for ${memberName} failed: ${err instanceof Error ? err.message : String(err)}`);
+          result = { ok: false, error: 'The value could not be stored. Try again.' };
+        }
         res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(result.ok ? donePage() : formPage(prompt, isApiKey, token, result.error ?? 'Submission failed.'));
         if (result.ok) close(); // single-use
