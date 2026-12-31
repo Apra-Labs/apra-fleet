@@ -105,6 +105,13 @@ export function validateDecisionRequest(decision) {
 }
 
 /**
+ * In every operator-facing text of a decision request, whatever its category
+ * (optional, and chosen by the agent): question and answer are kept in bead
+ * notes, which can be pushed to a public repository.
+ */
+export const SECRET_VALUE_WARNING = 'Never put the value of a secret in your answer, only its name: the answer is stored in bead notes, which can become public.';
+
+/**
  * The full, untruncated decision request text: the body of the decision
  * bead and of the note appended to the work bead.
  *
@@ -127,6 +134,7 @@ export function formatDecisionRequest(decision, { raisedBy, cycle, round, decisi
         decision.recommendation,
     ];
     if (decision.category) lines.push('', `Category: ${decision.category}`);
+    lines.push('', SECRET_VALUE_WARNING);
     // A request that revisits an answered decision on its lineage is filed
     // only with new information (decision-binding.mjs screenDecisionRequest)
     // and quotes the earlier answer(s), so the operator sees both.
@@ -304,7 +312,11 @@ function normalizePriority(priority) {
  * @param {Function} [opts.log]
  * @returns {Promise<object|null>} the pending-decision record, or null when one was already pending
  */
-export async function recordPendingDecision({ sprintState, decision, raisedBy, cycle, round = null, command, member, scopeBeads = [], log = () => {}, onRejected = null }) {
+// holdsRun false: the decision is filed and its bead set aside exactly as
+// always, but the run never waits for it in decision-wait (decision-wait.mjs
+// holding()): it goes on with the other work or ends at the set-aside stall,
+// whose text carries the question.
+export async function recordPendingDecision({ sprintState, decision, raisedBy, cycle, round = null, command, member, scopeBeads = [], log = () => {}, onRejected = null, holdsRun = true }) {
     sprintState.pendingDecisions = sprintState.pendingDecisions instanceof Map ? sprintState.pendingDecisions : new Map();
     sprintState.doctorBlockedIds = sprintState.doctorBlockedIds instanceof Map ? sprintState.doctorBlockedIds : new Map();
     const pending = sprintState.pendingDecisions;
@@ -312,6 +324,9 @@ export async function recordPendingDecision({ sprintState, decision, raisedBy, c
     const beadId = decision.beadId;
     for (const existing of pending.values()) {
         if (existing.beadId === beadId) {
+            // A later decision that holds the run makes a non-holding one on the
+            // same bead hold, so the run behaves as if only the later one existed.
+            if (holdsRun !== false && existing.holdsRun === false) delete existing.holdsRun;
             log(`NEEDS-DECISION on '${beadId}' from ${raisedBy}: a decision is already pending for this bead (${existing.decisionId}) -- not filing a second one.`);
             return null;
         }
@@ -325,6 +340,7 @@ export async function recordPendingDecision({ sprintState, decision, raisedBy, c
         return rejectDecisionRequest({ sprintState, decision, raisedBy, cycle, round, screen, command, member, log, onRejected });
     }
     if (screen.action === 'merge') {
+        if (holdsRun !== false && screen.into && screen.into.holdsRun === false) delete screen.into.holdsRun;
         return mergeDecisionRequest({ sprintState, decision, into: screen.into, raisedBy, cycle, round, command, member, scopeBeads, log });
     }
     if (screen.sameAsIgnored) {
@@ -385,6 +401,7 @@ export async function recordPendingDecision({ sprintState, decision, raisedBy, c
         notification: {},
     };
     if (decision.category) record.category = decision.category;
+    if (holdsRun === false) record.holdsRun = false;
     if (decision.newInformation) record.newInformation = decision.newInformation;
     if (priorAnswers.length > 0) record.priorDecisionIds = priorAnswers.map((p) => p.decisionId);
     attachLineage(record, scopeBeads);
@@ -665,9 +682,11 @@ function jsonObjectsIn(text) {
 
 /**
  * Reads the planner's structured result (planner-output.json) out of its
- * dispatch value. The planner dispatch has no schema (its primary output is
- * the beads DAG), so the value is usually the reply text with the JSON result
- * object somewhere in it; an already-parsed object is taken as is. Returns
+ * dispatch value: normally the validated object, taken as is. A planner whose
+ * reply never validated still counts as having planned (role-policies.mjs
+ * unvalidatedTextFallback), and then the value is the list of its replies,
+ * oldest first, each read on its own so one broken reply cannot hide another:
+ * the newest `decision` wins, else the newest known `status`. For one text, returns
  * the LAST object that carries a `decision` key, else the last object that
  * carries a `status`, else null. Never throws.
  *
@@ -675,6 +694,10 @@ function jsonObjectsIn(text) {
  * @returns {object|null}
  */
 export function parsePlannerReport(value) {
+    if (Array.isArray(value)) {
+        const reports = value.filter((v) => typeof v === 'string').map(parsePlannerReport).filter(Boolean).reverse();
+        return reports.find((r) => 'decision' in r) || reports.find((r) => r.status === 'OK' || r.status === 'BLOCKED') || null;
+    }
     if (value && typeof value === 'object' && !Array.isArray(value)) return value;
     if (typeof value !== 'string') return null;
     const objects = jsonObjectsIn(value);
@@ -759,7 +782,7 @@ export function plannerBlockedDecisionRequest(report, targetIssues) {
         beadId,
         question: notes || 'The planner reported that planning is blocked on an operator input but gave no detail.',
         options: [
-            { id: 'answer', text: 'Answer the question above (reply with the answer); planning then runs again with it.' },
+            { id: 'answer', text: 'Answer the question above (for a secret: say that it is available, never its value); planning then runs again with it.' },
             { id: 'drop', text: 'Drop the blocked scope from this sprint (say which beads); planning then runs again without it.' },
         ],
         recommendation: 'answer, because planning cannot go on without the missing input.',

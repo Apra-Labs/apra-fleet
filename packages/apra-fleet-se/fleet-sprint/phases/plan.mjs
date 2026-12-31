@@ -57,6 +57,7 @@ import {
     plannerFeedbackAfterAnswer, operatorHeldBeadIds,
 } from '../decisions.mjs';
 import { decisionReworkLift } from '../decision-binding.mjs';
+import { containerIdsOf } from '../beads-scope.mjs';
 
 /**
  * Runs the Plan phase for ONE sprint cycle: up to three planner <->
@@ -481,14 +482,25 @@ export async function runPlanPhase({
     // those (status=deferred plus the finding attached as a note) and
     // proceed to Develop with the remaining approved set. Abort only when
     // the contested set is the whole plan, or when deferring it would leave
-    // nothing ready to dispatch (checked once readyBeads is computed).
+    // nothing ready to dispatch (checked once readyBeads is computed). A
+    // finding on anything but a known task (a feature, `plan`) makes the
+    // objection plan-wide: extractContestedBeadIds returns no contested id.
     let planCapDeferredIds = [];
+    let operatorHeldIds = [];
+    let scopeTaskIds = [];
     if (!planApproved && typeof bdListScoped === 'function' && lastVerdict && !lastVerdict.dispatchFailed) {
         // Contested beads all held by an OPEN decision/human bead in scope
         // (not only this run's sprintState set-asides) are non-blocking, like
         // the in-loop set-aside waiver: the operator's answer settles them.
         const scopeBeads = await bdListScoped('');
         const { heldIds } = operatorHeldBeadIds(scopeBeads, sprintState, typeof fetchAllBeads === 'function' ? await fetchAllBeads() : null);
+        operatorHeldIds = [...heldIds];
+        // Every open leaf bead (no open children) is work a doer is given,
+        // whatever its issue_type (a leaf bug or chore too), so a finding on
+        // one is deferred like a task finding, never plan-wide.
+        const openBeads = scopeBeads.filter((b) => b && b.status !== 'closed');
+        const openParentIds = containerIdsOf(openBeads);
+        scopeTaskIds = openBeads.filter((b) => !openParentIds.has(String(b.id)) && !heldIds.has(b.id)).map((b) => b.id);
         if (onlyDecisionSetAsideFindings(lastVerdict, sprintState, extractContestedBeadIds, heldIds)) {
             log(`[fleet-sprint] Plan C${cycle}: after ${planningRounds} round(s), CHANGES_NEEDED names only bead(s) held by an open operator decision ` +
                 `[${namedFindingIds(lastVerdict, extractContestedBeadIds).join(', ')}] -- treated as non-blocking; the plan proceeds.`);
@@ -496,13 +508,16 @@ export async function runPlanPhase({
         }
     }
     if (!planApproved) {
-        const allTaskIds = (lastVerdict && Array.isArray(lastVerdict.taskAssignments))
+        const assignedTaskIds = (lastVerdict && Array.isArray(lastVerdict.taskAssignments))
             ? lastVerdict.taskAssignments.map((a) => a && a.id).filter((id) => typeof id === 'string' && id.length > 0)
             : [];
         // A bead set aside for a pending decision is never deferred here: its
         // decision bead already holds it, and the answer releases it.
         const decisionHeld = decisionSetAsideEntries(sprintState);
-        const contestedIds = extractContestedBeadIds(lastVerdict).filter((id) => !decisionHeld.has(id));
+        const contestedIds = extractContestedBeadIds(lastVerdict, { nonBlockingIds: [...decisionHeld.keys(), ...operatorHeldIds], scopeTaskIds })
+            .filter((id) => !decisionHeld.has(id));
+        // A contested task the reviewer left out of taskAssignments counts too.
+        const allTaskIds = [...new Set([...assignedTaskIds, ...contestedIds])];
         const wholePlanContested = allTaskIds.length === 0
             || contestedIds.length === 0
             || contestedIds.length >= allTaskIds.length;

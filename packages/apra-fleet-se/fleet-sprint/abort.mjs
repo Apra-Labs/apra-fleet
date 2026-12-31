@@ -69,7 +69,9 @@ export async function persistNewTaskBestEffort({ createFn, command, member, pare
 }
 
 const SAFE_DESCRIPTION_RE = /^[\t\n\r\x20-\x7E]+$/;
-const SAFE_PRIORITY_RE = /^P[0-4]$/;
+// The filed form is `P0`..`P4`. A lower-case p, a missing P and surrounding
+// spaces are harmless variants of it; anything else is ambiguous and rejected.
+const PRIORITY_RE = /^\s*p?([0-4])\s*$/i;
 
 // Unicode arrow code points the newTask sanitisers recognise (kept as \u
 // escapes so this source stays ASCII-only):
@@ -308,10 +310,12 @@ export function buildFallbackNewTask(newTask) {
  * @returns {{ ok: true, title: string, description: string, priority: string } | { ok: false, reason: string }}
  */
 export function validateNewTask(newTask) {
-    const priority = String(newTask && newTask.priority);
-    if (!SAFE_PRIORITY_RE.test(priority)) {
-        return { ok: false, reason: `priority '${priority}' does not match required pattern ${SAFE_PRIORITY_RE}` };
+    const rawPriority = String(newTask && newTask.priority);
+    const priorityMatch = PRIORITY_RE.exec(rawPriority);
+    if (!priorityMatch) {
+        return { ok: false, reason: `priority '${rawPriority}' is not one of P0, P1, P2, P3, P4` };
     }
+    const priority = `P${priorityMatch[1]}`;
     const sanitizedTitle = sanitizeNewTaskTitle(newTask && newTask.title);
     if (!sanitizedTitle || !SAFE_TEXT_RE.test(sanitizedTitle)) {
         return { ok: false, reason: `title fails safe-character allowlist ${SAFE_TEXT_RE} (or is empty): ${JSON.stringify(sanitizedTitle)}` };

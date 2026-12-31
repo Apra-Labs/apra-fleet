@@ -7,8 +7,9 @@ import {
 } from '../fleet-sprint/dolt-sync.mjs';
 import { validateVerdict, FALLBACK_SCHEMAS } from '../fleet-sprint/contracts.mjs';
 import {
-    validateDecisionRequest, formatDecisionRequest, recordPendingDecision, NEEDS_DECISION_KIND,
+    validateDecisionRequest, formatDecisionRequest, recordPendingDecision, NEEDS_DECISION_KIND, SECRET_VALUE_WARNING,
 } from '../fleet-sprint/decisions.mjs';
+import { formatNotificationBody } from '../fleet-sprint/decision-notify.mjs';
 import { collectSetAsideEntries, formatSetAsideItems } from '../fleet-sprint/set-aside.mjs';
 
 // =============================================================================
@@ -153,6 +154,50 @@ test('unit: recordPendingDecision files a human-labelled decision bead, appends 
     });
     assert.equal(again, null, 'a second request on the same bead is not filed');
     assert.equal(commands.length, before, 'no bd call for the duplicate');
+});
+
+test('unit: a doer decision is filed for a human with a warning never to write a secret value; the bead and its dependents are set aside, other beads are not', async () => {
+    const report = {
+        status: 'NEEDS-DECISION', closedIds: [], notes: 'Stopped: the criteria can be met in two ways.',
+        decision: {
+            beadId: 'x-1', category: 'environment',
+            question: 'The package can be published to the staging registry (a) or the production registry (b); the bead does not say which. Which one?',
+            options: [
+                { id: 'a', text: 'Publish to the staging registry.' },
+                { id: 'b', text: 'Publish to the production registry.' },
+            ],
+            recommendation: 'a, because nothing in the sprint needs the production registry yet.',
+        },
+    };
+    const { valid, errors } = validateVerdict('doerReport', report);
+    assert.ok(valid, JSON.stringify(errors));
+    const bodies = [];
+    const commands = [];
+    const command = async (cmd) => {
+        commands.push(cmd);
+        if (cmd.startsWith('node -e') && !cmd.includes('rmSync')) bodies.push(Buffer.from(cmd.match(/"([A-Za-z0-9+/=]+)"$/)[1], 'base64').toString('utf8'));
+        if (cmd.startsWith('node -e')) return '/tmp/staged.txt';
+        return cmd.startsWith('bd create') ? 'x-dec\n' : '';
+    };
+    const sprintState = {};
+    const scopeBeads = [
+        { id: 'x-1', status: 'open', dependencies: [] },
+        { id: 'x-2', status: 'open', dependencies: [{ depends_on_id: 'x-1', type: 'blocks' }] },
+        { id: 'x-3', status: 'open', dependencies: [] },
+    ];
+    const checked = validateDecisionRequest(report.decision);
+    const rec = await recordPendingDecision({ sprintState, decision: checked.decision, raisedBy: 'doer', cycle: 1, round: 1, command, member: 'm', scopeBeads });
+    check(commands.some((c) => c.startsWith('bd create') && / -l human /.test(c)), 'filed for a human');
+    assert.deepEqual([...sprintState.doctorBlockedIds.keys()], ['x-1', 'x-2'], 'x-3 stays dispatchable');
+    assert.equal(bodies.length, 2, 'the decision bead body and the work bead note');
+    for (const body of bodies) check(body.includes(SECRET_VALUE_WARNING), `the warning must be in: ${body}`);
+    check(formatNotificationBody(rec).includes(SECRET_VALUE_WARNING), 'the message and email carry it too');
+
+    // The category is optional and set by the agent, so the warning never depends on it.
+    for (const category of ['product', undefined]) {
+        check(formatDecisionRequest({ ...checked.decision, category }).includes(SECRET_VALUE_WARNING), `request, category ${category}`);
+        check(formatNotificationBody({ ...rec, category }).includes(SECRET_VALUE_WARNING), `notification, category ${category}`);
+    }
 });
 
 test('unit: a failed decision-bead create is non-fatal -- the bead is still set aside', async () => {

@@ -432,7 +432,8 @@ const FALLBACK_planReviewerVerdict = {
         // be routed to the beads it concerns WITHOUT scanning free-text notes
         // for literal bead ids (the job extractContestedBeadIds does today in
         // fleet-sprint/newtask-text.mjs; retiring that scraper is a separate
-        // task). An EMPTY array is meaningful -- it is the explicit
+        // task). A finding on a feature, `plan` or an unknown id is plan-wide.
+        // An EMPTY array is meaningful -- it is the explicit
         // "plan-wide objection, no individual bead named" signal, which is the
         // same thing the prose scan expressed by matching no id. An ABSENT
         // field is schema-valid and means "this verdict predates the findings
@@ -605,10 +606,9 @@ const FALLBACK_doerReport = {
 // packages/apra-fleet-se/apra-pm/agents/schemas/planner-output.json. The
 // optional `decision` is the same NEEDS-DECISION request a doer or reviewer
 // returns (FALLBACK_decisionRequest): a planner finding only an operator can
-// settle. The planner dispatch itself carries no schema (its primary output
-// is the beads DAG), so phases/plan.mjs validates a returned report against
-// this contract before routing its decision (decisions.mjs
-// applyPlannerDecision). kb_captures is accepted and ignored, as before.
+// settle. A planner reply that never validates falls back to its text, so
+// decisions.mjs applyPlannerDecision validates the report again before routing
+// its decision.
 const FALLBACK_plannerReport = {
     $id: 'plannerReport',
     type: 'object',
@@ -618,7 +618,6 @@ const FALLBACK_plannerReport = {
         featureIds: { type: 'array', items: { type: 'string' } },
         taskIds: { type: 'array', items: { type: 'string' } },
         decision: FALLBACK_decisionRequest,
-        kb_captures: { type: 'array' },
     },
     required: ['status', 'notes'],
 };
@@ -679,10 +678,7 @@ const FALLBACK_integReport = {
         passed: { type: 'boolean' },
         bugsFiled: { type: 'array', items: { type: 'string' } },
         summary: { type: 'string' },
-        deployedSha: {
-            type: 'string',
-            description: "The deploy-verified git commit part 2 (smoke test) actually ran against. Optional for backward compatibility, but an orchestrator that supplied a deployed SHA in the dispatch prompt treats a missing or mismatching value as INCONCLUSIVE evidence (never a pass). See integ-test-runner.md 'Part-2 evidence freshness'.",
-        },
+        deployedSha: { type: 'string' },
         // apra-fleet-jfo: verify-set (any issue_type, all children closed) closure
         // reporting. Both optional for backward compatibility -- absent on a
         // dispatch that named no verify-set ids. Mirrors
@@ -787,6 +783,27 @@ const FALLBACK_harvesterReport = {
     required: ['status', 'notes'],
 };
 
+const promptSchemas = new WeakMap();
+
+/**
+ * `schemas` (name -> schema) as they go into a dispatch prompt: without the
+ * top-level keys that describe the FILE ($schema, version, title, description)
+ * and mean nothing to the agent. $id stays: it names the contract in a
+ * transcript. One copy per schema object, because the validator accepts each
+ * $id once per process.
+ * @param {Record<string, object>} schemas
+ * @returns {Record<string, object>}
+ */
+export function withoutSchemaFileMetadata(schemas) {
+    return Object.fromEntries(Object.entries(schemas).map(([name, schema]) => {
+        if (!promptSchemas.has(schema)) {
+            const { $schema: _s, version: _v, title: _t, description: _d, ...contract } = schema;
+            promptSchemas.set(schema, contract);
+        }
+        return [name, promptSchemas.get(schema)];
+    }));
+}
+
 // finalVerdict has no corresponding vendored agents/*.md file -- it is the
 // orchestrator's own synthesized pass/fail gate at the end of a sprint
 // cycle (feedback.md finding A6: today's "Fail" verdict is a no-op).
@@ -806,8 +823,15 @@ export const finalVerdict = {
     $id: 'finalVerdict',
     type: 'object',
     properties: {
-        verdict: { type: 'string', enum: ['PASS', 'FAIL'] },
-        notes: { type: 'string' },
+        verdict: {
+            type: 'string',
+            enum: ['PASS', 'FAIL'],
+            description: 'PASS only when the diff itself shows that the sprint goal is met; never on bead counts alone. FAIL when goal work is missing, open or broken.',
+        },
+        notes: {
+            type: 'string',
+            description: 'The most important findings first. This text is published in the pull request.',
+        },
         // Stabilization log iteration 5, widened 2026-08: the final reviewer's
         // actionable findings must land in BEADS (the only artifact the NEXT
         // sprint's planner reads) -- notes alone only reach the PR body and
@@ -820,12 +844,22 @@ export const finalVerdict = {
         // touches bd itself). Optional so a clean PASS needs no boilerplate.
         newTasks: {
             type: 'array',
+            description: 'Follow-up work for the next sprint, one task per distinct finding, on PASS as well as FAIL. A finding that is only in notes never reaches the backlog.',
             items: {
                 type: 'object',
                 properties: {
-                    title: { type: 'string' },
-                    description: { type: 'string' },
-                    priority: { type: 'string' },
+                    title: {
+                        type: 'string',
+                        description: "One line of plain text: letters, digits, spaces and . , : ; ! ? ( ) ' _ + / [ ] -. Put commands and code in description.",
+                    },
+                    description: {
+                        type: 'string',
+                        description: 'What is wrong or missing and what done looks like, naming the files or tests.',
+                    },
+                    priority: {
+                        type: 'string',
+                        description: 'P0 (most urgent) to P4, written exactly like that. Any other value, such as "high", means the task is not filed.',
+                    },
                 },
                 required: ['title', 'description', 'priority'],
             },
@@ -841,11 +875,15 @@ export const finalVerdict = {
         // boilerplate.
         reopenIds: {
             type: 'array',
+            description: 'CLOSED beads whose work is not actually done; the engine reopens each. For anything else use newTasks. Omit it or send [] when there are none.',
             items: {
                 type: 'object',
                 properties: {
-                    id: { type: 'string' },
-                    reason: { type: 'string' },
+                    id: { type: 'string', description: 'The bead id to reopen.' },
+                    reason: {
+                        type: 'string',
+                        description: 'Why THIS bead is reopened; recorded as a note on it. Never share one reason across beads.',
+                    },
                 },
                 required: ['id', 'reason'],
             },
@@ -860,11 +898,18 @@ export const finalVerdict = {
         // kbWork.apply path. Optional: promoting nothing is the common answer.
         kb_promotions: {
             type: 'array',
+            description: 'Candidate entries whose claim you verified yourself during this review, never on plausibility. Omit it or send [] when there are none.',
             items: {
                 type: 'object',
                 properties: {
-                    id: { type: 'string' },
-                    reason: { type: 'string' },
+                    id: {
+                        type: 'string',
+                        description: "The entry id, copied verbatim from the promotion candidates or re-verification candidates block in your dispatch prompt. Never invent one.",
+                    },
+                    reason: {
+                        type: 'string',
+                        description: 'What you actually checked, in at least 20 characters; a trivial reason is refused.',
+                    },
                 },
                 required: ['id', 'reason'],
             },
@@ -878,13 +923,13 @@ export const finalVerdict = {
         // test/kb-review-judgements.test.mjs.
         kb_discards: {
             type: 'array',
-            description: 'Promotion candidates the final review showed to be WRONG and is discarding (the entry drops out of every later read). Same evidence bar as kb_promotions. An id may not appear in both kb_promotions and kb_discards -- the engine refuses both. The engine makes the discard calls.',
+            description: 'Candidate entries you showed to be WRONG during this review. A promotion candidate drops out of every later read; a re-verification candidate is only kept out of the bible -- it is not deleted or demoted. Same evidence bar as kb_promotions; an entry you merely could not confirm is not wrong. An id may not appear in both kb_promotions and kb_discards -- the engine refuses both.',
             items: {
                 type: 'object',
                 properties: {
                     id: {
                         type: 'string',
-                        description: "The entry id, copied verbatim from the 'KNOWLEDGE BANK -- promotion candidates' block in your dispatch prompt. Never invent one.",
+                        description: "The entry id, copied verbatim from the promotion candidates or re-verification candidates block in your dispatch prompt. Never invent one.",
                         minLength: 1,
                     },
                     reason: {
@@ -908,7 +953,7 @@ export const finalVerdict = {
         // dependency-free, pinned equal by test/kb-review-judgements.test.mjs.
         kb_demotions: {
             type: 'array',
-            description: 'Offered CONFIRMED entries whose claim is false at the sprint branch HEAD, including when this sprint made it false. A demotion is recorded on this branch and takes effect only if the branch merges. Every offered id must appear in exactly one of kb_demotions and kb_holds. Same evidence bar as kb_promotions and kb_discards. An id may appear in only one of kb_promotions, kb_discards and kb_demotions -- the engine refuses it in every list it appears in. The engine records the demotions.',
+            description: 'Offered CONFIRMED entries whose claim is false at the sprint branch HEAD, including when this sprint made it false. A demotion is recorded on this branch and takes effect only if the branch merges. Every offered id must appear in exactly one of kb_demotions and kb_holds. Same evidence bar as kb_promotions and kb_discards. An id may appear in only one of kb_promotions, kb_discards and kb_demotions -- the engine refuses it in every list it appears in.',
             items: {
                 type: 'object',
                 properties: {
@@ -1016,6 +1061,17 @@ const OUTPUT_SCHEMA_MAJOR_VERSION = 1;
 export const plannerReport = resolveOutputSchema('planner', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_plannerReport);
 export const planReviewerVerdict = resolveOutputSchema('plan-reviewer', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_planReviewerVerdict);
 export const reviewerVerdict = resolveOutputSchema('reviewer', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_reviewerVerdict);
+// The final review runs the reviewer role, whose instructions ask for toolUse.
+// Described as in a per-round review but not enforced: like kb_captures, a
+// malformed report must never void the verdict.
+if (reviewerVerdict.properties.toolUse) {
+    const { description, properties } = reviewerVerdict.properties.toolUse;
+    finalVerdict.properties.toolUse = {
+        description,
+        properties: Object.fromEntries(Object.entries(properties).map(([name, p]) =>
+            [name, { description: [p.enum ? `One of: ${p.enum.join(', ')}.` : '', p.description].filter(Boolean).join(' ') }])),
+    };
+}
 export const doerReport = resolveOutputSchema('doer', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_doerReport);
 export const deployerReport = resolveOutputSchema('deployer', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_deployerReport);
 export const integReport = resolveOutputSchema('integ-test-runner', OUTPUT_SCHEMA_MAJOR_VERSION, FALLBACK_integReport);

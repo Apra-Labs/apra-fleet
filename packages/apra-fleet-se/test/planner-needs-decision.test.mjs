@@ -206,3 +206,12 @@ test('unit: a CHANGES_NEEDED is waived when its structured findings name only he
         'a finding with a plan-level id');
     check(!waived({ notes: 'The plan is incomplete.', findings: [] }), 'a plan-wide (empty findings) verdict');
 });
+
+test('parsePlannerReport reads several replies one by one, newest first; a decision wins over a bare status', () => {
+    const withDecision = '{"status": "OK", "notes": "n", "decision": {"beadId": "x-1"}}';
+    assert.equal(parsePlannerReport(['broken { reply', '{"status": "BLOCKED"}'])?.status, 'BLOCKED');
+    assert.equal(parsePlannerReport(['{"status": "BLOCKED"}', '{"status": "OK"}'])?.status, 'OK', 'newest first');
+    assert.equal(parsePlannerReport([withDecision, '{"status": "OK"}'])?.decision.beadId, 'x-1');
+    assert.equal(parsePlannerReport(['{"status": "BLOCKED"}', '{"status": "DONE"}'])?.status, 'BLOCKED', 'an unknown status says nothing');
+    assert.equal(parsePlannerReport(['prose', 'more prose']), null);
+});

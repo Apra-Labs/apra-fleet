@@ -2,8 +2,9 @@ import fs from 'fs/promises';
 import { createHash } from 'crypto';
 import { AgentOutputError, AgentDispatchError, FleetTransportError, CommandError, WorkflowError, BudgetExceededError, CancelledError } from '@apralabs/apra-fleet-workflow';
 import {
-    ROLES, planReviewerVerdict, doerReport, reviewerVerdict, streakAssignment,
+    ROLES, plannerReport, planReviewerVerdict, doerReport, reviewerVerdict, streakAssignment,
     deployerReport, integReport, regressionReport, finalVerdict, harvesterReport, wrapUntrustedBlock,
+    withoutSchemaFileMetadata,
 } from './contracts.mjs';
 import { SprintPlanRejectedError, SprintBlockedOnOperatorError, StalledSprintError, ReviewerContractViolationError, DoltSyncError, GitSyncError,PlanReviewDispatchFailedError, PreSprintValidationError, PRE_SPRINT_REFUSAL_REASONS, isNonRetryableDispatchError, isAuthDispatchError, isInfraDispatchFailure, isPostDispatchSyncFailure } from './errors.mjs';
 // The ONLY dolt command surface in fleet-sprint (apra-fleet-417.2.1). Every
@@ -2457,7 +2458,8 @@ async function runSprintCycle(context) {
             REGRESSION_TEST_MAX_TOTAL_S,
             ...usageLimitBudgets,
         },
-        schemas: withoutKbSchemaFields(kbOff, {
+        schemas: withoutSchemaFileMetadata(withoutKbSchemaFields(kbOff, {
+            plannerReport,
             planReviewerVerdict,
             streakAssignment,
             harvesterReport,
@@ -2467,7 +2469,7 @@ async function runSprintCycle(context) {
             finalVerdict,
             reviewerVerdict,
             doerReport,
-        }),
+        })),
         isNoMutationDispatchFailure,
         invalidateAllBeadsCache,
         // The named steps role-policies.mjs records for a row, implemented
@@ -4992,6 +4994,7 @@ async function runSprintCycle(context) {
             const { gapParentIds } = await applyVerifyGapAccounting({
                 log, command, cycle, backlogMember,
                 bugsFiled: integVerifyOutcome.bugsFiled,
+                namedGaps: integVerifyOutcome.namedGaps,
                 verifySetIds: integVerifyOutcome.dispatchedIds,
                 verifyGapCounts, integFailures, deferredVerifyIds,
                 parseBdJson, VERIFY_GAP_LIMIT,

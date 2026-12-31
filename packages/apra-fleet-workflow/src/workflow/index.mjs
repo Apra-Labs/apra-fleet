@@ -9,7 +9,12 @@ import { fleetToolFailureOf, commandFailureOf } from '@apralabs/apra-fleet-clien
 
 export { WorkflowError, MemberNotFoundError, AgentOutputError, AgentDispatchError, CommandError, FleetTransportError, BudgetExceededError, CancelledError, AGENT_ERROR_LOG_MAX_CHARS, AGENT_ERROR_LOG_TRUNCATION_MARKER, boundedLogText, markErrorLogged, isErrorLogged } from './errors.mjs';
 
-const ajv = new Ajv({ strict: false });
+// allErrors: a repair round costs a full dispatch, so the re-ask names every
+// problem at once (bounded by summarizeValidationErrors).
+const ajv = new Ajv({ strict: false, allErrors: true });
+
+/** Character cap on one candidate's validation-error list in a repair prompt. */
+const VALIDATION_ERRORS_MAX_CHARS = 2000;
 
 // --- Per-run execution context (apra-fleet-unw.9, F11) --------------------
 //
@@ -228,6 +233,28 @@ function extractStructuredOutput(text, compiledSchema) {
 }
 
 /**
+ * One candidate's validation errors as text, bounded. Duplicates are dropped,
+ * and errors from inside an anyOf/oneOf branch (one per branch that did not
+ * match, so mostly noise) go last, where the cap cuts first.
+ * @param {object[]} errors - ajv errors
+ */
+function summarizeValidationErrors(errors) {
+    const inBranch = (e) => /\/(anyOf|oneOf)\/\d+\//.test(e.schemaPath);
+    const ordered = [...errors.filter((e) => !inBranch(e)), ...errors.filter(inBranch)];
+    const texts = [...new Set(ordered.map((e) => ajv.errorsText([e])))];
+    const kept = [];
+    let length = 0;
+    for (const text of texts) {
+        length += text.length + 2;
+        if (length > VALIDATION_ERRORS_MAX_CHARS) break;
+        kept.push(text);
+    }
+    if (kept.length === 0) return boundedLogText(texts.join(', '));
+    const omitted = texts.length - kept.length;
+    return kept.join(', ') + (omitted > 0 ? `, and ${omitted} more error(s)` : '');
+}
+
+/**
  * Summarizes why every extraction attempt failed, for both the repair-prompt
  * re-ask and the final AgentOutputError message.
  * @param {Array<{raw: string, parseError?: Error, validationErrors?: object[]}>} attempts
@@ -241,7 +268,7 @@ function summarizeExtractionAttempts(attempts) {
             if (a.parseError) {
                 return `Candidate ${idx + 1}: JSON parse error: ${a.parseError.message}`;
             }
-            return `Candidate ${idx + 1}: schema validation failed: ${ajv.errorsText(a.validationErrors)}`;
+            return `Candidate ${idx + 1}: schema validation failed: ${summarizeValidationErrors(a.validationErrors)}`;
         })
         .join('\n');
 }
@@ -354,6 +381,14 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  *   can resume the same role's session across rounds via `resume: <id>`. Never fires when the
  *   provider returns no session id (a capability signal, not a provider-name check); a throwing
  *   callback is caught and never breaks the dispatch. (apra-fleet-eft.78.3)
+ * @property {(text: string) => void} [onInvalidOutput]
+ *   Optional best-effort callback, only with `schema`: invoked with each reply that failed
+ *   validation, as the member wrote it. Lets a caller whose member did its real work elsewhere
+ *   fall back to the text when every repair fails. A throwing callback never breaks the dispatch.
+ * @property {boolean} [repairOnlyInSession]
+ *   Only with `schema`: re-ask for a valid reply only by resuming the session that gave the
+ *   invalid one. When the provider reported no session id, no repair is dispatched and the
+ *   AgentOutputError is thrown at once. For a prompt whose side effects must not run twice.
  * @property {(toolErrors: object, meta: { member?: string, agent?: string }) => void} [onToolErrors]
  *   Optional best-effort callback invoked with execute_prompt's structuredContent.toolErrors
  *   (the member's tool-call errors during the dispatch; see ToolErrorsReport in
@@ -1395,8 +1430,11 @@ export class FleetWorkflow extends EventEmitter {
                 // repair prompt in a fresh self-contained session, inside the
                 // existing maxRepairs budget. No new retry framework, no new
                 // budget, no broader error taxonomy.
+                // A caller that set repairOnlyInSession never has its prompt
+                // re-asked in a fresh session, so this recovery is skipped and
+                // the repair fails as a dispatch error.
                 if (
-                    isRepair
+                    isRepair && !opts.repairOnlyInSession
                     && result && result.structuredContent && result.structuredContent.isError
                     && result.structuredContent.reason === 'session_not_found'
                 ) {
@@ -1661,15 +1699,23 @@ export class FleetWorkflow extends EventEmitter {
                         return hasStructuredResponse ? structured.response : text;
                     }
 
-                    const extraction = extractStructuredOutput(hasStructuredResponse ? structured.response : text, compiledSchema);
+                    const replyText = hasStructuredResponse ? structured.response : text;
+                    const extraction = extractStructuredOutput(replyText, compiledSchema);
                     if (extraction.ok) {
                         this.emit('activity:end', { ...activityMeta, duration, success: true, usage: result.usage, cost, output: JSON.stringify(extraction.parsed, null, 2) });
                         return extraction.parsed;
                     }
 
                     const errorsText = summarizeExtractionAttempts(extraction.attempts);
+                    if (typeof opts.onInvalidOutput === 'function') {
+                        try {
+                            opts.onInvalidOutput(replyText);
+                        } catch (cbErr) {
+                            console.error(`[Agent onInvalidOutput] callback threw (non-fatal): ${cbErr && cbErr.message ? cbErr.message : cbErr}`);
+                        }
+                    }
 
-                    if (attempt < maxRepairs) {
+                    if (attempt < maxRepairs && (!opts.repairOnlyInSession || failedAttemptSessionId)) {
                         // Bounded repair: re-dispatch to the SAME member with
                         // a self-contained prompt (ajv errors + the original
                         // prompt/schema reattached as reference, but NOT the
@@ -1708,8 +1754,8 @@ export class FleetWorkflow extends EventEmitter {
                     const allUnparseable = extraction.attempts.length === 0 || extraction.attempts.every((a) => a.parseError);
                     const attemptCount = attempt + 1;
                     const message = allUnparseable
-                        ? `[Workflow Error] LLM failed to return parseable JSON for structured output after ${attemptCount} attempt(s) (${maxRepairs} repair(s) exhausted).`
-                        : `[Workflow Error] LLM returned non-compliant JSON. Validation failed after ${attemptCount} attempt(s) (${maxRepairs} repair(s) exhausted): ${errorsText}`;
+                        ? `[Workflow Error] LLM failed to return parseable JSON for structured output after ${attemptCount} attempt(s) (${attempt} repair(s) exhausted).`
+                        : `[Workflow Error] LLM returned non-compliant JSON. Validation failed after ${attemptCount} attempt(s) (${attempt} repair(s) exhausted): ${errorsText}`;
                     const validationErrors = extraction.attempts
                         .filter((a) => a.validationErrors)
                         .flatMap((a) => a.validationErrors);
@@ -1723,7 +1769,7 @@ export class FleetWorkflow extends EventEmitter {
                         details: {
                             text,
                             attempts: attemptCount,
-                            repairs: maxRepairs,
+                            repairs: attempt,
                             errorsText,
                             validationErrors: validationErrors.length > 0 ? validationErrors : undefined
                         },

@@ -75,7 +75,7 @@ test('mock sprint: a plan-reviewer permission refusal is healed by compose_permi
             callToolFactory: factory,
             plannerHandler: async () => {
                 plannerCalls += 1;
-                return { content: [{ text: 'Plan is in place.' }] };
+                return { content: [{ text: JSON.stringify({ status: 'OK', notes: 'Plan is in place.' }) }] };
             },
             planReviewerHandler: async ({ epicBead, planRound }) => {
                 reviewerCalls += 1;
@@ -131,7 +131,7 @@ test('mock sprint: a failing compose_permissions heal ends the sprint naming mem
             callToolFactory: factory,
             plannerHandler: async () => {
                 plannerCalls += 1;
-                return { content: [{ text: 'Plan is in place.' }] };
+                return { content: [{ text: JSON.stringify({ status: 'OK', notes: 'Plan is in place.' }) }] };
             },
             planReviewerHandler: async ({ epicBead }) => {
                 reviewerCalls += 1;

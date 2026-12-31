@@ -27,8 +27,10 @@ Your dispatch prompt must supply (or point you at):
   that may carry tier `premium` (see "Premium cap" in Step 3). No such line = no cap.
 
 **Missing-input behavior**: if there are no open sprint goals/features/bugs in beads AND
-no `requirementsFile` was supplied, do NOT invent scope. Stop and report back to the
-orchestrator that planning has no input to work from -- do not create speculative issues.
+no `requirementsFile` was supplied, do NOT invent scope and do not create speculative
+issues. Return `status: "BLOCKED"` with `notes` saying what input is missing. BLOCKED puts
+your `notes` to an operator instead of sending a plan to review, so use it only when you
+cannot plan any of what you were asked to plan. Never write a secret's value, only its name.
 
 ## Step 0 -- Knowledge Bank (do this BEFORE any other work)
 
@@ -493,7 +495,7 @@ Also check each open feature:
   coverage number (see Step 3)? Not required for tiers set on qualitative KB signals
   alone or when `kb_stats` was unavailable.
 
-Fix any gaps, then confirm you are done.
+Fix any gaps, then return your result (see Output schema).
 
 ## Re-planning behaviour (when called again after prior work)
 
@@ -509,22 +511,10 @@ Your PRIMARY output is the beads DAG (issues, acceptance criteria, model-tier me
 dependency edges), which `plan-reviewer` evaluates against its own Output schema (see
 `plan-reviewer.md` and its sibling `agents/schemas/plan-reviewer-output.json`).
 
-In addition, return a structured result matching the sibling file
-`agents/schemas/planner-output.json`: `status` (`OK` or `BLOCKED`), `notes`, the
-`featureIds`/`taskIds` you created or updated this round, an optional `decision` (see
-"Needs an operator decision" below), and an optional `kb_captures`
-array (see Step 0.4) -- the engine does not read or apply this field for the planner
-role today, so always omit it or send `[]`. Example instance:
-
-```json
-{
-  "status": "OK",
-  "notes": "Created 2 features, 6 tasks across 3 streak lanes; expected review rounds: 2.",
-  "featureIds": ["BD-20", "BD-21"],
-  "taskIds": ["BD-22", "BD-23", "BD-24", "BD-25", "BD-26", "BD-27"],
-  "kb_captures": []
-}
-```
+In addition, return a report on it. Your dispatch prompt ends with the JSON schema of that
+report (kept in `agents/schemas/planner-output.json`). End your run with exactly one JSON
+object that matches it and nothing else. The field descriptions there say what each field
+means and what is done with it. If your prompt carries no schema, use that file.
 
 ### Needs an operator decision (optional `decision`)
 
@@ -533,12 +523,9 @@ example a bug can only be fixed by upgrading a dependency, patching it, or accep
 weaker check, no change you can make in the repository or in beads settles it, and
 nothing in the bead, its parent or the code says which -- do not guess, do not plan
 around it, and do not write a free-text decision request into `notes` or into the bead.
-Plan everything else as usual, and add a `decision` object to your result, the same
-shape doers and reviewers use for NEEDS-DECISION: `beadId` (the one open work bead that
-cannot go on), `question` (self-contained: what you found, why it blocks that bead, what
-must be decided), `options` (at least two, each `{ "id": "a", "text": "..." }` with what
-it means and costs) and `recommendation` (the option id you recommend, and why). Keep
-`status` as `OK` (or `BLOCKED` for a missing input). The orchestrator files the question
+Plan everything else as usual, and add a `decision` to your result: a question an operator
+can answer without reading anything else, options with what each means and costs, and your
+recommendation. Keep `status` as `OK` (or `BLOCKED` for a missing input). The orchestrator files the question
 for an operator verbatim as a separate decision bead, sets the named work bead aside for
 the rest of the run without dispatching it, tells the plan reviewer it is non-blocking,
 and keeps working other beads; the answer reaches a later planning pass through that
@@ -572,24 +559,6 @@ For each, compare the delivered work with the answer; if it does not match, crea
 rework task(s) under that bead (this overrides the verify-route exclusion and the
 pending-closure rule for those beads only); if it matches, create nothing. Never ask the
 operator how to route this.
-
-```json
-{
-  "status": "OK",
-  "notes": "Created 4 tasks; BD-31 needs an operator decision, see decision.",
-  "featureIds": [],
-  "taskIds": ["BD-32", "BD-33", "BD-34", "BD-35"],
-  "decision": {
-    "beadId": "BD-31",
-    "question": "BD-31 can only be fixed by upgrading the parser to its next major (touches every caller) or by carrying a local patch; nothing in the bead or its parent says which is acceptable. Which should the plan take?",
-    "options": [
-      { "id": "a", "text": "Upgrade to the next major and adapt the callers (larger change, no patch to carry)." },
-      { "id": "b", "text": "Keep the current major and carry a local patch (small change, patch carried forever)." }
-    ],
-    "recommendation": "a, because the patch would have to be carried forever."
-  }
-}
-```
 
 NEVER add a `human` label to a work bead (a task, bug or feature you plan): an operator
 answers a human-labelled bead with the beads human-respond command, which CLOSES the bead

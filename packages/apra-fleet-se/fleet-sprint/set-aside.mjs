@@ -300,7 +300,7 @@ function oneLineFinding(text) {
  *
  * @param {{ where: string, cycle: number, planningRounds?: number, closedIds: string[], contestedIds: string[],
  *   verdictNotes?: string|null, findings?: Array<{ id?: string, detail?: string }>|null, atGoalIds?: string[] }} opts
- * @returns {{ reason: string, where: string, cycle: number, planningRounds: number|null, closedIds: string[], entries: { id: string, reason: string }[], atGoalIds: string[] }}
+ * @returns {{ reason: string, where: string, cycle: number, planningRounds: number|null, closedIds: string[], entries: { id: string, reason: string }[], atGoalIds: string[], planFindings?: string[] }}
  */
 export function buildPlanRejectedCarryOver({ where, cycle, planningRounds = null, closedIds = [], contestedIds = [], verdictNotes = null, findings = null, atGoalIds = [] }) {
     const notes = oneLineFinding(verdictNotes);
@@ -316,7 +316,10 @@ export function buildPlanRejectedCarryOver({ where, cycle, planningRounds = null
         return { id, reason: `plan-reviewer finding: ${finding}` };
     });
     const goal = new Set((atGoalIds || []).map(String));
+    // Findings on a feature or on the plan have no entry of their own.
+    const planFindings = [...byId].filter(([id]) => !ids.includes(id)).map(([id, detail]) => `${id}: ${detail}`);
     return {
+        ...(planFindings.length > 0 ? { planFindings } : {}),
         reason: PLAN_REJECTED_CARRY_OVER_EXIT,
         where,
         cycle,
@@ -339,7 +342,8 @@ export function formatCarryOverNotes(carryOver) {
     if (carryOver.reason === PLAN_REJECTED_CARRY_OVER_EXIT) {
         return `Carried over (${carryOver.where}): the plan-reviewer did not approve the plan after ` +
             `${carryOver.planningRounds ?? '?'} round(s), so the sprint went on to Final Review with the work it closed ` +
-            `(${carryOver.closedIds.join(', ')}) instead of aborting. Not finished this run: ${items}.`;
+            `(${carryOver.closedIds.join(', ')}) instead of aborting. Not finished this run: ${items}.` +
+            (carryOver.planFindings ? ` Findings on the plan itself: ${carryOver.planFindings.join('; ')}.` : '');
     }
     return `Carried over (${carryOver.where}): nothing is ready and every open in-scope bead is set aside for this run, ` +
         `so the sprint went on to Final Review with the work it closed (${carryOver.closedIds.join(', ')}) ` +

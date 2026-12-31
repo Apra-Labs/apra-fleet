@@ -132,8 +132,9 @@ describe('plan-reviewer.md checks the tier policy', () => {
         assert.match(REVIEWER, /Separable non-hard work \(`kind: "tier_split"`\)/);
     });
 
-    test('lists every new kind in the Step 4 findings vocabulary', () => {
-        for (const kind of NEW_KINDS) assert.ok(REVIEWER.includes(`\`${kind}\``), `plan-reviewer.md must list ${kind}`);
+    // The full vocabulary is in the output schema only (checked below).
+    test('names every new kind where its criterion says when to use it', () => {
+        for (const kind of NEW_KINDS) assert.ok(REVIEWER.includes(`kind: "${kind}"`), `plan-reviewer.md must say when to use ${kind}`);
     });
 });
 

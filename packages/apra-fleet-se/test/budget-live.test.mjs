@@ -223,7 +223,7 @@ function buildMockFleetApi(tempDir, epicBead, taskId, dispatched, { pricingByMem
             const json = (obj) => ({ content: [{ text: JSON.stringify(obj) }], usage: USAGE });
 
             if (opts.agent === 'planner' && !isStreakAssignment) {
-                return { content: [{ text: 'Plan: one task, already created with its model tier via --metadata.' }], usage: USAGE };
+                return { content: [{ text: JSON.stringify({ status: 'OK', notes: 'Plan: one task, already created with its model tier via --metadata.' }) }], usage: USAGE };
             }
             if (opts.agent === 'plan-reviewer') {
                 return json({ verdict: 'APPROVED', notes: 'Single task, well scoped.', taskAssignments: [] });

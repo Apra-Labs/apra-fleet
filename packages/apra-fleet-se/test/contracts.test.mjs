@@ -1,6 +1,9 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
+import { buildFinalVerdictPrompt } from '../fleet-sprint/runner.js';
 import {
+    withoutSchemaFileMetadata,
     ROLES,
     normalizeRole,
     validateRole,
@@ -398,5 +401,44 @@ describe('appendSchemaInstruction', () => {
     test('throws on invalid arguments', () => {
         assert.throws(() => appendSchemaInstruction(42, SCHEMAS.finalVerdict));
         assert.throws(() => appendSchemaInstruction('prompt', null));
+    });
+});
+
+describe('withoutSchemaFileMetadata', () => {
+    test('drops the file-level keys only; the contract and its field descriptions stay', () => {
+        const { reviewerVerdict } = withoutSchemaFileMetadata({ reviewerVerdict: SCHEMAS.reviewerVerdict });
+        for (const key of ['$schema', 'version', 'title', 'description']) assert.ok(!(key in reviewerVerdict), key);
+        assert.deepStrictEqual(reviewerVerdict.properties, SCHEMAS.reviewerVerdict.properties);
+        assert.deepStrictEqual(reviewerVerdict.required, SCHEMAS.reviewerVerdict.required);
+        assert.deepStrictEqual(reviewerVerdict.allOf, SCHEMAS.reviewerVerdict.allOf);
+        assert.equal(reviewerVerdict.$id, SCHEMAS.reviewerVerdict.$id);
+        assert.ok(SCHEMAS.reviewerVerdict.title, 'the shared schema object is not mutated');
+        assert.equal(withoutSchemaFileMetadata({ reviewerVerdict: SCHEMAS.reviewerVerdict }).reviewerVerdict, reviewerVerdict,
+            'a second sprint in the same process gets the same object: the validator refuses a second schema with the same $id');
+    });
+});
+
+describe('finalVerdict asks for what the final review prompt and the reviewer role ask for', () => {
+    test('toolUse is described as in a per-round review, optional, and never voids the verdict', () => {
+        assert.ok(SCHEMAS.finalVerdict.properties.toolUse, 'finalVerdict must declare toolUse');
+        const names = (schema) => Object.keys(schema.properties.toolUse.properties);
+        assert.deepStrictEqual(names(SCHEMAS.finalVerdict), names(SCHEMAS.reviewerVerdict));
+        for (const toolUse of ['kb used', { kb: 'yes' }, null, []]) {
+            assert.strictEqual(validateVerdict('finalVerdict', { verdict: 'PASS', notes: 'ok', toolUse }).valid, true, JSON.stringify(toolUse));
+        }
+        assert.ok(!SCHEMAS.finalVerdict.required.includes('toolUse'));
+        assert.strictEqual(validateVerdict('finalVerdict', { verdict: 'PASS', notes: 'ok', toolUse: { kb: 'used', code: 'used' } }).valid, true);
+    });
+
+    test('the prompt and the role both name PASS and FAIL as the final review verdicts', () => {
+        const prompt = buildFinalVerdictPrompt({
+            targetIssues: ['x-1'], branch: 'b', baseBranch: 'main', mergeBaseSha: 'a'.repeat(40), goal: 'P1', cyclesRun: 1,
+            closedCount: 1, openAtGoalCount: 0, deployFailures: [], integFailures: [],
+        });
+        assert.ok(!prompt.includes('per your agent contract'), 'the role file lists the per-round verdicts');
+        assert.match(prompt, /PASS and FAIL replace the per-round verdicts/);
+        const role = fs.readFileSync(new URL('../apra-pm/agents/reviewer.md', import.meta.url), 'utf8');
+        assert.match(role, /final review, return "PASS" or "FAIL" instead/);
+        assert.deepStrictEqual(SCHEMAS.finalVerdict.properties.verdict.enum, ['PASS', 'FAIL']);
     });
 });
