@@ -50,14 +50,22 @@ test('a gap bug under the verify-set bead counts even when it is also listed in 
     assert.deepEqual(gapParentIds, ['x-1']);
 });
 
-test('a gap bug named in verifySetLeftOpen counts for that bead, wherever it was filed or listed', async () => {
+test('a gap bug the runner filed and names in verifySetLeftOpen counts for that bead, wherever it was parented', async () => {
     const leftOpen = [{ id: 'x-1', reason: 'gap bug x-8.2 filed.' }];
     const listed = await runPhase({ passed: false, bugsFiled: ['x-8.2'], verifySetLeftOpen: leftOpen }, { parents: { 'x-8.2': 'other-1' } });
     assert.deepEqual(listed.gapParentIds, ['x-1']);
-    const onlyObserved = await runPhase({ passed: false, observedFailures: [observed('x-8.2')], verifySetLeftOpen: leftOpen }, { parents: { 'x-8.2': 'other-1' } });
-    assert.deepEqual(onlyObserved.gapParentIds, ['x-1']);
-    const longerId = await runPhase({ passed: true, observedFailures: [observed('x-8')], verifySetLeftOpen: leftOpen }, { parents: { 'x-8': 'other-1' } });
+    const longerId = await runPhase({ passed: false, bugsFiled: ['x-8'], verifySetLeftOpen: leftOpen }, { parents: { 'x-8': 'other-1' } });
     assert.deepEqual(longerId.gapParentIds, [], 'x-8 is not x-8.2');
+});
+
+test('an out-of-scope bug only mentioned in observedFailures never counts as a gap, even when the left-open reason names it', async () => {
+    const leftOpen = [{ id: 'x-1', reason: 'inconclusive: could not test, x-43 breaks the environment' }];
+    const { out, gapParentIds } = await runPhase(
+        { passed: true, observedFailures: [observed('x-43')], verifySetLeftOpen: leftOpen },
+        { parents: { 'x-43': 'other-1' } },
+    );
+    assert.deepEqual(gapParentIds, [], 'the verify bead is neither bounced nor deferred');
+    assert.deepEqual(out.integVerifyOutcome.bugsFiled, [], 'nothing is counted as a gap bug');
 });
 
 test('the prompt never tells the runner to file ordinary bugs under a verify-set bead', async () => {

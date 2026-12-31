@@ -257,6 +257,21 @@ describe('scoped replan: a BLOCKED planner', () => {
         assert.equal(waitFor(other).hasPending(), true);
     });
 
+    test('a later decision on the same bead holds the run exactly as on main', async () => {
+        const { sprintState } = await runBlocked();
+        const record = await recordPendingDecision({
+            sprintState, raisedBy: 'planner (Plan C2)', cycle: 2, round: null, member: 'm',
+            command: async (cmd) => (cmd.startsWith('bd create') ? 'x-dec2' : cmd.startsWith('bd list') ? '[]' : '/tmp/f'),
+            decision: { beadId: FLAGGED_ID, question: NOTES, options: [{ id: 'a', text: 'CSV.' }, { id: 'b', text: 'JSON.' }], recommendation: 'a' },
+            scopeBeads: [{ id: FLAGGED_ID, status: 'open', dependencies: [] }],
+        });
+        assert.equal(record, null, 'still one pending decision per bead, as on main');
+        const wait = createDecisionWait({
+            sprintState, requestPause: () => {}, requestResume: async () => {}, command: async () => '', member: 'm',
+        });
+        assert.equal(wait.hasPending(), true, 'the pending decision now holds the run');
+    });
+
     test('its own decision, returned because the operator already answered it, is not asked again as notes', async () => {
         const answered = { decisionId: 'd1', beadId: FLAGGED_ID, question: 'CSV or JSON?', answer: 'CSV' };
         const decision = {

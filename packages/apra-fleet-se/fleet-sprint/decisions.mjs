@@ -324,6 +324,9 @@ export async function recordPendingDecision({ sprintState, decision, raisedBy, c
     const beadId = decision.beadId;
     for (const existing of pending.values()) {
         if (existing.beadId === beadId) {
+            // A later decision that holds the run makes a non-holding one on the
+            // same bead hold, so the run behaves as if only the later one existed.
+            if (holdsRun !== false && existing.holdsRun === false) delete existing.holdsRun;
             log(`NEEDS-DECISION on '${beadId}' from ${raisedBy}: a decision is already pending for this bead (${existing.decisionId}) -- not filing a second one.`);
             return null;
         }
@@ -337,6 +340,7 @@ export async function recordPendingDecision({ sprintState, decision, raisedBy, c
         return rejectDecisionRequest({ sprintState, decision, raisedBy, cycle, round, screen, command, member, log, onRejected });
     }
     if (screen.action === 'merge') {
+        if (holdsRun !== false && screen.into && screen.into.holdsRun === false) delete screen.into.holdsRun;
         return mergeDecisionRequest({ sprintState, decision, into: screen.into, raisedBy, cycle, round, command, member, scopeBeads, log });
     }
     if (screen.sameAsIgnored) {

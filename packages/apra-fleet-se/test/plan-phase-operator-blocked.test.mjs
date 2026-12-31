@@ -171,6 +171,21 @@ test('plan-cap exhaustion: a contested task missing from taskAssignments is defe
     assert.deepEqual(out.planCapDeferredIds, ['x-1', 'x-9']);
 });
 
+test('plan-cap exhaustion: a finding on an open leaf bug left out of taskAssignments is deferred with the task, the plan is not rejected', async () => {
+    const scope = [...SCOPE, { id: 'x-bug', status: 'open', issue_type: 'bug', dependencies: [] }];
+    const { out, err } = await exhaustPlanRounds([finding('x-1'), finding('x-bug')], { scope });
+    assert.ok(!err, err && err.stack);
+    assert.deepEqual(out.planCapDeferredIds, ['x-1', 'x-bug']);
+});
+
+test('plan-cap exhaustion: a finding on an in-scope feature that still has open children stays plan-wide', async () => {
+    const scope = [...SCOPE, { id: 'x-feat', status: 'open', issue_type: 'feature', dependencies: [] },
+        { id: 'x-child', status: 'open', issue_type: 'task', parent: 'x-feat', dependencies: [] }];
+    const { err, deferred } = await exhaustPlanRounds([finding('x-feat'), finding('x-1')], { scope });
+    assert.ok(err instanceof SprintPlanRejectedError, err ? err.stack : 'the plan went on');
+    assert.deepEqual(deferred, []);
+});
+
 test('plan-cap exhaustion: a finding on a feature held by an open decision does not make a task finding plan-wide', async () => {
     const allBeads = [...SCOPE, { id: 'x-feature', status: 'open', dependencies: [] },
         { id: 'x-dec', status: 'deferred', issue_type: 'decision', labels: ['human'], dependencies: [{ depends_on_id: 'x-feature', type: 'discovered-from' }] }];

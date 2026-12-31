@@ -416,12 +416,14 @@ export async function runIntegTestPhase({
             if (e && typeof e.id === 'string' && typeof e.reason === 'string') leftOpenReasons.set(e.id, e.reason);
         }
     }
-    // Gap bugs the runner names in a verifySetLeftOpen reason, bug id -> bead.
-    // They count for that bead even when filed or listed elsewhere. Any other
-    // bug counts only by its parent (applyVerifyGapAccounting), so a truly
-    // out-of-scope one never does, even in bugsFiled.
+    // Gap bugs the runner filed for this dispatch (bugsFiled) AND names in a
+    // verifySetLeftOpen reason, bug id -> bead: stated as that bead's gap, they
+    // count for it wherever they were parented. Any other bug counts only by
+    // its parent (applyVerifyGapAccounting). A bead only mentioned in
+    // observedFailures never counts, so an out-of-scope bug named as the reason
+    // a bead could not be tested never bounces or defers it.
     const bugsFiled = Array.isArray(integResult.bugsFiled) ? integResult.bugsFiled.filter((id) => typeof id === 'string' && id) : [];
-    const reportedBugs = new Set([...bugsFiled, ...(integResult.observedFailures || []).map((f) => f && f.beadId)]);
+    const reportedBugs = new Set(bugsFiled);
     const namedGaps = new Map();
     for (const [beadId, reason] of leftOpenReasons) {
         for (const token of reason.match(/[A-Za-z0-9][A-Za-z0-9._-]*/g) || []) {

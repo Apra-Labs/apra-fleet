@@ -1430,8 +1430,11 @@ export class FleetWorkflow extends EventEmitter {
                 // repair prompt in a fresh self-contained session, inside the
                 // existing maxRepairs budget. No new retry framework, no new
                 // budget, no broader error taxonomy.
+                // A caller that set repairOnlyInSession never has its prompt
+                // re-asked in a fresh session, so this recovery is skipped and
+                // the repair fails as a dispatch error.
                 if (
-                    isRepair
+                    isRepair && !opts.repairOnlyInSession
                     && result && result.structuredContent && result.structuredContent.isError
                     && result.structuredContent.reason === 'session_not_found'
                 ) {

@@ -57,6 +57,7 @@ import {
     plannerFeedbackAfterAnswer, operatorHeldBeadIds,
 } from '../decisions.mjs';
 import { decisionReworkLift } from '../decision-binding.mjs';
+import { containerIdsOf } from '../beads-scope.mjs';
 
 /**
  * Runs the Plan phase for ONE sprint cycle: up to three planner <->
@@ -494,7 +495,12 @@ export async function runPlanPhase({
         const scopeBeads = await bdListScoped('');
         const { heldIds } = operatorHeldBeadIds(scopeBeads, sprintState, typeof fetchAllBeads === 'function' ? await fetchAllBeads() : null);
         operatorHeldIds = [...heldIds];
-        scopeTaskIds = scopeBeads.filter((b) => b && b.issue_type === 'task' && b.status !== 'closed').map((b) => b.id);
+        // Every open leaf bead (no open children) is work a doer is given,
+        // whatever its issue_type (a leaf bug or chore too), so a finding on
+        // one is deferred like a task finding, never plan-wide.
+        const openBeads = scopeBeads.filter((b) => b && b.status !== 'closed');
+        const openParentIds = containerIdsOf(openBeads);
+        scopeTaskIds = openBeads.filter((b) => !openParentIds.has(String(b.id)) && !heldIds.has(b.id)).map((b) => b.id);
         if (onlyDecisionSetAsideFindings(lastVerdict, sprintState, extractContestedBeadIds, heldIds)) {
             log(`[fleet-sprint] Plan C${cycle}: after ${planningRounds} round(s), CHANGES_NEEDED names only bead(s) held by an open operator decision ` +
                 `[${namedFindingIds(lastVerdict, extractContestedBeadIds).join(', ')}] -- treated as non-blocking; the plan proceeds.`);

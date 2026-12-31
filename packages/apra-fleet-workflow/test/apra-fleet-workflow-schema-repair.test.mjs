@@ -669,6 +669,20 @@ describe('repairOnlyInSession: a prompt with side effects is never re-asked in a
         assert.deepStrictEqual(r.calls.map((c) => c.resume), [false, 'sess-1']);
     });
 
+    test('the resumed session is gone (session_not_found): the repair is not sent again in a fresh session', async () => {
+        const calls = [];
+        const wf = new FleetWorkflow(createMockFleetApi(async (payload) => {
+            calls.push({ ...payload });
+            if (calls.length === 1) return { content: [{ text: 'Planned 3 tasks.' }], structuredContent: { response: 'Planned 3 tasks.', sessionId: 'sess-1' } };
+            if (calls.length === 2) return { content: [{ text: '' }], structuredContent: { isError: true, reason: 'session_not_found' } };
+            return { content: [{ text: '{"value": "ok"}' }], usage: { total_tokens: 5 } };
+        }));
+        const outcome = await wf.agent('plan', { member_name: KNOWN_MEMBER, schema: SCHEMA, repairOnlyInSession: true })
+            .then((value) => ({ value }), (err) => ({ err }));
+        assert.strictEqual(outcome.err && outcome.err.name, 'AgentDispatchError', `the failed repair is a dispatch error the caller falls back from, got ${JSON.stringify(outcome.value)}`);
+        assert.deepStrictEqual(calls.map((c) => c.resume), [false, 'sess-1'], 'no third dispatch, never a fresh session after the first');
+    });
+
     test('control: without the option the repair still goes to a fresh session', async () => {
         const r = await run(null, {});
         assert.deepStrictEqual(r.value, { value: 'ok' });
