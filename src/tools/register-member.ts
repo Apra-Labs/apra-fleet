@@ -14,6 +14,8 @@ import { credentialResolve, credentialSet, isLiveSecret, sessionSetBlockedByExpi
 import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { toolRefusal } from './credential-store-set.js';
 import { getStrategy } from '../services/strategy.js';
+import { decryptAuthEnvVars } from '../utils/auth-env.js';
+import { ownLaunchEnv, prepareLaunchSettings, removeLaunchSettings } from '../services/launch-settings.js';
 import { assignIcon } from '../services/icons.js';
 import { writeStatusline } from '../services/statusline.js';
 import { awsProvider } from '../services/cloud/aws.js';
@@ -136,15 +138,42 @@ export function launchInteractiveClaude(
   workFolder: string,
   spawnFn: typeof spawn = interactiveBootstrapDeps.spawn,
   resolve: (name: string) => WindowsCommandPlan | null = windowsCommand,
+  settingsPath?: string,
 ): ChildProcess {
-  const args = ['--dangerously-load-development-channels'];
   const plan = resolve('claude');
+  // Through a shell the path is part of a command line, so it is quoted.
+  const settingsArg = settingsPath && (plan?.shell ?? true) ? `"${settingsPath}"` : settingsPath;
+  const args = [...(settingsArg ? ['--settings', settingsArg] : []), '--dangerously-load-development-channels'];
   if (!plan) {
     return spawnFn('claude', args, { cwd: workFolder, detached: true, stdio: 'ignore', shell: true });
   }
   return spawnFn(plan.file, [...plan.args, ...args], {
     cwd: workFolder, detached: true, stdio: 'ignore', shell: plan.shell, env: planEnv(plan),
   });
+}
+
+/** launchInteractiveClaude with the member's launch settings; the settings file
+ *  is removed when the process ends or never starts. */
+export async function startInteractiveClaude(
+  agent: Agent,
+  launchFn: typeof launchInteractiveClaude = launchInteractiveClaude,
+): Promise<ChildProcess> {
+  const exec = (cmd: string, t?: number) => getStrategy(agent).execCommand(cmd, t);
+  const launch = await prepareLaunchSettings(agent, agent.workFolder, exec, ownLaunchEnv(decryptAuthEnvVars(agent)));
+  if (!launch.ok) throw new Error(launch.message);
+  const drop = () => { void removeLaunchSettings(agent, launch.path, exec); };
+  try {
+    const proc = launchFn(agent.workFolder, undefined, undefined, launch.path);
+    proc.once('exit', drop);
+    proc.once('error', (err: Error) => {
+      logWarn('register_member', `Claude could not be started for member ${agent.friendlyName}: ${err.message}`);
+      drop();
+    });
+    return proc;
+  } catch (err) {
+    drop();
+    throw err;
+  }
 }
 
 /** Interactive claude processes this server launched, by pid. The handle,
@@ -729,7 +758,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     if (existingSession?.pid) killLaunchedInteractive(existingSession.pid, name);
 
     try {
-      const proc = launchInteractiveClaude(input.work_folder);
+      const proc = await startInteractiveClaude(tempAgent);
       proc.unref();
       if (proc.pid) {
         trackLaunchedInteractive(proc);
@@ -743,7 +772,8 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
           status: 'idle',
         });
       }
-      logLine('register_member', `Launched claude for member ${name}, pid ${proc.pid}`);
+      if (proc.pid) logLine('register_member', `Launched claude for member ${name}, pid ${proc.pid}`);
+      else warnings.push('Could not launch claude; see the server log for the reason.');
     } catch (e: any) {
       warnings.push(`Could not launch claude: ${e.message}`);
     }

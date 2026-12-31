@@ -36,6 +36,14 @@ vi.mock('../src/services/preflight-check.js', () => ({
   clearPreflightCache: vi.fn(),
 }));
 
+// Global mock: no launch settings file. The real one runs a probe command on
+// the member before every Claude launch, which breaks existing mocks'
+// call-count expectations. launch-settings*.test.ts unmock it.
+vi.mock('../src/services/launch-settings.js', async (original) => ({
+  ...await original<typeof import('../src/services/launch-settings.js')>(),
+  prepareLaunchSettings: vi.fn().mockResolvedValue({ ok: true, path: undefined, undelivered: [] }),
+}));
+
 // Global mock: the code_* pre-flight's self-heal never spawns a real
 // `npx gitnexus analyze` in tests -- every not-ready index reads as "build
 // started". code-reindex-tools.test.ts uses vi.unmock to drive the real

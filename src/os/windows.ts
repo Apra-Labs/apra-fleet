@@ -287,6 +287,9 @@ export class WindowsCommands implements OsCommands {
     if (model) {
       argList += ` ${provider.modelFlag(escapeWindowsArg(model))}`;
     }
+    if (opts.settingsPath && provider.launchSettingsFlag) {
+      argList += ` ${provider.launchSettingsFlag(opts.settingsPath, false)}`;
+    }
     if (opts.deniedTools?.length && provider.deniedToolsFlag) {
       argList += ` ${provider.deniedToolsFlag(opts.deniedTools)}`;
     }
