@@ -15,6 +15,7 @@ import { wrapPowerShellEncoded } from '../os/windows.js';
 import { gitBashTreeKill } from '../os/windows-gitbash.js';
 import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
 import { parseKillSurvivors, trackTreeKill } from '../utils/tree-kill-tracker.js';
+import { trackLocalProcessGroup, releaseLocalProcessGroup } from '../utils/local-process-groups.js';
 import { GITBASH_INLINE_COMMAND_MAX_BYTES } from './gitbash-command-delivery.js';
 
 
@@ -295,6 +296,9 @@ class LocalStrategy implements AgentStrategy {
       // shares the fleet server's group, which the kill must never signal.
       const ownGroup = process.platform !== 'win32';
       const child = spawn(spawnCommand, { shell: shell ?? true, cwd: this.agent.workFolder, env, windowsHide: true, ...(ownGroup ? { detached: true } : {}) });
+      // A signal to the server's group no longer reaches this group, so the
+      // server ends it itself when it exits (local-process-groups.ts).
+      if (ownGroup) trackLocalProcessGroup(child.pid);
       const agentId = this.agent.id;
 
       // child.kill() only signals the immediate spawned process (the shell
@@ -348,6 +352,7 @@ class LocalStrategy implements AgentStrategy {
             if (child.exitCode === null && child.signalCode === null) {
               try { child.kill('SIGKILL'); } catch { /* best-effort */ }
             }
+            releaseLocalProcessGroup(child.pid);
             settle(onStopped);
           });
           return;
@@ -459,7 +464,10 @@ class LocalStrategy implements AgentStrategy {
         settle(() => resolve({ stdout, stderr, code: code ?? 0 }));
       };
 
-      child.on('close', (code) => finalize(code));
+      child.on('close', (code) => {
+        if (ownGroup) releaseLocalProcessGroup(child.pid);
+        finalize(code);
+      });
 
       // apra-fleet-qe83.1.2 (READ SIDE of the fix; see src/services/exit-drain.ts
       // for the full rationale and the spawn-side half). `close` only fires once
