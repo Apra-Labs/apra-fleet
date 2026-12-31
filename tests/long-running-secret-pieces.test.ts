@@ -33,7 +33,7 @@ let statusFile = '';
 const status = () => JSON.parse(fs.readFileSync(statusFile, 'utf-8'));
 async function taskLog(kind: 'windows-gitbash' | 'windows-powershell' | 'posix', command: string, secret: string, setup = ''): Promise<string> {
   const taskId = `task-${++count}`;
-  const config = { taskId, command, maxRetries: 0, activityIntervalSec: 300, redactForms: knownSecretForms([secret]), pieceForms: secretPieceSpellings(secret) };
+  const config = { taskId, command, maxRetries: 0, activityIntervalSec: 1, redactForms: knownSecretForms([secret]), pieceForms: secretPieceSpellings(secret) };
   let dir = path.join(root, taskId);
   fs.mkdirSync(dir);
   if (kind === 'posix') {
