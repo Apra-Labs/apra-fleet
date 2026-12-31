@@ -74,7 +74,12 @@
 
 import { dispatchRole, secondaryMaxTurns } from '../dispatch-role.mjs';
 import { classifyVerifySet, LIVE_EVIDENCE_LABEL } from '../beads-scope.mjs';
-import { markBounceCapDeferral } from '../verify-carry-over.mjs';
+import { markBounceCapDeferral, markReopenGuardCarryOver } from '../verify-carry-over.mjs';
+import {
+    reopenCommitLogCommand, parseReopenCommitLog, implicatedCommits, reopenRefusalNote, reopenGuardExemption,
+} from '../verify-reopen-guard.mjs';
+import { stageCommandBodyMemberSide } from '../member-provisioning.mjs';
+import { removeStagedBody } from '../decisions.mjs';
 
 /**
  * The verify clause of the integ-test-runner dispatch prompt: names every
@@ -343,7 +348,9 @@ export async function runIntegTestPhase({
             issuesCreated: 0,
             passed: false,
             bugsFiled: [],
-            summary: `Integ test runner infra dispatch failure (${integInfraInconclusive.reason}): ${integInfraInconclusive.message}`,
+            summary: integInfraInconclusive.class === 'schema'
+                ? `Integ test runner returned no schema-valid report (${integInfraInconclusive.reason}): ${integInfraInconclusive.message}`
+                : `Integ test runner infra dispatch failure (${integInfraInconclusive.reason}): ${integInfraInconclusive.message}`,
         };
     }
     // No duplicate log() dump -- see dispatchReview() for why.
@@ -360,9 +367,18 @@ export async function runIntegTestPhase({
     // Checked BEFORE `passed` because the stubbed integResult carries no
     // meaningful verdict.
     if (integInfraInconclusive) {
-        const inconclusiveNote = `INCONCLUSIVE (infra dispatch failure -- ${integInfraInconclusive.reason}; the member CLI produced no test verdict): ${integInfraInconclusive.message}`;
-        integFailures.push({ cycle, notes: inconclusiveNote, bugsFiled: [], inconclusive: true });
-        log(`Integration tests INCONCLUSIVE this cycle (C${cycle}): infra dispatch failure (${integInfraInconclusive.reason}) -- not accepted as pass or fail evidence.`);
+        const isSchema = integInfraInconclusive.class === 'schema';
+        const inconclusiveNote = isSchema
+            ? `INCONCLUSIVE (no verdict was parsed -- the runner never returned a schema-valid report after repair attempts; ${integInfraInconclusive.reason}): ${integInfraInconclusive.message}`
+            : `INCONCLUSIVE (infra dispatch failure -- ${integInfraInconclusive.reason}; the member CLI produced no test verdict): ${integInfraInconclusive.message}`;
+        integFailures.push({
+            cycle, notes: inconclusiveNote, bugsFiled: [], inconclusive: true,
+            ...(integInfraInconclusive.candidate !== undefined ? { rawCandidate: integInfraInconclusive.candidate } : {}),
+        });
+        log(`Integration tests INCONCLUSIVE this cycle (C${cycle}): ${isSchema ? 'schema-repair exhaustion' : 'infra dispatch failure'} (${integInfraInconclusive.reason}) -- not accepted as pass or fail evidence.`);
+        if (integInfraInconclusive.candidate !== undefined) {
+            log(`Integ test runner raw non-compliant candidate (C${cycle}, for diagnosis): ${integInfraInconclusive.candidate}`);
+        }
     } else if (integResult.passed !== true) {
         // Never swallow a failure just because the agent chose to (or
         // didn't) file bugs -- `passed` is the source of truth, checked
@@ -546,4 +562,197 @@ export async function applyVerifyGapAccounting({
         }
     }
     return { gapParentIds: [...gapParentIds], lookupMisses };
+}
+
+/**
+ * The reopen guard (../verify-reopen-guard.mjs, whose header states the
+ * implicated-path rule): a verify-routed bead a reviewer reopened, and that
+ * this Integration Test dispatch closed again, keeps that close only when a
+ * commit after the reopen sha touches a non-metadata path.
+ *
+ * Runs where applyVerifyGapAccounting runs -- after Cycle Evaluation's backlog
+ * D-pull, so the integ runner's closes are visible on the backlog clone -- and
+ * issues no command at all unless a dispatched bead has a reopen record.
+ *
+ * For each such bead now closed:
+ *   - its reopen sha unknown, or the commit log on the integ runner's checkout
+ *     unreadable: the close stands, with a WARN plus an integFailures entry
+ *     (the check could not run; it is never skipped silently);
+ *   - an implicated commit after the sha: the close stands and the reopen
+ *     record is cleared;
+ *   - otherwise: the bead is reopened with a note naming the reopen sha and
+ *     the reviewer finding, and its verify gap count increments. At
+ *     VERIFY_GAP_LIMIT it escalates: `raiseDecision` (the decisions channel)
+ *     files a NEEDS-DECISION when the run has one; when it has none, or the
+ *     decision could not be recorded, the bead stays open and becomes a
+ *     reopened-unchanged carry-over: named in the verdict notes as unfinished,
+ *     with what to do, but it does not force FAIL by itself.
+ *
+ * @param {object} state
+ * @returns {Promise<{ refusedIds: string[], acceptedIds: string[], escalated: { id: string, via: 'decision'|'carry-over' }[] }>}
+ */
+export async function applyReopenedVerifyCloseGuard({
+    log,
+    command,
+    cycle,
+    backlogMember,
+    // The member whose checkout holds the build Integration Test just verified.
+    integMember,
+    // The verify-set ids that dispatch was handed (integVerifyOutcome.dispatchedIds).
+    dispatchedIds,
+    // id -> { sha, reason, site } (../verify-reopen-guard.mjs recordReviewerReopen); mutated.
+    reopenRecords,
+    // Mutated in place.
+    verifyGapCounts,
+    integFailures,
+    deferredVerifyIds,
+    parseBdJson,
+    VERIFY_GAP_LIMIT,
+    // async ({ id, record, gapCount }) => truthy when a NEEDS-DECISION was
+    // recorded; absent when the run has no decision channel.
+    raiseDecision = null,
+    // Bead ids whose guard decision an operator already answered.
+    answeredIds = null,
+    // async (id) => true when the bead or a descendant was worked on by a doer
+    // this run (verify-reopen-guard.mjs hasAttributedCode). Absent: assume so.
+    hasCode = null,
+    // async (id) => true when a reopen fix task under it is verification-only
+    // (verify-reopen-guard.mjs hasNoCodeFixTask). Absent: assume not.
+    noCodeFixTask = null,
+}) {
+    const out = { refusedIds: [], acceptedIds: [], escalated: [] };
+    const candidates = [...new Set(dispatchedIds || [])].filter((id) => reopenRecords && reopenRecords.has(id));
+    if (candidates.length === 0) return out;
+    const logBySha = new Map();
+    for (const id of candidates) {
+        let status;
+        let bead;
+        try {
+            const raw = await command(`bd show ${id} --json`, { member_name: backlogMember, silent: true });
+            const parsed = parseBdJson(raw, `bd show ${id} --json`);
+            bead = Array.isArray(parsed) ? parsed[0] : parsed;
+            status = bead?.status;
+        } catch (err) {
+            const note = `Reopen guard could not read ${id} after Integration Test C${cycle}, so whether it was closed on unchanged code is unchecked: ${err && err.message ? err.message : String(err)}`;
+            log(`WARN: ${note}`);
+            integFailures.push({ cycle, notes: note, bugsFiled: [] });
+            continue;
+        }
+        if (status !== 'closed') continue;
+        const record = reopenRecords.get(id);
+        // Cheap checks first; the scope reads only when they do not decide.
+        let exempt = reopenGuardExemption({ bead, record, liveEvidenceLabel: LIVE_EVIDENCE_LABEL });
+        if (!exempt) {
+            let noCodeFix = false;
+            let attributed = true;
+            if (typeof noCodeFixTask === 'function') {
+                try { noCodeFix = Boolean(await noCodeFixTask(id)); } catch (err) {
+                    noCodeFix = false;
+                    log(`Reopen guard: reading the fix tasks of ${id} failed (${err && err.message}) -- treated as none verification-only.`);
+                }
+            }
+            if (!noCodeFix && typeof hasCode === 'function') {
+                try { attributed = Boolean(await hasCode(id)); } catch (err) {
+                    attributed = true;
+                    log(`Reopen guard: reading the code attribution of ${id} failed (${err && err.message}) -- treated as code work.`);
+                }
+            }
+            exempt = reopenGuardExemption({ bead, record, hasCode: attributed, noCodeFixTask: noCodeFix, liveEvidenceLabel: LIVE_EVIDENCE_LABEL });
+        }
+        if (exempt) {
+            log(`Reopen guard: ${id} closed by Integration Test C${cycle} after the reviewer reopen${record.sha ? ` at ${record.sha}` : ''} -- close accepted: ${exempt}.`);
+            reopenRecords.delete(id);
+            out.acceptedIds.push(id);
+            continue;
+        }
+        if (!record.sha) {
+            const note = `Reopen guard: ${id} was closed by Integration Test C${cycle} after a reviewer reopen, but the reopen commit was never read, so the close could not be checked for new work and stands.`;
+            log(`WARN: ${note}`);
+            integFailures.push({ cycle, notes: note, bugsFiled: [] });
+            reopenRecords.delete(id);
+            out.acceptedIds.push(id);
+            continue;
+        }
+        if (!logBySha.has(record.sha)) {
+            let parsed;
+            try {
+                const res = await command(reopenCommitLogCommand(record.sha), {
+                    member_name: integMember, silent: true, failSoft: true,
+                    label: `list commits after the reviewer reopen of ${id}`,
+                });
+                parsed = res && res.ok
+                    ? parseReopenCommitLog(res.output)
+                    : { ok: false, reason: (res && (res.error || res.output)) || 'the command failed' };
+            } catch (err) {
+                parsed = { ok: false, reason: err && err.message ? err.message : String(err) };
+            }
+            logBySha.set(record.sha, parsed);
+        }
+        const history = logBySha.get(record.sha);
+        if (!history.ok) {
+            const note = `Reopen guard: the commits after ${record.sha} (reviewer reopen of ${id}) could not be read on '${integMember}' (${history.reason}), so the Integration Test C${cycle} close could not be checked for new work and stands.`;
+            log(`WARN: ${note}`);
+            integFailures.push({ cycle, notes: note, bugsFiled: [] });
+            reopenRecords.delete(id);
+            out.acceptedIds.push(id);
+            continue;
+        }
+        const work = implicatedCommits(history.commits);
+        if (work.length > 0) {
+            log(`Reopen guard: ${id} closed by Integration Test C${cycle} after the reviewer reopen at ${record.sha}; ${work.length} later commit(s) touch non-metadata paths (${work.map((c) => c.sha.slice(0, 12)).join(', ')}) -- close accepted.`);
+            reopenRecords.delete(id);
+            out.acceptedIds.push(id);
+            continue;
+        }
+        const gapCount = (verifyGapCounts.get(id) ?? 0) + 1;
+        verifyGapCounts.set(id, gapCount);
+        const note = reopenRefusalNote({ record, cycle, gapCount, limit: VERIFY_GAP_LIMIT });
+        try {
+            await command(`bd update ${id} --status=open`, {
+                member_name: backlogMember, silent: true, label: `Reopen ${id}: closed on unchanged code since the reviewer reopen`,
+            });
+        } catch (err) {
+            const fail = `Reopen guard could not reopen ${id} (closed by Integration Test C${cycle} with no commit on a non-metadata path since the reviewer reopen at ${record.sha}): ${err && err.message ? err.message : String(err)}`;
+            log(`WARN: ${fail}`);
+            integFailures.push({ cycle, notes: fail, bugsFiled: [] });
+            continue;
+        }
+        // The note carries the reviewer's own text, so it travels as a staged
+        // file (no shell quoting of free text), never inline on the command.
+        let noteFile = null;
+        try {
+            noteFile = await stageCommandBodyMemberSide({ command, member: backlogMember, content: note, label: `Stage reopen-guard note for ${id}` });
+            await command(`bd note ${id} --file "${noteFile}"`, { member_name: backlogMember, silent: true, label: `Append reopen-guard note to ${id}` });
+        } catch (err) {
+            log(`WARN: Reopen guard reopened ${id} but could not append its note (non-fatal): ${err && err.message ? err.message : String(err)}`);
+        }
+        await removeStagedBody({ command, member: backlogMember, file: noteFile, log });
+        out.refusedIds.push(id);
+        log(`Reopen guard: REFUSED the Integration Test C${cycle} close of ${id} -- ${history.commits.length} commit(s) since the reviewer reopen at ${record.sha}, none on a non-metadata path; reopened, verify gap ${gapCount}/${VERIFY_GAP_LIMIT}.${record.reason ? ` Reviewer finding: ${record.reason}` : ''}`);
+        integFailures.push({ cycle, notes: note, bugsFiled: [], reopenGuardRefused: id });
+        if (gapCount < VERIFY_GAP_LIMIT) continue;
+        let decided = false;
+        // An operator already answered this bead's guard decision: binding,
+        // never asked again -- the refusal goes to the carry-over below.
+        const answered = Boolean(answeredIds && answeredIds.has(id));
+        if (!answered && typeof raiseDecision === 'function') {
+            try {
+                decided = Boolean(await raiseDecision({ id, record, gapCount }));
+            } catch (err) {
+                log(`WARN: Reopen guard could not file a NEEDS-DECISION for ${id}: ${err && err.message ? err.message : String(err)}`);
+            }
+        }
+        if (decided) {
+            out.escalated.push({ id, via: 'decision' });
+            log(`Reopen guard cap: ${id} reached the verify-gap limit (${VERIFY_GAP_LIMIT}) on unchanged code -- filed as NEEDS-DECISION for an operator.`);
+            continue;
+        }
+        const reason = `Integration Test closed it ${gapCount} time(s) with no commit on a non-metadata path since the reviewer reopen at ${record.sha}` +
+            (answered ? ', after an operator already answered its decision' : '') +
+            (record.reason ? `; reviewer finding: ${record.reason}` : '');
+        if (deferredVerifyIds) markReopenGuardCarryOver(deferredVerifyIds, id, reason);
+        out.escalated.push({ id, via: 'carry-over' });
+        log(`Reopen guard cap: ${id} reached the verify-gap limit (${VERIFY_GAP_LIMIT}) on unchanged code and ${answered ? 'its decision was already answered' : 'the run has no decision channel'} -- left open and carried over as reopened-unchanged (reported unfinished; the verdict is left to the other gates).`);
+    }
+    return out;
 }

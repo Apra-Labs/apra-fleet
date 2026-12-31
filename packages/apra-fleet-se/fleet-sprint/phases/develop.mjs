@@ -72,8 +72,9 @@ import { isPermissionScopePostDispatchSyncFailure } from '../dispatch-failure.mj
 import { policyFor } from '../role-policies.mjs';
 import { CLAIMED_ELSEWHERE_REASON } from '../orphan-reclaim.mjs';
 import { openBlocksDependents, LIVE_EVIDENCE_LABEL } from '../beads-scope.mjs';
-import { classifyBlockedReport, VERIFY_NO_CHANGE_KIND, VERIFY_NO_CHANGE_REASON } from '../set-aside.mjs';
+import { classifyBlockedReport, VERIFY_NO_CHANGE_KIND, VERIFY_NO_CHANGE_REASON, REPEATED_TIMEOUT_KIND } from '../set-aside.mjs';
 import { NEEDS_DECISION, validateDecisionRequest, recordPendingDecision } from '../decisions.mjs';
+import { attributionMismatchLine, verifiedPresentUnclosed, engineCloseCommand } from '../streak-attribution.mjs';
 
 /**
  * Runs ONE Develop round: streak grouping, per-doer worklist packing, and the
@@ -273,6 +274,13 @@ export async function runDevelopPhase({
     // immediate-stall check.
     sprintState.doctorBlockedIds = sprintState.doctorBlockedIds || new Map();
     const doctorBlockedIds = sprintState.doctorBlockedIds;
+    // Beads whose doer streak ran out of max_total_s this run (bead id ->
+    // { count, note }). The first timeout re-dispatches the bead once on
+    // changed input (escalated tier, `note` in the prompt); a second sets it
+    // aside (REPEATED_TIMEOUT_KIND). timedOutFirstIds: this round's first-time
+    // timeouts, escalated after the round.
+    const doerTimeouts = sprintState.doerTimeouts || (sprintState.doerTimeouts = new Map());
+    const timedOutFirstIds = new Set();
     // Beads a doer reported BLOCKED while they still had an open prerequisite
     // in this sprint: they WAIT (id -> { on, cycle, round }) instead of being
     // set aside, and doctorBlockedIds keeps genuine blockers only. The runner's
@@ -552,7 +560,59 @@ export async function runDevelopPhase({
     // True only when both snapshots read and show the same commit and a clean
     // work tree: a dispatch that committed or left a diff, or whose state
     // cannot be read, is NOT a no-change VERIFY.
+    // The tip facts of a FAILED streak outcome: the checkout tip after the
+    // dispatch, and tipMoved when it differs from the tip before it (the doer
+    // committed). Unknown snapshots yield no facts.
+    const tipFactsOf = (before, after) => (after && after.tip
+        ? { tip: after.tip, ...(before && before.tip && before.tip !== after.tip ? { tipMoved: true } : {}) }
+        : {});
     const branchUnchanged = (before, after) => Boolean(before && after && !after.dirty && before.tip === after.tip);
+
+    // ATTRIBUTION MISMATCH (../streak-attribution.mjs): one loud line when
+    // the doer report, the backlog clone and the shared beads remote disagree.
+    const logAttributionMismatch = ({ streakIds, report, durability, unclosedIds }) => {
+        const line = attributionMismatchLine({ streakIds, report, durability, unclosedIds, where: `C${cycle} R${devRounds}` });
+        if (line) log(line);
+    };
+
+    // WORK VERIFIED PRESENT, CLOSE MISSING. A doer that reported VERIFY,
+    // named a bead in its report's closedIds AND moved the sprint branch tip
+    // during the dispatch (its commits are on the branch) did the work; when
+    // that bead is nevertheless still open (its own bd close never ran or
+    // never stuck) re-dispatching it would re-implement work that already
+    // exists, and the round after would review it again. The engine closes
+    // it instead -- once per bead per run, on behalf of the bead's holder
+    // (engineCloseCommand) -- and re-reads durably; the review that follows
+    // covers it like any other close, so the doer's claim is still checked,
+    // just not redone. Eligibility: verifiedPresentUnclosed.
+    sprintState.engineClosedIds = sprintState.engineClosedIds || new Set();
+    const engineClosedIds = sprintState.engineClosedIds;
+    const closeVerifiedPresentWork = async ({ streakIds, ids, durability, snapshotBefore, snapshotAfter, doerMember }) => {
+        log(
+            `Doer streak [${streakIds.join(', ')}] on member '${doerMember}': bead(s) [${ids.join(', ')}] were reported closed by the doer and its commits are on the sprint branch ` +
+            `(tip ${snapshotBefore.tip} -> ${snapshotAfter.tip}), but the close is missing -- the engine closes them now instead of re-dispatching work that already exists; the review covers them as usual.`
+        );
+        let any = false;
+        for (const id of ids) {
+            engineClosedIds.add(id);
+            const holder = durability && durability.assigneeById ? durability.assigneeById[id] : null;
+            let res;
+            try {
+                res = await command(engineCloseCommand(id, holder), {
+                    member_name: backlogMember, silent: true, failSoft: true,
+                    label: `Engine close of verified-present bead '${id}'`,
+                });
+            } catch (err) {
+                res = { ok: false, error: (err && err.message) || String(err) };
+            }
+            if (res && res.ok === false) {
+                log(`Doer streak [${streakIds.join(', ')}]: the engine close of '${id}' failed (${res.error}); it stays open and is re-dispatched as usual.`);
+            } else {
+                any = true;
+            }
+        }
+        return any;
+    };
 
     const recordDoerVerifyNoChange = ({ report, streakIds, unclosedIds, doerMember }) => {
         if (unclosedIds.length === 0 || unclosedIds.length !== streakIds.length) return null;
@@ -577,6 +637,41 @@ export async function runDevelopPhase({
             `the same answer. Entry: ${JSON.stringify({ [id]: doctorBlockedIds.get(id) })}`
         );
         return id;
+    };
+
+    // A doer streak ended with max_total_time (never retried within the round:
+    // the 'doer' row's noRetryReasons). Each still-open bead of the streak is
+    // counted: the first timeout queues a one-tier escalation after the round
+    // and a note naming the timeout for the bead's next prompt; the second
+    // sets the bead aside for the run with REPEATED_TIMEOUT_KIND.
+    // A timeout whose dispatch moved the sprint branch tip (its commits are
+    // on the branch) made progress: it is treated like a first timeout every
+    // time and never sets the bead aside; the stall detector still bounds it.
+    const recordDoerTimeout = ({ unclosedIds, doerMember, streakIds, elapsedS, salvageRef, tipMoved = false }) => {
+        for (const id of unclosedIds) {
+            const prior = doerTimeouts.get(id);
+            const count = tipMoved ? 1 : (prior ? prior.count : 0) + 1;
+            const facts = `timed out (max_total_time) after ${elapsedS}s on member '${doerMember}' in cycle ${cycle} round ${devRounds}` +
+                (salvageRef ? `; its unpublished work is saved on local ref '${salvageRef}'` : '');
+            if (count >= 2) {
+                doerTimeouts.set(id, { count, note: prior ? prior.note : '' });
+                if (doctorBlockedIds.has(id)) continue;
+                doctorBlockedIds.set(id, {
+                    kind: REPEATED_TIMEOUT_KIND, blockedBy: id,
+                    reason: `doer streak [${streakIds.join(', ')}] ${facts}, and the earlier attempt on this bead timed out too; not re-dispatched to a doer this run`,
+                    cycle, round: devRounds,
+                });
+                log(`Doer repeated-timeout set-aside C${cycle} R${devRounds}: setting aside for the rest of this run bead '${id}' -- its second doer dispatch also hit max_total_time. Entry: ${JSON.stringify({ [id]: doctorBlockedIds.get(id) })}`);
+                continue;
+            }
+            doerTimeouts.set(id, {
+                count,
+                note: `RETRY AFTER A TIMEOUT: the previous doer attempt on this bead ${facts}. The same approach will time out again: ` +
+                    'work in smaller steps, commit and push as you go, and reach the VERIFY checkpoint within the time budget.',
+            });
+            timedOutFirstIds.add(id);
+            log(`Doer timeout C${cycle} R${devRounds}: bead '${id}' ${facts}; it is not retried this round and is re-dispatched once next round on changed input (escalated tier when one exists, the timeout named in the prompt).`);
+        }
     };
 
     // --- Streak grouping ------------------------------------------
@@ -843,6 +938,17 @@ export async function runDevelopPhase({
         // tip moved by another lane's push is never read as the doer's work.
         let snapshotBefore = null;
         let snapshotAfter = null;
+        // The durable streak read (verifyDoerStreakClosed): the backlog
+        // clone's read confirmed against the shared beads remote, with ONE
+        // engine D-push of that clone for a close that never left it. The
+        // last durability report is kept for the attribution mismatch line.
+        let lastDurability = null;
+        const verifyStreakClosedDurably = () => gitSync.withOpenSyncBracket(() => verifyDoerStreakClosed({
+            command, backlogMember, beadIds: actualBeadIds, log, args, sprintState,
+            publishBeads: () => gitSync.syncBeadsAfter(backlogMember, { pushBeads: true }),
+            onDurability: (d) => { lastDurability = d; },
+        }));
+        const dispatchStartedMs = Date.now();
         const doerOutcome = await dispatchRole(dispatchCtx, 'doer', {
             roleLabel: `Doer streak ${streakScope()}`,
             // Never used: `prepare` builds both prompts, because both
@@ -928,9 +1034,7 @@ export async function runDevelopPhase({
             // (apra-fleet-p2to.4.1) it D-pulls internally
             // (DoltSync.syncBefore) -- treat the whole call as one bracket.
             verifyStreakClosed: async (phase) => {
-                const unclosed = await gitSync.withOpenSyncBracket(() => verifyDoerStreakClosed({
-                    command, backlogMember, beadIds: actualBeadIds, log, args, sprintState,
-                }));
+                const unclosed = await verifyStreakClosedDurably();
                 if (phase === 'preDispatch' && unclosed.length === 0) {
                     log(
                         `Doer streak ${streakScope()} on member '${doerMember}' exhausted its turn limit ` +
@@ -986,8 +1090,10 @@ export async function runDevelopPhase({
                     };
                 }
 
-                const feedbackForStreak = actualBeadIds
-                    .map((id) => perBeadFeedback.get(id))
+                const feedbackForStreak = [
+                    ...actualBeadIds.map((id) => perBeadFeedback.get(id)),
+                    ...actualBeadIds.map((id) => (doerTimeouts.get(id) || {}).note),
+                ]
                     .filter(Boolean)
                     .join('\n\n');
 
@@ -1157,17 +1263,23 @@ export async function runDevelopPhase({
             // same streak was never reached.
             // (apra-fleet-p2to.4.1) verifyDoerStreakClosed() D-pulls internally
             // (DoltSync.syncBefore) -- treat the whole call as one sync bracket.
-            const unclosedIds = await gitSync.withOpenSyncBracket(() => verifyDoerStreakClosed({
-                command, backlogMember, beadIds: actualBeadIds, log, args, sprintState,
-            }));
+            const unclosedIds = await verifyStreakClosedDurably();
             const closedIds = actualBeadIds.filter((id) => !unclosedIds.includes(id));
             log(`Doer streak attribution [${actualBeadIds.join(', ')}]: closed=[${closedIds.join(', ')}] failed=[${unclosedIds.join(', ')}] (dispatch error: ${dispatchError.message}).`);
+            logAttributionMismatch({ streakIds: actualBeadIds, report: null, durability: lastDurability, unclosedIds });
             // Structured failure facts for the in-run orphan reclaim
             // (runner.js, ../orphan-reclaim.mjs): WHY the streak failed, read
             // off the error's own fields (never its message text), and
             // whether the turn COMPLETED with only its post-dispatch sync
             // failing (work committed locally -- never re-laned).
+            // apra-fleet-lqdz.4: did this failed dispatch move the branch tip?
+            // The after-window read never ran (the dispatch threw), so read
+            // the member's checkout now. Commits a failed/timed-out doer
+            // pushed are work nobody reviewed: review.mjs reviews them.
+            const tipSnapshot = claimedElsewhere ? null : (snapshotAfter || await readBranchSnapshot(doerMember));
+            const tipFacts = tipFactsOf(snapshotBefore, tipSnapshot);
             const failureFacts = {
+                ...tipFacts,
                 failureReason: claimedElsewhere
                     ? CLAIMED_ELSEWHERE_REASON
                     : ((dispatchError.details && dispatchError.details.reason)
@@ -1231,6 +1343,14 @@ export async function runDevelopPhase({
                     ...unpublishedFlags,
                 });
             }
+            if (!claimedElsewhere && dispatchError.details && dispatchError.details.reason === 'max_total_time') {
+                recordDoerTimeout({
+                    unclosedIds, doerMember, streakIds: actualBeadIds,
+                    elapsedS: Math.round((Date.now() - dispatchStartedMs) / 1000),
+                    salvageRef: dispatchError.details.salvageRef || null,
+                    tipMoved: Boolean(tipFacts.tipMoved),
+                });
+            }
             if (permissionScopeBlocked) {
                 // Record every still-open bead id so future rounds AND
                 // future cycles this sprint skip them outright (see the
@@ -1277,7 +1397,25 @@ export async function runDevelopPhase({
         // second time. The row's 'kb-apply' step ran right after it:
         // the doer decides what to capture and the engine executes it
         // against the repo THAT doer worked in.
-        const unclosedIds = doerOutcome.stepResults['verify-streak-closed'];
+        let unclosedIds = doerOutcome.stepResults['verify-streak-closed'];
+
+        // Work verified present, close missing: see closeVerifiedPresentWork.
+        const engineClosable = verifiedPresentUnclosed({
+            report, unclosedIds, durability: lastDurability,
+            tipBefore: snapshotBefore && snapshotBefore.tip, tipAfter: snapshotAfter && snapshotAfter.tip,
+            alreadyEngineClosed: engineClosedIds,
+        });
+        if (engineClosable.length > 0) {
+            const closedNow = await closeVerifiedPresentWork({
+                streakIds: actualBeadIds, ids: engineClosable, durability: lastDurability, snapshotBefore, snapshotAfter, doerMember,
+            });
+            if (closedNow) {
+                // Publish the engine's own close (the backlog clone wrote it),
+                // then attribute from the durable read like any other close.
+                await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
+                unclosedIds = await verifyStreakClosedDurably();
+            }
+        }
         const closedIds = actualBeadIds.filter((id) => !unclosedIds.includes(id));
 
         // apra-fleet-eft.76.4: per-bead failure attribution -- always
@@ -1289,6 +1427,7 @@ export async function runDevelopPhase({
         // (the next dev round's `currentReady` query naturally omits
         // whatever already closed here).
         log(`Doer streak attribution [${actualBeadIds.join(', ')}]: closed=[${closedIds.join(', ')}] failed=[${unclosedIds.join(', ')}].`);
+        logAttributionMismatch({ streakIds: actualBeadIds, report, durability: lastDurability, unclosedIds });
 
         // The doer RETURNED (its session ended) but left bead(s) open: a
         // BLOCKED report, or a success-looking report the bd read disproves.
@@ -1342,14 +1481,14 @@ export async function runDevelopPhase({
                     beadIds: subIds, doerMember, wasRetried, report,
                     unclosedIds: subUnclosed, closedIds: subClosed,
                     outcome: subUnclosed.length > 0 ? 'failed' : (wasRetried ? 'retried' : 'success'),
-                    ...(subUnclosed.length > 0 ? { failureReason: failureReasonFor(subUnclosed) } : {}),
+                    ...(subUnclosed.length > 0 ? { failureReason: failureReasonFor(subUnclosed), ...tipFactsOf(snapshotBefore, snapshotAfter) } : {}),
                 });
             }
         } else {
             streakOutcomes.push({
                 beadIds: actualBeadIds, doerMember, wasRetried, report, unclosedIds, closedIds,
                 outcome: unclosedIds.length > 0 ? 'failed' : (wasRetried ? 'retried' : 'success'),
-                ...(unclosedIds.length > 0 ? { failureReason: failureReasonFor(unclosedIds) } : {}),
+                ...(unclosedIds.length > 0 ? { failureReason: failureReasonFor(unclosedIds), ...tipFactsOf(snapshotBefore, snapshotAfter) } : {}),
             });
         }
         await updateDashboard();
@@ -1413,6 +1552,11 @@ export async function runDevelopPhase({
         if (firstError) throw firstError;
     }, { continueOnError: true });
 
+    // A failed streak whose commits reached the branch leaves a tip no review
+    // has seen: flagged here, cleared by the Review that covers it.
+    if (streakOutcomes.some((o) => o && o.outcome === 'failed' && o.tipMoved && !o.publishBlocked && !o.postDispatchSyncFailed)) {
+        sprintState.unreviewedTipMove = true;
+    }
     log(`Develop C${cycle} R${devRounds} streak outcomes: ${JSON.stringify(streakOutcomes.map((o) => ({ beadIds: o.beadIds, outcome: o.outcome })))}`);
 
     // One-step tier escalation on a verify failure (../tier-escalation.mjs):
@@ -1435,6 +1579,17 @@ export async function runDevelopPhase({
             command, member: backlogMember, log, servedTiers: sprintState.doerServedTiers || null,
         }));
         // The engine just wrote bead metadata in its own clone: D-push.
+        if (applied.length > 0) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
+    }
+    // A first max_total_time timeout redoes the bead one tier up too (same
+    // once-per-bead rule); a bead already at the ceiling still re-dispatches,
+    // with the timeout named in its prompt.
+    if (singleTierLanes && timedOutFirstIds.size > 0) {
+        const applied = await gitSync.withOpenSyncBracket(() => applyEscalations({
+            beads: currentReady.filter((b) => timedOutFirstIds.has(String(b.id)) && !verifyFailedIds.has(String(b.id))),
+            policy: tierPolicy, escalations, reason: ESCALATION_REASONS.DOER_TIMEOUT,
+            command, member: backlogMember, log,
+        }));
         if (applied.length > 0) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
     }
 

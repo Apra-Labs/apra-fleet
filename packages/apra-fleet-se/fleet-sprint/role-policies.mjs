@@ -357,6 +357,13 @@ const retry = (over) => ({
     /** Auth/workspace-trust failures end the ladder instead of burning attempts. */
     abortOnNonRetryable: false,
     /**
+     * details.reason values that end the ladder after the first failure with
+     * no further attempt (the failed dispatch used its whole time budget, so
+     * an identical retry only repeats it). Unlike abortOnNonRetryable it keeps
+     * the degrade path.
+     */
+    noRetryReasons: [],
+    /**
      * An auth/trust failure the self-heal could NOT fix PROPAGATES rather than
      * degrading. For a ladder whose own failure legitimately fails the whole
      * sprint (the final review), fabricating a verdict when the dispatch
@@ -490,6 +497,12 @@ const degrade = (over) => ({
     extraDispatchErrors: [],
     /** Tell an envelope-less INFRA dispatch failure apart from a real verdict. */
     classifiesInfraFailures: false,
+    /**
+     * Ladder error classes an 'inconclusive' degrade reports as "no verdict"
+     * (the `inconclusive` record) instead of as a plain failure. Only
+     * meaningful with kind 'inconclusive'.
+     */
+    inconclusiveClasses: ['infra'],
     /** Tell a sync failure AROUND the dispatch apart from the dispatch failing. */
     classifiesSyncFailures: false,
     /** Give even an unrecognised error class a degrade path of its own. */
@@ -911,6 +924,9 @@ const doer = policy('doer', {
         turnEscalation: 'double',
         abortAfterSpentResumeLadder: true,
         unmappableRefusalResume: true,
+        // A doer that ran out of max_total_s is not re-dispatched on the same
+        // input within the round (phases/develop.mjs owns the later rounds).
+        noRetryReasons: ['max_total_time'],
     }),
     degrade: degrade({
         kind: 'per-bead-attribution',
@@ -1202,6 +1218,10 @@ const integTestRunner = policy('integ-test-runner', {
         kind: 'inconclusive',
         marker: 'integInfraInconclusive',
         classifiesInfraFailures: true,
+        // A repair-exhausted report is no more a verdict than a lost
+        // envelope: the runner never parsed to pass/fail, so 'schema' is
+        // reported INCONCLUSIVE too (with the raw candidate for diagnosis).
+        inconclusiveClasses: ['infra', 'schema'],
         classes: ['schema', 'dispatch'],
         noteTemplates: degradeNotes('Integ test runner', 'report'),
         synthesized: { featuresClosed: 0, issuesCreated: 0, passed: false, bugsFiled: [] },

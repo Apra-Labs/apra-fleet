@@ -767,6 +767,14 @@ export const SECRET_DELIVERY_UNAVAILABLE_REASON = 'secret_delivery_unavailable';
 export const SECRET_REFUSED_REASON = 'secret_refused';
 export const SECRET_DELIVERY_UNAVAILABLE_REMEDY = 'enable SFTP on the member, or clear its stored credentials (provision_llm_auth with clear_stored_credentials) and provide the credential on the member itself';
 
+// execute_prompt early rejections (dispatched:false) that depend only on the
+// request or the member's static configuration, never on timing: every retry
+// re-sends the same arguments and is rejected identically. Keyed on the
+// structured details.reason only, never on message text.
+export const DETERMINISTIC_REJECTION_REASONS = Object.freeze([
+    'secret_in_prompt', 'invalid_arguments', 'substitution_failed', 'provider_none', 'agent_file_not_found',
+]);
+
 // The work folder's own settings change where the member's LLM CLI sends its
 // requests and sign-in, so the server refused the launch (no LLM call). Only a
 // person can say whether that is intended; every attempt refuses again.
@@ -795,7 +803,8 @@ export function isNonRetryableDispatchError(err) {
         || reason === SECRET_DELIVERY_UNAVAILABLE_REASON
         || reason === SECRET_REFUSED_REASON
         || reason === PROJECT_REDIRECTS_MODEL_TRAFFIC_REASON
-        || reason === INVALID_MODEL_DISPATCH_REASON) return true;
+        || reason === INVALID_MODEL_DISPATCH_REASON
+        || DETERMINISTIC_REJECTION_REASONS.includes(reason)) return true;
     return NON_RETRYABLE_DISPATCH_RE.test(String(err?.message ?? ''));
 }
 

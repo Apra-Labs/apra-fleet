@@ -12,6 +12,9 @@ import type { Agent } from '../src/types.js';
 /** One process on the fake member; `end` closes its channel (SSH) or child (local). */
 interface Proc { command: string; pid?: number; ended: boolean; report(pid: number): void; print(text: string): void; error(): void; end(code: number, stdout?: string): void }
 
+// A member kill: main's plain `kill -9`, or the tree kill (posixTreeKill),
+// which walks the tree from the stored pid and signals TERM, then KILL.
+const KILL_RE = /kill -9|_fleet_kill_tree/;
 const member = vi.hoisted(() => ({
   procs: [] as any[],
   /** Kill commands sent to the member or run on this host, in order. */
@@ -62,8 +65,15 @@ vi.mock('node:child_process', async (importOriginal) => {
       member.start!(command, child);
       return child;
     },
+    // The async host-side tree kill of a local POSIX prompt (own process
+    // group): recorded like the synchronous one, never run for real.
+    exec: (command: string, _opts: unknown, cb?: (err: Error | null, stdout: string, stderr: string) => void) => {
+      if (KILL_RE.test(command)) member.kills.push(command);
+      setTimeout(() => cb?.(null, '', ''), 0);
+      return new Emitter();
+    },
     // The host-side tree kill of a local command, and the clean-env probe.
-    execSync: (command: string) => { if (command.includes('kill -9')) member.kills.push(command); return ''; },
+    execSync: (command: string) => { if (KILL_RE.test(command)) member.kills.push(command); return ''; },
     execFileSync: (file: string, args: string[]) => { const line = [file, ...args].join(' '); if (/kill\b/i.test(line)) member.kills.push(line); return ''; },
   };
 });
@@ -152,8 +162,8 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
       // Prompts and user commands stay up until the test ends them; a kill
       // ends its target; anything else (probes, file writes) returns at once.
       if (command.includes('FLEET_PID')) return;
-      const target = /kill -9/.test(command) ? member.procs.find((p) => p.pid && new RegExp(`\\b${p.pid}\\b`).test(command)) : undefined;
-      if (/kill -9/.test(command)) member.kills.push(command);
+      const target = KILL_RE.test(command) ? member.procs.find((p) => p.pid && new RegExp(`\\b${p.pid}\\b`).test(command)) : undefined;
+      if (KILL_RE.test(command)) member.kills.push(command);
       const answer = () => {
         if (target && !member.unkillable.has(target.pid)) target.end(137);
         if (!command.includes('kill -0')) return proc.end(0);
@@ -373,7 +383,7 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     end(cancel);
     await prompt.result;
     // The kill command sent to the member, not only the strategy's own abort kill.
-    const sent = member.procs.slice(before).filter((p) => p.command.includes('kill -9') && p.command.includes(String(PROMPT)));
+    const sent = member.procs.slice(before).filter((p) => KILL_RE.test(p.command) && p.command.includes(String(PROMPT)));
     expect(sent.length).toBeGreaterThanOrEqual(kind === 'ssh' ? 2 : 1);
     expect(killed(COMMAND)).toBe(false);
   });
@@ -595,7 +605,7 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
       });
 
       it('the kill at the limit is still under way: the next call waits for the process to end', async () => {
-        member.hold = /kill -9/;
+        member.hold = KILL_RE;
         const dying = await firstAtItsLimit();
         const next = second();
         await tick().then(tick);
@@ -709,7 +719,7 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     it('is not touched by a stop_prompt of the run before it', async () => {
       const first = await startPrompt();
       first.proc.report(PROMPT);
-      member.hold = /kill -9/;
+      member.hold = KILL_RE;
       const stop = stopPrompt({ member_id: agent.id });
       await waitHeld(1);
       first.proc.end(1); // dead already, while the kill command is still returning
@@ -813,7 +823,7 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
     it('a prompt of someone else that begins while this sprint\'s one is being ended is not touched', async () => {
       const mine = await startSprintPrompt('mine');
       mine.proc.report(PROMPT);
-      member.hold = /kill -9/;
+      member.hold = KILL_RE;
       const stopping = stop();
       // It ends by itself; the member's next prompt begins before the stop is through.
       mine.proc.end(0, reply('mine done'));
@@ -848,7 +858,7 @@ describe.each(['ssh', 'local'] as const)('the stored pid is the prompt run\'s (%
       const prompt = await startSprintPrompt('mine');
       prompt.proc.report(PROMPT);
       // Neither the kill nor the question whether the pid still runs gets an answer.
-      member.hold = /kill -(9|0)/;
+      member.hold = /kill -(9|0)|_fleet_kill_tree/;
       expect(await stop()).toMatchObject({ outcome: 'not_confirmed', pid: PROMPT });
       expect(inFlightAgents.has(agent.id)).toBe(true);
       expect(getStoredPid(agent.id)).toBe(PROMPT);
@@ -996,7 +1006,7 @@ describe('random schedules of competing callers (ssh member)', () => {
         if (written) file = Buffer.from(written[1], 'base64').toString();
         if (/rm -f .*fleet-task/.test(command)) file = null;
         const cli = clis.find((c) => new RegExp(`\\b${c.pid}\\b`).test(command));
-        if (command.includes('kill -9') && cli) {
+        if (KILL_RE.test(command) && cli) {
           if (cli.alive && !cli.stopped) broken.push('live run killed');
           cli.end(137);
         }

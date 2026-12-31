@@ -433,6 +433,9 @@ export const GUARDED_MODULES = [
     // scans clean under itself and every other guard rather than needing a
     // GUARD_REGISTRATION_EXEMPT carve-out.
     'explicit-id-create-guard.mjs',
+    // apra-fleet-zrjl.1: pure helpers (no-progress cycle detection). No
+    // command() or agent() site: zero baseline.
+    'no-progress.mjs',
     // The process-killing command set the engine never grants (pure matching
     // helpers used by member-provisioning.mjs). No command() or agent() site:
     // zero baseline.
@@ -528,10 +531,18 @@ export const GUARDED_MODULES = [
     // Run-scoped set-aside stall decision and report section (pure): no
     // command() or agent() site; runner.js owns the reads and the throw.
     'set-aside.mjs',
+    // Doer streak attribution decisions (pure): the mismatch line, the
+    // verified-present eligibility and the engine-close command string; no
+    // command() or agent() site -- phases/develop.mjs issues the close.
+    'streak-attribution.mjs',
     // Verify carry-over (needs-external-evidence count, deferred verify ids,
     // verdict gate) (pure): no command() or agent() site; runner.js and
     // phases/integ-test.mjs own the reads, final-review.mjs the verdict gate.
     'verify-carry-over.mjs',
+    // Verify reopen guard (implicated-path rule, reopen records, commit-log
+    // parsing) (pure): builds the git log string but issues no command() or
+    // agent(); phases/integ-test.mjs and runner.js run the commands.
+    'verify-reopen-guard.mjs',
     'vcs-providers/azure-devops.mjs',
     'vcs-providers/bitbucket.mjs',
     'vcs-providers/dolt.mjs',

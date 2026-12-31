@@ -2454,14 +2454,19 @@ describe('apra-fleet-3swo.5.4: the consolidated degrade path is driven by the ta
             'Only an `inconclusive`-kind degrade makes an inconclusive record; the kind is the switch.'
         );
 
-        // And the asymmetry holds the other way: a schema/dispatch failure DID
-        // reach a running pass, so it still reports passed:false, never
-        // inconclusive.
-        for (const make of [schemaError, transportError]) {
-            const reached = await runSpentLadder(role, make);
-            assert.strictEqual(reached.outcome.inconclusive, null, 'A failure that reached the pass is not inconclusive.');
-            assert.strictEqual(reached.outcome.value.passed, false, 'It is a real, reportable failed pass.');
-        }
+        // A transport/dispatch failure DID reach a running pass, so it still
+        // reports passed:false, never inconclusive.
+        const reached = await runSpentLadder(role, transportError);
+        assert.strictEqual(reached.outcome.inconclusive, null, 'A failure that reached the pass is not inconclusive.');
+        assert.strictEqual(reached.outcome.value.passed, false, 'It is a real, reportable failed pass.');
+
+        // A schema-repair exhaustion produced no parseable verdict: it is
+        // inconclusive (class 'schema'), data-driven by inconclusiveClasses.
+        const schema = await runSpentLadder(role, schemaError);
+        assert.strictEqual(schema.outcome.inconclusive?.class, 'schema', 'A repair-exhausted report is no verdict.');
+        const schemaOff = await runSpentLadder(role, schemaError, spliceDegrade(role, { inconclusiveClasses: ['infra'] }));
+        assert.strictEqual(schemaOff.outcome.inconclusive, null, 'inconclusiveClasses is the switch for the schema class.');
+        assert.strictEqual(schemaOff.outcome.value.passed, false);
     });
 
     // --- the regression phase's CATCH-ALL variance --------------------------

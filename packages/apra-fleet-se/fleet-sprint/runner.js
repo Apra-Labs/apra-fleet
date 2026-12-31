@@ -176,7 +176,8 @@ import { runDevelopPhase, plannedDoerTiers } from './phases/develop.mjs';
 import { runReviewPhase, runReviewCatchUpPhase } from './phases/review.mjs';
 import { runDeployPhase, latestDeployFailure, formatDeployFailureReason, formatDeploySetAsideNotes, DEPLOY_RETRY_CYCLE_LIMIT, shouldRetryDeployInCycle, repeatedDeployFailureEnd } from './phases/deploy.mjs';
 import { collectSetAsideEntries, evaluateSetAsideStall, formatSetAsideStallMessage, stuckBehindSetAside, collectWaitEntries, closedWorkThisRun, stallSettlementSummary, buildSetAsideCarryOver, buildPlanRejectedCarryOver, formatCarryOverNotes } from './set-aside.mjs';
-import { NEEDS_EXTERNAL_EVIDENCE_CYCLE_LIMIT, recordInconclusiveVerifyCycle, stillOpenVerifyIdsForExit, syncDeferredVerifyIds, buildVerifyCarryOver, formatVerifyCarryOverNotes } from './verify-carry-over.mjs';
+import { openAtGoalLeafIds, isNoProgressCycle, isWaitingByDesign, noProgressReason, buildNoProgressCarryOver } from './no-progress.mjs';
+import { NEEDS_EXTERNAL_EVIDENCE_CYCLE_LIMIT, recordInconclusiveVerifyCycle, stillOpenVerifyIdsForExit, syncDeferredVerifyIds, buildVerifyCarryOver, formatVerifyCarryOverNotes, isReopenGuardEntry } from './verify-carry-over.mjs';
 // apra-fleet-3swo.6.8: the next two phase() boundaries -- the per-cycle Integ
 // Test and the Re-Review that Cycle Evaluation dispatches when the goal-
 // priority count already reads 0 but no review ran this cycle. Integ Test is
@@ -187,7 +188,10 @@ import { NEEDS_EXTERNAL_EVIDENCE_CYCLE_LIMIT, recordInconclusiveVerifyCycle, sti
 // `if (openAtGoal.length === 0 && !reviewedThisCycle)` branch and hands back
 // the same three the per-round Review does. See each module's header for where
 // its boundary is drawn and why the surrounding `if`/exit-gate stayed here.
-import { runIntegTestPhase, applyVerifyGapAccounting } from './phases/integ-test.mjs';
+import { runIntegTestPhase, applyVerifyGapAccounting, applyReopenedVerifyCloseGuard } from './phases/integ-test.mjs';
+// Reviewer-reopen records for the verify-close reopen guard (header of that
+// module states the implicated-path rule).
+import { recordReviewerReopen, resolvePendingReopenShas, exemptReviewerReopen, reopenGuardScopeReaders } from './verify-reopen-guard.mjs';
 import { runReReviewPhase } from './phases/re-review.mjs';
 // apra-fleet-3swo.6.6: the next two phase() boundaries -- the sprint's closing
 // Final Review and the once-per-sprint Regression Test. Final Review runs from
@@ -302,7 +306,7 @@ import {
 // not reimplemented there.
 import {
     isReviewerContractViolation, applyGuardedReopens,
-    parseIdWithReasonEntry, normalizeReviewerVerdict,
+    parseIdWithReasonEntry, normalizeReviewerVerdict, REOPEN_FIX_TITLE_PREFIX,
 } from './beads-transitions.mjs';
 // The verdict/newTask text surface: extractContestedBeadIds, SAFE_TEXT_RE,
 // normalizeTierToken and the pending-rejected-newTask resurfacing pipeline
@@ -3619,8 +3623,45 @@ async function runSprintCycle(context) {
     // just that the sprint stalled.
     const REOPEN_THRASH_LIMIT = 3;
     const reopenCounts = new Map();
-    function recordReopen(id) {
+    // Reviewer reopens with the commit the reviewer judged, for the verify
+    // close reopen guard (./verify-reopen-guard.mjs): id -> { sha, reason,
+    // site, ... }. Only a reopen carrying a reviewer finding (`info.site`) is
+    // recorded; the sha is read by resolveReopenShas() right after the review
+    // phase returns, before any later Develop round can commit.
+    const reopenRecords = new Map();
+    // Beads the reopen guard escalated to a NEEDS-DECISION (kept out of
+    // Integration Test while that decision holds them aside).
+    const reopenGuardDecisionIds = new Set();
+    // Beads whose reopen-guard decision the operator already answered: never
+    // asked again (see the guard call at Cycle Evaluation).
+    const reopenGuardAnsweredIds = new Set();
+    async function resolveReopenShas() {
+        if (![...reopenRecords.values()].some((r) => r && r.pending)) return;
+        const unresolved = await resolvePendingReopenShas(reopenRecords, async (member) => {
+            if (!member) return null;
+            const snap = await gitSync.branchSnapshot(member);
+            return snap ? snap.tip : null;
+        });
+        if (unresolved.length > 0) {
+            log(`WARN: Reopen guard could not read the reviewed commit for reopened bead(s) ${unresolved.join(', ')}; a later Integration Test close of them cannot be checked for new work.`);
+        }
+    }
+    function recordReopen(id, info = {}) {
         reopenCounts.set(id, (reopenCounts.get(id) ?? 0) + 1);
+        if (info && info.site) {
+            recordReviewerReopen(reopenRecords, id, {
+                reason: info.reason, site: info.site, cycle: info.cycle,
+                member: getMembersForRole(ROLE_REVIEWER)[0] ?? null,
+            });
+        }
+        // A reopened bead's earlier review covered a close that no longer
+        // stands: drop it from the review-scope ledger so a LATER close the
+        // sprint never reviewed in a round (e.g. a failed streak whose close
+        // landed late) is caught up exactly once more.
+        if (sprintState && sprintState.reviewedScopeIds instanceof Set) sprintState.reviewedScopeIds.delete(String(id));
+    }
+    function exemptReopen(id, why) {
+        exemptReviewerReopen(reopenRecords, id, why);
     }
     function thrashingBeadIds() {
         return [...reopenCounts.entries()]
@@ -3987,9 +4028,18 @@ async function runSprintCycle(context) {
     // (./beads-transitions.mjs belowGoalOnlyReopenIds): that verdict counts
     // as APPROVED for the exit decision. Reset per cycle with the verdict.
     let reviewBelowGoalOnlyIds = null;
+    // Ids this cycle's Re-Review reopened (reset per cycle).
+    let reReviewReopenedIds = [];
     // Run-scoped: below-goal reopen ids such a verdict skipped at the exit,
     // named as carry-over in the verdict notes and the run result.
     const belowGoalCarryOverIds = new Set();
+
+    // No-progress detection (./no-progress.mjs): the open at-goal leaf ids seen
+    // at the previous cycle's start, and whether that cycle ran any Develop
+    // round (so may have committed).
+    let previousCycleSnapshot = null;
+    let developRanThisCycle = false;
+    const goalMaxNum = Number(String(goalMax).replace(/^P/i, ''));
 
     // RUN-scoped and sticky -- deliberately NOT reset per cycle (see
     // ./red-build-integ-gate.mjs): true while the last review that genuinely
@@ -4110,6 +4160,7 @@ async function runSprintCycle(context) {
         lastReviewVerdict = null;
         reviewedThisCycle = false;
         reviewBelowGoalOnlyIds = null;
+        reReviewReopenedIds = [];
 
         // After the first cycle, re-ensure (non-destructively) that every
         // member is still on the sprint branch before this cycle's doers run.
@@ -4183,6 +4234,14 @@ async function runSprintCycle(context) {
         // From here the sprint has started work: a failure is no longer an
         // init failure (see markInitFailure / main()).
         context.sprintWorkStarted = true;
+        // apra-fleet-zrjl.1: remember the open at-goal set this cycle started
+        // with (after Route); the cycle's evaluation compares it with the end
+        // state to detect a no-progress cycle (./no-progress.mjs).
+        {
+            const scopeNow = beadsScope.scopedFromSnapshot(routeBeads);
+            previousCycleSnapshot = { openAtGoalIds: openAtGoalLeafIds(scopeNow, { goalMax: goalMaxNum, verifyIds: verifyEverIds }) };
+            developRanThisCycle = false;
+        }
 
         // =======================
         // 1. Planning Loop
@@ -4505,6 +4564,7 @@ async function runSprintCycle(context) {
         if (readyBeads.length === 0) {
             log('No ready beads to dispatch this cycle (may be blocked/in_progress work remaining) -- skipping Develop/Review loop for this cycle.');
         } else {
+        developRanThisCycle = true;
         // =======================
         // 3. Develop & Review Loop
         // =======================
@@ -4723,13 +4783,14 @@ async function runSprintCycle(context) {
                 devRounds, streakOutcomes, readyTitleById,
                 lastReviewVerdict, reviewedThisCycle, pendingRejectedNewTasks, lastBuildFailing,
                 belowGoalOnlySkippedIds: reviewBelowGoalOnlyIds,
-                dispatchReview, bdListScoped, goalMax, recordReopen,
+                dispatchReview, bdListScoped, goalMax, recordReopen, exemptReopen,
                 workedOnIds: workedOnBeadIds,
                 childIdAllocator, sprintMutexId,
                 computeChildFloor, createChildBeadWithAllocatedId,
                 trackRejectedNewTaskForResurfacing, clearResubmittedNewTask,
                 tierPolicy,
             }));
+            await resolveReopenShas();
 
             await updateDashboard();
 
@@ -4927,7 +4988,14 @@ async function runSprintCycle(context) {
                 verifySetForIntegTest, integTestRunnerDispatchCount, integTestRunnerSpend,
                 getMemberForRole, ensureUnattendedAuto, ensureDeployPermissions,
                 bdListScoped, fetchAllBeadsShared, updateDashboard,
-                excludedVerifyIds: new Set(needsEvidenceVerifyIds.keys()),
+                excludedVerifyIds: new Set([
+                    ...needsEvidenceVerifyIds.keys(),
+                    // Held by the verify reopen guard at the verify-gap cap:
+                    // a reopened-unchanged carry-over, or a NEEDS-DECISION
+                    // still set aside.
+                    ...[...deferredVerifyIds].filter(([, v]) => isReopenGuardEntry(v)).map(([id]) => id),
+                    ...[...reopenGuardDecisionIds].filter((id) => sprintState.doctorBlockedIds instanceof Map && sprintState.doctorBlockedIds.has(id)),
+                ]),
                 engineTeardown: engineTeardownThisCycle,
             }));
             if (integVerifyOutcome && Array.isArray(integVerifyOutcome.bugsFiled)) integBugsByCycle.set(cycle, integVerifyOutcome.bugsFiled);
@@ -5000,6 +5068,65 @@ async function runSprintCycle(context) {
                 parseBdJson, VERIFY_GAP_LIMIT,
             });
             integVerifyOutcome.gapParentIds = gapParentIds;
+            // The reopen guard (./verify-reopen-guard.mjs): a reviewer-reopened
+            // bead this dispatch closed again with no commit on a non-metadata
+            // path since the reopen is reopened here, BEFORE the closed list
+            // below is read, so it is never counted as verified. A refusal is
+            // a verdict, so it also resets the needs-external-evidence count.
+            // It runs even after an infra-inconclusive dispatch: a close the
+            // runner made before its envelope was lost is still a close.
+            {
+                // An answered reopen-guard decision is binding and is never
+                // asked again. The answer is free text the engine does not
+                // interpret, so the guard keeps checking the bead: an operator
+                // who accepts it closes it (no Integration Test close to
+                // refuse); a later refusal on unchanged code goes straight to
+                // the reopened-unchanged carry-over instead of a new decision.
+                for (const id of [...reopenGuardDecisionIds]) {
+                    if (sprintState.doctorBlockedIds instanceof Map && sprintState.doctorBlockedIds.has(id)) continue;
+                    reopenGuardDecisionIds.delete(id);
+                    reopenGuardAnsweredIds.add(id);
+                }
+                const guard = await applyReopenedVerifyCloseGuard({
+                    log, command, cycle, backlogMember,
+                    integMember: getMemberForRole('integ-test-runner'),
+                    dispatchedIds: integVerifyOutcome.dispatchedIds,
+                    reopenRecords, verifyGapCounts, integFailures, deferredVerifyIds,
+                    parseBdJson, VERIFY_GAP_LIMIT,
+                    answeredIds: reopenGuardAnsweredIds,
+                    ...reopenGuardScopeReaders({
+                        bdListScoped, workedOnIds: workedOnBeadIds,
+                        liveEvidenceLabel: LIVE_EVIDENCE_LABEL, fixTitlePrefix: REOPEN_FIX_TITLE_PREFIX,
+                    }),
+                    raiseDecision: decisionWait ? async ({ id, record, gapCount }) => {
+                        const scopeBeads = await bdListScoped('');
+                        const recorded = await gitSync.withOpenSyncBracket(() => recordPendingDecision({
+                            sprintState,
+                            decision: {
+                                beadId: id,
+                                question:
+                                    `A reviewer reopened ${id} at commit ${record.sha}${record.site ? ` (${record.site})` : ''}, and Integration Test ` +
+                                    `has closed it again ${gapCount} time(s) with no commit since then on any non-metadata path, so the engine ` +
+                                    `refused each close. Reviewer finding: ${record.reason || '(none recorded)'}. How should this bead proceed?`,
+                                options: [
+                                    { id: 'a', text: 'The reviewer finding stands: keep the bead open for new implementation work (file or reopen the fix task) before it is verified again.' },
+                                    { id: 'b', text: 'The finding is resolved without a code change: close the bead yourself, citing the evidence, and the engine leaves it closed.' },
+                                ],
+                                recommendation: 'a, because the build the reviewer rejected has not changed on any non-metadata path.',
+                            },
+                            raisedBy: 'the verify reopen guard', cycle, round: null,
+                            command, member: backlogMember, scopeBeads, log,
+                        }));
+                        if (recorded) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
+                        return recorded;
+                    } : null,
+                });
+                for (const e of guard.escalated) if (e.via === 'decision') reopenGuardDecisionIds.add(e.id);
+                if (guard.refusedIds.length > 0) {
+                    integVerifyOutcome.gapParentIds = [...new Set([...integVerifyOutcome.gapParentIds, ...guard.refusedIds])];
+                    await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
+                }
+            }
         }
         // A decomposed parent (any bead that is itself someone's --parent,
         // including a childful --issue target) is excluded here the same way
@@ -5182,6 +5309,48 @@ async function runSprintCycle(context) {
             break;
         }
 
+        // apra-fleet-zrjl.1: no-progress cycle. The cycle started with the open
+        // at-goal set in `previousCycleSnapshot` and, with the state now fresh,
+        // can neither develop (no Develop round ran, nothing ready), nor
+        // verify (no verify-routed bead was eligible for Integration Test),
+        // and changed nothing in scope. The next cycle would start from this
+        // very state, so end the loop here with a typed carry-over instead of
+        // repeating Plan/Review/Integ. Evaluated before the stall detector
+        // below so the run ends with Final Review rather than an abort. Not
+        // while a failed deploy is being re-attempted or an operator decision
+        // is pending or answered but not yet applied (an answer is applied at
+        // the next Develop round and releases its beads): those cycles wait
+        // by design.
+        {
+            const waitingByDesign = isWaitingByDesign({
+                lastDeployFailure, pendingDecisionCount: collectPendingDecisions(sprintState).length, decisionWait,
+            });
+            const eligibleVerifyIds = verifySetThisCycle.filter((id) => !needsEvidenceVerifyIds.has(id) && !deferredVerifyIds.has(id));
+            const currentSnapshot = { openAtGoalIds: openAtGoal.map((b) => String(b.id)).sort() };
+            const unverifiedVerifyIds = stillOpenVerifyIdsForExit({
+                verifyEverIds, closedIds: closedIdsNow, needsEvidence: needsEvidenceVerifyIds, deferred: deferredVerifyIds,
+            });
+            const noProgress = !waitingByDesign && await isNoProgressCycle({
+                cycle, previous: previousCycleSnapshot, current: currentSnapshot,
+                developRanLastCycle: developRanThisCycle, eligibleVerifyIds, unverifiedVerifyIds,
+                readyAtGoalCount: async () => (await dispatchableReadyLeafBeads())
+                    .filter((b) => targetIssueSet.has(b.id) || !b.issue_type || b.issue_type === 'task').length,
+            });
+            if (noProgress) {
+                const scopeNow = await bdListScoped('--json');
+                const rowById = new Map(scopeNow.map((b) => [String(b.id), b]));
+                const blockingIds = [...new Set([...currentSnapshot.openAtGoalIds, ...unverifiedVerifyIds])].sort();
+                const reasons = {};
+                for (const id of blockingIds) reasons[id] = noProgressReason(rowById.get(id) || { id }, scopeNow, { verifyRouted: verifyEverIds.has(id) });
+                carryOverExit = buildNoProgressCarryOver({
+                    cycle, blockingIds, reasons, atGoalIds: blockingIds, closedIds: closedWorkThisRun({ workedOnIds: workedOnBeadIds, verifyEverIds, closedIds: closedIdsNow }),
+                });
+                log(`Cycle ${cycle}: ${formatCarryOverNotes(carryOverExit)} Exiting cycle loop to Finalization; the sprint verdict will be FAIL.`);
+                endGroup();
+                break;
+            }
+        }
+
         // apra-fleet-b4g.102.1: a cycle spent re-attempting a failed deploy
         // after the work itself was already satisfied is not a stall -- it is
         // bounded separately (DEPLOY_RETRY_CYCLE_LIMIT and maxCycles) by the
@@ -5318,7 +5487,10 @@ async function runSprintCycle(context) {
         // CURRENT state here, before ever deciding to exit -- rather than either
         // silently exiting on a stale verdict nothing this cycle backs, or
         // looping forever with no way to confirm completion.
-        if (openAtGoal.length === 0 && !reviewedThisCycle) {
+        // A verdict never stands for a tip it did not see: commits pushed by a
+        // failed streak that no Review covered (sprintState.unreviewedTipMove)
+        // make the cycle count as unreviewed here too.
+        if (openAtGoal.length === 0 && (!reviewedThisCycle || sprintState.unreviewedTipMove)) {
             // The phase body lives in ./phases/re-review.mjs
             // (apra-fleet-3swo.6.8), which receives its state explicitly
             // instead of closing over runSprintCycle's locals. The `if` above
@@ -5327,7 +5499,7 @@ async function runSprintCycle(context) {
             // Cycle Evaluation, not to this phase. rejectedNewTasks is pushed
             // to in place exactly as the closure did; the three genuinely
             // reassigned values come back.
-            ({ lastReviewVerdict, reviewedThisCycle, pendingRejectedNewTasks, lastBuildFailing, belowGoalOnlySkippedIds: reviewBelowGoalOnlyIds } = await runReReviewPhase({
+            ({ lastReviewVerdict, reviewedThisCycle, pendingRejectedNewTasks, lastBuildFailing, belowGoalOnlySkippedIds: reviewBelowGoalOnlyIds, reopenedIds: reReviewReopenedIds } = await runReReviewPhase({
                 phase, log, command,
                 cycle, validated, targetIssues, backlogMember,
                 gitSync, sprintState,
@@ -5340,6 +5512,8 @@ async function runSprintCycle(context) {
                 computeChildFloor, createChildBeadWithAllocatedId,
                 trackRejectedNewTaskForResurfacing, clearResubmittedNewTask,
             }));
+            await resolveReopenShas();
+            sprintState.unreviewedTipMove = false;
         }
 
         // apra-fleet-jfo.2: verify-routed beads are decomposed parents, so
@@ -5403,7 +5577,8 @@ async function runSprintCycle(context) {
         // another cycle while the budget allows; otherwise exit to the finish
         // phases, where Final Review forces a FAIL that names the failure. A
         // sprint with no deploy.md never sets lastDeployFailure.
-        const rootsAllClosed = targetIssues.length > 0 && targetIssues.every((id) => closedIdsNow.has(id));
+        // closedIdsNow predates this cycle's Re-Review: a root it reopened is open now.
+        const rootsAllClosed = targetIssues.length > 0 && targetIssues.every((id) => closedIdsNow.has(id) && !reReviewReopenedIds.includes(id));
         // A CHANGES_NEEDED whose only reopenIds were skipped as below goal
         // (nothing in-goal left behind) is APPROVED for this decision: the
         // next cycle could only repeat it until a stall.
@@ -5548,7 +5723,7 @@ async function runSprintCycle(context) {
             budget,
             dispatchReview, bdListScoped, goalMax,
             workedOnIds: workedOnBeadIds,
-            recordReopen,
+            recordReopen, exemptReopen,
             childIdAllocator, sprintMutexId,
             computeChildFloor, createChildBeadWithAllocatedId,
             trackRejectedNewTaskForResurfacing, clearResubmittedNewTask,

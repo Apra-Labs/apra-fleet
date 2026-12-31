@@ -49,7 +49,15 @@ import { unmetPrerequisites } from './beads-scope.mjs';
  * none of its beads (phases/develop.mjs): re-dispatching it would only repeat
  * the same answer, so it is set aside after one round and carried over.
  */
+import { NO_PROGRESS_CARRY_OVER_EXIT, formatNoProgressNotes } from './no-progress.mjs';
+
 export const VERIFY_NO_CHANGE_KIND = 'verify-no-change';
+/**
+ * Set-aside kind of a bead whose doer streak hit max_total_time on two rounds:
+ * the first timeout re-dispatches it once with changed input (escalated tier,
+ * the timeout named in the prompt); a second one sets it aside for the run.
+ */
+export const REPEATED_TIMEOUT_KIND = 'repeated-timeout';
 /** The streak outcome failureReason recorded for such a streak. */
 export const VERIFY_NO_CHANGE_REASON = 'verify-no-change';
 
@@ -338,6 +346,7 @@ export function buildPlanRejectedCarryOver({ where, cycle, planningRounds = null
  * @returns {string}
  */
 export function formatCarryOverNotes(carryOver) {
+    if (carryOver.reason === NO_PROGRESS_CARRY_OVER_EXIT) return formatNoProgressNotes(carryOver);
     const items = carryOver.entries.map((e) => `${e.id} -- ${e.reason}`).join('; ');
     if (carryOver.reason === PLAN_REJECTED_CARRY_OVER_EXIT) {
         return `Carried over (${carryOver.where}): the plan-reviewer did not approve the plan after ` +
@@ -429,6 +438,7 @@ export function cannotCloseThisRun({ scopeBeads = [], doctorBlockedIds = new Map
         out.set(String(id), kind === 'needs-decision' ? 'set aside, awaiting an operator decision'
             : kind === 'dependent' ? `set aside, a dependent of ${(e && e.blockedBy) || 'a BLOCKED bead'}`
                 : kind === VERIFY_NO_CHANGE_KIND ? 'set aside, doer returned VERIFY with no change'
+                    : kind === REPEATED_TIMEOUT_KIND ? 'set aside, doer timed out (max_total_time) twice'
                     : 'set aside, reported BLOCKED');
     }
     const perm = permissionBlockedIds instanceof Map ? permissionBlockedIds : new Map();

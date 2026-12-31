@@ -62,6 +62,7 @@ import { getTerminalRunStatePath, getRunningRunStatePath } from '@apralabs/apra-
 import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/debounced-writer';
 import { withTimestamps } from './log-timestamp.mjs';
 import { HISTORY_EVENTS } from './history.mjs';
+import { terminalTotals } from './sprint-summary.mjs';
 import { stopResultFromState } from './stop-child.mjs';
 
 /** The six statuses the classifier may return. */
@@ -483,7 +484,9 @@ export function defaultRecordFinished({ sprintId, state, logger, history }) {
         const warnings = rs && Array.isArray(rs.warnings) ? rs.warnings : [];
         // The run's human-readable name (state.args.name, from --sprint-name).
         const name = state && typeof state === 'object' && state.args && typeof state.args.name === 'string' && state.args.name ? state.args.name : null;
-        const result = history.record({ sprintId, event: HISTORY_EVENTS.FINISHED, terminalReason, verdict, resultStatus, warnings, ...(name ? { name } : {}) });
+        // The run's cost/tokens, so they survive the terminal state file.
+        const totals = terminalTotals(state);
+        const result = history.record({ sprintId, event: HISTORY_EVENTS.FINISHED, terminalReason, verdict, resultStatus, warnings, ...(name ? { name } : {}), ...(totals ? { cost: totals.cost, tokens: totals.tokens } : {}) });
         // history.record() is async; a rejection must never take the
         // classifier down with it (same discipline as recordTerminalError
         // below), so it is observed but not awaited by the caller.

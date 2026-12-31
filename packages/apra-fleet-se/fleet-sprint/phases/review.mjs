@@ -111,6 +111,13 @@ export function reviewScopeBeadIds(streakOutcomes) {
     return [...seen];
 }
 
+/** The last branch tip an outcome of the round recorded, or null. */
+export function latestOutcomeTip(streakOutcomes) {
+    let tip = null;
+    for (const o of streakOutcomes || []) if (o && typeof o.tip === 'string' && o.tip) tip = o.tip;
+    return tip;
+}
+
 /**
  * Adds `ids` to the sprint's review-scope ledger (sprintState.reviewedScopeIds,
  * see ../sprint-state.mjs), creating it when a caller's sprint state predates
@@ -217,6 +224,9 @@ export async function runReviewPhase({
     // one of them is applied, not deferred (see isDeferredScopeReopen).
     workedOnIds,
     recordReopen,
+    // (id, why) => marks a recorded reviewer reopen exempt from the verify
+    // reopen guard (../verify-reopen-guard.mjs exemptReviewerReopen).
+    exemptReopen = null,
     childIdAllocator,
     sprintMutexId,
     computeChildFloor,
@@ -240,12 +250,17 @@ export async function runReviewPhase({
     // Review scope = every bead the engine's own read-back confirmed
     // closed AND published (see reviewScopeBeadIds), including beads a
     // failed or BLOCKED streak closed before it stopped.
-    const assignedBeadIds = reviewScopeBeadIds(streakOutcomes)
-        .slice().sort((a, b) => {
-            const ta = readyTitleById.get(a) || a;
-            const tb = readyTitleById.get(b) || b;
-            return ta.localeCompare(tb) || a.localeCompare(b);
-        });
+    const byTitle = (a, b) => {
+        const ta = readyTitleById.get(a) || a;
+        const tb = readyTitleById.get(b) || b;
+        return ta.localeCompare(tb) || a.localeCompare(b);
+    };
+    // A round that closed nothing skips Review, as before, even when a failed
+    // streak pushed commits: its bead stays open and is reviewed once a later
+    // round closes it. A tip no review saw is flagged
+    // (sprintState.unreviewedTipMove) so Cycle Evaluation never exits on a
+    // verdict that did not see it.
+    const assignedBeadIds = reviewScopeBeadIds(streakOutcomes).slice().sort(byTitle);
     const acceptanceCriteriaJson = assignedBeadIds.length > 0
         ? await command(`bd show ${assignedBeadIds.join(' ')} --json`, { member_name: backlogMember, silent: true })
         : '[]';
@@ -303,7 +318,14 @@ export async function runReviewPhase({
     lastReviewVerdict = verdict.verdict;
     // The last Review/Re-Review verdict and notes of the run (kept across
     // cycles, unlike lastReviewVerdict): a stall abort names it.
-    if (sprintState) sprintState.lastReview = { verdict: verdict.verdict, notes: typeof verdict.notes === 'string' ? verdict.notes : '', site: 'Review', cycle };
+    // The verdict record names the tip it reviewed (the checkout tip a doer
+    // outcome of this round recorded); a tip no review covered is cleared
+    // from the unreviewed flag Cycle Evaluation reads.
+    if (sprintState) {
+        const reviewedTip = latestOutcomeTip(streakOutcomes);
+        sprintState.lastReview = { verdict: verdict.verdict, notes: typeof verdict.notes === 'string' ? verdict.notes : '', site: 'Review', cycle, ...(reviewedTip ? { tip: reviewedTip } : {}) };
+        sprintState.unreviewedTipMove = false;
+    }
     recordReview(sprintState, cycle, 'Review', verdict);
     // Sticky red-build flag (../red-build-integ-gate.mjs): gates the
     // Integration Test dispatch until a later review reports the build green.
@@ -347,8 +369,9 @@ export async function runReviewPhase({
         onReopened: ({ id }) => {
             recordReopenApplied(sprintState, { id, reason: reasonOf(id) },
                 { site: reviewLabel, cycle, logPrefix: 'Reviewer reopened', log });
-            // Track per-bead reopen counts for reopen-thrash detection.
-            recordReopen(id);
+            // Track per-bead reopen counts for reopen-thrash detection, and
+            // the reviewer finding for the verify-close reopen guard.
+            recordReopen(id, { reason: reasonOf(id) || verdict.notes, site: reviewLabel, cycle });
             // Per-bead feedback routing: only beads named in reopenIds
             // carry this round's feedback into the next round's doer
             // prompt -- never a blanket broadcast.
@@ -413,6 +436,9 @@ export async function runReviewPhase({
         replanIds: verdict.replanIds, reopenedIds, replannedThisCycle, cycle, log,
     })) {
         replanIds.add(id);
+        // Its criteria go back to the planner: no commit on it is expected
+        // to answer the reopen, so the verify reopen guard does not apply.
+        if (typeof exemptReopen === 'function') exemptReopen(id, 'its acceptance criteria went back to the planner (replan)');
     }
     // newTasks that landed at an in-goal priority -- one of these (or a
     // surviving reopen) is what keeps a red branch from being left with no
@@ -568,7 +594,7 @@ export async function runReviewCatchUpPhase({
     rejectedNewTasks,
     lastReviewVerdict, pendingRejectedNewTasks, lastBuildFailing = false,
     budget,
-    dispatchReview, bdListScoped, goalMax, workedOnIds, recordReopen,
+    dispatchReview, bdListScoped, goalMax, workedOnIds, recordReopen, exemptReopen = null,
     childIdAllocator, sprintMutexId,
     computeChildFloor, createChildBeadWithAllocatedId,
     trackRejectedNewTaskForResurfacing, clearResubmittedNewTask,
@@ -597,7 +623,7 @@ export async function runReviewCatchUpPhase({
                 streakOutcomes: [{ beadIds: catchUpIds, closedIds: catchUpIds }],
                 readyTitleById: titleById,
                 lastReviewVerdict, reviewedThisCycle: false, pendingRejectedNewTasks, lastBuildFailing,
-                dispatchReview, bdListScoped, goalMax, workedOnIds, recordReopen,
+                dispatchReview, bdListScoped, goalMax, workedOnIds, recordReopen, exemptReopen,
                 childIdAllocator, sprintMutexId,
                 computeChildFloor, createChildBeadWithAllocatedId,
                 trackRejectedNewTaskForResurfacing, clearResubmittedNewTask,

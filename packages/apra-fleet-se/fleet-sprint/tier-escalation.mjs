@@ -40,6 +40,7 @@ const TIER_RANK = Object.freeze({ cheap: 0, standard: 1, premium: 2 });
 export const ESCALATION_REASONS = Object.freeze({
     REOPEN: 'reviewer reopen',
     VERIFY_FAILURE: 'verify failure',
+    DOER_TIMEOUT: 'doer timeout',
 });
 
 /** The doer outcome failureReason that marks a verify failure (see header). */

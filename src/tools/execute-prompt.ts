@@ -27,6 +27,7 @@ import { resolveTilde } from './execute-command.js';
 import { setStoredPid, clearStoredPidIf } from '../utils/agent-helpers.js';
 import { tryKillPid, killMemberPid, isPidAlive } from '../utils/pid-helpers.js';
 import { noteDispatchPid } from '../utils/dispatch-pid-hook.js';
+import { clearTreeKills, collectTreeKills } from '../utils/tree-kill-tracker.js';
 import { watchCaller } from '../services/mcp-client-cancel.js';
 import { markDetached, finishDetached, runningDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
 import { recoverOrphanedDispatch, probeRemoteProcess } from '../services/orphan-recovery.js';
@@ -160,6 +161,11 @@ export interface ExecutePromptStructured {
    *  safety classifier or deny rule -- never grant it), or any Claude refusal
    *  when fail_on_permission_denial was not set. A warning, not a failure. */
   permissionWarning?: PermissionDenial;
+  /** Present on a failure whose dispatch was stopped by a process-tree kill
+   *  (max_total_time, stalled, agent_never_started, dispatch_failed after a
+   *  timeout or cancel) when that kill left processes of the agent's tree
+   *  alive on the member: their pids. Absent when the whole tree went down. */
+  reapSurvivors?: number[];
   /** false on a failure where no prompt reached the member: an early
    *  rejection, a max_total_time that ran out of budget during setup, or a
    *  stop, cancel or stall before the first launch. Absent on every result
@@ -361,6 +367,10 @@ export function formatPromptFailureTail(result: Pick<SSHExecResult, 'code' | 'st
 /** GitHub #563: max_total_s time held back from every attempt for prompt-file
  *  cleanup and the response (see cleanupReserveMs in executePrompt). */
 export const EXECUTE_PROMPT_CLEANUP_RESERVE_MS = 5000;
+
+/** Longest a failed dispatch waits for its process-tree kill to report
+ *  survivors (apra-fleet-lqdz.9) -- inside the cleanup reserve. */
+export const REAP_COLLECT_CAP_MS = 4000;
 
 const SERVER_RETRY_DELAY_MS = 5000;
 
@@ -2025,6 +2035,9 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     refuseIfEnded();
     // Kill any leftover session from a previous (possibly zombie) execute_prompt call
     await tryKillPid(agent, strategy, cmds);
+    // Tree-kill outcomes reported on this dispatch's result are only its own
+    // (apra-fleet-lqdz.9): drop that leftover kill's and any earlier ones.
+    clearTreeKills(agent.id);
 
     // Again after the await: the prompt file is shared with a newer run.
     refuseIfEnded();
@@ -2166,7 +2179,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     tap.attempt = { agent, providerName: provider.name, sessionId };
     // The member's git credential helpers reach every git the LLM session
     // starts through the dispatch environment (src/services/vcs-git-env.ts).
-    return strategy.execCommand(vcsGitEnvPrefix(agent) + staged.prefix + cmd, attemptTimeoutMs, attemptMaxTotalMs, onPidCaptured, dispatchSignal);
+    return strategy.execCommand(vcsGitEnvPrefix(agent) + staged.prefix + cmd, attemptTimeoutMs, attemptMaxTotalMs, onPidCaptured, dispatchSignal, { llmDispatch: true });
   };
   const isMaxTotalKill = (err: unknown): boolean => {
     const msg = (err as { message?: unknown })?.message;
@@ -2919,6 +2932,16 @@ session: ${repliedSid}`;
       _epError = err.message;
       throw err; // the outer catch builds the result
     }
+    // apra-fleet-lqdz.9: a timeout / max_total_s / stall / cancel kill took
+    // the agent's whole process tree down on the member; any pid it left
+    // alive is reported in the typed result (reapSurvivors), never dropped.
+    // Capped under EXECUTE_PROMPT_CLEANUP_RESERVE_MS: a kill still running
+    // then goes unreported rather than delaying the result past the budget.
+    const survivors = await collectTreeKills(agent.id, REAP_COLLECT_CAP_MS);
+    const reap = survivors && survivors.length > 0 ? { reapSurvivors: survivors } : {};
+    const reapNote = survivors && survivors.length > 0
+      ? ` WARNING: the process-tree kill left pid ${survivors.join(', ')} alive on the member.`
+      : '';
     // apra-fleet-3c9.1: a confirmed stall aborted the in-flight execCommand (and
     // NOT the MCP client). Surface it as a typed 'stalled' error so the dispatch
     // settles here -- well under the client hard timeout -- instead of being
@@ -2926,28 +2949,29 @@ session: ${repliedSid}`;
     if (stallAbortController.signal.aborted && !cancelSignal?.aborted && (stallReason as StallReason) === 'agent_never_started') {
       _epError = 'dispatch aborted: agent never started (session log never appeared)';
       return {
-        text: `[FAIL] execute_prompt on "${agent.friendlyName}" was aborted: the agent never started -- its session log never appeared at the expected path within the inactivity threshold (timeout_s). Its process was killed and the dispatch cancelled.`,
-        structuredContent: { isError: true, reason: 'agent_never_started' },
+        text: `[FAIL] execute_prompt on "${agent.friendlyName}" was aborted: the agent never started -- its session log never appeared at the expected path within the inactivity threshold (timeout_s). Its process was killed and the dispatch cancelled.${reapNote}`,
+        structuredContent: { isError: true, reason: 'agent_never_started', ...reap },
       };
     }
     if (stallAbortController.signal.aborted && !cancelSignal?.aborted) {
       _epError = 'dispatch aborted by confirmed stall';
       return {
-        text: `[FAIL] execute_prompt on "${agent.friendlyName}" was aborted after a confirmed stall -- the remote turn made no progress for the stall threshold, its process was killed, and the in-flight dispatch was cancelled immediately rather than waiting out the client timeout.`,
-        structuredContent: { isError: true, reason: 'stalled' },
+        text: `[FAIL] execute_prompt on "${agent.friendlyName}" was aborted after a confirmed stall -- the remote turn made no progress for the stall threshold, its process was killed, and the in-flight dispatch was cancelled immediately rather than waiting out the client timeout.${reapNote}`,
+        structuredContent: { isError: true, reason: 'stalled', ...reap },
       };
     }
     // GitHub #563: the shared max_total_s ceiling fired -- a typed error.
     if (isMaxTotalKill(err)) {
       _epError = err.message;
-      return maxTotalTimeResult();
+      const r = maxTotalTimeResult();
+      return { text: r.text + reapNote, structuredContent: { ...r.structuredContent, ...reap } };
     }
     // Only mark offline for genuine SSH/network connection failures, not for cancellations
     _epOffline = !!(err.message && /ssh|network|econnrefused|ehostunreach|connection timed out/i.test(err.message));
     _epError = err.message;
     return {
-      text: `[FAIL] Failed to execute prompt on "${agent.friendlyName}": ${err.message}`,
-      structuredContent: { isError: true, reason: 'dispatch_failed' },
+      text: `[FAIL] Failed to execute prompt on "${agent.friendlyName}": ${err.message}${reapNote}`,
+      structuredContent: { isError: true, reason: 'dispatch_failed', ...reap },
     };
   } finally {
     caller.detach();

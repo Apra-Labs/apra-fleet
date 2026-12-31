@@ -8,6 +8,7 @@ import { writeStatusline } from '../src/services/statusline.js';
 import { isKnownSession } from '../src/services/known-sessions.js';
 import { serverVersion } from '../src/version.js';
 import type { SSHExecResult } from '../src/types.js';
+import { TRY_KILL_PID_TIMEOUT_MS } from '../src/utils/pid-helpers.js';
 
 vi.mock('../src/services/statusline.js', () => ({
   writeStatusline: vi.fn(),
@@ -90,7 +91,7 @@ describe('stop_prompt (T8)', () => {
     expect(result).toContain('name-lookup-member');
   });
 
-  it('kill command uses 5000ms timeout', async () => {
+  it('kill command uses the short tree-kill timeout (TRY_KILL_PID_TIMEOUT_MS)', async () => {
     const member = makeTestAgent({ friendlyName: 'kill-timeout-member' });
     memberId = member.id;
     addAgent(member);
@@ -100,7 +101,7 @@ describe('stop_prompt (T8)', () => {
 
     await stopPrompt({ member_id: memberId });
 
-    expect(mockExecCommand.mock.calls[0][1]).toBe(5000);
+    expect(mockExecCommand.mock.calls[0][1]).toBe(TRY_KILL_PID_TIMEOUT_MS);
   });
 });
 

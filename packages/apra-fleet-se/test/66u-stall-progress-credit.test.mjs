@@ -261,10 +261,22 @@ test('mock sprint: a genuine stall for an unrelated reason, after a real earlier
             },
         });
 
-        check(stalled.error instanceof StalledSprintError, `Expected a genuine StalledSprintError from the permanently-blocked sibling task, got: ${stalled.error ? stalled.error.constructor.name + ': ' + stalled.error.message : 'no error'}`);
+        // The permanently-blocked sibling can never move and nothing else can
+        // progress: the run ends at the first no-progress cycle with a typed
+        // carry-over (apra-fleet-zrjl.1) naming it, instead of burning cycles
+        // until the stall abort. Either way the cause is the sibling, and the
+        // verifier (which genuinely closed the sub-target) is never blamed.
+        check(!stalled.error, `Expected the run to finish with a no-progress carry-over, got: ${stalled.error ? stalled.error.constructor.name + ': ' + stalled.error.message : 'none'}`);
+        check(stalled.result && stalled.result.exitReason === 'no-progress', `Expected exitReason no-progress, got ${JSON.stringify(stalled.result && stalled.result.exitReason)}`);
+        const blockedTaskId = stalled.tasks.find((t) => t.title === 'Task: permanently blocked').id;
         check(
-            !/the verifier may be failing/.test(stalled.error.message),
-            `Expected the abort message to NOT blame the verifier (the sub-target it verified was genuinely closed earlier; the stall's real cause is the permanently-blocked sibling task) -- got: ${stalled.error.message}`
+            (stalled.result.carryOver || []).some((e) => e.id === blockedTaskId),
+            `Expected the permanently-blocked sibling ${blockedTaskId} named in the carry-over, got ${JSON.stringify(stalled.result.carryOver)}`
+        );
+        check(stalled.result.verdict === 'FAIL', `Expected verdict FAIL, got ${stalled.result.verdict}`);
+        check(
+            !/the verifier may be failing/.test(stalled.result.notes || ''),
+            `Expected the verdict notes to NOT blame the verifier -- got: ${stalled.result.notes}`
         );
         const subTarget = stalled.finalBeadsById.get(subTargetId);
         check(subTarget && subTarget.status === 'closed', `Expected the verify-routed sub-target to be closed in final bd state (proving the earlier real verify-closure genuinely happened), got status=${subTarget ? subTarget.status : 'MISSING'}`);

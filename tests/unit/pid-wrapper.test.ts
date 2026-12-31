@@ -103,34 +103,44 @@ describe('pidWrapUnix execution', () => {
 describe('LinuxCommands.killPid', () => {
   const cmds = new LinuxCommands();
 
-  it('kills the given PID', () => {
-    // The recursive tree-killer indirects through "$1" rather than
-    // interpolating the literal pid into the `kill -9` call; the literal
-    // pid instead appears at the top-level `_fleet_kill_tree <pid>` call site.
+  it('walks the tree from the given PID', () => {
     const out = cmds.killPid(1234);
     expect(out).toContain('_fleet_kill_tree 1234');
-    expect(out).toContain('kill -9 "$1"');
-  });
-
-  it('works for PID 1', () => {
-    const out = cmds.killPid(1);
-    expect(out).toContain('_fleet_kill_tree 1');
-    expect(out).toContain('kill -9 "$1"');
-  });
-
-  it('recurses into descendants via pgrep -P before killing the pid', () => {
-    const out = cmds.killPid(1234);
     expect(out).toContain('pgrep -P "$1"');
-    const treeIdx = out.indexOf('_fleet_kill_tree "$_fleet_child"');
-    const killIdx = out.lastIndexOf('kill -9 "$1"');
-    expect(treeIdx).toBeGreaterThanOrEqual(0);
-    expect(killIdx).toBeGreaterThan(treeIdx);
   });
 
-  it('is best-effort -- never throws even if the tree is already gone', () => {
+  it('never walks or signals PID 1 or 0', () => {
+    expect(cmds.killPid(1)).toContain('[ 1 -gt 1 ] && _fleet_kill_tree 1');
+    expect(cmds.killPid(1)).toContain('[ "$_fk_x" -gt 1 ]');
+  });
+
+  it('signals the process groups of the tree, never its own or its parent\'s group', () => {
     const out = cmds.killPid(1234);
+    expect(out).toContain('ps -o pgid= -p $$');
+    expect(out).toContain('ps -o pgid= -p $PPID');
+    expect(out).toContain('[ "$_fk_x" != "$_fk_me" ] && [ "$_fk_x" != "$_fk_up" ]');
+    expect(out).toContain('kill -s "$1" -- "-$_fk_x"');
+  });
+
+  it('sends TERM first and KILL only to what is left after the grace period', () => {
+    const out = cmds.killPid(1234);
+    const termIdx = out.indexOf('_fk_sig TERM; _fk_wait 20');
+    const killIdx = out.indexOf('if [ -n "$_fk_l" ]; then _fk_sig KILL');
+    expect(termIdx).toBeGreaterThanOrEqual(0);
+    expect(killIdx).toBeGreaterThan(termIdx);
+  });
+
+  it('reports the survivors and is best-effort -- never a non-zero exit', () => {
+    const out = cmds.killPid(1234);
+    expect(out).toContain("printf 'FLEET_KILL_SURVIVORS:%s\\n'");
     expect(out).toContain('2>/dev/null');
     expect(out.trim().endsWith('; true')).toBe(true);
+  });
+
+  it('takes pids only -- no name-based kill', () => {
+    const out = cmds.killPid(1234);
+    expect(out).not.toMatch(/\b(pkill|killall)\b/);
+    expect(out).not.toMatch(/pgrep\s+(-f|-x|-l)/);
   });
 
   it.skipIf(process.platform === 'win32')('terminates a backgrounded descendant, not just the top-level pid', async () => {
@@ -190,13 +200,28 @@ describe('LinuxCommands.killPid', () => {
 
 describe('WindowsCommands.killPid', () => {
   const cmds = new WindowsCommands();
+  const decode = (cmd: string): string => {
+    const m = /^powershell -EncodedCommand (\S+)$/.exec(cmd);
+    expect(m).not.toBeNull();
+    return Buffer.from(m![1], 'base64').toString('utf16le');
+  };
 
-  it('returns taskkill command with force and tree flags', () => {
-    expect(cmds.killPid(5678)).toBe('taskkill /F /T /PID 5678');
+  it('is a PowerShell -EncodedCommand (runs from any member shell)', () => {
+    expect(cmds.killPid(5678)).toMatch(/^powershell -EncodedCommand [A-Za-z0-9+/=]+$/);
   });
 
-  it('includes /T to terminate child processes', () => {
-    expect(cmds.killPid(100)).toContain('/T');
+  it('runs taskkill /F /T on the root pid, then /F on each snapshotted descendant', () => {
+    const script = decode(cmds.killPid(5678));
+    expect(script).toContain('$fkRoot = 5678');
+    expect(script).toContain('& taskkill.exe /F /T /PID $fkRoot');
+    expect(script).toContain('& taskkill.exe /F /PID $c');
+    expect(script).toContain('ParentProcessId');
+  });
+
+  it('reports survivors and takes pids only -- no name-based kill', () => {
+    const script = decode(cmds.killPid(5678));
+    expect(script).toContain("'FLEET_KILL_SURVIVORS:'");
+    expect(script).not.toMatch(/\/IM\b|Stop-Process\s+-Name|taskkill[^;]*\/FI/i);
   });
 });
 

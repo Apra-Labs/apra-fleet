@@ -26,6 +26,11 @@ export const FLEET_ENV_MARKER = 'apra-fleet-managed';
  */
 export const FLEET_TASK_PROMPT_FILE = '.fleet-task.md';
 
+/** Marker line a process-tree kill (killPid) prints with the pids it left
+ *  alive, space-separated (empty when the whole tree is gone). Parsed by
+ *  parseKillSurvivors in src/utils/tree-kill-tracker.ts. */
+export const FLEET_KILL_SURVIVORS_MARKER = 'FLEET_KILL_SURVIVORS:';
+
 export interface UnsetEnvOptions {
   /**
    * Remove EVERY `export NAME=` profile line, marked or not. Only for an

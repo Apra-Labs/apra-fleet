@@ -4,6 +4,7 @@ import { policyFor, PRE_DISPATCH_STEPS_IN_BRACKET } from './role-policies.mjs';
 import { receivesLongRunWait, longRunWaitNotice } from './long-run-wait.mjs';
 import {
     isNonRetryableDispatchError,
+    DETERMINISTIC_REJECTION_REASONS,
     isAuthDispatchError,
     PROJECT_REDIRECTS_MODEL_TRAFFIC_REASON,
     SECRET_DELIVERY_UNAVAILABLE_REASON,
@@ -23,6 +24,8 @@ import {
 } from './errors.mjs';
 import { AgentOutputError, AgentDispatchError, FleetTransportError, WorkflowError } from '@apralabs/apra-fleet-workflow';
 import { describeRefusedCall } from './member-provisioning.mjs';
+import { redactCommandSecrets } from './vcs-providers/index.mjs';
+import { redactUrlUserinfo } from './vcs-auth.mjs';
 
 // =============================================================================
 // apra-fleet-3swo.5.3 -- dispatchRole(ctx, roleName, opts): the ONE dispatch
@@ -726,7 +729,9 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
     // only when the dispatch succeeds.
     let decisionDeliveryScope;
     const runDispatch = (dispatch, defaultPrompt, defaultLabel, attemptOpts, extra = {}) => {
-        const invoke = async () => {
+        // `bracketInfo` is what the git-sync bracket's pre-dispatch sync
+        // handed over (withGitSync passes it; an unwrapped dispatch gets none).
+        const invoke = async (bracketInfo) => {
             // In-bracket pre-dispatch steps, then the caller's own preparation.
             const inBracket = await runPreDispatchSteps(ctx, dispatch, member, opts, extra, 'in-bracket');
             if (inBracket) return inBracket.value;
@@ -808,6 +813,14 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
                     : (options.tier_context && Array.isArray(options.tier_context.beadIds) ? options.tier_context.beadIds : null);
                 dispatchedPrompt = ctx.decorateRolePrompt(roleName, dispatchedPrompt, { beadIds: scoped });
                 decisionDeliveryScope = scoped;
+            }
+            // A retry whose pre-dispatch reset salvaged the killed attempt's
+            // work: say whether it was restored into the checkout or must be
+            // restored by the agent from the named local ref. APPENDED, like
+            // the wait notice below.
+            const salvageNotice = bracketInfo && bracketInfo.salvageRestore && bracketInfo.salvageRestore.notice;
+            if (salvageNotice && typeof dispatchedPrompt === 'string' && !dispatchedPrompt.includes(salvageNotice)) {
+                dispatchedPrompt = `${dispatchedPrompt}\n\n${salvageNotice}`;
             }
             if (receivesLongRunWait(dispatch.agentType) && typeof options.timeout_s === 'number' && typeof dispatchedPrompt === 'string') {
                 const notice = longRunWaitNotice(options.timeout_s);
@@ -1564,12 +1577,22 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             }
             await runDegradeSteps(ctx, policy, err, errorClass);
             degradedValue = synthesizeDegradedValue(policy, opts, err, errorClass);
-            const isLastAttempt = attempt === attempts || healRetryIsFinal || completedButSyncFailed;
+            // retry.noRetryReasons: a failure whose structured details.reason
+            // is listed ran for its whole budget (a doer's max_total_time), so
+            // the same input would only burn that budget again: the ladder
+            // ends here and the caller decides what a LATER round changes.
+            // DETERMINISTIC_REJECTION_REASONS (early execute_prompt
+            // rejections) end every ladder the same way.
+            const noRetryReason = (Array.isArray(retry.noRetryReasons) && retry.noRetryReasons.includes(err?.details?.reason))
+                || DETERMINISTIC_REJECTION_REASONS.includes(err?.details?.reason)
+                ? err.details.reason : null;
+            const isLastAttempt = attempt === attempts || healRetryIsFinal || completedButSyncFailed || noRetryReason !== null;
             ctx.log(
                 `${roleLabel} dispatch threw: ${err.message}.` +
-                (isLastAttempt ? ' Retries exhausted.' : ` Retrying (attempt ${attempt + 1} of ${attempts}).`)
+                (noRetryReason !== null ? ` Not retrying within this round (reason '${noRetryReason}': the same input would only repeat it).`
+                    : isLastAttempt ? ' Retries exhausted.' : ` Retrying (attempt ${attempt + 1} of ${attempts}).`)
             );
-            if (healRetryIsFinal || completedButSyncFailed) break;
+            if (healRetryIsFinal || completedButSyncFailed || noRetryReason !== null) break;
         }
     }
 
@@ -1646,12 +1669,31 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
  */
 function inconclusiveOf(policy, lastErr) {
     if (policy.degrade.kind !== 'inconclusive' || !lastErr) return null;
-    if (classifyLadderError(lastErr, policy) !== 'infra') return null;
-    return {
-        reason: (lastErr.details && lastErr.details.reason) ?? 'unknown',
+    const errorClass = classifyLadderError(lastErr, policy);
+    const classes = policy.degrade.inconclusiveClasses ?? ['infra'];
+    if (!classes.includes(errorClass)) return null;
+    const record = {
+        class: errorClass,
+        reason: (lastErr.details && lastErr.details.reason) ?? (errorClass === 'schema' ? 'schema_repair_exhausted' : 'unknown'),
         message: lastErr.message,
     };
+    // The raw non-compliant payload (agent()'s details.text) is kept,
+    // bounded, so a repair exhaustion can be diagnosed afterwards.
+    if (errorClass === 'schema' && typeof lastErr.details?.text === 'string') {
+        // The agent's own reply, logged for diagnosis: credentials masked
+        // (the engine's command/token redaction, URL userinfo) like every
+        // other agent text the engine logs.
+        const text = lastErr.details.text;
+        const cut = text.length > INCONCLUSIVE_CANDIDATE_MAX_CHARS ? text.slice(0, INCONCLUSIVE_CANDIDATE_MAX_CHARS) : text;
+        const safe = redactCommandSecrets(redactUrlUserinfo(cut));
+        record.candidate = text.length > INCONCLUSIVE_CANDIDATE_MAX_CHARS
+            ? `${safe}...[truncated, ${text.length} chars total]`
+            : safe;
+    }
+    return record;
 }
+
+const INCONCLUSIVE_CANDIDATE_MAX_CHARS = 8000;
 
 /**
  * The `preDispatch` steps role-policies.mjs records for a dispatch. Only one

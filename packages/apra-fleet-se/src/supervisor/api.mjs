@@ -61,7 +61,7 @@ import { unpushedBeadsMessage, UNPUSHED_BEADS_REMEDY } from './beads-pushed-chec
 import { fleetMembersUnavailableReason, fleetMembersStoppedByUserReason } from './fleet-members.mjs';
 import { CHECK_NOTES, CHECK_ONLY_BUDGET_MS, LAUNCH_CHECK_BUDGET_MS, QUIET_CODES, checkItemsOpen, finding, previewItems } from './sprint-check.mjs';
 import { resolveStringRefs } from '@apralabs/apra-fleet-workflow/viewer/lean-state';
-import { buildSprintSummary, runSummaryFromState } from './sprint-summary.mjs';
+import { buildSprintSummary, runSummaryFromState, runSummaryFromHistoryEvent } from './sprint-summary.mjs';
 
 /** This module's own on-disk path -- the default build-version stamp's source (see defaultBuildVersion() below). */
 const API_MODULE_PATH = fileURLToPath(import.meta.url);
@@ -1674,9 +1674,10 @@ export function createSprintController(deps = {}) {
             return {
                 // The run fields (cost, tokens, phase, times) come from the
                 // persisted terminal state, as while the reservation was
-                // held; null without one. status is the latest history
-                // event's name.
-                ...buildSprintSummary({ sprintId: id, live: false, runSummary: runSummaryFromState(persisted), reservation, status: latest.event ?? null, name: events.map((e) => e.name).filter((n) => typeof n === 'string' && n).pop() ?? null }),
+                // held; without one, the cost/tokens the FINISHED event
+                // recorded (null for an older record). status is the latest
+                // history event's name.
+                ...buildSprintSummary({ sprintId: id, live: false, runSummary: runSummaryFromState(persisted) ?? runSummaryFromHistoryEvent(fin), reservation, status: latest.event ?? null, name: events.map((e) => e.name).filter((n) => typeof n === 'string' && n).pop() ?? null }),
                 sprintId: id, live: false, history: events, latest,
                 // A killed sprint has its stop result only here.
                 ...(latest.stop ? { stop: latest.stop } : {}),
