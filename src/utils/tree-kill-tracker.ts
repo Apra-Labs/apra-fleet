@@ -36,11 +36,17 @@ export function parseKillSurvivors(stdout: string | undefined): number[] {
 
 const pendingKills = new Map<string, Promise<number[]>[]>();
 
+/** Most kills kept per member until a dispatch collects or clears them. */
+export const MAX_TRACKED_KILLS = 16;
+
 /** Register a running (or finished) tree kill for `agentId`. Its promise must
  *  resolve to the surviving pids ([] when the tree is gone) and never reject. */
 export function trackTreeKill(agentId: string, outcome: Promise<number[]>): void {
   const list = pendingKills.get(agentId) ?? [];
   list.push(outcome.catch(() => []));
+  // Only execute_prompt collects or clears these; a member that only ever
+  // runs execute_command must not grow the list without bound.
+  if (list.length > MAX_TRACKED_KILLS) list.splice(0, list.length - MAX_TRACKED_KILLS);
   pendingKills.set(agentId, list);
 }
 

@@ -111,20 +111,6 @@ export function runSummaryFromHistoryEvent(event) {
     return { stats: { totalCost: event.cost, totalTokens: event.tokens } };
 }
 
-/**
- * The stats-only run summary for a sprint known only from history: the totals
- * of its persisted terminal state, else those its FINISHED event recorded.
- * Carries nothing but stats, so every other field of the summary stays null as
- * for any history-only sprint.
- * @param {object|boolean|null|undefined} persistedState
- * @param {object|null|undefined} finishedEvent
- * @returns {object|null}
- */
-export function historyTotalsSummary(persistedState, finishedEvent) {
-    const totals = persistedState && typeof persistedState === 'object' ? terminalTotals(persistedState) : null;
-    if (totals) return { stats: { totalCost: totals.cost, totalTokens: totals.tokens } };
-    return runSummaryFromHistoryEvent(finishedEvent);
-}
 const str = (v) => (typeof v === 'string' && v.length > 0 ? v : null);
 
 /**

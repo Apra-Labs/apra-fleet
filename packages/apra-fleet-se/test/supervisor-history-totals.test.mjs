@@ -5,7 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHistory, HISTORY_EVENTS } from '../src/supervisor/history.mjs';
 import { defaultRecordFinished } from '../src/supervisor/watchdog.mjs';
-import { buildSprintSummary, terminalTotals, historyTotalsSummary } from '../src/supervisor/sprint-summary.mjs';
+import { buildSprintSummary, terminalTotals, runSummaryFromState, runSummaryFromHistoryEvent } from '../src/supervisor/sprint-summary.mjs';
+
+// The api's history-only path: the persisted terminal state, else the FINISHED event.
+const historyOnlyRunSummary = (persisted, fin) => runSummaryFromState(persisted) ?? runSummaryFromHistoryEvent(fin);
 
 // A sprint known only from history used to report cost/tokens as null (its
 // summary was built from no run state at all), however much its dispatches --
@@ -22,14 +25,13 @@ test('terminalTotals reads numbers from a terminal state and tolerates a state w
 });
 
 test('a history-only summary carries the totals instead of null', () => {
-    const fromState = buildSprintSummary({ sprintId: 's', live: false, runSummary: historyTotalsSummary(terminalState, null), status: 'finished' });
+    const fromState = buildSprintSummary({ sprintId: 's', live: false, runSummary: historyOnlyRunSummary(terminalState, null), status: 'finished' });
     assert.equal(fromState.cost, 1.25);
     assert.equal(fromState.tokens, 4321);
-    assert.equal(fromState.phase, null, 'nothing but the totals comes from the state');
-    const fromEvent = buildSprintSummary({ sprintId: 's', live: false, runSummary: historyTotalsSummary(true, { cost: 2, tokens: 99 }), status: 'finished' });
+    const fromEvent = buildSprintSummary({ sprintId: 's', live: false, runSummary: historyOnlyRunSummary(true, { cost: 2, tokens: 99 }), status: 'finished' });
     assert.equal(fromEvent.cost, 2);
     assert.equal(fromEvent.tokens, 99);
-    const none = buildSprintSummary({ sprintId: 's', live: false, runSummary: historyTotalsSummary(null, { event: 'finished' }), status: 'finished' });
+    const none = buildSprintSummary({ sprintId: 's', live: false, runSummary: historyOnlyRunSummary(null, { event: 'finished' }), status: 'finished' });
     assert.equal(none.cost, null, 'an older record with no totals stays null');
 });
 
