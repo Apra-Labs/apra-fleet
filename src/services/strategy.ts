@@ -329,21 +329,32 @@ class LocalStrategy implements AgentStrategy {
       // group-aware TERM -> grace -> KILL tree kill runs async and takes the
       // wrapper with it, so the wrapper is NOT killed first (its pid is the
       // root the kill walks from); the belt-and-suspenders SIGKILL follows the
-      // kill. Its survivors are tracked for the tool result. Windows host: the
-      // synchronous taskkill, then SIGKILL, exactly as before.
-      function stopChild() {
+      // kill. Its survivors are tracked for the tool result. The call settles
+      // (`onStopped`) only once the kill has finished (bounded by
+      // KILL_TREE_TIMEOUT_MS), so a caller that retries after a timeout never
+      // overlaps the old command; the child's own close/error while stopping
+      // is ignored. Windows host: the synchronous taskkill, then SIGKILL, and
+      // settle at once, exactly as before.
+      let stopping = false;
+      function stopChild(onStopped: () => void) {
+        if (settled || stopping) return;
         if (ownGroup && child.pid !== undefined) {
+          stopping = true;
+          clearTimeout(inactivityTimer);
+          if (maxTotalTimer) clearTimeout(maxTotalTimer);
           const outcome = killLocalProcessTreeAsync(cmds.killPid(child.pid), shell);
           trackTreeKill(agentId, outcome);
           void outcome.then(() => {
             if (child.exitCode === null && child.signalCode === null) {
               try { child.kill('SIGKILL'); } catch { /* best-effort */ }
             }
+            settle(onStopped);
           });
           return;
         }
         killTree();
         child.kill('SIGKILL'); // belt-and-suspenders signal to the shell itself
+        settle(onStopped);
       }
 
       let settled = false;
@@ -362,8 +373,7 @@ class LocalStrategy implements AgentStrategy {
       function resetInactivityTimer() {
         clearTimeout(inactivityTimer);
         inactivityTimer = setTimeout(() => {
-          stopChild();
-          settle(() => reject(new Error(`Command timed out after ${timeoutMs}ms of inactivity`)));
+          stopChild(() => reject(new Error(`Command timed out after ${timeoutMs}ms of inactivity`)));
         }, timeoutMs);
         inactivityTimer.unref();
       }
@@ -373,9 +383,8 @@ class LocalStrategy implements AgentStrategy {
       let maxTotalTimer: ReturnType<typeof setTimeout> | undefined;
       if (maxTotalMs !== undefined) {
         maxTotalTimer = setTimeout(() => {
-          stopChild();
           // Output over the cap is on disk by then: named, so a caller can delete it.
-          settle(() => reject(Object.assign(new Error(`Command exceeded max total time of ${maxTotalMs}ms`), { spillFile: stdoutSpillPath })));
+          stopChild(() => reject(Object.assign(new Error(`Command exceeded max total time of ${maxTotalMs}ms`), { spillFile: stdoutSpillPath })));
         }, maxTotalMs);
         maxTotalTimer.unref();
       }
@@ -446,6 +455,7 @@ class LocalStrategy implements AgentStrategy {
         if (stderrSpillPath) {
           stderr = `[OUTPUT TRUNCATED -- full stderr saved to ${stderrSpillPath}]\n${stderr}`;
         }
+        if (stopping) return; // the stop settles once its kill has finished
         settle(() => resolve({ stdout, stderr, code: code ?? 0 }));
       };
 
@@ -515,6 +525,7 @@ class LocalStrategy implements AgentStrategy {
 
       child.on('error', (err) => {
         clearStoredPidIf(this.agent.id, capturedPid);
+        if (stopping) return; // the stop settles once its kill has finished
         settle(() => reject(err));
       });
 
@@ -522,8 +533,7 @@ class LocalStrategy implements AgentStrategy {
 
       if (abortSignal) {
         const onAbort = () => {
-          stopChild();
-          settle(() => reject(new Error('Command aborted by client')));
+          stopChild(() => reject(new Error('Command aborted by client')));
         };
         if (abortSignal.aborted) onAbort();
         else abortSignal.addEventListener('abort', onAbort, { once: true });
