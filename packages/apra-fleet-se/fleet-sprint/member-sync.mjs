@@ -47,7 +47,7 @@
 // =============================================================================
 
 import { GitDivergedError, GitSyncError } from './errors.mjs';
-import { runGitStep, resolveGitProviderForClassification, isMissingRemoteRefError } from './git-topology.mjs';
+import { runGitStep, createSignInRetry, resolveGitProviderForClassification, isMissingRemoteRefError } from './git-topology.mjs';
 import { parseUnmergedPaths, detectAndAbortRebaseConflict, dispatchConflictResolutionAgent } from './conflict-ladder.mjs';
 import { DoltSync } from './dolt-sync.mjs';
 import { buildSettleCallback } from './dolt-settle.mjs';
@@ -868,17 +868,20 @@ export async function syncMemberAfterOrdered(member, opts = {}) {
  *
  * @param {{ member: string, branch: string, baseBranch: string,
  *           runGit: (cmd: string) => Promise<{ ok: boolean, stdout?: string, error?: string }>,
- *           doltPull: (member: string) => Promise<any>, log?: Function }} opts
+ *           doltPull: (member: string) => Promise<any>, log?: Function, onAuthFailure?: Function }} opts
+ *   `onAuthFailure` renews a credential that expired during the pause, only
+ *   when a fetch is refused for it (createSignInRetry).
  * @returns {Promise<void>}
  */
 export async function resyncReacquiredMember(opts = {}) {
-    const { member, branch, baseBranch, runGit, doltPull, log = () => {} } = opts;
+    const { member, branch, baseBranch, runGit, doltPull, log = () => {}, onAuthFailure } = opts;
     if (typeof runGit !== 'function' || typeof doltPull !== 'function') {
         throw new TypeError('resyncReacquiredMember requires runGit() and doltPull() to be injected');
     }
 
+    const withRenewal = createSignInRetry({ member, onAuthFailure, log });
     async function gitStep(cmd, { failSoft = false } = {}) {
-        const res = await runGit(cmd);
+        const res = await (cmd.startsWith('git fetch ') ? withRenewal(cmd, () => runGit(cmd)) : runGit(cmd));
         if (!failSoft && !(res && res.ok)) {
             throw new Error(
                 `[resume-resync] '${cmd}' failed on member '${member}': ${(res && (res.error || res.stdout)) || 'unknown error'}`

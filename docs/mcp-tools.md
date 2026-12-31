@@ -34,22 +34,20 @@ this pair as "member identifier" rather than repeating it.
 **Execution:** `execute_prompt`, `execute_command`, `stop_prompt`, `monitor_task`.
 
 **Authentication and git:** `provision_llm_auth`, `setup_ssh_key`, `setup_git_app`,
-`provision_vcs_auth`, `revoke_vcs_auth`, `vcs_credential_exec`.
+`provision_vcs_auth`, `revoke_vcs_auth`, `vcs_credential_exec`, `provision_kb_auth`.
 
 **Status and maintenance:** `fleet_status`, `fleet_snapshot`, `member_detail`, `session_stats`,
-`update_llm_cli`, `shutdown_server`, `version`, `compose_permissions`, `cloud_control`.
+`query_errors`, `session_record`, `update_llm_cli`, `shutdown_server`, `version`, `compose_permissions`, `cloud_control`.
 
 **Credential store:** `credential_store_set`, `credential_store_list`,
-`credential_store_update`, `credential_store_delete`.
-Re-set rule for `credential_store_set` (shared with `apra-fleet secret --set`):
-re-setting a name that already exists in the same tier (`persist` true ->
-persistent, false -> session) keeps its `network_policy`, `members` and a
-still-future expiry for every field not passed; an already-passed expiry is
-dropped and the result says so. A new name gets `confirm`, `*` and no expiry
-(the CLI's new-name defaults are `allow` and `*`). The result text says when
-existing restrictions were kept. A session set (`persist` false) is refused
-(error, nothing stored) when the persistent tier holds an expired record for
-the name. See [secret-variables.md](secret-variables.md).
+`credential_store_update`, `credential_store_delete`. For defaults and re-setting, see
+[Storing and re-setting a secret](secret-variables.md#storing-and-re-setting-a-secret).
+The re-set rule is shared with `apra-fleet secret --set`; the result text says when
+existing restrictions were kept and when an already-passed expiry was dropped.
+A secret generated on
+demand is a [live secret](knowledge-layer.md#live-secrets): CLI-only to register,
+and these tools refuse its name. A secret bound to a live secret cannot be deleted
+until that live secret is (`secret '<name>' is in use by: <live secrets>`).
 
 **Messaging:** `send_email`, `send_message`, `report_status`, `respond_to_message`.
 `send_message` with `probe: true` sends nothing and reports whether a session
@@ -68,6 +66,48 @@ holds the target (`connected`) and can receive channel messages
 
 The knowledge-bank family is described in
 [knowledge-layer.md](knowledge-layer.md).
+
+### Optional `repo_folder` input (scope from a parent folder)
+
+Six kb tools and all nine code tools accept an optional `repo_folder` input to
+choose the repository per call. This is needed when the client is opened in a
+folder holding several repositories.
+
+**Supported tools:** `kb_query`, `kb_context`, `kb_session_prime`, `kb_capture`,
+`kb_feedback`, `kb_capabilities`, `code_graph`, `code_impact`, `code_query`,
+`code_context`, `code_map`, `code_flow`, `code_tests`, `code_reindex`,
+`code_status`.
+
+**What it accepts:** a folder path, absolute or relative to a folder the client
+opened (via `roots/list`). Fleet validates that it lies inside an opened root
+(accounting for symlinks) and is a git repository.
+
+**Result table:**
+
+| Case | Result |
+|---|---|
+| Omitted | Exactly today's behaviour |
+| A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
+| The opened folder itself, in a repository with an origin | Allowed; the same repository as omitting it when only that folder is open |
+| Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
+| A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
+| In no git repository | `E-SELF-NOT-A-REPO` |
+| Repository without an origin | kb tools: `E-SELF-NO-REMOTE`. code tools: allowed |
+| Member session, or any other kb tool | `E-REPO-FOLDER-UNSUPPORTED` |
+| The client offers no usable roots (none, or none on this host) | `E-REPO-FOLDER-UNSUPPORTED`; the server's working folder is never used instead |
+
+**How paths are resolved:** all file paths in the same call (`files`, `source_files`,
+`source_file`, `session_files`, `file_path`) are resolved relative
+to the chosen repository's top level.
+
+**Reply line:** a successful call that passed `repo_folder` gains one extra text
+item: `Repository: <host/path> (<folder>)`.
+
+**What is not forwarded:** fleet removes `repo_folder` before handlers run, so it
+never reaches remote services.
+
+For complete details, see [knowledge-layer.md](knowledge-layer.md#optional-repo_folder-input-scope-from-a-parent-folder) and
+[code-intelligence-providers.md](code-intelligence-providers.md#code-scoped-repository-selection-with-repo_folder).
 
 ---
 
@@ -94,11 +134,11 @@ Registers a new machine as a fleet member. This is the entry point for every mem
 | `work_folder` | string | yes | Working directory on the target machine. For remote members, must be a fully-qualified/absolute path (e.g. `/home/bella/repo` or `C:\Users\bella\repo`) -- `~` and relative paths are rejected |
 | `llm_provider` | `"claude"` \| `"codex"` \| `"copilot"` \| `"agy"` \| `"opencode"` \| `"none"` | no | Default: `"claude"`. `"none"` is a plain command executor: `execute_prompt` is rejected for such members, use `execute_command` |
 | `model_cheap` / `model_standard` / `model_premium` | string | no | Pick a model per tier from the curated lists in `src/cli/config.ts` |
-| `model_tiers` | object | no | Free-form per-tier model map (`{cheap, standard, premium}`), e.g. `"ollama/qwen3-coder:30b"`. A single model fills all tiers |
+| `model_tiers` | object | no | Free-form per-tier model map (`{cheap, standard, premium}`), e.g. `"ollama/qwen3-coder:30b"`. The tiers you list are the tiers this member serves (fleet-sprint routes by them); a one-entry map serves only that tier. A direct dispatch of another tier runs the nearest served tier (round down first, then up). For a partial map the result adds a `Serves: <tiers>` line. Stored as declared |
 | `unattended` | `"false"` \| `"auto"` \| `"dangerous"` | no | Permission mode for unattended execution. Default interactive (`"false"`) |
 | `category` | string | no | Group label used to group devices in status output (max 64 chars) |
 | `tags` | string[] | no | Free-form labels, max 10 tags of max 64 chars each. Used by `list_members` filtering and `compose_permissions` |
-| `git_access` | `"read"` \| `"push"` \| `"admin"` \| `"issues"` \| `"full"` | no | Git access level for this member |
+| `git_access` | `"read"` \| `"push"` \| `"admin"` \| `"issues"` \| `"security"` \| `"full"` | no | Git access level for this member |
 | `git_repos` | string[] | no | Repositories this member may access (e.g. `["Apra-Labs/ApraPipes"]`) |
 | `vcs_provider` | `"github"` \| `"bitbucket"` \| `"azure-devops"` \| `"none"` | no | VCS provider this member pushes to and opens PRs against. Omit to auto-detect it from the member's git `origin` remote (see step 8b below); pass `"none"` to declare the member deliberately has no VCS provider and suppress the warning |
 | `code_intel_provider` | `"codebase-memory"` \| `"gitnexus"` \| `"none"` | no | Code-intelligence provider. Defaults to the fleet-wide config |
@@ -120,7 +160,7 @@ Registers a new machine as a fleet member. This is the entry point for every mem
 5. **Checks provider CLI** -- runs `<provider> --version` (e.g. `claude --version`, `codex --version`) to verify the LLM CLI is installed and capture the version.
 6. **Auth test (remote only)** -- for Claude members, runs a quick `claude -p "hello"` to verify authentication. For non-Claude providers, the version check from step 5 serves as the CLI availability check; auth is verified separately via `provision_llm_auth`. Skipped for local members since they inherit the current session's auth.
 7. **Creates working folder** -- `mkdir -p` (or equivalent) on the target.
-8. **Provisions role-agent files (remote only)** -- hashes the canonical set of PM role-agent files (planner, doer, reviewer, etc., plus `_shared/` and `schemas/`) against what is already on the remote box and uploads anything missing or stale. Skipped for local members (they share the operator's home directory) and for providers with no agents directory (codex, copilot). A provisioning failure is reported as a warning but never blocks registration.
+8. **Provisions role-agent files (remote only)** -- hashes the canonical set of PM role-agent files (planner, doer, reviewer, etc., plus `_shared/` and `schemas/`) against what is already on the remote box and uploads anything missing or stale. Skipped for local members (they share the operator's home directory) and for providers with no agents directory (copilot). A provisioning failure is reported as a warning but never blocks registration.
 8b. **Resolves the VCS provider** -- an explicit `vcs_provider` always wins and skips this step entirely. Otherwise the member's git `origin` remote is read (best effort) and its host mapped to a provider: `github.com` -> `github`, `bitbucket.org` -> `bitbucket`, `dev.azure.com` / `*.visualstudio.com` -> `azure-devops`. On success the result carries `VCS Provider: <provider> (auto-detected from origin)`. On failure (no git repo in the work folder yet, or an unrecognized host) registration still SUCCEEDS -- the common flow is to register a member and clone into its work folder afterwards -- but a loud warning is emitted saying the member will be UNABLE to push or open a PR until a provider is set. Members with `llm_provider: "none"` never dispatch an agent and are exempt. A GitHub Enterprise host has no fixed domain and is never auto-detected: register those with an explicit `vcs_provider`.
 8c. **Creates the agy project (agy only)** -- for a reachable agy member, runs `agy --new-project` once to create the member's own agy project and records its id as `agyProjectId`; if that fails the member is NOT registered. See [agy-provider.md](agy-provider.md).
 9. **Persists** -- saves the member to `~/.apra-fleet/data/registry.json` with a generated UUID, including the `llmProvider` and `vcsProvider` fields.
@@ -149,6 +189,8 @@ Lists all registered fleet members with their details.
 Reads the registry and formats every member into a display block showing: ID, type (local/remote), host (remote only), OS, LLM provider, folder, auth type (remote only), session ID, created date, and last used date.
 
 **Output:** Formatted list. Shows "No members registered" if the fleet is empty.
+
+`"json"` also carries `modelTiers` per member: its `model_tiers` as declared (the tiers it serves), or `null` (every tier). fleet-sprint reads it at launch for tier routing.
 
 ### `update_member`
 
@@ -190,7 +232,7 @@ Modifies an existing member's registration. All fields except `member_id` are op
 4. Encrypts password if provided (AES-256-GCM).
 5. Switching `llm_provider` to `agy` first creates the member's own agy project (`agyProjectId`); if that fails the member is NOT updated.
 6. Applies updates and persists to registry.
-7. **Re-provisions role-agent files (remote only)** -- same hash-diff-and-upload check as `register_member`, so a member that was registered before an agent file was added or changed picks it up. Skipped for local members and providers with no agents directory (codex, copilot); a provisioning failure is returned as a warning and does not fail the update.
+7. **Re-provisions role-agent files (remote only)** -- same hash-diff-and-upload check as `register_member`, so a member that was registered before an agent file was added or changed picks it up. Skipped for local members and providers with no agents directory (copilot); a provisioning failure is returned as a warning and does not fail the update.
 
 **Output:** Updated member details.
 
@@ -304,10 +346,11 @@ Runs an LLM prompt on a member. This is the primary tool for doing actual work a
 | `max_turns` | number | no | Max turns for Claude (1-500, default 50). Ignored by providers that have no turn limit |
 | `fail_on_permission_denial` | boolean | no | Strict permission handling (default false). `true`: a tool call the member CLI refused fails the dispatch with `reason: "permission_denied"` (see Error handling). Omitted: a complete Claude reply succeeds with the refusals in `permissionWarning`; AGY refusals still fail. fleet-sprint passes `true` |
 | `substitutions` | object | no | Map of token name to replacement value. Replaces `{{name}}` patterns in the prompt before staging on the member. Keys must match `[A-Za-z_][A-Za-z0-9_]*`; a missing token fails the call with no CLI invoked; values are never logged |
-| `agent` | string | no | Agent name to activate. Claude uses `claude --agent <name>`; AGY uses `agy --agent <name>`. The agent file must exist at the provider-specific project or home path or the call is rejected |
+| `agent` | string | no | Agent name to activate. Claude uses `claude --agent <name>`; AGY uses `agy --agent <name>`. Codex has no `--agent` flag, so the session is told to read and follow `.codex/agents/<name>.toml` (project, then Codex home) first. The agent file must exist at the provider-specific project or home path or the call is rejected |
 | `sprint_id` | string | no | Identity of the sprint issuing the dispatch, compared against the server-side member reservation instead of the `APRA_FLEET_SPRINT_ID` env var |
 | `expected_context_tokens` | number | no | Estimated tokens this dispatch adds to the session's context. Checked against remaining headroom before the LLM is invoked; too little headroom rejects with `insufficient_context_headroom` and no spawn |
 | `context_size` | `"S"` \| `"M"` \| `"L"` | no | Size-bucket shorthand for `expected_context_tokens`, mapped via `contextAdmission.sizeBucketTokens` in `config.json`. Ignored when `expected_context_tokens` is set |
+| `kb_off` | boolean | no | Knowledge-bank-off dispatch, for a sprint launched with `kb=off` (fleet-sprint passes it then). The dispatched session is denied every `kb_*` tool where the provider CLI has a per-dispatch deny flag (claude `--disallowedTools`). On the dispatching server, for exactly the duration of the call, member sessions opened for the member (not engine-origin ones; local members only, since a remote member's session uses its own server) list no `kb_*` tools, and a `kb_*` call from one is refused with `E-KB-OFF` naming the sprint (`sprint_id`). A remote member on a provider without a deny flag is not gated: the server logs a WARN. Cleared when the call ends, however it ends. The marker is per member, not per session: any other non-engine session on that member, such as an operator's interactive session, is affected too |
 
 **Provider-specific behavior:**
 
@@ -326,16 +369,27 @@ is rejected for them and `execute_command` should be used instead.
 
 **What it does:**
 
-1. Looks up the member by ID and resolves its LLM provider (`getProvider(agent.llmProvider)`). On the first dispatch to a remote member since the server started, it also checks that member's role-agent files (planner, doer, reviewer, etc.) are current and re-provisions any missing or stale ones before proceeding -- this is what carries an already-registered member's agent files forward after an orchestrator upgrade, without requiring a `register_member`/`update_member` call first. A provisioning failure never blocks the prompt dispatch; it is retried on the next `execute_prompt` call to that member. Skipped for local members and for providers with no agents directory (codex, copilot).
+1. Looks up the member by ID and resolves its LLM provider (`getProvider(agent.llmProvider)`). On the first dispatch to a remote member since the server started, it also checks that member's role-agent files (planner, doer, reviewer, etc.) are current and re-provisions any missing or stale ones before proceeding -- this is what carries an already-registered member's agent files forward after an orchestrator upgrade, without requiring a `register_member`/`update_member` call first. A provisioning failure never blocks the prompt dispatch; it is retried on the next `execute_prompt` call to that member. Skipped for local members and for providers with no agents directory (copilot).
 2. **Base64-encodes the prompt** -- this avoids shell escaping issues when the prompt contains quotes, newlines, or special characters. The encoding is decoded on the target side before being passed to the CLI.
 3. **Builds the provider command** -- via `provider.buildPromptCommand()`, which produces the correct CLI call for the member's provider and OS. Max-turns flag is only appended for Claude (the only provider that supports it).
 4. **Appends the resume flag** if `resume` is truthy (`true`, or an explicit session-id string) and the member has a matching stored session. Each provider uses its own resume flag. When `fork` is active instead, this step appends the provider's fork flag in place of the resume/session-id flags -- the two are mutually exclusive by construction (see "Session forking" below), so a dispatch never carries both.
 5. **Executes via strategy** -- `strategy.execCommand(cmd, timeout_s * 1000)`.
 6. **Parses the response** -- via `provider.parseResponse()`. Handles Codex NDJSON transparently; extracts text and session info from all providers.
-7. **Handles stale sessions** -- when resuming via `resume=true` (the member's own stored session), a command failure after a resume attempt is retried transparently with a fresh minted session ID. This transparent fallback does **not** apply when `resume` was an explicit session-id string: an unresolvable explicit id is rejected outright as `session_not_found` with no LLM call made, since silently switching to a different session would defeat the caller's reason for naming one. The caller must explicitly re-dispatch (typically with `resume=false`) to recover.
+7. **Handles stale sessions** -- when resuming via `resume=true` (the member's own stored session), a command failure after a resume attempt is retried transparently with a fresh minted session ID. This transparent fallback does **not** apply when `resume` was an explicit session-id string: an unresolvable explicit id is rejected outright as `session_not_found` with no LLM call made (also when only the member's CLI finds out that it has no such conversation, for example because the run was killed before the session was created), since silently switching to a different session would defeat the caller's reason for naming one. The caller must explicitly re-dispatch (typically with `resume=false`) to recover.
 8. **Updates registry** -- stores the new `sessionId` (Claude) and `lastUsed` timestamp.
 
-**Output:** `structuredContent.response` carries the agent's reply text; `structuredContent.usage` carries token counts when available; `structuredContent.sessionId` carries the session ID if one was returned, including on failure outcomes (max turns, auth, server, overloaded, non-zero exit, empty response, dispatch failed) so callers can resume that session.
+**Output:** `structuredContent.response` carries the agent's reply text; `structuredContent.usage` carries token counts when available; `structuredContent.sessionId` carries the session ID, on success and on every failure of a dispatch that was launched (see below).
+
+**Continue a session by its id.** To continue earlier work, pass the `sessionId` you got back as `resume: "<id>"`. Prefer that over `resume: true`, which continues whatever session the member stored last, possibly one of another role or task.
+
+1. The id is returned however the launched dispatch ended: success, max turns, `max_total_time`, `stalled`, a cancel or `stop_prompt`, a crash or empty output, auth, server, overloaded, usage limit, permission denied, workspace not trusted, orphan timeout. The error text names it too.
+2. After an internal retry it is the id of the last attempt that was launched.
+3. No id is returned when no session can exist (`dispatched: false`, an early rejection, `agent_never_started`), or when it is not known: AGY, OpenCode, Codex and Copilot create their own id, so a new session that is killed before it reports one has none to return.
+4. On `session_not_found`, `sessionId` is the id you asked for. If the provider ran in a different session, that one is in `returnedSessionId`.
+5. A run that was killed does not become the member's stored last session. Resume it by id.
+6. The server keeps the ids it accepts in memory. After a server restart only the member's stored last session can be resumed by id.
+
+**Tool errors:** once a dispatch ran, `structuredContent.toolErrors` carries every error the member's fleet server recorded for that member (see [`query_errors`](#query_errors)) in the last `sinceSeconds` seconds: the call's elapsed time, rounded up, plus 5 seconds of slack for the read's own start-up. Only entries with origin `session` are read: the engine's own calls made as that member (fleet-sprint's KB work, `apra-fleet call` sessions) are left out. That covers the dispatched agent's failed tool calls (which only the LLM CLI saw), but also any other session of that member running at the same time; entries do not say which. The window is relative, so clock differences do not matter. It is read in-process for a local member and over SSH (`apra-fleet call ... query_errors`) for a remote member, within one 5-second wall-clock bound that covers the whole read. A remote install the fleetMcp probe recorded as too old to have `query_errors` is not asked. A remote read is skipped while a caller's deadline may be about to expire: when under 2 seconds of `max_total_s` is left, or, with only `timeout_s` (an inactivity timeout, not a total), while the elapsed time is between `timeout_s` - 2 s and `timeout_s` + 30 s, where apra-fleet-client's deadline derived from `timeout_s` may still be pending. Shape: `{ available: true, sinceSeconds, total, entries }`, or `{ available: false, sinceSeconds, detail }` when the errors could not be read (a member install too old to have `query_errors`, an unverified install, an SSH failure or timeout, a skipped read, a cancelled call) -- never an empty list then. An empty list can still miss errors that happened: the member's fleet server restarted after the dispatch (the registry is in memory), or the agent reached fleet through an MCP entry not scoped to the member, so its errors were recorded with `member: null`. It is an FYI: execute_prompt takes no action on it, and a failed read never fails the dispatch. Calls where no dispatch ran (rejected before it, e.g. `busy`), interactive-session deliveries and results without `structuredContent` carry no `toolErrors`.
 
 **Error handling:**
 - If the prompt fails due to an authentication issue, returns actionable guidance (`provision_llm_auth`) instead of raw error output.
@@ -346,10 +400,10 @@ is rejected for them and `execute_command` should be used instead.
   - `acceptEdits` (no `unattended`, `unattended: false`, or `auto` on a model without auto support such as Haiku): `healable: true`; the refusal is a missing allow rule, healable with `compose_permissions` `grant`.
   - `auto` / `bypassPermissions`: the refusal came from the safety classifier or a deny rule. `healable: false` and `suggestedGrants` is empty (overall and per call): never grant it.
   - Any mode, a fleet tool outside the member allowlist (denied by the member's own `.claude/settings.local.json` on purpose): `healable: false`, `cause: "policy_deny"`, `suggestedGrants` empty -- the whole denial, even when other calls in it were missing an allow rule. Never grant it. Member-allowlisted tools (kb_*, code_*, ...) always have an allow rule in the composed config, so an acceptEdits session is not refused them.
-  - Default (no `fail_on_permission_denial`): the reply stands, as in v0.4.3. A complete reply is a success carrying the refusals in `structuredContent.permissionWarning` (logged, `[WARN]` in the text); an incomplete one keeps its ordinary reason (e.g. `empty_response`) with the refusals attached as `permissionDenied`.
+  - Default (no `fail_on_permission_denial`): the reply stands. A complete reply is a success carrying the refusals in `structuredContent.permissionWarning` (logged, `[WARN]` in the text); an incomplete one keeps its ordinary reason (e.g. `empty_response`) with the refusals attached as `permissionDenied`.
   - `fail_on_permission_denial: true` (fleet-sprint passes it): any refusal fails `reason: "permission_denied"` with the `permissionDenied` block, any partial reply in `response`, and the same session/usage/budget bookkeeping as a completed dispatch -- except a `healable: false` refusal on a complete reply, which stays a `permissionWarning`.
   - Either way a typed failure wins: a `max_turns_exhausted`, `auth`, `server`, `overloaded` or `workspace_not_trusted` result keeps its reason, with the refusals attached as `permissionDenied`.
-- `compose_permissions` `dry_run: true` returns the allow list it would deliver for the role/tags (plus detected stacks, plus the ledger when `project_folder` is given) as JSON `{"dry_run":true,"mode","stacks","allow"}` and writes nothing -- use it to check whether a grant is within the member's composed policy.
+- `compose_permissions` `dry_run: true` returns the allow list it would deliver for the role/tags (plus detected and declared stacks, plus the ledger) as JSON `{"dry_run":true,"mode","stacks","allow","current_allow"}` and writes nothing -- use it to check whether a grant is within the member's composed policy. `current_allow` is a claude member's delivered allow list, or `null` (file missing or unparseable, or another provider).
 - AGY: a tool call refused for lack of a grant returns `reason: "permission_denied"` with a `permissionDenied` block (denied actions, targets, `suggestedGrants`, `hint`); heal it with `compose_permissions` `grant` and re-dispatch. A refusal of a fleet tool outside the member allowlist is member policy instead: `healable: false`, `cause: "policy_deny"`, no suggested grants, and a warning (not a failure) on a complete reply. An agy member whose own agy project cannot be created or verified is rejected with `dispatch_failed` and no LLM call. See [agy-provider.md](agy-provider.md).
 - Typed early rejections: these returns carry `structuredContent {isError, reason}`, with `dispatched: false` where no LLM ran:
   - Deterministic (re-sending the same request cannot succeed): `secret_in_prompt`, `invalid_arguments` (fork with session_id/resume, or no member given), `substitution_failed`, `provider_none`, `agent_file_not_found`.
@@ -396,7 +450,7 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 
 1. Looks up the member.
 2. Resolves the working directory -- uses `run_from` if provided, otherwise the member's registered `workFolder`.
-3. Wraps the command with a `cd` (Unix) or `Set-Location` (Windows) into the resolved folder. On POSIX shells (Linux, macOS, Windows Git Bash) the command is passed to the wrapper as data (`eval '<command>'`), so multi-line commands, heredocs (including one at the very end), trailing `&`/`;`/`#` comments and empty commands all work, and the `cd` covers the whole command (a failed `cd` runs none of it). A syntax error in the command itself is reported as `eval: line N: ...` (previously `-c: line N: ...`).
+3. Wraps the command with a `cd` (Unix) or `Set-Location` (Windows) into the resolved folder. On POSIX shells (Linux, macOS, Windows Git Bash) the command is passed to the wrapper as data (`eval '<command>'`), so multi-line commands, heredocs (including one at the very end), trailing `&`/`;`/`#` comments and empty commands all work, and the `cd` covers the whole command (a failed `cd` runs none of it). A syntax error in the command itself is reported as `eval: line N: ...`.
 4. Executes via `strategy.execCommand()` with the specified timeout.
 5. Returns stdout, stderr, and exit code.
 
@@ -408,11 +462,17 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 - Relay members: the server waits for the relayed result with a total deadline. Without `max_total_s` that deadline is `timeout_s`, so the call fails with reason `timeout` after `timeout_s` in total even while output flows; the command keeps running on the member until it exits or goes silent for `timeout_s`. With `max_total_s` the member kills the command at `max_total_s`, the server waits 15s longer for that result, and either way the call fails with reason `max_total_time`.
 - When `max_total_s` is absent the client library derives its transport wait from `timeout_s` plus a margin, so a command that legitimately runs past `timeout_s` can hit a client-side timeout while the server keeps running it. Pass `max_total_s` (the client prefers it) for such commands.
 
+**Secret refusals:** when a `{{secret.NAME}}` cannot be used, nothing runs and the result is an MCP error (`isError: true`). Its text starts with `[FAIL] <code>: ` and `structuredContent` is `{ isError: true, reason: "secret_refused", code, exitCode: -1, stdout: "", stderr: <message> }`. Codes: `E-SECRET-NOT-FOUND` (no such secret), `E-SECRET-EXPIRED` (persistent or session secret expired), `E-SECRET-MEMBER-NOT-ALLOWED` (not shared with this member), `E-SECRET-UNAVAILABLE` (it cannot be used now, and the message says what fixes it), `E-SECRET-POLICY-DENY` (a `deny` secret with a network tool in `command` or `restart_command`), `E-SECRET-RAW-HANDLE` (a raw `sec://` handle was passed) and `E-LIVE-SECRET` (a live secret's helper failed). `register_member` refuses an expired or not-shared secret in its `password` field the same way.
+
 **`long_running` launch:** the call returns `Task launched: task_id=...` only after the task wrapper has started on the member (its `task.pid` exists, or its `status.json` already reports a finished task). A launch that exits nonzero, fails `Win32_Process.Create`, or whose wrapper does not start within the launch's bounded wait returns `Failed to launch task on ...` with `structuredContent.isError: true` and `reason: "launch_failed"` (credential values redacted), never a `task_id`. `monitor_task` on a task id whose directory or wrapper never appeared reports `status: "launch_failed"` with a `reason`; when the task state cannot be read it reports `status: "unknown"` with a `reason`.
+
+**`long_running` shell:** the task runs the command in the same shell a plain `execute_command` uses on that member: bash on Linux/macOS and on a Windows member registered with shell `gitbash`, PowerShell on any other Windows member. On Windows the task is still launched by a PowerShell wrapper (`run.ps1`); a `gitbash` member's wrapper runs the command with the Git Bash executable of the shell that runs the member's plain commands, and the launch fails if none is found. Output written to `task.log`, the `monitor_task` `logTail` and error results have every form of each substituted secret value replaced by `[REDACTED]`.
 
 **`long_running` and secrets (launch-time resolution):** each `{{secret.NAME}}` in a `long_running` command (and its `restart_command`) is resolved ONCE, at launch, and baked into the task wrapper on the member. A running process cannot receive a new value, so rotating or deleting the secret afterwards does not reach the task: it keeps the old value until it is restarted. After rotating a secret that a `long_running` task uses, restart that task. `monitor_task` reports such a change (see below), and `credential_store_set` (overwriting the name with a different value) and `credential_store_delete` append a warning naming the bound task ids. The fleet server tracks these bindings in memory only, so after a server restart no warning can be produced -- the restart rule still applies.
 
 A local Windows Git Bash member receives any command longer than 4KB through an owner-only temp file that bash sources, not as one `bash -c` argument (Git Bash corrupts single arguments above about 8KB). The file is deleted when the command ends.
+
+A remote Windows Git Bash member (reached over SSH) gets the same size protection by a different route: a command over 4096 UTF-8 bytes is not sent as the exec request. The exec request is the short fixed string `eval "$(cat)"`, and the full command is written to the exec channel's stdin, which is then ended. Nothing is written to the remote disk and resolved secrets never appear in the exec string. This applies to the main command and its kill exec only; short commands, tail streaming and auth probes keep the plain exec. Members that are not Windows Git Bash are unchanged. The logic lives in `src/services/gitbash-command-delivery.ts`; its payload behaviour is covered by tests against a real local Git Bash; the SSH transport path itself is covered by mocked-channel tests.
 
 **Security warning:** This tool executes **raw shell commands** on the target machine with full privileges of the user.
 
@@ -436,6 +496,7 @@ Terminates the active LLM session on a member and prevents further `execute_prom
 |------|------|----------|-------------|
 | `member_id` | string | one of | UUID of the target member |
 | `member_name` | string | one of | Friendly name of the target member |
+| `sprint_id` | string | no | Stop the running prompt only if its `execute_prompt` was sent with this `sprint_id` |
 
 Always call `TaskStop` on the dispatching background agent after calling this.
 
@@ -445,9 +506,11 @@ Always call `TaskStop` on the dispatching background agent after calling this.
 2. Sets a stopped flag on the member in the in-memory registry.
 3. Returns a human-readable status message.
 
-`stop_prompt` stops an LLM session only; it does not stop a `long_running` task (see `monitor_task`).
+The stopped `execute_prompt` call returns an error with the `sessionId` it ran in, and no internal retry launches the work again. A stop that arrives before the first launch prevents it: the call then returns `dispatched: false` and no `sessionId`. A stop that arrives before the process PID is known kills the process as soon as it is. `stop_prompt` stops an LLM session only; it does not stop a `long_running` task (see `monitor_task`). The member can take a new `execute_prompt` at once: a stopped call that is still ending leaves the new run's prompt file, busy state and process alone.
 
-**Caller cancel vs disconnect (`execute_prompt`, `execute_command`):** an explicit MCP cancel (`notifications/cancelled`, e.g. Esc) kills the member process, and so does an HTTP fleet server shutting down -- also for dispatches already detached (a stdio server exits without killing anything). A caller that goes away without cancelling -- its session closed (HTTP DELETE, e.g. a reconnecting client releasing the old session) or evicted as idle -- does not: the dispatch runs on, still bounded by the stall detector and `timeout_s`/`max_total_s`, and releases its busy lock and temp files when it ends. `stop_prompt` ends a detached `execute_prompt`; for a detached `execute_command` it is best effort (the member keeps one stored pid, which a later dispatch replaces). Its outcome is shown in `member_detail` (`session.detachedDispatch`). While a detached `execute_prompt` runs, a new one is rejected `busy` with `structuredContent.detachedDispatch` (incl. `sessionId` when known); once it ended, its session is stored, so `resume: true` (or that session id) continues it. The fleet client (`packages/apra-fleet-client`) cancels its own unanswered requests before releasing a session (on `close()` and when a reconnect replaces it), so programmatic callers such as fleet-sprint keep kill-and-retry semantics; fleet-sprint never resets a member checkout after a busy rejection that names a detached holder.
+**With `sprint_id`:** a prompt of another sprint, or one sent without a `sprint_id`, is left alone. The call waits up to 15 s until the prompt is shown to have ended, and `structuredContent` carries `outcome`, `detail` and, when known, `pid`. Outcomes: `stopped` (it has ended and the member is free), `not_running` (no prompt of this sprint runs there), `not_confirmed` (it may still be running: the member could not be reached, the process survived the kill, or it runs on a relay member or in an interactive session, which cannot be ended this way; the member stays busy until the prompt ends) and `member_not_found`. Check `tools/list` for the parameter first: a server without it ignores it and stops any prompt.
+
+**Caller cancel vs disconnect (`execute_prompt`, `execute_command`):** an explicit MCP cancel (`notifications/cancelled`, e.g. Esc) kills the member process, and so does an HTTP fleet server shutting down -- also for dispatches already detached (a stdio server exits without killing anything). A caller that goes away without cancelling -- its session closed (HTTP DELETE, e.g. a reconnecting client releasing the old session) or evicted as idle -- does not: the dispatch runs on, still bounded by the stall detector, `timeout_s` (time without output, on providers that use it as an inactivity limit) and `max_total_s` (total time), and releases its busy lock and temp files when it ends. `stop_prompt` ends a detached `execute_prompt`; it never kills an `execute_command`, so a detached one runs until it ends, gives no output for `timeout_s`, or reaches `max_total_s`. Its outcome is shown in `member_detail` (`session.detachedDispatch`). While a detached `execute_prompt` runs, a new one is rejected `busy` with `structuredContent.detachedDispatch` (incl. `sessionId` when known); once it ended, its session is stored, so `resume: true` (or that session id) continues it. The fleet client (`packages/apra-fleet-client`) cancels its own unanswered requests before releasing a session (on `close()` and when a reconnect replaces it), so programmatic callers such as fleet-sprint keep kill-and-retry semantics; fleet-sprint never resets a member checkout after a busy rejection that names a detached holder.
 
 ### `monitor_task`
 
@@ -463,7 +526,7 @@ Reports the state of a `long_running` task started by `execute_command`.
 
 **Output:** JSON with `taskId`, `status`, `exitCode`, `retries`, `started`, `updated`, `pidAlive`, `logTail` (credential values redacted), and when they apply `reason`, `gpuUtilization` and `autoStopped`.
 
-**Secret changes:** when a `{{secret.NAME}}` the task resolved at launch has since changed, the result also carries `secretChanges` -- an array of `{ name, change }` with `change` one of `rotated` (the current value differs from the launch value), `deleted` (no longer in the store) or `expired` (past its TTL) -- and a `secretWarning` string. The warning says the task still uses the old value and how to restart it: stop it on the member with the given `execute_command` step, then relaunch with `execute_command` `long_running=true` (setting a deleted or expired secret again first). The stop step is built for the member's OS: on Linux/macOS a `kill` of the PID in `~/.fleet-tasks/<task_id>/task.pid`; on Windows `Stop-Process` on the PID in `%USERPROFILE%\.fleet-tasks\<task_id>\task.pid`. That PID is the task wrapper, so stopping it first ends its crash-retry loop (which would otherwise relaunch with the old value); the step then stops the wrapper's child processes. A rotation done by another process, such as the `apra-fleet secret --set` CLI, is detected too. The comparison uses a fingerprint kept in server memory only; neither the value nor its fingerprint appears in any result or log. With no change, neither field is present. Checking does not delete an expired secret or apply member scoping.
+**Secret changes:** when a `{{secret.NAME}}` the task resolved at launch has since changed, the result also carries `secretChanges` -- an array of `{ name, change }` with `change` one of `rotated` (the current value differs from the launch value), `deleted` (no longer in the store) or `expired` (past its TTL) -- and a `secretWarning` string. The warning says the task still uses the old value and how to restart it: stop it on the member with the given `execute_command` step, then relaunch with `execute_command` `long_running=true` (setting a deleted or expired secret again first). A live secret is reported only as `expired`, with `live: true`, once the token minted at launch is past its `expires_at`; a token refresh in the server's cache is not a change, and the relaunch mints a fresh token with nothing to set. The stop step is built for the member's OS: on Linux/macOS a `kill` of the PID in `~/.fleet-tasks/<task_id>/task.pid`; on Windows `Stop-Process` on the PID in `%USERPROFILE%\.fleet-tasks\<task_id>\task.pid`. That PID is the task wrapper, so stopping it first ends its crash-retry loop (which would otherwise relaunch with the old value); the step then stops the wrapper's child processes. A rotation done by another process, such as the `apra-fleet secret --set` CLI, is detected too. The comparison uses a fingerprint kept in server memory only; neither the value nor its fingerprint appears in any result or log. With no change, neither field is present. Checking does not delete an expired secret or apply member scoping.
 
 ---
 
@@ -509,7 +572,9 @@ PAT) onto a member as a git credential helper, then verifies it. The result's
 `structuredContent.reason` is `ok`, `deployed_unverified` or
 `deployed_verification_skipped` when the credential was deployed, and
 `structuredContent.verificationReason` names the failing verification channel
-when the provider reports one.
+when the provider reports one. Reason `app_not_configured` means that
+`github-app` mode was asked for and this server has no GitHub App: nothing was
+changed, and a credential the member already has stays as it was.
 
 **Out-of-band collection:** required non-secret fields (Bitbucket
 `workspace`, Azure DevOps `org_url`) are validated first; a missing one
@@ -519,7 +584,13 @@ asks the operator for it out of band -- unless `non_interactive: true`, in
 which case it returns `ok: false`, reason `credential_missing`, with the
 field named in `structuredContent.message`. With no terminal available, the
 fallback text tells the operator to store the value as a named secret
-(`apra-fleet secret --set NAME --persist`) and pass `{{secret.NAME}}`.
+(`apra-fleet secret --set NAME`) and pass `{{secret.NAME}}`.
+
+**Values that are refused:** line breaks at the end of a token are cut off. A token with
+any other line break or control character is refused before anything is sent (reason
+`credential_assembly_failed`; the message names the field and the secret, never the
+value). For a Windows member, whose sign-in file is a batch file, so is one with a
+character that is no plain ASCII, or with more than about 8000 characters.
 
 **GitHub `gh` CLI login (`gh_login`):** the git credential helper is per member
 and per label, but the `gh` CLI keeps ONE login per OS user. Logging gh in
@@ -536,17 +607,33 @@ anyone's gh or git identity, provision it under its own `label` (for example
 `github-issues` with `git_access: "issues"`) and use that token per call
 through `vcs_credential_exec` with the same `label`.
 
-**Upgrade from 0.4.5 or older:** the helper is no longer registered in the
-global git config; fleet dispatches get it through `GIT_CONFIG_PARAMETERS`.
-The first re-provision of a label an older release deployed removes from the
-global key `credential.<scope>.helper` ONLY the values fleet wrote (its legacy
-helper path, then the empty reset entry if nothing else is left) -- never an
-operator's or another tool's helper -- unless another member runs as the same
-host user, in which case nothing is removed. `structuredContent.legacyGlobalHelper`
+**Several credentials per provider (`vcs_credential_exec` `url`):** when the
+repository URL is known, pass `url` instead of `label`: the server picks the
+credential git would use for that URL (the member's credentials for the URL's
+provider whose scope covers it, most specific scope first, then the
+provider-named label, then alphabetical). Two Azure DevOps organisations on
+dev.azure.com, or a code remote and a beads remote on different providers,
+each get their own credential. The result names the credential used
+(`credentialLabel`, `credentialScopeUrl`, `credentialMemberScoped`,
+`credentialExpiresAt`); no covering credential is refused with reason
+`no_matching_credential` and the provision_vcs_auth call that fixes it.
+`label` and `url` are mutually exclusive.
+
+**File permissions:** the sign-in file is restricted to the member's user. Where that is not possible
+(a home folder without file permissions), it is written all the same: the text has a `[WARN]` line and
+`structuredContent.fileWarning` the same text.
+
+**Global git config:** the helper is not registered in the global git config;
+fleet dispatches get it through `GIT_CONFIG_PARAMETERS`. When a label's helper
+is found on the global key `credential.<scope>.helper` (a legacy global
+helper), re-provisioning that label removes ONLY the values fleet wrote there
+(its helper path, then the empty reset entry if nothing else is left) -- never
+an operator's or another tool's helper -- unless another member runs as the
+same host user, in which case nothing is removed. `structuredContent.legacyGlobalHelper`
 (`outcome`: `removed`, `not_present`, `kept_for_member`, `failed`) and a
 `[WARN] Upgrade:` line in the text say what happened. After `removed`, git run
-OUTSIDE fleet dispatches no longer gets the fleet token; to keep that, see
-[design-git-auth.md](design-git-auth.md) "Upgrading from 0.4.5 or older".
+OUTSIDE fleet dispatches does not get the fleet token; to keep that, see
+[the legacy global helper section of design-git-auth.md](design-git-auth.md#upgrading-from-045-or-older).
 `revoke_vcs_auth`, `remove_member` and the expiry cleanup apply the same
 value-scoped removal to a legacy entry.
 
@@ -566,12 +653,33 @@ expiry, so the earlier process's cleanup leaves the newer token in place).
 
 The deployed helper always uses the fixed git username
 `x-bitbucket-api-token-auth` (never an email). Re-provisioning a member whose
-helper still carries an email username (0.4.4) rewrites it. Verification runs
+helper still carries an email username rewrites it. Verification runs
 two channels against the member's `origin` remote: an authenticated REST
 `GET /2.0/repositories/<workspace>/<repo>` with `Authorization: Bearer`
 (`rest_unauthorized` on 401/403, `rest_failed` otherwise), then a
 non-interactive `git ls-remote` through the deployed helper (`git_auth_failed`
 or `git_failed`). `verified` is true only when both pass.
+
+### `provision_kb_auth`
+
+Gives a member the KB token from a static or live secret on the orchestrator.
+What it does for a local and a remote member, and its failure reasons, are in
+[Remote members: provision_kb_auth](knowledge-layer.md#remote-members-provision_kb_auth).
+
+**Parameters:**
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| member identifier | string | yes | `member_id` or `member_name` |
+| `secret` | string | yes | The secret NAME on the orchestrator (not a value or placeholder) |
+| `remote` | string | yes | KB server URL, http(s), as the member reaches it |
+| `reason` | `"rejected"` | no | The KB server refused the token: a live secret mints a new one before the push |
+| `keep_member_kb` | boolean | no | Remote member: refuse, before any mint, a member KB config set up for something else (another remote, this remote with its own token source, its local store, unreadable) instead of rewriting it |
+| `overwrite_member_secret` | boolean | no | Remote member: replace a secret of this name on the member that a provision push did not store (its user set it, or it is a live secret). Default: refused as `member-secret-exists`, nothing on the member changed. A secret an earlier push stored is always replaced |
+
+`structuredContent` is `{ok, member, kind, secret, expiresAt, secretKind, refreshAt, verification, memberChange}` (`refreshAt`: when to push again, expiresAt minus T; `secretKind`: live or static); act
+on `ok` and `verification`. A refusal is an error result whose
+`structuredContent.reason` names it. No field carries the token.
 
 ### `setup_ssh_key`
 
@@ -673,6 +781,61 @@ from sessions opened with `origin=engine` (the engine's `memberCall` and the
 counted. fleet-sprint reads it before and after every dispatch to report calls
 per member per dispatch; see [knowledge-layer.md](knowledge-layer.md).
 
+### `session_record`
+
+What one LLM session on a member really did, read from the log its CLI keeps
+(the file stall detection polls). Use it to prove that a session was new or that
+tools worked, instead of asking the model. Returns JSON
+`{ session_id, started_at, tool_calls }`, with one `{ tool, ok, refused, answer }` per call.
+`refused` means that the CLI did not let the tool run; one that ran and failed is only not `ok`.
+The log of a remote member can have at most 10 MB.
+A continued session starts before the dispatch that used it. A provider supports
+it by implementing `sessionStartedAt` and `sessionToolCalls`; only `claude` does so
+far, and the call fails for the others. Not available to member sessions.
+
+Built-in tools have one name for every provider: `read_file`, `search_text`,
+`find_files`, `run_command`, `write_file`, `start_agent` and `use_web`. Fleet tools
+keep their own name, and any other tool keeps the name the CLI gave it.
+
+**Parameters:**
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `member_id` / `member_name` | string | one of them | The member the session ran on |
+| `session_id` | string | yes | `structuredContent.sessionId` of the `execute_prompt` result |
+| `include_answers` | boolean | no | Also return what each tool call answered. Default false: answers can be large |
+
+### `query_errors`
+
+A member's recorded tool-call errors on THIS server. Every fleet server records
+each error a tool call throws (src/services/error-registry.ts) as
+`{ at, member, source, origin, tool, code, reason }`: `origin` is `engine` for
+a session the engine opened as the member (`origin=engine`: fleet-sprint's
+`memberCall` and the `apra-fleet call` verb), else `session`; `code` is the error's typed `E-*`
+code, or `E-UNTYPED` for anything else thrown; `reason` is the typed error's
+short reason token (for example `E-KB-HTTP-AUTH`'s `expired`; always an enum or
+constant of the error class, never caller data), else null. The
+call's arguments and the error's message text are never recorded. `[FAIL]`
+result text is not an error here. The registry is in memory, holds about 1,000
+entries or 24 hours, and reads never clear it. Member-allowed, so the
+orchestrator can read a remote member's registry through `apra-fleet call`;
+execute_prompt does that for its `toolErrors`.
+
+**Parameters:**
+
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `member` | string | yes | Member uuid. On a member session it must be the calling member (another is refused with `E-FORBIDDEN`) |
+| `since_seconds` | integer | yes | Errors recorded in the last this many seconds, by this server's clock |
+| `code` | string | no | Only entries with this code |
+| `tool` | string | no | Only entries for this tool |
+| `origin` | `engine` \| `session` | no | Only entries from this origin (default: both) |
+| `limit` | integer | no | Most recent entries to return, 1-1000 (default 100) |
+
+**Returns** JSON `{ member, since_seconds, total, entries }` -- `entries` oldest
+first, `total` the match count before `limit`. Errors from a non-member session
+are recorded with `member: null` and are not returned by this tool.
+
 ### `member_detail`
 
 Deep-dive status for a single member -- connectivity, provider CLI, session state, and system resources.
@@ -695,4 +858,6 @@ Assembles a multi-section report covering:
 - **Token Usage:** Accumulated lifetime token totals.
 - **Code intelligence** (`codeIntel`): `{ provider, available, cause?, remedy? }` for local members. `available: false` names the cause and remedy, e.g. `npx` or `node` not found on the apra-fleet service PATH (reinstall the service so it records node/npx, or add them to the PATH) or provider `none`. `null` for remote members, whose code tools run on their own host. Compact format adds a `codeIntel=` line (plus cause and fix lines when unavailable).
 - **Registry facts** (`"json"` format): the member's recorded VCS provider (`vcsProvider`), repo origin URL (`repo_remote_url`), and git access level (`gitAccess`, from `register_member`/`update_member`'s `git_access`). `member_detail` is the only MCP surface exposing these, and fleet-sprint -- which keeps no registry of its own -- reads them from here to scope credentials and to warn before a push its credential level cannot carry (e.g. a `.github/workflows/**` change on a level without GitHub's `workflows` permission).
+- **Expired App sign-ins** (`"json"` format, `expiredAppSignIns`): `{ provider, label, scopeUrl, expiredAt, madeBy }` for each GitHub App sign-in the server removed because it expired; `[]` when none. Not a credential. A new sign-in for the same provider and scope or label, or `revoke_vcs_auth` for the provider, removes the entry. fleet-sprint renews such a sign-in when a fetch is refused before its own sync steps run.
+- **Model tiers** (`"json"` format, `modelTiers`): the member's `model_tiers` as declared -- the tiers it serves -- or `null` (every tier).
 - **Permission config paths** (`"json"` format, `permissionConfigPaths`): the file(s) the member's LLM provider composes with `compose_permissions` (work-folder-relative, or home-anchored `~/...`), straight from the provider adapter -- e.g. `.claude/settings.local.json` for Claude, `.codex/config.toml` for Codex; `[]` when the provider cannot name them yet. Reported even for an offline member. fleet-sprint's member preflight probes these before any dispatch and re-composes a config lost to a re-clone or `git clean -xdf`.

@@ -188,10 +188,31 @@ export interface OsCommands {
   // pushing through its own bare cache repo). Git finds the helper through
   // gitCredentialEnvPrefix(), which every fleet dispatch to the member
   // prepends (src/services/vcs-git-env.ts).
-  /** Write the helper file for (label, memberId). File only -- touches no git config. */
+  /**
+   * Why a value cannot be part of a git sign-in on this member (the end of a
+   * sentence, without the value), or null. gitCredentialHelperWrite throws then.
+   */
+  gitSignInValueProblem(value: string): string | null;
+  /**
+   * Write the helper file for (label, memberId). File only -- touches no git config.
+   * Restricted to the user before the content goes in; where that is not
+   * possible the file is written all the same and GIT_HELPER_UNRESTRICTED is
+   * printed. Fails only when the content was not written.
+   */
   gitCredentialHelperWrite(host: string, username: string, token: string, label?: string, scopeUrl?: string, memberId?: string): string;
   /** Delete the helper file for (label, memberId). File only -- touches no git config. */
   gitCredentialHelperRemove(host: string, label?: string, scopeUrl?: string, memberId?: string): string;
+  /**
+   * Prints one line, GIT_HELPER_GONE or GIT_HELPER_THERE: whether the helper
+   * file for (label, memberId) exists. Never its content. Tells whether a
+   * remove worked: the remove itself does not report a file that is in use.
+   */
+  gitCredentialHelperCheck(label: string | undefined, memberId: string): string;
+  /**
+   * Prints GIT_HELPER_SHA256 and the SHA-256 of the password the helper of
+   * (label, memberId) gives to git, or GIT_HELPER_GONE. Never the password.
+   */
+  gitCredentialHelperDigest(label: string | undefined, memberId: string): string;
   /**
    * Remove a LEGACY helper registered by releases that wrote the per-OS-user
    * global git config: the shared `.fleet-git-credential-<label>` file and, on
@@ -372,6 +393,20 @@ export function parseLegacyHelperReport(output: string): LegacyHelperReport | nu
 
 const HELPER_LABEL_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const HELPER_MEMBER_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** What gitCredentialHelperCheck() prints. */
+export const GIT_HELPER_GONE = 'FLEET_GIT_HELPER=gone';
+export const GIT_HELPER_THERE = 'FLEET_GIT_HELPER=there';
+/** What gitCredentialHelperDigest() prints before the digest. */
+export const GIT_HELPER_SHA256 = 'FLEET_GIT_HELPER_SHA256=';
+/** What gitCredentialHelperWrite() prints when the file was written but could not be restricted to the user. */
+export const GIT_HELPER_UNRESTRICTED = 'FLEET_GIT_HELPER_FILE=unrestricted';
+/** What gitCredentialHelperDigest() prints on stderr, with exit code 1, when the helper is there but gave no password. */
+export const GIT_HELPER_NO_PASSWORD = 'the git sign-in file on the member gave no password';
+/** The end of GIT_HELPER_NOT_WRITTEN; not true when the earlier file was taken away first. */
+export const GIT_HELPER_EARLIER_KEPT = '; an earlier file is unchanged';
+/** What gitCredentialHelperWrite() prints on stderr, with exit code 1, when the file was not written. */
+export const GIT_HELPER_NOT_WRITTEN = `the git sign-in file could not be written on the member (another program may hold it, or the disk is full)${GIT_HELPER_EARLIER_KEPT}`;
 
 /**
  * File name (no directory, no extension) of the helper deployed for one member

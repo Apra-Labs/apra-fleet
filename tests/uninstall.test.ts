@@ -2,10 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execSync, execFileSync, spawn } from 'node:child_process';
+import { execSync, execFileSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import * as readline from 'node:readline/promises';
-import { runUninstall } from '../src/cli/uninstall.js';
+import { runUninstall, deferredDeleteScript, unixNsToFileTime, type DeferredDeleteTarget } from '../src/cli/uninstall.js';
 import * as config from '../src/cli/config.js';
 import * as install from '../src/cli/install.js';
 import { RETIRED_PM_PERMISSIONS, retiredPmAssetPaths } from '../src/cli/retired-pm-assets.js';
@@ -29,8 +29,15 @@ vi.mock('../src/os/windows-command.js', () => ({
     : null),
   planEnv: (plan: { env: Record<string, string> }) => ({ ...plan.env }),
 }));
-vi.mock('../src/cli/install.js', () => ({
+vi.mock('../src/cli/install.js', async (importOriginal) => ({
+  agentInstallRecordPath: (await importOriginal<typeof install>()).agentInstallRecordPath,
   isApraFleetRunning: vi.fn().mockReturnValue(false),
+  // The agent files install.ts ships into a provider's agents folder.
+  loadAgentAssets: vi.fn().mockReturnValue([
+    { relPath: 'doer.md', content: '' },
+    { relPath: '_shared/role-rules.md', content: '' },
+    { relPath: 'schemas/verdict.json', content: '' },
+  ]),
 }));
 vi.mock('node:readline/promises', () => ({
   createInterface: vi.fn(),
@@ -68,17 +75,15 @@ describe('uninstall', () => {
       mgr.unregister.mockResolvedValue(undefined);
       mgr.stop.mockResolvedValue(true);
     }
-    // Mirrors the default fs mock below: every path exists EXCEPT the
-    // fleet-supervisor registrations.
+    // Mirrors the default fs mock below, which has no supervisor registrations.
     mcpSvcMgr.isInstalled.mockResolvedValue(true);
     supervisorSvcMgr.isInstalled.mockResolvedValue(false);
     vi.spyOn(os, 'homedir').mockReturnValue(home);
     vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
     
-    // Default mocks for fs. Every path "exists" EXCEPT the fleet-supervisor
-    // service registrations, so the default scenario (and the byte-for-byte
-    // dry-run fixture) sees no supervisor unit on any host OS.
-    vi.spyOn(fs, 'existsSync').mockImplementation((p: any) => !isSupervisorRegistrationPath(p));
+    // The default dry-run fixture has no supervisor registration or PM agent record.
+    vi.spyOn(fs, 'existsSync').mockImplementation(p =>
+      !isSupervisorRegistrationPath(p) && !path.basename(String(p)).startsWith('agent-install-record-'));
     // ...and no ApraFleetSupervisor scheduled task on win32 (schtasks /Query
     // exits non-zero for a missing task).
     vi.mocked(execFileSync).mockImplementation(((cmd: string, args?: readonly string[]) => {
@@ -148,6 +153,9 @@ describe('uninstall', () => {
       RETIRED_SKILL_DIR: retiredPmAssetPaths(claudePaths.configDir).skillDir,
       CLI_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-sprint-cli'),
       SUPERVISOR_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-supervisor'),
+      KB_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-kb'),
+      GATEWAY_SKILL_DIR: path.join(claudePaths.configDir, 'skills', 'fleet-gateway-setup'),
+      GATEWAY_DIR: config.GATEWAY_DIR,
       AGENTS_DIR: claudePaths.agentsDir!,
       FLEET_SKILLS_DIR: claudePaths.fleetSkillsDir,
       NODE_MODULES_DIR: config.NODE_MODULES_DIR,
@@ -232,6 +240,52 @@ describe('uninstall', () => {
     expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('Cleaning up Antigravity...'));
   });
 
+  it('refuses several --llm providers instead of silently using the first', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const prevExit = process.exitCode;
+    try {
+      for (const argv of [['--llm', 'claude', '--llm', 'agy', '--yes'], ['--llm=claude,agy', '--yes']]) {
+        process.exitCode = undefined;
+        await runUninstall(argv);
+        expect(process.exitCode).toBe(1);
+      }
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('uninstall takes one --llm provider'));
+      expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('Cleaning up'));
+    } finally {
+      process.exitCode = prevExit;
+    }
+  });
+
+  it.each([
+    ['--skill', ['--skill', 'flet']],
+    ['--skill', ['--skill=']],
+    ['--skill', ['--skill']],
+    ['--skill', ['--skill=pm=extra']],
+    ['--skill', ['--skill', 'fleet', '--skill', 'all']],
+    ['--llm', ['--llm', 'cluade']],
+    ['--llm', ['--llm=']],
+    ['--llm', ['--llm']],
+    ['--llm', ['--llm', '--yes']],
+    ['--llm', ['--llm=claude=extra']],
+  ] as const)('rejects malformed %s in %j before uninstalling', async (flag, args) => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const prevExit = process.exitCode;
+    onTestFinished(() => { process.exitCode = prevExit; });
+    process.exitCode = undefined;
+
+    await runUninstall(['--force', '--yes', ...args]);
+
+    expect(fs.rmSync).not.toHaveBeenCalled();
+    expect(fs.unlinkSync).not.toHaveBeenCalled();
+    expect(fs.writeFileSync).not.toHaveBeenCalled();
+    expect(mcpSvcMgr.stop).not.toHaveBeenCalled();
+    expect(mcpSvcMgr.unregister).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining(flag));
+  });
+
   it('cleans up settings keys', async () => {
     const mockSettings = {
       mcpServers: { 'apra-fleet': {} },
@@ -285,6 +339,15 @@ describe('uninstall', () => {
     await runUninstall(['--yes']);
     saved = JSON.parse(writeSpy.mock.calls[0][1] as string);
     expect(saved.defaultModel).toBe('custom-model');
+  });
+
+  it('a full uninstall drops a pending note about the KB rules; a partial one keeps it', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const dropped = () => vi.mocked(fs.rmSync).mock.calls.some(([p]) => String(p).endsWith('kb-rules-notice.json'));
+    await runUninstall(['--llm', 'claude', '--yes']);
+    expect(dropped()).toBe(false);
+    await runUninstall(['--yes']);
+    expect(dropped()).toBe(true);
   });
 
   it('migrates old install-config format', async () => {
@@ -420,28 +483,117 @@ describe('uninstall', () => {
     expect(rmCalls).not.toContain(retired.skillDir);
   });
 
-  it('removes PM agent files (agentsDir) for claude PM uninstall', async () => {
+  it('removes the installed fleet-gateway and its setup skill, and keeps the gateway home', async () => {
+    vi.spyOn(fs, 'readdirSync').mockImplementation(((p: any) =>
+      (String(p) === config.FLEET_BASE ? ['data', 'gateway-home'] : [])) as any);
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await runUninstall(['--yes']);
+
+    const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
+    expect(rmCalls).toContain(config.GATEWAY_DIR);
+    expect(rmCalls).toContain(path.join(config.getProviderInstallConfig('claude').configDir, 'skills', 'fleet-gateway-setup'));
+    expect(rmCalls).not.toContain(config.GATEWAY_HOME_DIR);
+    const out = consoleSpy.mock.calls.map(c => c.join(' ')).join('\n');
+    expect(out).toContain(`${config.GATEWAY_HOME_DIR}: fleet-gateway settings and signing keys (kept;`);
+  });
+
+  it('removes only the shipped PM agent files for claude PM uninstall, never the agents folder', async () => {
     vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
       providers: { claude: { skill: 'all' } }
     }));
+    const agentsDir = config.getProviderInstallConfig('claude').agentsDir!;
 
     await runUninstall(['--skill', 'pm', '--yes']);
 
-    expect(fs.rmSync).toHaveBeenCalledWith(
-      expect.stringMatching(/[\\/]agents$/),
-      expect.objectContaining({ recursive: true, force: true })
-    );
+    const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
+    expect(rmCalls).toContain(path.join(agentsDir, 'doer.md'));
+    expect(rmCalls).toContain(path.join(agentsDir, '_shared', 'role-rules.md'));
+    expect(rmCalls).toContain(path.join(agentsDir, 'schemas', 'verdict.json'));
+    // ~/.claude/agents also holds the user's own agents: it is never removed.
+    expect(rmCalls).not.toContain(agentsDir);
+    expect(rmCalls.filter(p => p.startsWith(agentsDir + path.sep))).toHaveLength(3);
   });
 
-  it('does not remove agentsDir for providers with no agent files (codex, copilot)', async () => {
+  it('removes PM agent records for all uninstalled providers on full uninstall', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
+      providers: { claude: { skill: 'all' }, agy: { skill: 'pm' } },
+    }));
+    vi.spyOn(fs, 'existsSync').mockImplementation(p => !isSupervisorRegistrationPath(p));
+
+    await runUninstall(['--yes']);
+
+    const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0]);
+    expect(rmCalls).toContain(install.agentInstallRecordPath('claude'));
+    expect(rmCalls).toContain(install.agentInstallRecordPath('agy'));
+  });
+
+  it('clears only the selected PM agent record, even if its agents directory is already missing', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
+      providers: { claude: { skill: 'all' }, agy: { skill: 'all' } },
+    }));
+    const agentsDir = config.getProviderInstallConfig('claude').agentsDir;
+    vi.spyOn(fs, 'existsSync').mockImplementation(p => p !== agentsDir && !isSupervisorRegistrationPath(p));
+    const claudeRecord = install.agentInstallRecordPath('claude');
+    const agyRecord = install.agentInstallRecordPath('agy');
+
+    await runUninstall(['--yes', '--llm', 'claude', '--skill', 'pm', '--dry-run']);
+    expect(fs.rmSync).not.toHaveBeenCalled();
+
+    await runUninstall(['--yes', '--llm', 'claude', '--skill', 'fleet']);
+    const rmCalls = () => vi.mocked(fs.rmSync).mock.calls.map(c => c[0]);
+    expect(rmCalls()).not.toContain(claudeRecord);
+    expect(rmCalls()).not.toContain(agyRecord);
+
+    await runUninstall(['--yes', '--llm', 'claude', '--skill', 'pm']);
+    expect(rmCalls()).toContain(claudeRecord);
+    expect(rmCalls()).not.toContain(agyRecord);
+  });
+
+  it('removes an emptied _shared/ or schemas/ subfolder but keeps one with user files', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
+      providers: { claude: { skill: 'all' } }
+    }));
+    const agentsDir = config.getProviderInstallConfig('claude').agentsDir!;
+    const schemasDir = path.join(agentsDir, 'schemas');
+    vi.spyOn(fs, 'readdirSync').mockImplementation(((p: any) =>
+      p.toString() === schemasDir ? ['my-schema.json'] : []) as any);
+
+    await runUninstall(['--skill', 'pm', '--yes']);
+
+    const rmdirCalls = vi.mocked(fs.rmdirSync).mock.calls.map(c => c[0].toString());
+    expect(rmdirCalls).toContain(path.join(agentsDir, '_shared'));
+    expect(rmdirCalls).not.toContain(schemasDir);
+    expect(rmdirCalls).not.toContain(agentsDir);
+  });
+
+  it('removes the Codex role agents by their installed .toml names, never the agents folder', async () => {
     vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
       providers: { codex: { skill: 'pm' } }
     }));
+    const agentsDir = config.getProviderInstallConfig('codex').agentsDir!;
+    expect(agentsDir).toBe(path.join(path.dirname(config.getProviderInstallConfig('codex').settingsFile), 'agents'));
 
     await runUninstall(['--llm', 'codex', '--skill', 'pm', '--yes']);
 
     const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
-    expect(rmCalls.some(p => p.endsWith('agents'))).toBe(false);
+    expect(rmCalls).toContain(path.join(agentsDir, 'doer.toml'));
+    expect(rmCalls).not.toContain(path.join(agentsDir, 'doer.md'));
+    expect(rmCalls).toContain(path.join(agentsDir, '_shared', 'role-rules.md'));
+    expect(rmCalls).toContain(path.join(agentsDir, 'schemas', 'verdict.json'));
+    // ~/.codex/agents also holds the user's own Codex agents: it is never removed.
+    expect(rmCalls).not.toContain(agentsDir);
+  });
+
+  it('does not remove agentsDir for providers with no agent files (copilot)', async () => {
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({
+      providers: { copilot: { skill: 'pm' } }
+    }));
+
+    await runUninstall(['--llm', 'copilot', '--skill', 'pm', '--yes']);
+
+    const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
+    expect(rmCalls.some(p => p.endsWith('agents') || p.includes(`agents${path.sep}`))).toBe(false);
   });
 
   it('does not remove agentsDir when only fleet skills are requested', async () => {
@@ -981,6 +1133,11 @@ describe('uninstall', () => {
       vi.spyOn(fs, 'readdirSync').mockImplementation(((p: any) => (
         p === config.BIN_DIR ? ['apra-fleet.exe', 'dolt.exe', 'other.dll'] : []
       )) as any);
+      // The running exe is renamed aside, then stat'ed for its identity.
+      vi.mocked(fs.renameSync).mockImplementation(() => {});
+      vi.spyOn(fs, 'statSync').mockImplementation(((p: any) => (
+        String(p).endsWith('.uninstalling') ? { size: 4242n, mtimeNs: 1_700_000_000_123_456_700n } : undefined
+      )) as any);
       vi.spyOn(console, 'log').mockImplementation(() => {});
     });
 
@@ -1001,42 +1158,107 @@ describe('uninstall', () => {
     it('win32 + EPERM only on process.execPath: removes the rest, spawns a deferred delete, exits 0', async () => {
       setProcess('win32');
       const { remove, removed } = failing({ [exePath]: 'EPERM' });
-      const spawnDetached = vi.fn();
+      const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       const consoleSpy = vi.spyOn(console, 'log');
 
-      await runUninstall(['--yes'], { remove, spawnDetached, sleep: () => {} });
+      await runUninstall(['--yes'], { remove, startDeferredDelete, sleep: () => {} });
 
       for (const p of [doltPath, path.join(config.BIN_DIR, 'other.dll'), config.HOOKS_DIR, config.SCRIPTS_DIR]) {
         expect(removed).toContain(p);
       }
       expect(vi.mocked(fs.unlinkSync)).toHaveBeenCalledWith(path.join(config.FLEET_BASE, 'data', 'install-config.json'));
-      expect(spawnDetached).toHaveBeenCalledTimes(1);
-      const [cmd, args] = spawnDetached.mock.calls[0];
-      expect(cmd).toBe(FAKE_POWERSHELL);
-      // A Windows path: path.win32 so the check holds on POSIX runners too.
-      expect(path.win32.isAbsolute(cmd)).toBe(true);
-      const script = Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
+      expect(startDeferredDelete).toHaveBeenCalledTimes(1);
+      const target = startDeferredDelete.mock.calls[0][0] as unknown as DeferredDeleteTarget;
+      expect(target.pid).toBe(process.pid);
+      expect(target.binDir).toBe(config.BIN_DIR);
+      expect(path.isAbsolute(target.markerPath)).toBe(true);
+      // The running exe was renamed to a unique name inside bin/ BEFORE the
+      // launch, and the target is that moved file with its captured identity.
+      expect(path.dirname(target.exePath)).toBe(config.BIN_DIR);
+      expect(path.basename(target.exePath)).toMatch(new RegExp(`^apra-fleet\\.exe\\.${process.pid}-\\d+\\.uninstalling$`));
+      expect(vi.mocked(fs.renameSync)).toHaveBeenCalledWith(exePath, target.exePath);
+      expect(target.size).toBe(4242n);
+      expect(target.lastWriteFileTime).toBe(unixNsToFileTime(1_700_000_000_123_456_700n));
+      const script = deferredDeleteScript(target);
       expect(script).toContain(`Wait-Process -Id ${process.pid}`);
       expect(script).toContain(config.BIN_DIR);
+      // The marker is written BEFORE the wait, so it proves the script really ran.
+      expect(script.indexOf(target.markerPath)).toBeLessThan(script.indexOf('Wait-Process'));
+      // ...and removed again at the very end.
+      expect(script.lastIndexOf(target.markerPath)).toBeGreaterThan(script.indexOf('Remove-Item -LiteralPath $exe'));
       const out = consoleSpy.mock.calls.map(c => c.join(' ')).join('\n');
       expect(out).toContain(exePath);
-      expect(out).toContain(`Remove-Item -LiteralPath '${config.BIN_DIR}' -Recurse -Force`);
+      // The hint deletes only the moved-aside file, never bin/ recursively:
+      // after a chained reinstall bin/ is legitimately there.
+      expect(out).toContain(`Remove-Item -LiteralPath '${target.exePath}' -Force`);
+      expect(out).not.toContain('-Recurse');
       expect(errSpy).not.toHaveBeenCalled();
       expect(process.exit).not.toHaveBeenCalled();
     });
 
-    it('win32 default spawn is detached and hidden', async () => {
+    function runFailing(deferred: (...a: any[]) => any) {
       setProcess('win32');
-      const { remove } = failing({ [exePath]: 'EBUSY' });
-      const unref = vi.fn();
-      vi.mocked(spawn).mockReturnValue({ unref } as any);
+      const { remove } = failing({ [exePath]: 'EPERM' });
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const consoleSpy = vi.spyOn(console, 'log');
+      return {
+        run: () => runUninstall(['--yes'], { remove, startDeferredDelete: deferred as any, sleep: () => {} }),
+        out: () => consoleSpy.mock.calls.map(c => c.join(' ')).join('\n'),
+        err: () => errSpy.mock.calls.map(c => c.join(' ')).join('\n'),
+      };
+    }
+    const manualCmd = () => `Remove-Item -LiteralPath '${config.BIN_DIR}' -Recurse -Force`;
+    const keptBlock = (text: string) => (text.split('Kept (intentionally):')[1] ?? '').split(/\r?\n\r?\n/)[0];
+    const BACKGROUND_LINE = 'a background process will delete that file';
 
-      await runUninstall(['--yes'], { remove, sleep: () => {} });
+    for (const [label, deferred] of [
+      ['launch throws', () => { throw new Error('WMI launch failed'); }],
+      ['non-zero ReturnValue (launcher throws)', () => { throw new Error('Win32_Process.Create failed with code 9'); }],
+      ['marker never appears', () => ({ started: false, detail: 'no start marker' })],
+    ] as Array<[string, () => unknown]>) {
+      it(`win32 deferred delete not started (${label}): manual command, no background line, exit 1, bin reported once`, async () => {
+        const h = runFailing(vi.fn(deferred));
+        await expect(h.run()).rejects.toThrow('exit');
+        expect(process.exit).toHaveBeenCalledWith(1);
+        const all = h.out() + '\n' + h.err();
+        expect(all).toContain(manualCmd());
+        expect(all).not.toContain(BACKGROUND_LINE);
+        expect(all).not.toContain('Uninstall complete.');
+        expect(all).toContain('NOT removed');
+        // bin/ is not repeated under the Kept section.
+        const kept = keptBlock(h.out());
+        expect(kept).not.toContain(config.BIN_DIR);
+        // The moved-aside exe is put back: a failed uninstall never leaves
+        // the install without its apra-fleet.exe.
+        const renames = vi.mocked(fs.renameSync).mock.calls.map(c => [String(c[0]), String(c[1])]);
+        expect(renames).toHaveLength(2);
+        expect(renames[0][0]).toBe(exePath);
+        expect(renames[1]).toEqual([renames[0][1], exePath]);
+      });
+    }
 
-      expect(spawn).toHaveBeenCalledWith(FAKE_POWERSHELL, expect.arrayContaining(['-EncodedCommand']),
-        expect.objectContaining({ detached: true, windowsHide: true }));
-      expect(unref).toHaveBeenCalled();
+    it('win32 deferred delete started through the detached fallback: says WMI was not available and why, exit 0', async () => {
+      const h = runFailing(vi.fn(() => ({ started: true, fallbackReason: 'Win32_Process.Create: Access denied' })));
+      await h.run();
+      expect(process.exit).not.toHaveBeenCalled();
+      expect(h.out()).toContain(BACKGROUND_LINE);
+      expect(h.out()).toContain('WMI was not available -- Win32_Process.Create: Access denied');
+      expect(h.out()).toContain('Uninstall complete.');
+      // Not put back: the background process deletes it.
+      expect(vi.mocked(fs.renameSync)).toHaveBeenCalledTimes(1);
+    });
+
+    it('win32 deferred delete started: background line printed, exit 0, bin not repeated under Kept', async () => {
+      const h = runFailing(vi.fn(() => ({ started: true })));
+      await h.run();
+      expect(process.exit).not.toHaveBeenCalled();
+      expect(h.out()).toContain(BACKGROUND_LINE);
+      expect(h.out()).not.toContain(manualCmd());
+      expect(h.out()).toMatch(/Remove-Item -LiteralPath '[^']*apra-fleet\.exe\.\d+-\d+\.uninstalling' -Force/);
+      expect(h.out()).toContain('Uninstall complete.');
+      const kept = keptBlock(h.out());
+      expect(kept).not.toContain(config.BIN_DIR);
     });
 
     it('win32: process.execPath in a different case / separator style still counts as the locked exe', async () => {
@@ -1044,12 +1266,12 @@ describe('uninstall', () => {
       // execPath's case can differ from the readdir join that names the failure.
       Object.defineProperty(process, 'execPath', { value: exePath.toUpperCase().replace(/\\/g, '/'), configurable: true });
       const { remove } = failing({ [exePath]: 'EPERM' });
-      const spawnDetached = vi.fn();
+      const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      await runUninstall(['--yes'], { remove, spawnDetached, sleep: () => {} });
+      await runUninstall(['--yes'], { remove, startDeferredDelete, sleep: () => {} });
 
-      expect(spawnDetached).toHaveBeenCalledTimes(1);
+      expect(startDeferredDelete).toHaveBeenCalledTimes(1);
       expect(errSpy).not.toHaveBeenCalled();
       expect(process.exit).not.toHaveBeenCalled();
     });
@@ -1057,16 +1279,68 @@ describe('uninstall', () => {
     it('win32 + EPERM on a different BIN_DIR file: retried, reported, exit 1, the rest still removed', async () => {
       setProcess('win32');
       const { remove, removed } = failing({ [doltPath]: 'EPERM' });
-      const spawnDetached = vi.fn();
+      const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      await expect(runUninstall(['--yes'], { remove, spawnDetached, sleep: () => {} })).rejects.toThrow('exit');
+      await expect(runUninstall(['--yes'], { remove, startDeferredDelete, sleep: () => {} })).rejects.toThrow('exit');
 
       expect(remove.mock.calls.filter(c => c[0] === doltPath).length).toBeGreaterThan(1);
-      expect(spawnDetached).not.toHaveBeenCalled();
+      expect(startDeferredDelete).not.toHaveBeenCalled();
       expect(process.exit).toHaveBeenCalledWith(1);
       expect(errSpy.mock.calls.map(c => c.join(' ')).join('\n')).toContain(doltPath);
       for (const p of [exePath, config.HOOKS_DIR, config.SCRIPTS_DIR]) expect(removed).toContain(p);
+    });
+
+    it('win32: the running exe cannot be moved aside: NOT removed, manual command, exit 1, nothing launched', async () => {
+      vi.mocked(fs.renameSync).mockImplementation(() => { throw Object.assign(new Error('EPERM: rename'), { code: 'EPERM' }); });
+      const deferred = vi.fn(() => ({ started: true }));
+      const h = runFailing(deferred);
+      await expect(h.run()).rejects.toThrow('exit');
+      expect(deferred).not.toHaveBeenCalled();
+      expect(process.exit).toHaveBeenCalledWith(1);
+      const all = h.out() + '\n' + h.err();
+      expect(all).toContain('NOT removed');
+      expect(all).toContain(manualCmd());
+      expect(all).not.toContain('Uninstall complete.');
+    });
+
+    describe('deferredDeleteScript never deletes a reinstall chained after the uninstall', () => {
+      const target: DeferredDeleteTarget = {
+        pid: 4321,
+        binDir: "C:\\Users\\o'brien\\.apra-fleet\\bin",
+        exePath: "C:\\Users\\o'brien\\.apra-fleet\\bin\\apra-fleet.exe.4321-1.uninstalling",
+        size: 4242n,
+        lastWriteFileTime: 133000000001234567n,
+        markerPath: 'C:\\Temp\\m.started',
+      };
+      const script = deferredDeleteScript(target);
+
+      it('has no recursive removal anywhere', () => {
+        expect(script).not.toMatch(/-Recurse/i);
+        expect(script).not.toMatch(/Delete\(\$bin,\s*\$true\)/i);
+      });
+
+      it('deletes only the moved-aside exe, and only while its size and last-write time match', () => {
+        expect(script).toContain("$exe = 'C:\\Users\\o''brien\\.apra-fleet\\bin\\apra-fleet.exe.4321-1.uninstalling'");
+        expect(script).toContain('$f.Length -ne 4242');
+        expect(script).toContain('$f.LastWriteTimeUtc.ToFileTimeUtc() -ne 133000000001234567');
+        // The identity check precedes the only Remove-Item of a bin/ file.
+        expect(script.indexOf('ToFileTimeUtc()')).toBeLessThan(script.indexOf('Remove-Item -LiteralPath $exe'));
+        const removes = script.split('\n').filter(l => /Remove-Item/.test(l));
+        expect(removes).toHaveLength(2); // the exe, and the marker
+        expect(removes.every(l => l.includes('$exe') || l.includes(target.markerPath))).toBe(true);
+      });
+
+      it('removes bin/ non-recursively and only while it is empty', () => {
+        expect(script).toContain("$bin = 'C:\\Users\\o''brien\\.apra-fleet\\bin'");
+        expect(script).toContain('[System.IO.Directory]::Delete($bin, $false)');
+        expect(script.indexOf('Get-ChildItem -LiteralPath $bin')).toBeLessThan(script.indexOf('[System.IO.Directory]::Delete'));
+      });
+
+      it('unixNsToFileTime matches the Windows FILETIME epoch', () => {
+        expect(unixNsToFileTime(0n)).toBe(116444736000000000n);
+        expect(unixNsToFileTime(1_000_000_123n)).toBe(116444736010000001n);
+      });
     });
 
     describe('installed exe held by ANOTHER process: refused before anything is removed', () => {
@@ -1091,11 +1365,11 @@ describe('uninstall', () => {
       it('win32 full uninstall: exits 1 naming the exe and the holder; no service, workflow, skill, hook, setting or BIN_DIR entry is touched', async () => {
         const probeLocked = vi.fn((p: string) => busy(p));
         const remove = vi.fn();
-        const spawnDetached = vi.fn();
+        const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
         const sleep = vi.fn();
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-        await expect(runUninstall(['--yes'], { platform: 'win32', probeLocked, remove, spawnDetached, sleep })).rejects.toThrow('exit');
+        await expect(runUninstall(['--yes'], { platform: 'win32', probeLocked, remove, startDeferredDelete, sleep })).rejects.toThrow('exit');
 
         expect(process.exit).toHaveBeenCalledWith(1);
         expect(probeLocked).toHaveBeenCalledWith(exePath);
@@ -1103,7 +1377,7 @@ describe('uninstall', () => {
         expect(probeLocked).toHaveBeenCalledTimes(3);
         expect(sleep).toHaveBeenCalledTimes(2);
         assertNothingRemoved(remove);
-        expect(spawnDetached).not.toHaveBeenCalled();
+        expect(startDeferredDelete).not.toHaveBeenCalled();
         const err = errSpy.mock.calls.map(c => c.join(' ')).join('\n');
         expect(err).toContain(exePath);
         expect(err).toContain('EBUSY');
@@ -1146,13 +1420,13 @@ describe('uninstall', () => {
         Object.defineProperty(process, 'execPath', { value: exePath, configurable: true });
         const probeLocked = vi.fn((p: string) => busy(p));
         const { remove, removed } = failing({ [exePath]: 'EPERM' });
-        const spawnDetached = vi.fn();
+        const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-        await runUninstall(['--yes'], { platform: 'win32', probeLocked, remove, spawnDetached, sleep: () => {} });
+        await runUninstall(['--yes'], { platform: 'win32', probeLocked, remove, startDeferredDelete, sleep: () => {} });
 
         expect(probeLocked).not.toHaveBeenCalled();
-        expect(spawnDetached).toHaveBeenCalledTimes(1);
+        expect(startDeferredDelete).toHaveBeenCalledTimes(1);
         for (const p of [doltPath, config.HOOKS_DIR, config.SCRIPTS_DIR]) expect(removed).toContain(p);
         expect(mcpSvcMgr.unregister).toHaveBeenCalled();
         expect(errSpy).not.toHaveBeenCalled();
@@ -1166,21 +1440,21 @@ describe('uninstall', () => {
           { pid: 999, exePath: path.join(os.tmpdir(), 'other', 'apra-fleet.exe') },
         ]);
         const remove = vi.fn();
-        const spawnDetached = vi.fn();
+        const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
         const sleep = vi.fn();
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-        await expect(runUninstall(['--yes'], { platform: 'win32', runningProcesses, remove, spawnDetached, sleep })).rejects.toThrow('exit');
+        await expect(runUninstall(['--yes'], { platform: 'win32', runningProcesses, remove, startDeferredDelete, sleep })).rejects.toThrow('exit');
 
         expect(process.exit).toHaveBeenCalledWith(1);
         expect(runningProcesses).toHaveBeenCalledTimes(3);
         expect(sleep).toHaveBeenCalledTimes(2);
         assertNothingRemoved(remove);
-        expect(spawnDetached).not.toHaveBeenCalled();
+        expect(startDeferredDelete).not.toHaveBeenCalled();
         const err = errSpy.mock.calls.map(c => c.join(' ')).join('\n');
         expect(err).toContain('E-UNINSTALL-EXE-IN-USE');
         expect(err).toContain('pid 4321');
-        expect(err).not.toContain('999');
+        expect(err).not.toMatch(/\b999\b/);
         expect(err).toContain('Nothing was uninstalled');
       });
 
@@ -1195,14 +1469,14 @@ describe('uninstall', () => {
           ...(++calls === 1 ? [{ pid: 4321, exePath }] : []),
         ]);
         const { remove, removed } = failing({ [exePath]: 'EPERM' });
-        const spawnDetached = vi.fn();
+        const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
         vi.spyOn(console, 'error').mockImplementation(() => {});
 
-        await runUninstall(['--yes'], { platform: 'win32', runningProcesses, remove, spawnDetached, sleep: () => {} });
+        await runUninstall(['--yes'], { platform: 'win32', runningProcesses, remove, startDeferredDelete, sleep: () => {} });
 
         expect(runningProcesses).toHaveBeenCalledTimes(2);
         expect(process.exit).not.toHaveBeenCalled();
-        expect(spawnDetached).toHaveBeenCalledTimes(1);
+        expect(startDeferredDelete).toHaveBeenCalledTimes(1);
         for (const p of [doltPath, config.HOOKS_DIR, config.SCRIPTS_DIR]) expect(removed).toContain(p);
       });
 
@@ -1212,7 +1486,7 @@ describe('uninstall', () => {
         ['win32', ['--yes', '--llm', 'claude']],
       ] as const)('%s %j: the probe is not run (only a real full Windows uninstall decides removability)', async (platform, args) => {
         const probeLocked = vi.fn((p: string) => busy(p));
-        await runUninstall([...args], { platform, probeLocked, remove: vi.fn(), spawnDetached: vi.fn(), sleep: () => {} }).catch(() => {});
+        await runUninstall([...args], { platform, probeLocked, remove: vi.fn(), startDeferredDelete: vi.fn(), sleep: () => {} }).catch(() => {});
         expect(probeLocked).not.toHaveBeenCalled();
       });
     });
@@ -1220,12 +1494,12 @@ describe('uninstall', () => {
     it.each(['EPERM', 'EIO'])('non-Windows %s on the exe: exit 1, other targets still removed, no deferred delete', async (code) => {
       setProcess('linux');
       const { remove, removed } = failing({ [exePath]: code });
-      const spawnDetached = vi.fn();
+      const startDeferredDelete = vi.fn((..._a: unknown[]) => ({ started: true }));
       vi.spyOn(console, 'error').mockImplementation(() => {});
 
-      await expect(runUninstall(['--yes'], { remove, spawnDetached, sleep: () => {} })).rejects.toThrow('exit');
+      await expect(runUninstall(['--yes'], { remove, startDeferredDelete, sleep: () => {} })).rejects.toThrow('exit');
 
-      expect(spawnDetached).not.toHaveBeenCalled();
+      expect(startDeferredDelete).not.toHaveBeenCalled();
       expect(process.exit).toHaveBeenCalledWith(1);
       for (const p of [doltPath, config.HOOKS_DIR, config.SCRIPTS_DIR]) expect(removed).toContain(p);
     });

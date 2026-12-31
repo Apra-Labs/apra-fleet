@@ -23,6 +23,12 @@ const ROLES = [
   'reviewer',
 ];
 
+// The apra-pr-reviewer workflow's roles read a pull request and never a sprint, so the sprint's
+// Step 0 wording does not apply to them. Two of them prime the KB; the grouper sees only
+// file names, and the two checkers judge from the code alone.
+const PR_PRIMING_ROLES = ['apra-pr-part-reviewer', 'apra-pr-reviewer'];
+const PR_ROLES = [...PR_PRIMING_ROLES, 'apra-pr-checker', 'apra-pr-file-grouper', 'apra-pr-merge-checker'];
+
 function assetsByRole(): Map<string, string> {
   const byRole = new Map<string, string>();
   for (const { relPath, content } of loadAgentAssets()) {
@@ -82,11 +88,11 @@ function body(content: string): string {
 describe('every role contract carries working KB wiring', () => {
   const byRole = assetsByRole();
 
-  it('ships all 11 role contracts', () => {
-    expect([...byRole.keys()].sort()).toEqual([...ROLES].sort());
+  it('ships every role contract', () => {
+    expect([...byRole.keys()].sort()).toEqual([...ROLES, ...PR_ROLES].sort());
   });
 
-  it.each(KB_PRIMING_ROLES)('%s has a Knowledge Bank step that primes the KB', (role) => {
+  it.each([...KB_PRIMING_ROLES, ...PR_PRIMING_ROLES])('%s has a Knowledge Bank step that primes the KB', (role) => {
     const content = byRole.get(role)!;
     expect(content).toMatch(/^## Step 0[a-z]? -- Knowledge Bank/m);
     expect(content).toContain('kb_session_prime');
@@ -170,17 +176,18 @@ describe('the code index is reachable from the roles that read code', () => {
   });
 });
 
-describe('promotion stays reviewer-only', () => {
+describe('only the reviewer and the harvest review promote', () => {
   const byRole = assetsByRole();
 
-  it('reviewer is the sole role that returns promotions (kb_promotions), and no member-run role names kb_promote', () => {
-    // Promotions are returned in the reviewer's kb_promotions output and applied
+  it('reviewer and harvester are the only roles that return promotions (kb_promotions), and no member-run role names kb_promote', () => {
+    // The harvester judges only the entries its KB REVIEW block offers.
+    // Promotions are returned in the role's kb_promotions output and applied
     // by the engine in the kb_maintainer session; a member session is not
     // served kb_promote, so no role run on a member names it at all.
     // kb-reconciler is excluded: it runs in the PM's own FULL session and
     // mentions kb_promote only to forbid composing it with kb_feedback.
     const promoters = ROLES.filter((r) => byRole.get(r)!.includes('kb_promotions'));
-    expect(promoters).toEqual(['reviewer']);
+    expect([...promoters].sort()).toEqual(['harvester', 'reviewer']);
     const namesPromoteTool = ROLES.filter((r) => r !== 'kb-reconciler' && /\bkb_promote\b/.test(byRole.get(r)!));
     expect(namesPromoteTool).toEqual([]);
   });
@@ -188,6 +195,12 @@ describe('promotion stays reviewer-only', () => {
   it('reviewer still carries the promote contract that mints CONFIRMED', () => {
     const reviewer = byRole.get('reviewer')!;
     expect(reviewer).toMatch(/^## Step 5 -- Promote, discard, or demote knowledge you verified/m);
+  });
+
+  it('harvester judges only what its dispatch prompt offers, and never its own captures', () => {
+    const harvester = byRole.get('harvester')!;
+    expect(harvester).toContain('Only when your dispatch prompt carries a "KB REVIEW" block');
+    expect(harvester.replace(/\s+/g, ' ')).toContain('Never judge an id the blocks do not list, or an entry you add to `kb_captures` in this same run');
   });
 
   it('ci-watcher is told not to capture -- it verifies no claim about the repo', () => {

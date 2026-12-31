@@ -39,11 +39,11 @@ test('mock sprint: reviewer reopenIds are applied by the orchestrator, not the r
         const targetAId = reopen.tasks.find((t) => t.title === 'Task: Reopen target A').id;
         const targetBId = reopen.tasks.find((t) => t.title === 'Task: Reopen target B').id;
         check(
-            reopen.commandLog.some((c) => c === `bd update ${targetAId} --status=open`),
+            reopen.commandLog.some((c) => c.startsWith(`bd update ${targetAId} --status=open`)),
             `Expected the RUNNER (orchestrator) to issue 'bd update ${targetAId} --status=open', commandLog: ${JSON.stringify(reopen.commandLog)}`
         );
         check(
-            !reopen.commandLog.some((c) => c === `bd update ${targetBId} --status=open`),
+            !reopen.commandLog.some((c) => c.startsWith(`bd update ${targetBId} --status=open`)),
             `Did NOT expect a reopen command for bead '${targetBId}' (not in reopenIds), commandLog: ${JSON.stringify(reopen.commandLog)}`
         );
         // Confirm the reviewer's own mock handler is a pure JSON-return -- it

@@ -21,6 +21,21 @@
 
 const NOT_DONE = new Set(['open', 'in_progress', 'blocked']);
 
+/** Walk the known parent chain once, stopping at a missing or repeated id. */
+export function* knownAncestors(bead, byId) {
+    const parentOf = (b) => b.parent === undefined || b.parent === null || b.parent === ''
+        ? byId.get(b.id)?.parent
+        : b.parent;
+    const seen = new Set([bead.id]);
+    let parentId = parentOf(bead);
+    while (parentId !== undefined && parentId !== null && parentId !== '' && !seen.has(parentId) && byId.has(parentId)) {
+        seen.add(parentId);
+        const ancestor = byId.get(parentId);
+        yield ancestor;
+        parentId = parentOf(ancestor);
+    }
+}
+
 /**
  * Whether the Integration Test phase can run (and so close verify-routed
  * beads): integ-test-playbook.md present AND deploy.md present AND the deploy
@@ -77,27 +92,12 @@ export function findVerifyBlockedBeads(candidateBeads, allBeads, verifyIds, { cl
     const byId = new Map((allBeads || []).filter((b) => b && b.id !== undefined).map((b) => [b.id, b]));
     const closedSet = closedIds ? new Set(closedIds) : null;
     const isClosed = (id) => (closedSet ? closedSet.has(id) : (byId.get(id) || {}).status === 'closed');
-    const parentOf = (b) => {
-        const p = b && (b.parent !== undefined && b.parent !== null && b.parent !== ''
-            ? b.parent
-            : (byId.get(b.id) || {}).parent);
-        return p === undefined || p === null || p === '' ? null : p;
-    };
     const out = [];
     for (const bead of candidateBeads || []) {
         if (!bead || verify.has(bead.id) || !NOT_DONE.has(bead.status)) continue;
         // The bead itself, then each ancestor the snapshot knows.
-        const chain = [bead];
-        const seen = new Set([bead.id]);
-        let parentId = parentOf(bead);
-        while (parentId !== null && !seen.has(parentId) && byId.has(parentId)) {
-            seen.add(parentId);
-            const ancestor = byId.get(parentId);
-            chain.push(ancestor);
-            parentId = parentOf(ancestor);
-        }
         const edges = [];
-        for (const carrier of chain) {
+        for (const carrier of [bead, ...knownAncestors(bead, byId)]) {
             for (const d of carrier.dependencies || []) {
                 if (!d || d.type !== 'blocks' || isClosed(d.depends_on_id)) continue;
                 edges.push({ from: carrier.id, to: d.depends_on_id });

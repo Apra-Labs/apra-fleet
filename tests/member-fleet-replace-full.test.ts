@@ -625,6 +625,18 @@ describe('9hyz: a live fleet-sprint sprint on the member refuses before anything
     expect(detail).toContain(`delete the lock file ${lock} on the member, then run replace-full again`);
   });
 
+  it('an unattributed sprint (read, names no install path) is refused without claiming its command line was unreadable', async () => {
+    const lock = 'C:\\Users\\u\\AppData\\Local\\Temp\\apra-fleet-sprint-locks\\b.lock';
+    const h = harness(WINDOWS, { supervisorLine: `FLEET_SE sprint pid=3588 unverified unattributed lock=${lock}\n` });
+    const r = await ensureMemberFleetInstall(agentFor(WINDOWS), h.deps, { replaceFull: true });
+    expect(r).toMatchObject({ state: 'unavailable', reason: 'fleet-se-running', version: OLD });
+    expect(h.events.filter(e => !e.startsWith('transfer:'))).toEqual(['supervisor-check']);
+    const detail = (r as { detail: string }).detail;
+    expect(detail).toContain('pid 3588 is a fleet-sprint run whose command line names no path under');
+    expect(detail).not.toContain('could not be read');
+    expect(detail).toContain(`delete the lock file ${lock} on the member`);
+  });
+
   it('a verified sprint line carries no stale-lock advice', async () => {
     const h = harness(LINUX, { supervisorLine: 'FLEET_SE sprint pid=16100 id=s7\n' });
     const r = await ensureMemberFleetInstall(agentFor(LINUX), h.deps, { replaceFull: true });

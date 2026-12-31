@@ -147,7 +147,8 @@ describe('stale member reservations over the supervisor HTTP API', () => {
 
         const refused = await request(port, 'POST', '/api/sprints', launchBody('R4', ['m-live']));
         assert.equal(refused.status, 409, refused.text);
-        assert.equal(refused.json.error, `member overlap rejects launch: sprint '${holder}' already claims [m-live]`);
+        assert.ok(refused.json.error.startsWith(`member overlap rejects launch: sprint '${holder}' already claims [m-live]`), refused.json.error);
+        assert.ok(refused.json.error.includes(`/api/reservations/${encodeURIComponent(holder)}/force-release`), refused.json.error);
         assert.equal(reservedBy('m-live'), holder);
         assert.ok(ledger.get(holder));
         assert.equal(releaseCalls.length, callsBefore);

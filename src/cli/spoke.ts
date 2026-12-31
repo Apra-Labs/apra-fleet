@@ -1,5 +1,9 @@
 /**
- * `apra-fleet spoke` (apra-fleet-jfn): runs this machine as an outbound
+ * NOT CONNECTED TO ANY COMMAND: kept as a reference. It carries out the
+ * commands it receives without checking a signature, so it must not be
+ * connected as it is. tests/cli-help.test.ts fails when src imports it.
+ *
+ * Spoke mode (apra-fleet-jfn): runs this machine as an outbound
  * hub-connected spoke, composing the pieces built across
  * apra-fleet-us9.6/us9.7/us9.12 into one running process:
  *  - hub-client.ts: the outbound SSE connection, presence, heartbeat.
@@ -10,8 +14,8 @@
  *    a relayed request (via RelayStrategy, see relay-context.ts) and
  *    resolve the correlated result delivered back over its own stream.
  *
- * Reads hub-credentials.json (written by `apra-fleet join <token>`,
- * src/cli/join.ts) -- `apra-fleet join` must run first.
+ * Reads hub-credentials.json in the shape of a retired join flow
+ * (hubUrl + jwt); credentials from `apra-fleet join --key` do not apply.
  *
  * `originMemberId` (which hub member this machine acts AS when
  * ORIGINATING a relayed request) is deliberately an explicit required
@@ -24,7 +28,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { HUB_CREDENTIALS_PATH, type HubCredentials } from './join.js';
+import { HUB_CREDENTIALS_PATH, type HubCredentials } from '../services/cloud-joined.js';
 import { createHubClient, type HubClientDeps, type HubClientHandle, type MemberSnapshotEntry, type InboundRelayEnvelope } from '../services/hub-client.js';
 import { createRelayExecutor, type RelayExecutorDeps } from '../services/relay-executor.js';
 import { PendingRelayRequests, composeEnvelopeHandler, type RelayRequestDeps } from '../services/relay-request.js';
@@ -108,7 +112,8 @@ const realDeps: SpokeDeps = {
   readCredentials(): HubCredentials | null {
     if (!fs.existsSync(HUB_CREDENTIALS_PATH)) return null;
     try {
-      return JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8')) as HubCredentials;
+      const creds = JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8')) as HubCredentials;
+      return typeof creds?.hubUrl === 'string' && typeof creds.jwt === 'string' ? creds : null;
     } catch {
       return null;
     }
@@ -140,7 +145,7 @@ export interface SpokeHandle {
 export function runSpoke(originMemberId: string, deps: SpokeDeps = realDeps): SpokeHandle | null {
   const credentials = deps.readCredentials();
   if (!credentials) {
-    deps.onLog('No hub credentials found. Run `apra-fleet join <token>` first.');
+    deps.onLog('No hub credentials found (hub-credentials.json with hubUrl and jwt).');
     return null;
   }
 

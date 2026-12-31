@@ -71,6 +71,27 @@ describe('receiveFiles', () => {
     expect(downloadViaSFTP).toHaveBeenCalledWith(remoteAgent, ['test.txt'], localDestination, undefined);
   });
 
+  it('rejects a batch that would overwrite an earlier download with the same basename', async () => {
+    for (const folder of ['build one', 'build two']) {
+      fs.mkdirSync(path.join(tmpDir, folder));
+      fs.writeFileSync(path.join(tmpDir, folder, 'results.txt'), folder);
+    }
+    const destination = path.join(tmpDir, 'downloads');
+
+    const result = await receiveFiles({
+      member_id: localAgent.id,
+      remote_paths: ['build one/results.txt', 'build two/results.txt'],
+      local_dest_dir: destination,
+    });
+
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: { reason: 'invalid-input' },
+    });
+    expect(result).toHaveProperty('text', expect.stringMatching(/build one\/results\.txt.*build two\/results\.txt/));
+    expect(fs.existsSync(destination)).toBe(false);
+  });
+
   it('Boundary violation: remote_path outside work folder', async () => {
     const result = await receiveFiles({
       member_id: localAgent.id,
@@ -126,6 +147,23 @@ describe('receiveFiles', () => {
         local_dest_dir: tmpDir,
       });
       expect((result as any).text).toContain('resolves outside member work_folder');
+    });
+
+    it('rejects a basename collision with mixed Windows path separators before SFTP', async () => {
+      const download = vi.mocked(sftp.downloadViaSFTP);
+      download.mockClear();
+
+      const result = await receiveFiles({
+        member_id: winAgent.id,
+        remote_paths: ['build one\\net.log', 'build two/net.log'],
+        local_dest_dir: tmpDir,
+      });
+
+      expect(result).toMatchObject({
+        isError: true,
+        structuredContent: { reason: 'invalid-input' },
+      });
+      expect(download).not.toHaveBeenCalled();
     });
 
     it('rejects absolute Windows path outside workFolder', async () => {

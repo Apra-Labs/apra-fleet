@@ -7,7 +7,9 @@ import { getOsCommands } from '../os/index.js';
 import { getProvider } from '../providers/index.js';
 import { getAgentOS, getAgentShell, groupByCategory, formatAgentHost } from '../utils/agent-helpers.js';
 import type { Agent } from '../types.js';
-import { syncCloudCache } from '../services/cloud-sync.js';
+import { deviceUsesCloud } from '../services/cloud-joined.js';
+import type { CloudSyncResult } from '../services/cloud-sync.js';
+import { logWarn } from '../utils/log-helpers.js';
 import { probeLlmAuthStatus } from '../services/llm-auth-label.js';
 
 export const listMembersSchema = z.object({
@@ -16,6 +18,26 @@ export const listMembersSchema = z.object({
 });
 
 export type ListMembersInput = z.infer<typeof listMembersSchema>;
+
+let cloudFailureLogged = false;
+
+/**
+ * The cloud workspace's own list. The module is loaded here, lazily: a cloud
+ * failure leaves out the cloud section, never the member list, and is logged
+ * once, only on a device that uses the cloud.
+ */
+async function readCloudWorkspace(): Promise<CloudSyncResult> {
+  try {
+    const { syncCloudCache } = await import('../services/cloud-sync.js');
+    return await syncCloudCache();
+  } catch (err) {
+    if (!cloudFailureLogged && deviceUsesCloud()) {
+      cloudFailureLogged = true;
+      logWarn('list_members', `the cloud workspace list is left out: ${(err as Error)?.message ?? String(err)}`);
+    }
+    return { status: 'not-connected' };
+  }
+}
 
 async function getAuthStatus(agent: Agent): Promise<string> {
   // Relay agents authenticate via the hub machine JWT, not per-command SSH
@@ -59,7 +81,7 @@ export async function listMembers(input?: ListMembersInput): Promise<string> {
   // rather than merged into `agents`. A standalone (no hub-credentials.json)
   // instance gets `status: 'not-connected'` and this adds nothing to the
   // output, so existing standalone behavior/tests are unaffected.
-  const cloudSync = await syncCloudCache();
+  const cloudSync = await readCloudWorkspace();
 
   if (format === 'json') {
     return JSON.stringify({
@@ -91,6 +113,8 @@ export async function listMembers(input?: ListMembersInput): Promise<string> {
         tags: a.tags ?? null,
         reservedBy: a.reservedBy ?? null,
         unreservable: a.unreservable ?? false,
+        // As declared: the keys present are the tiers the member serves; null = every tier.
+        modelTiers: a.modelTiers ?? null,
       })),
     });
   }
@@ -105,7 +129,7 @@ export async function listMembers(input?: ListMembersInput): Promise<string> {
   } else if (cloudSync.status === 'offline') {
     t += `[cloud] fleet-dashboard unreachable -- showing last synced data (${cloudSync.cache?.members.length ?? 0} member(s), ${cloudSync.cache?.projects.length ?? 0} project(s))\n`;
   } else if (cloudSync.status === 'credential-expired') {
-    t += `[cloud] credential expired or revoked -- run \`apra-fleet join <member-jwt>\` again\n`;
+    t += `[cloud] credential expired or revoked -- run \`apra-fleet join --key <key>\` with a new key\n`;
   }
   t += `${agents.length} member(s)\n`;
   for (const category of sortedKeys) {

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import fs from 'node:fs';
@@ -268,18 +268,33 @@ describe('HttpKbProvider X-Repository-Branch', { timeout: GIT_HEAVY_TIMEOUT_MS }
   });
 
   it('a branch switch is sent once the reader TTL has passed', async () => {
-    const ttlMs = 50;
+    // A long TTL, passed by moving only the Date clock after the checkout: no
+    // refresh can start before the checkout and land after it, however slow
+    // the runner. Timers stay real, so the git refresh runs as usual.
+    const ttlMs = 60_000;
     const dir = makeRepoOnBranch('first');
-    await withProvider(baseUrl, { repository: { remote: REPO, branchOf: headBranchReader(dir, ttlMs) } }, async provider => {
-      await provider.query({});
-      git(dir, ['checkout', '-q', '-b', 'second']);
-      await new Promise(resolve => setTimeout(resolve, ttlMs * 3));
-      // Stale-while-revalidate: this request still carries the old branch and
-      // starts the refresh; the next one carries the new branch.
-      await provider.query({});
-      await new Promise(resolve => setTimeout(resolve, 500));
-      await provider.query({});
-    });
+    const branchOf = headBranchReader(dir, ttlMs);
+    try {
+      await withProvider(baseUrl, { repository: { remote: REPO, branchOf } }, async provider => {
+        await provider.query({});
+        git(dir, ['checkout', '-q', '-b', 'second']);
+        // Inside the TTL the reader must not refresh: a read here would start
+        // one in a reader that ignored its TTL, and it would land in this
+        // pause. (A slow runner can only hide that, never fail a correct reader.)
+        expect(branchOf()).toBe('first');
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(branchOf()).toBe('first');
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ttlMs * 2 });
+        // Stale-while-revalidate: this request still carries the old branch and
+        // starts the refresh; the next one carries the new branch.
+        await provider.query({});
+        // Wait for that refresh (a real git process) to land, not a fixed time.
+        await vi.waitFor(() => expect(branchOf()).toBe('second'), { timeout: 10_000 });
+        await provider.query({});
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(seen.map(s => s.branch)).toEqual(['first', 'first', 'second']);
   });
 });

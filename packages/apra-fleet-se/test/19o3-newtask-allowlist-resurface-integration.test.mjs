@@ -138,7 +138,7 @@ describe('apra-fleet-19o.3: bracketed titles validate and rejected newTasks reap
                         await runCmd(`bd update ${fillerId} --parent ${epicBead.id}`, td);
                     }
                     return {
-                        content: [{ text: `Ensured filler progress task for cycle ${planCallCount}.` }],
+                        content: [{ text: JSON.stringify({ status: 'OK', notes: `Ensured filler progress task for cycle ${planCallCount}.` }) }],
                     };
                 };
 

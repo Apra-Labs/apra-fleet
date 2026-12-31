@@ -2,26 +2,15 @@
 // contract.
 //
 // WHY THIS FILE EXISTS
-// The generator bake-off (see GENERATOR-DECISION.md in this directory) found
-// that neither candidate emits clean draft-2020-12 for the v1 surface as it is
-// authored today:
-//   - zod's native z.toJSONSchema (zod/v4) cannot consume the surface at all,
-//     because every schema in src/tools/ is authored against the zod v3 API.
-//   - zod-to-json-schema@3.25.1 consumes v3 fine, but its
-//     target: 'jsonSchema2020-12' mode is a net regression versus its
-//     'jsonSchema7' mode: it drops the $schema dialect declaration entirely
-//     and rewrites exclusive numeric bounds into the draft-04 boolean form.
-// So the contract takes the documented fallback: emit with the CLOSEST output
-// (target: 'jsonSchema7', definitionPath: '$defs') and normalise it to
-// 2020-12 here.
+// The generator emits with zod's own emitter (toolJsonSchema in
+// src/services/tool-json-schema.ts), which already writes draft-2020-12. This
+// step guarantees it: it puts the dialect first and rewrites any older-draft
+// construct, so a change of emitter cannot put one in the contract. See
+// GENERATOR-DECISION.md in this directory.
 //
-// CONTRACT FOR CALLERS (the contract:generate wiring owned by T1.2.2)
+// CONTRACT FOR CALLERS (contract:generate)
 //   import { postprocessTo2020_12, DIALECT_2020_12 } from './postprocess-2020-12.mjs';
-//   const out = postprocessTo2020_12(zodToJsonSchema(schema, {
-//     target: 'jsonSchema7',
-//     definitionPath: '$defs',
-//     name: 'v1-<TOOL>',      // optional
-//   }));
+//   const out = postprocessTo2020_12(toolJsonSchema(schema, 'draft-2020-12'));
 //
 // DETERMINISM GUARANTEES (required by this task's acceptance criteria)
 //   - Pure function: no Date, no Math.random, no process/env reads, no I/O.

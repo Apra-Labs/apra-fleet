@@ -9,7 +9,12 @@ import { fleetToolFailureOf, commandFailureOf } from '@apralabs/apra-fleet-clien
 
 export { WorkflowError, MemberNotFoundError, AgentOutputError, AgentDispatchError, CommandError, FleetTransportError, BudgetExceededError, CancelledError, AGENT_ERROR_LOG_MAX_CHARS, AGENT_ERROR_LOG_TRUNCATION_MARKER, boundedLogText, markErrorLogged, isErrorLogged } from './errors.mjs';
 
-const ajv = new Ajv({ strict: false });
+// allErrors: a repair round costs a full dispatch, so the re-ask names every
+// problem at once (bounded by summarizeValidationErrors).
+const ajv = new Ajv({ strict: false, allErrors: true });
+
+/** Character cap on one candidate's validation-error list in a repair prompt. */
+const VALIDATION_ERRORS_MAX_CHARS = 2000;
 
 // --- Per-run execution context (apra-fleet-unw.9, F11) --------------------
 //
@@ -228,6 +233,28 @@ function extractStructuredOutput(text, compiledSchema) {
 }
 
 /**
+ * One candidate's validation errors as text, bounded. Duplicates are dropped,
+ * and errors from inside an anyOf/oneOf branch (one per branch that did not
+ * match, so mostly noise) go last, where the cap cuts first.
+ * @param {object[]} errors - ajv errors
+ */
+function summarizeValidationErrors(errors) {
+    const inBranch = (e) => /\/(anyOf|oneOf)\/\d+\//.test(e.schemaPath);
+    const ordered = [...errors.filter((e) => !inBranch(e)), ...errors.filter(inBranch)];
+    const texts = [...new Set(ordered.map((e) => ajv.errorsText([e])))];
+    const kept = [];
+    let length = 0;
+    for (const text of texts) {
+        length += text.length + 2;
+        if (length > VALIDATION_ERRORS_MAX_CHARS) break;
+        kept.push(text);
+    }
+    if (kept.length === 0) return boundedLogText(texts.join(', '));
+    const omitted = texts.length - kept.length;
+    return kept.join(', ') + (omitted > 0 ? `, and ${omitted} more error(s)` : '');
+}
+
+/**
  * Summarizes why every extraction attempt failed, for both the repair-prompt
  * re-ask and the final AgentOutputError message.
  * @param {Array<{raw: string, parseError?: Error, validationErrors?: object[]}>} attempts
@@ -241,7 +268,7 @@ function summarizeExtractionAttempts(attempts) {
             if (a.parseError) {
                 return `Candidate ${idx + 1}: JSON parse error: ${a.parseError.message}`;
             }
-            return `Candidate ${idx + 1}: schema validation failed: ${ajv.errorsText(a.validationErrors)}`;
+            return `Candidate ${idx + 1}: schema validation failed: ${summarizeValidationErrors(a.validationErrors)}`;
         })
         .join('\n');
 }
@@ -354,6 +381,19 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  *   can resume the same role's session across rounds via `resume: <id>`. Never fires when the
  *   provider returns no session id (a capability signal, not a provider-name check); a throwing
  *   callback is caught and never breaks the dispatch. (apra-fleet-eft.78.3)
+ * @property {(text: string) => void} [onInvalidOutput]
+ *   Optional best-effort callback, only with `schema`: invoked with each reply that failed
+ *   validation, as the member wrote it. Lets a caller whose member did its real work elsewhere
+ *   fall back to the text when every repair fails. A throwing callback never breaks the dispatch.
+ * @property {boolean} [repairOnlyInSession]
+ *   Only with `schema`: re-ask for a valid reply only by resuming the session that gave the
+ *   invalid one. When the provider reported no session id, no repair is dispatched and the
+ *   AgentOutputError is thrown at once. For a prompt whose side effects must not run twice.
+ * @property {(toolErrors: object, meta: { member?: string, agent?: string }) => void} [onToolErrors]
+ *   Optional best-effort callback invoked with execute_prompt's structuredContent.toolErrors
+ *   (the member's tool-call errors during the dispatch; see ToolErrorsReport in
+ *   apra-fleet-client) for every dispatch attempt that carries it, failed ones included,
+ *   before the result is classified. Not sent to the server. A throwing callback is caught.
  * @property {(model: string|null, meta: { member?: string, agent?: string, source?: ('reported'|'resolved'|null) }) => void} [onModelId]
  *   Optional best-effort callback invoked once per settled execute_prompt call (success or
  *   typed failure) with the model id the server reports in structuredContent.model (the
@@ -365,11 +405,9 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  *   passed through to ApraFleet.executePrompt. Not sent to the server. When omitted, a
  *   default is derived from timeout_s/max_total_s (see deriveTimeoutMs in
  *   packages/apra-fleet-client/src/client/api.mjs). (apra-fleet-unw.5)
- * @property {AbortSignal} [signal] - Optional AbortSignal, passed through to
- *   ApraFleet.executePrompt / McpClient.request. Aborting rejects the pending client-side
- *   wait for a response; it cannot cancel a job already accepted by the remote fleet-server.
- *   Groundwork for the cooperative-stop work in apra-fleet-unw.10 -- no /stop UI wiring here.
- *   (apra-fleet-unw.5)
+ * @property {AbortSignal} [signal] - Optional caller signal combined with the run's
+ *   stop signal when both are present. Either signal aborts the pending client-side wait
+ *   for a response. A job already accepted by the remote fleet-server can keep running.
  * @property {number} [schemaRetries] - Only meaningful when `schema` is set. Bounded number
  *   of repair re-asks to the SAME member after a parse/validation failure, before giving up
  *   and throwing AgentOutputError. Defaults to 2 (so up to 3 total dispatches: 1 original +
@@ -393,6 +431,9 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  *   throw, the pre-existing behavior). Each poll is a cheap re-dispatch attempt (the
  *   server rejects busy calls in milliseconds with no side effects).
  * @property {number} [busyPollMs] - Poll interval (ms) for the busy-wait above. Default 15s.
+ * @property {boolean} [kb_off] - Pass-through to execute_prompt's kb_off: the dispatch runs
+ *   with the knowledge bank off (its member sessions list no kb_* tools and a kb_* call is
+ *   refused for the duration of the call). Omitted = unchanged behavior.
  * @property {string} [sprint_id] - Opaque sprint identity to pass straight through to
  *   execute_prompt's server-side reservation check (apra-fleet-eft.29.1). Callers that
  *   also reserve members via member_reservation (e.g. fleet-sprint's
@@ -415,9 +456,8 @@ function buildRepairPrompt(errorsText, initialPrompt) {
  * @property {number} [timeoutMs] - Client-side McpClient.request() timeout override (ms),
  *   passed through to ApraFleet.executeCommand. Not sent to the server. See AgentOptions
  *   .timeoutMs above for details. (apra-fleet-unw.5)
- * @property {AbortSignal} [signal] - Optional AbortSignal, passed through to
- *   ApraFleet.executeCommand / McpClient.request. See AgentOptions.signal above for details.
- *   (apra-fleet-unw.5)
+ * @property {AbortSignal} [signal] - Optional caller signal combined with the run's
+ *   stop signal when both are present. See AgentOptions.signal above for details.
  * @property {boolean} [failSoft] - When true, command() never throws for a
  *   command-level failure (CommandError / MemberNotFoundError /
  *   FleetTransportError); it instead resolves to
@@ -477,10 +517,11 @@ export class FleetWorkflow extends EventEmitter {
         this._warnedPricingMembers = new Set();
         // (apra-fleet-unw.10) runId -> AbortController for every currently
         // active runWithContext() run. requestStop() aborts every entry in
-        // this map; agent()/command() default to the current run's
-        // controller.signal (via _currentSignal()) when the caller doesn't
-        // pass its own opts.signal. See runWithContext()/requestStop() below.
+        // this map so agent()/command() can stop waiting for dispatches.
         this._activeControllers = new Map();
+        // Optional prompt-text recorder, see recordPromptTexts(). null: no
+        // prompt is numbered and the activity events carry no `textN`.
+        this._promptTexts = null;
 
         // (apra-fleet-p2to.1) Cooperative pause/resume gate. This is the
         // GENERIC engine primitive -- a soft, deferred barrier at every
@@ -577,13 +618,18 @@ export class FleetWorkflow extends EventEmitter {
         return store ? store.runId : null;
     }
 
-    // The active run's cooperative-cancellation AbortSignal (apra-fleet-
-    // unw.10), or `undefined` outside of a runWithContext() run / when the
-    // run's controller has no signal for some reason. agent()/command()
-    // fall back to this when the caller doesn't pass its own opts.signal.
+    // The active run's stop signal, or undefined outside runWithContext().
     _currentSignal() {
         const store = this._store();
         return store ? store.signal : undefined;
+    }
+
+    _dispatchSignal(callerSignal) {
+        const runSignal = this._currentSignal();
+        if (runSignal && callerSignal && runSignal !== callerSignal) {
+            return AbortSignal.any([runSignal, callerSignal]);
+        }
+        return callerSignal ?? runSignal;
     }
 
     /**
@@ -591,9 +637,8 @@ export class FleetWorkflow extends EventEmitter {
      * (every `runWithContext()` invocation -- i.e. every in-flight
      * `WorkflowEngine.executeFile()` call -- on this `FleetWorkflow`
      * instance). Aborts each run's `AbortController`, which rejects any
-     * in-flight `agent()`/`command()` dispatch that is using that run's
-     * signal (either implicitly, via `_currentSignal()`, or because the
-     * script never overrode `opts.signal`) with a client-side `AbortError`;
+     * in-flight `agent()`/`command()` client wait with an `AbortError`,
+     * including dispatches that also have a caller-supplied signal.
      * `agent()`/`command()` re-wrap that as a typed `CancelledError` (see
      * errors.mjs) so the run unwinds as a cancellation failure rather than a
      * generic transport error.
@@ -902,6 +947,39 @@ export class FleetWorkflow extends EventEmitter {
         this._maybeEngagePause();
     }
 
+    /**
+     * Records the complete text of every agent() prompt and its raw reply.
+     * `recorder.sent(info)` is called once per dispatch attempt (a schema
+     * repair is an attempt of its own), before the prompt goes to the fleet,
+     * and returns the prompt's number or null (nothing recorded). The number
+     * is put on the attempt's activity events as `textN`.
+     * `recorder.reply(n, info)` is called once when that attempt ended, also
+     * on a failure, a stop or a timeout; `info.reply` is the model's final
+     * text before any parsing, or null. Both are synchronous; a throw is
+     * caught and never reaches the dispatch. A replayed (journaled) activity
+     * is not sent and is not recorded.
+     * @param {{ sent(info: object): number|null, reply(n: number, info: object): void } | null} recorder
+     */
+    recordPromptTexts(recorder) {
+        this._promptTexts = recorder && typeof recorder.sent === 'function' && typeof recorder.reply === 'function' ? recorder : null;
+    }
+
+    /** @returns {number|null} */
+    _promptTextSent(info) {
+        if (!this._promptTexts) return null;
+        try {
+            const n = this._promptTexts.sent(info);
+            return Number.isInteger(n) && n > 0 ? n : null;
+        } catch {
+            return null;
+        }
+    }
+
+    _promptTextReply(n, info) {
+        if (n === null || !this._promptTexts) return;
+        try { this._promptTexts.reply(n, info); } catch { /* never reaches the dispatch */ }
+    }
+
     log(msg) {
         console.log(`${this.logPrefix}[Workflow Log] ${msg}`);
         this.emit('log', { phase: this._currentPhase(), msg, runId: this._currentRunId() });
@@ -1163,7 +1241,7 @@ export class FleetWorkflow extends EventEmitter {
                 this.emit('activity:start', cachedActivityMeta);
                 // (apra-fleet-unw2.14, N18) INTENTIONAL: a replayed agent
                 // activity re-debits the run's budget using the journaled
-                // (cached) cost of the ORIGINAL dispatch. This is
+                // total cost of the original call, including schema repairs. This is
                 // "total-spend-view" semantics: `budget.spent()` on a resumed
                 // run reflects the cumulative real cost of the whole logical
                 // run (original + resumed portions), NOT just what the resumed
@@ -1175,8 +1253,9 @@ export class FleetWorkflow extends EventEmitter {
                 // model some callers might naively assume; that expectation is
                 // explicitly wrong here. (See the resumed-budget test in
                 // apra-fleet-workflow-journal.test.mjs.)
-                if (typeof cached.cost === 'number') {
-                    budget._spent += cached.cost;
+                const totalCost = cached.totalCost ?? cached.cost ?? null;
+                if (typeof totalCost === 'number') {
+                    budget._spent += totalCost;
                 }
                 const cachedOutput = opts.schema ? JSON.parse(cached.output) : cached.output;
                 this.emit('activity:end', {
@@ -1185,6 +1264,7 @@ export class FleetWorkflow extends EventEmitter {
                     success: true,
                     usage: cached.usage ?? null,
                     cost: cached.cost ?? null,
+                    totalCost,
                     output: cached.output,
                     replayed: true
                 });
@@ -1221,6 +1301,23 @@ export class FleetWorkflow extends EventEmitter {
                 startTime: Date.now(),
                 ...(replayKey !== null ? { sequence, replayKey } : {})
             };
+            // Prompt texts (recordPromptTexts): numbered before the prompt is
+            // sent, so the number is on activity:start already. `resumed`
+            // follows the resume value the payload below gets.
+            const textN = this._promptTextSent({
+                activityId: activityMeta.id,
+                runId,
+                phase: effectivePhase ?? null,
+                label: activityMeta.label,
+                member: activityMeta.member,
+                model: opts.model ?? null,
+                role: opts.agentType ?? null,
+                resumed: isRepair ? (typeof failedAttemptSessionId === 'string' && !!failedAttemptSessionId) : !!opts.resume,
+                prompt: currentPrompt,
+                startedAt: activityMeta.startTime,
+            });
+            if (textN !== null) activityMeta.textN = textN;
+            const textEnd = { reply: null, problem: null, usage: null, cost: null, model: null, cancelled: false };
             lastActivityMeta = activityMeta;
             this.emit('activity:start', activityMeta);
 
@@ -1280,6 +1377,8 @@ export class FleetWorkflow extends EventEmitter {
                 agent: opts.agentType,
                 // apra-fleet-eft.29.1: pass-through opt-in, see AgentOptions.sprint_id above.
                 sprint_id: opts.sprint_id,
+                // Knowledge-bank-off dispatch, see AgentOptions.kb_off.
+                kb_off: opts.kb_off,
                 // F10: default to a self-contained (non-resumed) session for
                 // the INITIAL dispatch of a workflow-authored prompt. See
                 // AgentOptions.resume above and apra-fleet-unw.3. The
@@ -1288,10 +1387,7 @@ export class FleetWorkflow extends EventEmitter {
                 resume: isRepair ? repairResume : (opts.resume ?? false),
                 // apra-fleet-unw.5: opts pass-through only, no control-flow change here.
                 timeoutMs: opts.timeoutMs,
-                // apra-fleet-unw.10: defaults to the active run's cooperative
-                // -cancellation signal (set up by runWithContext()/
-                // requestStop()) when the caller doesn't supply its own.
-                signal: opts.signal ?? this._currentSignal()
+                signal: this._dispatchSignal(opts.signal)
             };
 
             try {
@@ -1334,8 +1430,11 @@ export class FleetWorkflow extends EventEmitter {
                 // repair prompt in a fresh self-contained session, inside the
                 // existing maxRepairs budget. No new retry framework, no new
                 // budget, no broader error taxonomy.
+                // A caller that set repairOnlyInSession never has its prompt
+                // re-asked in a fresh session, so this recovery is skipped and
+                // the repair fails as a dispatch error.
                 if (
-                    isRepair
+                    isRepair && !opts.repairOnlyInSession
                     && result && result.structuredContent && result.structuredContent.isError
                     && result.structuredContent.reason === 'session_not_found'
                 ) {
@@ -1352,6 +1451,18 @@ export class FleetWorkflow extends EventEmitter {
                 // fall back to result.usage directly for older servers that
                 // predate this field.
                 const structured = result && result.structuredContent;
+                // execute_prompt's toolErrors (the member's tool-call errors
+                // during this dispatch), handed to the caller on success and
+                // on a failed dispatch alike, before either is classified.
+                // Best-effort like onSessionId: a throwing callback never
+                // breaks the dispatch.
+                if (structured && structured.toolErrors && typeof opts.onToolErrors === 'function') {
+                    try {
+                        opts.onToolErrors(structured.toolErrors, { member: opts.member_name || opts.member_id, agent: opts.agentType });
+                    } catch (cbErr) {
+                        console.error(`[Agent onToolErrors] callback threw (non-fatal): ${cbErr && cbErr.message ? cbErr.message : cbErr}`);
+                    }
+                }
                 const reportedUsage = (structured && structured.usage) || result.usage;
                 // The concrete model id the server ran this dispatch on (absent on an
                 // older server / a provider that reports none). Surfaced through
@@ -1373,6 +1484,17 @@ export class FleetWorkflow extends EventEmitter {
                 // rule). The reply is complete; this is a warning only.
                 if (structured && !structured.isError && structured.permissionWarning && typeof structured.permissionWarning.hint === 'string') {
                     console.error(`[Agent Permission Warning] member '${opts.member_name || opts.member_id}': ${structured.permissionWarning.hint}`);
+                }
+                // The member CLI refused the requested model and the dispatch ran
+                // on a fallback model (on success, or before a later typed failure).
+                if (structured && structured.modelFallback && typeof structured.modelFallback.message === 'string') {
+                    console.error(`[Agent Model Fallback] member '${opts.member_name || opts.member_id}': ${structured.modelFallback.message}`);
+                }
+                // Other warnings the server raised while preparing the dispatch.
+                if (structured && Array.isArray(structured.warnings)) {
+                    for (const w of structured.warnings) {
+                        if (typeof w === 'string' && w) console.error(`[Agent Warning] member '${opts.member_name || opts.member_id}': ${w}`);
+                    }
                 }
 
                 // apra-fleet-unw.4: never fabricate usage. If the fleet result
@@ -1404,6 +1526,9 @@ export class FleetWorkflow extends EventEmitter {
                 if (cost !== null) {
                     budget._spent += cost;
                 }
+                textEnd.usage = result.usage;
+                textEnd.cost = cost;
+                textEnd.model = reportedModel;
                 const duration = Date.now() - activityMeta.startTime;
 
                 // Dispatch-level failure (busy member, non-zero exit, transport
@@ -1560,6 +1685,8 @@ export class FleetWorkflow extends EventEmitter {
                             .replace(/^Tokens: input=\d+ output=\d+\s*$/mu, '')
                             .replace(/^---\s*$/mu, '')
                             .replace(/^session: \S+\s*$/mu, '');
+                    // The raw reply for the prompt texts: before any parsing.
+                    textEnd.reply = cleanText;
                     if (cleanText.trim() === '') {
                         const emptyMsg = `execute_prompt returned an empty response (display wrapper only, no LLM output) from member '${opts.member_name || opts.member_id}'.`;
                         console.error(`[Agent API Error]`, boundedLogText(emptyMsg));
@@ -1572,15 +1699,23 @@ export class FleetWorkflow extends EventEmitter {
                         return hasStructuredResponse ? structured.response : text;
                     }
 
-                    const extraction = extractStructuredOutput(hasStructuredResponse ? structured.response : text, compiledSchema);
+                    const replyText = hasStructuredResponse ? structured.response : text;
+                    const extraction = extractStructuredOutput(replyText, compiledSchema);
                     if (extraction.ok) {
                         this.emit('activity:end', { ...activityMeta, duration, success: true, usage: result.usage, cost, output: JSON.stringify(extraction.parsed, null, 2) });
                         return extraction.parsed;
                     }
 
                     const errorsText = summarizeExtractionAttempts(extraction.attempts);
+                    if (typeof opts.onInvalidOutput === 'function') {
+                        try {
+                            opts.onInvalidOutput(replyText);
+                        } catch (cbErr) {
+                            console.error(`[Agent onInvalidOutput] callback threw (non-fatal): ${cbErr && cbErr.message ? cbErr.message : cbErr}`);
+                        }
+                    }
 
-                    if (attempt < maxRepairs) {
+                    if (attempt < maxRepairs && (!opts.repairOnlyInSession || failedAttemptSessionId)) {
                         // Bounded repair: re-dispatch to the SAME member with
                         // a self-contained prompt (ajv errors + the original
                         // prompt/schema reattached as reference, but NOT the
@@ -1601,6 +1736,7 @@ export class FleetWorkflow extends EventEmitter {
                         // was only ever visible by separately querying the
                         // dashboard's structured activity data.
                         console.error(`[Agent API Error]`, boundedLogText(repairMsg));
+                        textEnd.problem = repairMsg;
                         this.emit('activity:end', { ...activityMeta, error: repairMsg, output: text, duration, usage: result.usage, cost, success: false });
                         // apra-fleet-dnri: always re-derive from
                         // `initialPrompt`, never from `currentPrompt` --
@@ -1618,8 +1754,8 @@ export class FleetWorkflow extends EventEmitter {
                     const allUnparseable = extraction.attempts.length === 0 || extraction.attempts.every((a) => a.parseError);
                     const attemptCount = attempt + 1;
                     const message = allUnparseable
-                        ? `[Workflow Error] LLM failed to return parseable JSON for structured output after ${attemptCount} attempt(s) (${maxRepairs} repair(s) exhausted).`
-                        : `[Workflow Error] LLM returned non-compliant JSON. Validation failed after ${attemptCount} attempt(s) (${maxRepairs} repair(s) exhausted): ${errorsText}`;
+                        ? `[Workflow Error] LLM failed to return parseable JSON for structured output after ${attemptCount} attempt(s) (${attempt} repair(s) exhausted).`
+                        : `[Workflow Error] LLM returned non-compliant JSON. Validation failed after ${attemptCount} attempt(s) (${attempt} repair(s) exhausted): ${errorsText}`;
                     const validationErrors = extraction.attempts
                         .filter((a) => a.validationErrors)
                         .flatMap((a) => a.validationErrors);
@@ -1633,7 +1769,7 @@ export class FleetWorkflow extends EventEmitter {
                         details: {
                             text,
                             attempts: attemptCount,
-                            repairs: maxRepairs,
+                            repairs: attempt,
                             errorsText,
                             validationErrors: validationErrors.length > 0 ? validationErrors : undefined
                         },
@@ -1649,6 +1785,8 @@ export class FleetWorkflow extends EventEmitter {
                 // Written once: a failure already logged at its own site
                 // above is not printed again here.
                 if (!isErrorLogged(error)) console.error(`[Agent API Error]`, boundedLogText(error && error.message ? error.message : error));
+                textEnd.problem = String((error && error.message) || error);
+                textEnd.cancelled = !!(error && (error.code === 'ABORTED' || error instanceof CancelledError));
                 if (error instanceof WorkflowError) {
                     // activity:end for typed errors was already emitted at
                     // the throw site above (with the richer, attempt-scoped
@@ -1668,6 +1806,10 @@ export class FleetWorkflow extends EventEmitter {
                 }
                 this.emit('activity:end', { ...activityMeta, error: error.message || error, duration, success: false });
                 throw new FleetTransportError(`[Workflow Error] Transport failure while executing agent prompt: ${error.message || error}`, { details: { payload }, cause: error });
+            } finally {
+                // Once per attempt, whichever way it ended (answer, repair,
+                // failure, stop, timeout).
+                this._promptTextReply(textN, { ...textEnd, endedAt: Date.now() });
             }
         }
 
@@ -1691,7 +1833,7 @@ export class FleetWorkflow extends EventEmitter {
         // bookkeeping -- a read-only probe a paused script issues while it
         // waits. A stop still cancels it through the run's stop signal.
         if (opts.pauseExempt) {
-            const signal = opts.signal ?? this._currentSignal();
+            const signal = this._dispatchSignal(opts.signal);
             if (signal && signal.aborted) {
                 throw signal.reason instanceof CancelledError
                     ? signal.reason
@@ -1744,7 +1886,7 @@ export class FleetWorkflow extends EventEmitter {
         let finalCmd = cmd;
         if (opts.substitutions) {
             for (const [key, value] of Object.entries(opts.substitutions)) {
-                finalCmd = finalCmd.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), value);
+                finalCmd = finalCmd.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), () => value);
             }
         }
 
@@ -1813,9 +1955,11 @@ export class FleetWorkflow extends EventEmitter {
                     duration: 0,
                     success: true,
                     output: cached.output,
+                    ...(cached.stdout !== undefined ? { stdout: cached.stdout } : {}),
                     replayed: true
                 });
-                return cachedFailSoft ? { ok: true, output: cached.output, error: null } : cached.output;
+                const stdout = cached.stdout ?? cached.output;
+                return cachedFailSoft ? { ok: true, output: stdout, error: null } : stdout;
             }
             replay.diverged = true;
             const inParallel = !!(store && store.seqPrefix);
@@ -1852,8 +1996,7 @@ export class FleetWorkflow extends EventEmitter {
             long_running: opts.long_running,
             // apra-fleet-unw.5: opts pass-through only, no control-flow change here.
             timeoutMs: opts.timeoutMs,
-            // apra-fleet-unw.10: see the matching comment in agent() above.
-            signal: opts.signal ?? this._currentSignal()
+            signal: this._dispatchSignal(opts.signal)
         };
 
         try {
@@ -1890,7 +2033,8 @@ export class FleetWorkflow extends EventEmitter {
             // err.details so callers can tell a timeout from a transport error.
             const failure = commandFailureOf(result);
             if (failure) {
-                const err = new CommandError(`[Command Failed] ${failure.message}`, { details: { text: outText, command: finalCmd, reason: failure.reason } });
+                // A {{secret.NAME}} refusal (reason 'secret_refused') also carries its stable code.
+                const err = new CommandError(`[Command Failed] ${failure.message}`, { details: { text: outText, command: finalCmd, reason: failure.reason, ...(failure.code ? { code: failure.code } : {}) } });
                 this.emit('activity:end', { ...activityMeta, error: err.message, duration, success: false });
                 throw err;
             }
@@ -1912,7 +2056,15 @@ export class FleetWorkflow extends EventEmitter {
                 throw err;
             }
 
-            this.emit('activity:end', { ...activityMeta, duration, success: true, output: outText });
+            this.emit('activity:end', {
+                ...activityMeta,
+                duration,
+                success: true,
+                output: outText,
+                // Replay needs the same stdout as the live caller. Keep the
+                // display text in output and omit duplicate stdout in legacy responses.
+                ...(replayKey !== null && cleanOutput !== outText ? { stdout: cleanOutput } : {})
+            });
             return failSoft ? { ok: true, output: cleanOutput, error: null } : cleanOutput;
         } catch (error) {
             console.error(`[Command API Error]`, error.message || error);
@@ -2318,8 +2470,8 @@ export class FleetWorkflow extends EventEmitter {
             pricingSummary: () => ({ real: budget._pricedReal, fallback: budget._pricedFallback })
         };
         // (apra-fleet-unw.10) Per-run AbortController backing cooperative
-        // cancellation: agent()/command() default to `store.signal` (via
-        // _currentSignal()) so requestStop() can abort every in-flight and
+        // cancellation: agent()/command() use `store.signal` (via
+        // _dispatchSignal()) so requestStop() can abort every in-flight and
         // future dispatch of THIS run without the workflow script having to
         // thread a signal through itself. Tracked in `_activeControllers` for
         // the lifetime of the run only -- removed in `finally` below so a

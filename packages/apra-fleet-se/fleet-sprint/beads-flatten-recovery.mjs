@@ -39,6 +39,52 @@
 // The backup and export names are kept out of every later commit on the
 // member (git info/exclude, a no-op outside a git work tree).
 //
+// PRUNED + FLATTENED REMOTE (a merge-conflicted pull, `requireFlattenEvidence`).
+// After the maintenance playbook (bd prune, bd flatten --force, bd dolt remote
+// reset-data origin --yes) on one clone, another clone does NOT see "no common
+// ancestor": flatten keeps the root commit, so the merge base becomes that
+// root. A clone that was in sync merges cleanly; a clone BEHIND the remote
+// fails with "merge conflicts in child_counters, issues require operator
+// resolution; merge aborted" (recorded on the pinned bd:
+// test/fixtures/dolt-prune-flatten/). That sentence is the same one an
+// ordinary concurrent edit produces, so the text alone is no proof
+// (vcs-providers/dolt.mjs MERGE_CONFLICT). The signal is STRUCTURAL and is
+// read from the comparison below, after the fresh bootstrap:
+//   - flatten evidence = at least one `pruned` record: a closed bead the clone
+//     held before its sync boundary that the remote no longer has. The
+//     playbook prunes before it flattens, so the field case always carries it;
+//     an ordinary remote never loses old closed beads.
+//   - evidence, no local-only work -> recovered exactly as above.
+//   - evidence plus local-only work -> REFUSED as above (settle must not run:
+//     merging against the flattened root would republish the pruned rows).
+//   - no evidence -> the original clone is put back (same rollback as a
+//     refusal, before the backup rename) and `{ recovered: false, reason:
+//     'no-flatten-evidence' }` is returned; the caller then treats the pull as
+//     an ordinary conflict (settle, then DoltDivergedError).
+// ORDER against settle: the caller (dolt-sync.mjs doltPullBefore, opted in by
+// `flattenConflictRecovery`) runs this BEFORE settle, and only at sprint
+// launch (preflightBeadsHealthGate) and member set-up (setupMemberBeads) --
+// never on a mid-sprint dispatch-bracket D-pull, which keeps treating the
+// conflict as DIVERGED.
+// Why a wide trigger is acceptable: every merge-conflicted pull at launch pays
+// one bootstrap, but nothing is lost -- a clone with local-only work is always
+// refused (classifyLocalWork) and put back exactly as it was, and the
+// re-bootstrapped case keeps the original clone as the backup directory.
+// IN-SYNC CLONE (a SUCCESSFUL pull): a clone that was in sync before the
+// maintenance merges with exit 0 and keeps the pruned rows (the fixture's
+// control clone holds 7 issues against the remote's 4); its next push
+// republishes them. dolt-sync.mjs doltPullBefore therefore also runs this
+// (requireFlattenEvidence + syncedPull) after a real, successful pull at
+// the same opted-in callers, when `bd diff` shows the clone holds a CLOSED
+// bead the remote-tracking branch lacks (dolt-sync.mjs parseBdDiffKeptClosed;
+// edit-only diffs and an unreadable diff skip it). Same outcomes: recovered, refused, or
+// no-flatten-evidence (clone put back, launch continues).
+// Residuals: a flatten with nothing pruned is not recognised (it falls to the
+// ordinary conflict path); and, as for every recovery here, an unpushed local
+// edit older than the remote's later edit of the same bead is not seen as
+// local work (only a NEWER local updated_at counts), so it is dropped on
+// re-bootstrap -- the pre-recovery export in the backup keeps it.
+//
 // Detecting local-only work -- the chosen approach is a FULL RECORD DIFF of
 // the clone's export against the fresh export (plus a history probe for
 // deletes), not "count the dolt commits ahead of the remote-tracking ref":
@@ -538,12 +584,23 @@ export async function restoreLeftoverFlattenBackup({ command, member, shell, log
  * or BeadsFlattenRecoveryFailedError (a step failed, clone restored when
  * `details.restored`).
  *
- * @param {{ command: Function, member: string, shell: object, log?: Function, timeoutS?: number, now?: () => number, doltOutput?: string }} opts
+ * @param {{ command: Function, member: string, shell: object, log?: Function, timeoutS?: number, now?: () => number, doltOutput?: string, requireFlattenEvidence?: boolean }} opts
  *   `shell` is the member's SE command primitives (getSeCommands); `doltOutput`
  *   the raw output of the failed pull, carried on the thrown errors.
- * @returns {Promise<{ recovered: true, backup: string, localExport: string, freshExport: string, totalIssues: number|null, issued: string[] }>}
+ *   `requireFlattenEvidence` (a merge-conflicted pull, see the module header):
+ *   keep the re-bootstrap only when the remote shows it pruned closed beads
+ *   the clone held; otherwise put the clone back and resolve
+ *   `{ recovered: false, reason: 'no-flatten-evidence' }`.
+ *   `syncedPull`: the pull SUCCEEDED (an in-sync clone merged with exit 0); only changes the wording.
+ * @returns {Promise<{ recovered: true, backup: string, localExport: string, freshExport: string, totalIssues: number|null, issued: string[] } | { recovered: false, reason: 'no-flatten-evidence', localOnly: object[], issued: string[] }>}
  */
-export async function recoverFlattenedClone({ command, member, shell, log = () => {}, timeoutS = FLATTEN_RECOVERY_TIMEOUT_S, now = Date.now, doltOutput = null }) {
+export async function recoverFlattenedClone({ command, member, shell, log = () => {}, timeoutS = FLATTEN_RECOVERY_TIMEOUT_S, now = Date.now, doltOutput = null, requireFlattenEvidence = false, syncedPull = false }) {
+    // What made the caller suspect a rewritten remote, in every log/error line.
+    const suspicion = syncedPull
+        ? 'its beads clone merged cleanly with the shared remote but may still hold closed beads a prune-and-flatten of that remote deleted (an in-sync clone keeps them and its next push would republish them)'
+        : requireFlattenEvidence
+        ? 'its beads pull stopped on merge conflicts, which is what a clone behind a pruned and flattened shared remote sees'
+        : 'its beads clone shares no history with the shared remote';
     if (typeof command !== 'function') throw new TypeError('recoverFlattenedClone: command must be a function');
     assertShell(shell);
     const issued = [];
@@ -553,7 +610,7 @@ export async function recoverFlattenedClone({ command, member, shell, log = () =
         return rawRun(cmd);
     };
     const failed = (step, why, restored, extra = {}) => new BeadsFlattenRecoveryFailedError(
-        `[beads-flatten-recovery] member '${member}': its beads clone shares no history with the shared remote, and the automatic re-bootstrap failed at '${step}': ${why}. ` +
+        `[beads-flatten-recovery] member '${member}': ${suspicion}, and the automatic re-bootstrap failed at '${step}': ${why}. ` +
         (restored
             ? `The clone was left as it was. Fix: ${manualFix(member)}`
             : `The original clone is at '${extra.backup}'. Fix: in that member's workFolder rename '${extra.backup}' back to '${BEADS_DIR}' (move any '${BEADS_DIR}' there aside first), then ${manualFix(member)}`),
@@ -563,7 +620,7 @@ export async function recoverFlattenedClone({ command, member, shell, log = () =
     // A pending backup from an earlier crash goes back first.
     await restoreLeftoverFlattenBackup({ command, member, shell, log, timeoutS, now });
 
-    log(`[beads-flatten-recovery] member '${member}': its beads clone shares no history with the shared remote (the remote was flattened or rewritten); exporting it, then re-bootstrapping from the remote.`);
+    log(`[beads-flatten-recovery] member '${member}': ${suspicion} (the remote was flattened or rewritten); exporting it, then re-bootstrapping from the remote${requireFlattenEvidence ? ' to check' : ''}.`);
     for (const entry of FLATTEN_GIT_EXCLUDES) {
         const b = build(() => shell.ensureGitExcluded(entry));
         const r = b.cmd ? await run(b.cmd) : { ok: false, error: b.error };
@@ -694,16 +751,30 @@ export async function recoverFlattenedClone({ command, member, shell, log = () =
 
     // 7. Compare. Local-only work -> refuse, original back in place.
     const { work: localOnly, pruned } = classifyLocalWork(local.records, fresh.records, { locallyDeleted });
+    // 7a. A merge-conflicted pull (requireFlattenEvidence) is not proof of a
+    //     rewritten remote: an ordinary conflict reads the same. Keep going
+    //     only on POSITIVE evidence the remote was pruned -- closed beads the
+    //     clone synced before its sync boundary that the remote no longer
+    //     holds. Without it the original clone goes back and the caller
+    //     treats the conflict as ordinary (settle, then DoltDivergedError).
+    //     Decided here, before the pending -> backup rename, so a no-evidence
+    //     outcome leaves nothing behind but the two export files.
+    if (requireFlattenEvidence && pruned.length === 0) {
+        const restored = await rollback();
+        if (!restored) throw failed('rollback', 'no sign of a pruned remote, and the original clone could not be put back', false, { backup: pending });
+        log(`[beads-flatten-recovery] member '${member}': the re-bootstrapped clone shows no closed bead the remote pruned, so this is not treated as a flattened remote; the original clone is back in place.`);
+        return { recovered: false, reason: 'no-flatten-evidence', localOnly, issued };
+    }
     if (localOnly.length) {
         const restored = await rollback();
         const listed = localOnly.map(describeLocalWork).join(', ');
         const exportPath = restored ? localExportInBeads : `${pending}/${FLATTEN_LOCAL_EXPORT}`;
         throw new BeadsFlattenRecoveryRefusedError(
-            `[beads-flatten-recovery] member '${member}': its beads clone shares no history with the shared remote (the remote was flattened or rewritten), ` +
+            `[beads-flatten-recovery] member '${member}': ${suspicion} (the remote was flattened or rewritten${pruned.length ? `; ${pruned.length} closed bead(s) it no longer holds` : ''}), ` +
             `and the clone holds unpushed local work the remote does not (${summarizeLocalWorkKinds(localOnly)}): ${listed}. Recovery REFUSED so no work is lost: ` +
             (restored ? 'the clone was left exactly as it was. ' : `the original clone is at '${pending}' -- rename it back to '${BEADS_DIR}' first. `) +
             `Its export is at '${exportPath}' in that member's workFolder. Fix: ${manualFix(member)} Then re-create the changes to those records from the export on the new clone, push them to the shared beads remote, and relaunch.`,
-            { member, doltOutput, details: { localOnly, exportPath, restored, backup: restored ? null : pending } },
+            { member, doltOutput, details: { localOnly, pruned, exportPath, restored, backup: restored ? null : pending } },
         );
     }
 

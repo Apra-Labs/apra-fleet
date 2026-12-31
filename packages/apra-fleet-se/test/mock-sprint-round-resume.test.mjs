@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runCmd, runDevelopLoopScenario, withScenarioMarkers } from './helpers/mock-sprint-harness.mjs';
+import { runCmd, runDevelopLoopScenario, withScenarioMarkers, mockCmdResult } from './helpers/mock-sprint-harness.mjs';
 
 const check = (cond, msg) => assert.ok(cond, msg);
 
@@ -30,6 +30,13 @@ test('mock sprint: round-resume -- planner warm within-cycle resume, reviewer al
             ],
             maxCycles: 2,
             withRunbooks: true,
+            // A Teardown written for the engine that no member can run: the
+            // sprint still passes, with a warning (asserted at the end).
+            onCommand: async ({ command }) => {
+                if (/^git ls-tree --name-only \S+ -- deploy\.md$/.test(command)) return mockCmdResult(0, 'deploy.md\n', '');
+                if (/^git show \S+:deploy\.md$/.test(command)) return mockCmdResult(0, '## Teardown\n```cmd\nstop.cmd\n```\nCheck: `node status.mjs`\n', '');
+                return undefined;
+            },
             // Every planner dispatch (fresh cycle-1 plan AND the cycle-2
             // re-plan) returns a distinct session id, so the cross-cycle
             // assertion below is meaningful: cycle 2's planner dispatch must
@@ -37,7 +44,7 @@ test('mock sprint: round-resume -- planner warm within-cycle resume, reviewer al
             plannerHandler: async () => {
                 plannerCalls++;
                 return {
-                    content: [{ text: `Planned round-resume scenario (planner call ${plannerCalls}).` }],
+                    content: [{ text: JSON.stringify({ status: 'OK', notes: `Planned round-resume scenario (planner call ${plannerCalls}).` }) }],
                     structuredContent: { sessionId: `sess-plan-c${plannerCalls}` },
                 };
             },
@@ -119,7 +126,8 @@ test('mock sprint: round-resume -- planner warm within-cycle resume, reviewer al
 
         check(!sc.error, `Round-resume scenario should not error: ${sc.error ? sc.error.constructor.name + ': ' + sc.error.message : ''}`);
         check(
-            sc.result && sc.result.status === 'success',
+            sc.result && sc.result.status === 'success-with-warnings' && sc.result.verdict === 'PASS'
+                && sc.result.warnings.length === 1 && /is not run by the engine: .*not cmd/.test(sc.result.warnings[0]),
             `Expected the round-resume scenario to eventually succeed, got: ${JSON.stringify(sc.result)}`
         );
 

@@ -591,3 +591,101 @@ describe('apra-fleet-dnri.4: repair dispatch resume targets the failed attempt\'
         assert.ok(calls <= 3, `expected the session_not_found recovery to stay within the existing maxRepairs budget, but saw ${calls} total dispatches`);
     });
 });
+
+describe('the repair prompt lists every validation error, bounded', () => {
+    async function repairPromptFor(schema, badReply) {
+        const prompts = [];
+        const wf = new FleetWorkflow(createMockFleetApi(async (payload) => {
+            prompts.push(payload.prompt);
+            return { content: [{ text: JSON.stringify(badReply) }], usage: { total_tokens: 5 } };
+        }));
+        await assert.rejects(() => wf.agent('give me json', { member_name: KNOWN_MEMBER, schema, schemaRetries: 1 }), AgentOutputError);
+        return prompts[1].slice(0, prompts[1].indexOf('--- BEGIN ORIGINAL REQUEST ---'));
+    }
+
+    test('all missing fields are named in one repair round', async () => {
+        const fields = ['alpha', 'beta', 'gamma', 'delta'];
+        const errors = await repairPromptFor({ type: 'object', required: fields }, { passed: false });
+        for (const f of fields) assert.ok(errors.includes(`must have required property '${f}'`), errors);
+    });
+
+    test('a long anyOf error list is cut, and never pushes out the plain errors', async () => {
+        const schema = {
+            type: 'object',
+            required: ['reopenIds', 'notes'],
+            properties: {
+                reopenIds: {
+                    type: 'array',
+                    items: { anyOf: [{ type: 'string' }, { type: 'object', required: ['id', 'reason'] }] },
+                },
+            },
+        };
+        const errors = await repairPromptFor(schema, { reopenIds: Array.from({ length: 200 }, () => ({ bead: 'x' })) });
+        assert.ok(errors.includes("must have required property 'notes'"), errors.slice(0, 300));
+        assert.match(errors, /and \d+ more error\(s\)/);
+        assert.ok(errors.length < 2400, `errors section is ${errors.length} characters`);
+    });
+});
+
+describe('onInvalidOutput hands the caller each reply that failed validation', () => {
+    test('called once per invalid reply, in order; not for the valid one; a throwing callback is harmless', async () => {
+        const replies = ['prose only', '{"value": 1}', '{"value": "ok"}'];
+        const wf = new FleetWorkflow(createMockFleetApi(async () => ({ content: [{ text: replies.shift() }], usage: { total_tokens: 5 } })));
+        const seen = [];
+        const result = await wf.agent('p', {
+            member_name: KNOWN_MEMBER, schema: SCHEMA,
+            onInvalidOutput: (text) => { seen.push(text); throw new Error('callback bug'); },
+        });
+        assert.deepStrictEqual(result, { value: 'ok' });
+        assert.deepStrictEqual(seen, ['prose only', '{"value": 1}']);
+    });
+});
+
+describe('repairOnlyInSession: a prompt with side effects is never re-asked in a fresh session', () => {
+    const run = async (sessionId, opts) => {
+        const calls = [];
+        const invalid = [];
+        const wf = new FleetWorkflow(createMockFleetApi(async (payload) => {
+            calls.push(payload);
+            const text = calls.length === 1 ? 'Planned 3 tasks.' : '{"value": "ok"}';
+            return { content: [{ text }], structuredContent: { response: text, ...(sessionId ? { sessionId } : {}) } };
+        }));
+        const outcome = await wf.agent('plan', { member_name: KNOWN_MEMBER, schema: SCHEMA, onInvalidOutput: (t) => invalid.push(t), ...opts })
+            .then((value) => ({ value }), (err) => ({ err }));
+        return { ...outcome, calls, invalid };
+    };
+
+    test('no session id reported: one dispatch, the reply is handed over and AgentOutputError is thrown', async () => {
+        const r = await run(null, { repairOnlyInSession: true });
+        assert.ok(r.err instanceof AgentOutputError, String(r.err));
+        assert.match(r.err.message, /after 1 attempt\(s\) \(0 repair\(s\) exhausted\)/);
+        assert.strictEqual(r.calls.length, 1);
+        assert.deepStrictEqual(r.invalid, ['Planned 3 tasks.']);
+    });
+
+    test('a reported session is resumed for the repair', async () => {
+        const r = await run('sess-1', { repairOnlyInSession: true });
+        assert.deepStrictEqual(r.value, { value: 'ok' });
+        assert.deepStrictEqual(r.calls.map((c) => c.resume), [false, 'sess-1']);
+    });
+
+    test('the resumed session is gone (session_not_found): the repair is not sent again in a fresh session', async () => {
+        const calls = [];
+        const wf = new FleetWorkflow(createMockFleetApi(async (payload) => {
+            calls.push({ ...payload });
+            if (calls.length === 1) return { content: [{ text: 'Planned 3 tasks.' }], structuredContent: { response: 'Planned 3 tasks.', sessionId: 'sess-1' } };
+            if (calls.length === 2) return { content: [{ text: '' }], structuredContent: { isError: true, reason: 'session_not_found' } };
+            return { content: [{ text: '{"value": "ok"}' }], usage: { total_tokens: 5 } };
+        }));
+        const outcome = await wf.agent('plan', { member_name: KNOWN_MEMBER, schema: SCHEMA, repairOnlyInSession: true })
+            .then((value) => ({ value }), (err) => ({ err }));
+        assert.strictEqual(outcome.err && outcome.err.name, 'AgentDispatchError', `the failed repair is a dispatch error the caller falls back from, got ${JSON.stringify(outcome.value)}`);
+        assert.deepStrictEqual(calls.map((c) => c.resume), [false, 'sess-1'], 'no third dispatch, never a fresh session after the first');
+    });
+
+    test('control: without the option the repair still goes to a fresh session', async () => {
+        const r = await run(null, {});
+        assert.deepStrictEqual(r.value, { value: 'ok' });
+        assert.strictEqual(r.calls.length, 2);
+    });
+});

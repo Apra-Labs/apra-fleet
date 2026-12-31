@@ -179,12 +179,139 @@ own role definition):
   needs allowed in its CLI permission settings. The deployer checks this *before
   running anything* and stops with a clear report if your allowlist is missing
   entries, rather than failing mid-deploy.
+- `## Teardown` (optional, recommended; the sprint warns at start when it is
+  missing) -- how to stop what a deploy started. The sprint engine itself runs
+  it on the deployer's member, in its work folder, with a time limit: after
+  every integration test (passed, failed or skipped), right after a deploy that
+  failed, before the next deploy when an earlier teardown failed, and before a
+  sprint reports its end (also after a stop). It is never run by an AI role and
+  never taken from the sprint branch: the engine reads it from `deploy.md` on
+  the base branch when the sprint starts. The scripts its commands call come
+  from the member's checkout, so a script the sprint changed runs as changed.
+  Write it as:
+  1. one or more fenced code blocks, one command per line. Each line runs as
+     its own command, so a `cd` or a variable set on one line does not carry
+     over to the next, and a command split over lines is refused (put it on
+     one line or in a script). The block is chosen by the member's shell: a block
+     tagged `sh` / `bash` runs only on a member whose shell is POSIX (Linux,
+     macOS, and Windows with Git Bash); a block tagged `powershell` / `pwsh`
+     only on a PowerShell member; an untagged block in any shell (for one
+     cross-platform command such as `node scripts/server.mjs stop`). A member
+     with no matching block, or whose shell cannot be read, runs nothing: the
+     sprint warns (naming member and shell) and the deploy and test roles keep
+     their own teardown instructions. Each command (and the check) has a
+     time limit of 120 s in all and 60 s without output; after a stop the
+     whole teardown gets 30 s.
+  2. a `Check:` line (or `Check (sh):` / `Check (powershell):`) outside the
+     blocks. It has two forms: a command in backticks, or a command in
+     backticks, the word `prints`, and the text its standard output must
+     contain, also in backticks (`**Check:**` in bold is fine). Text on
+     standard error does not count. Write one Check line per shell; a
+     `Check (sh):` or `Check (powershell):` line replaces the plain one on that
+     shell.
+
+  The commands run exactly as they stand. `deploy.md`, its Teardown included,
+  must also work when you run it by hand without a sprint, so its commands find
+  what they stop by themselves: by a file the deploy wrote in its work folder, or
+  by a name only this project uses. Every sprint on a machine shares a fixed
+  name, so one sprint's Teardown can then stop another's instance.
+
+  The engine reads this section more strictly than a Markdown viewer, so a
+  line runs only when every reader sees it as a command:
+  1. Only a code fence that starts at the very start of a line (no indent) at
+     the section's top level runs. A fence that is indented (even 1-3
+     spaces, or a tab), quoted (`> `), in a list item, or inside another
+     fence makes the Teardown not runnable. So does any line that starts with
+     an HTML tag (`<details>`, `<pre>`): write the Teardown without HTML.
+  2. HTML comments (`<!-- ... -->`) are removed first: a block you commented
+     out never runs. A comment that is never closed, that hides a heading, or
+     a comment marker in inline code makes the Teardown not runnable.
+  3. A `Check:` line counts only at the start of a line (a `-` bullet is
+     fine). A Check line that is quoted, indented as code, in a numbered list
+     or inside a fence makes the Teardown not runnable, and so does a Check
+     line with `---` or `===` right under it (that makes it a heading). So
+     does any other wording after the command (`does not print`, a note), two
+     backticks in a row, and a second Check line for the same shell.
+  4. The section ends at the next level-1 or level-2 heading, written with
+     `#`/`##` or as a text line underlined with `===` or `---`. A second
+     Teardown heading in `deploy.md` makes the Teardown not runnable, and so
+     do a `---` right under a list item or a quote (put a blank line between
+     them) and a Teardown heading that is inside a code fence. To be sure
+     where the section ends, the same goes for a `##` line inside a block, a
+     heading without a space after the `#`, and code fences anywhere in
+     `deploy.md` that do not pair up.
+  5. A fence that is never closed, a Check line whose command is not in
+     backticks, or an expected text written without backticks also makes it
+     not runnable. A fence's language is the first word of its info string
+     (`` ```sh title=stop `` is an `sh` block).
+  6. A line that is only part of a command makes it not runnable: one that
+     ends in `\`, a PowerShell backtick, `|`, `&&` or `||`, or leaves a quote,
+     a bracket, an `if` or a loop open, a here-document, and a PowerShell
+     `<#` comment.
+
+  When the Teardown is not runnable nothing in it runs, and the warning names
+  the line (counted from the line after the Teardown heading). When
+  `deploy.md` has a `Check:` line, a passed sprint then ends as
+  `success-with-warnings` and says why: for a line it does not understand,
+  blocks with a tag it does not know (`cmd`, `bat`), or a heading such as
+  `### Teardown` or `## Teardown (notes)`. Without a `Check:` line (a Teardown
+  in prose, say) the sprint log says once that the engine does not run it, the
+  roles follow it as before, and the result does not change. No block for the
+  member's shell, and a `deploy.md` that could not be read at the start, are
+  always warnings in the result.
+
+  ````markdown
+  ## Teardown
+  ```
+  node scripts/server.mjs stop
+  ```
+  Check: `node scripts/server.mjs status` prints `stopped`
+  ````
+
+  The teardown passed when every command exited 0 and the check passed. With
+  an expected text, the text decides: the check passes when its standard output
+  contains it, whatever its exit code, so a probe that fails once nothing runs
+  is fine (`` Check: `curl -s -o /dev/null -w %{http_code} http://localhost:3001/health` prints `000` ``).
+  Without an expected text, the check passes when it exits 0. A check that
+  times out or cannot run never passes. A failed teardown is reported
+  as a sprint warning, and a passed sprint then ends as
+  `success-with-warnings` (the pull request names the member and the failed
+  step; command output stays in the sprint log and result); the next deploy on that
+  member runs the teardown first and is not started if it fails again. When a
+  deploy fails with nothing left to develop and the teardown after it passed,
+  the deploy and the integration test run once more in the same cycle; if that
+  deploy fails too, the sprint ends as not passed, naming the deploy failure,
+  and the work stays on its branch. Rules:
+  stopping nothing must succeed (running it twice, or with nothing up, must
+  exit 0); stop what the
+  deploy started (a pid file or the project's own stop script), never
+  "whatever listens on port X", which on a shared machine may be someone
+  else's program. A Teardown without commands or without a Check line is not
+  run ("teardown is not runnable: write commands and a Check line").
+  Before each deploy the engine notes, in the fleet data directory, that an
+  instance of this repository may be up on that member (member, repository,
+  sprint, base commit; never command text). A note left by a sprint that
+  crashed is acted on by the next sprint of the same repository on that
+  member: it re-reads `deploy.md` at the noted base commit and runs that
+  Teardown, and when that one fails or cannot run there, the current Teardown
+  of the base branch once. So a Teardown you fixed also clears what the broken
+  one left; the sprint result then still warns that the old instance may be up
+  and how to check it, because the current Teardown may stop something else.
+  When the noted commit is not on the base branch it runs nothing
+  and reports the leftover instance. If the teardown runs and fails, deploys of
+  this repository on that member are not started until it passes or you stop
+  the instance and remove the note (the warning in the sprint result names its
+  file). Deploys are held back only where the current Teardown can run on that
+  member; otherwise the leftover instance is only reported and the deploy goes
+  ahead.
 - A sandbox / isolated test-deploy mode (optional) -- if `deploy.md` distinguishes
   one from its production deploy, sprint-dispatched deploys (always for
-  integration/regression testing) use it, leave the instance running for the
-  test phase, and your test playbooks own its teardown. Every phase's dispatch
-  prompt carries the sprint's own `sprintId` line, so a runbook can key the
-  instance's location on it.
+  integration/regression testing) use it and leave the instance running for the
+  test phase; the `## Teardown` above stops it afterwards (without one, your
+  test playbooks own its teardown). Every phase's dispatch prompt carries the
+  sprint's own `sprintId` line, so a runbook can key the instance's location
+  on it. A Teardown gets no such line: let the deploy write that location to a
+  file the Teardown reads.
 
 Write every step as plain commands. Recent Claude Code CLIs in headless mode
 refuse shell `for`/`while` loops and `$(...)` command substitution even when each
@@ -273,8 +400,8 @@ Alternatively, download the standalone installer for your platform from
 `apra-fleet-installer-win-x64.exe`; per-OS
 download commands in [docs/install.md](install.md#quick-install)) and run it --
 installation is the default action, and it registers and starts a user-level
-service, with the `apra-fleet` binary in `~/.apra-fleet/bin` (not added to
-PATH; PowerShell: `& "$HOME\.apra-fleet\bin\apra-fleet.exe" status`). Either way,
+service, and puts `apra-fleet` on your PATH (open a new terminal, then run
+`apra-fleet status`). Either way,
 fleet-sprint is installed into `~/.apra-fleet/workflows/fleet-sprint`.
 
 Every member a sprint uses needs `bd` (beads) runnable in its work folder; the
@@ -297,9 +424,10 @@ uses the fixed user `x-bitbucket-api-token-auth`), and **Azure DevOps** (org URL
 + PAT), so a GitHub- or AzDevOps-hosted git repo is fully supported. For a
 GitHub repo, opening the PR needs a GitHub App configured on the fleet
 (`setup_git_app`, see
-[GitHub App setup](https://github.com/Apra-Labs/apra-fleet/blob/main/docs/github-app-setup.md)):
-with only a PAT the sprint pushes the branch but logs `[Publish PR Skipped]
-... GitHub App not configured` and opens no PR.
+[GitHub App setup](https://github.com/Apra-Labs/apra-fleet/blob/main/docs/github-app-setup.md))
+or, with no App configured, a PAT deployed on the member with
+[these permissions](https://github.com/Apra-Labs/apra-fleet/blob/main/docs/github-app-setup.md#personal-access-token-instead-of-an-app);
+otherwise the sprint pushes the branch and logs `[Publish PR Skipped]`.
 
 For a Bitbucket or Azure DevOps member, the sprint's VCS preflight judges the
 exact credential the sprint will use -- the fleet-written, provider-labelled git
@@ -371,10 +499,57 @@ ones) into a git stash named
 `fleet-sprint[<branch>] auto-stash of orphaned WIP blocking branch ensure` and
 continues. (On a multi-member launch, a member with any uncommitted changes has
 them stashed as `fleet-sprint[<branch>] auto-stash of uncommitted work before
-launch alignment`.) If nothing blocks the checkout, your changes stay in the
-working tree. Run `git stash list` in that folder to find stashed work.
+launch alignment`.) A folder left with unmerged (conflicted) files gets a WARN
+line and has all its changes stashed, conflict markers kept, as
+`fleet-sprint[<branch>] auto-stash of unmerged (conflicted) files before branch
+ensure` (`... before launch alignment` on a multi-member launch); any
+in-progress merge, rebase or cherry-pick is cleared. If nothing blocks the
+checkout, your changes stay in the working tree. Run `git stash list` in that
+folder to find stashed work.
 
 Future direction: [projects declaring their environment needs](https://github.com/Apra-Labs/apra-fleet/discussions/770).
+
+### 2.7 Optional: write `requirements.md` -- standing rules every role applies
+
+**`requirements.md`** (repo root) holds the rules your project wants every sprint
+to meet, under three well-known sections. Each section is optional, and so is the
+file. You own what the sections say; the role contracts own how each role uses
+them, so a section can add criteria but never changes what a role returns to the
+engine.
+
+| Section | Planner | Plan reviewer | Doer | Reviewer and final review |
+| --- | --- | --- | --- | --- |
+| `## Security` | writes acceptance criteria that make each applicable requirement checkable, including a test that the unsafe case is rejected | rejects a task that falls under a requirement but has no criterion for it | implements to it | reopens a bead (final review: FAIL or reopen) when a change breaks it |
+| `## Quality bar` | uses its wording in criteria | -- | implements to it | blocks only on what it calls blocking; anything it calls a preference is a note, never a reopen |
+| `## Constraints` | orders and groups tasks so each constraint holds | rejects a plan that breaks one | stops with NEEDS-DECISION rather than break one | -- |
+
+Every role reads the file from the **base branch** (`git show
+origin/<base>:requirements.md`), never from the sprint branch, so a sprint cannot
+change the rules it is judged against; the reviewer calls out any change a sprint
+makes to the file as a policy change for a human. Other sections are background.
+A starting point:
+
+```markdown
+# Requirements
+
+## Security
+- Every endpoint that changes data requires an authenticated caller; tests prove
+  that an unauthenticated or expired-token call is rejected.
+- No secrets in code, configuration or logs.
+
+## Quality bar
+- Blocking: a failing test, a changed behaviour without a test, a breaking change
+  to a public interface.
+- Preference (note only): naming, formatting, refactoring beyond the task.
+
+## Constraints
+- Components whose test suites depend on each other change in the same lane.
+- Public interfaces stay backward compatible within a major version.
+```
+
+This is the standing counterpart of the per-sprint requirements file
+(`requirementsFile` on the launch request, Section 5): `requirements.md` says what
+every change must meet; the requirements file says what this sprint must deliver.
 
 ---
 
@@ -425,7 +600,15 @@ was still running when you upgraded (for example with
 server, and the first launch fails with `409 member overlap rejects launch:
 sprint '<id or branch>' already claims [...]`. Clear each member listed there
 from your agent with the fleet MCP tool `member_reservation`
-`{member_name: "<member>", action: "force_release"}`, then launch again.
+`{member_name: "<member>", action: "force_release"}`, then launch again. If the
+409 names a sprint that this supervisor's own ledger holds, the fleet tool
+cannot clear it (it answers "not reserved"); use the supervisor route
+`POST /api/reservations/<sprintId>/force-release` (admin role) instead.
+That route also kills the sprint's recorded process, but only after its
+command line shows `--run-id <sprintId>`. A recorded pid that now belongs to
+another process (pids are reused), or whose command line cannot be read, is
+not killed: the reservation is still released, and the response carries
+`audit.killed: false` plus `audit.killRefused` naming the pid to check by hand.
 
 Launching a sprint is one POST:
 
@@ -441,7 +624,7 @@ POST http://127.0.0.1:8787/api/sprints
   "budget":  25,                      // optional: USD ceiling for the run
   "requirementsFile": "docs/checkout-v2-requirements.md",  // optional, see Section 5
   "phases":  {"regression": "skip"},  // optional: skip the regression pass this once
-  "kbDemotionLoop": "off",            // optional: turn the reviewer KB demotion loop off ("on" is the default)
+  "kbDemotionLoop": "off",            // optional: turn KB demotions and the harvester's KB review off ("on" is the default)
   "tierPolicy": "quality"             // optional: balanced (default) | economy | quality; see docs/fleet-sprint-tier-policy.md
 }
 ```
@@ -487,8 +670,12 @@ three things, and they answer the three questions stakeholders actually ask:
 - **What is free to work on?** The full backlog rendered as a tree, minus whatever
   running sprints have claimed, recomputed live -- so two sprints can never be
   pointed at the same work by accident.
-- **How do I start another one?** The launch form (issue picker fed from the
-  backlog, member and role assignment, goal, branch naming).
+- **How do I start another one?** Tick one or more beads in the Backlog (ticking
+  a parent ticks its visible children); the tray at the bottom shows the count
+  and a **Launch sprint (N)** button that opens a four-step wizard: review the
+  scope, pick members and optional roles, set the sprint name (suggested from
+  the beads' titles), branch (derived from the name), base branch, goal and
+  advanced options, then confirm and launch.
 
 ![Supervisor index, Sprints tab: the running sprint with its health badge, branch, goal, claimed bead scope and members, plus per-sprint Open live view, Raw log, Stop and Restart controls.](../assets/marketing/supervisor-sprints.png)
 
@@ -551,10 +738,14 @@ ordered by reach:
    real cross-role channel that exists.
 2. **The requirements file (`requirementsFile` on the launch request).** The one
    explicit per-sprint channel: the engine reads the file and pastes its content
-   verbatim into the **planner's** prompt. Use it for sprint-specific technical
-   direction that should shape decomposition. Honest limit: it reaches the planner
-   (and is readable by the harvester), not the doer -- direction that implementers
-   must follow needs mechanism 1 or 3. The file is read on the supervisor's
+   verbatim into the **planner's** prompt, and also gives it to the **plan
+   reviewer**, which rejects a plan that leaves an in-scope requirement uncovered,
+   and to the **final review**, which reports each requirement as met, deferred or
+   not covered. Use it for sprint-specific technical direction that should shape
+   decomposition. Honest limit: the doer and the per-round reviewer see it only
+   through the bead acceptance criteria the planner derives from it -- standing
+   rules that implementers must follow belong in `requirements.md` (Section 2.7)
+   or mechanism 1 or 3. The file is read on the supervisor's
    machine by the sprint process, which runs from the supervisor's project
    folder: a relative path resolves there, and a file that is not found is
    only a warning in the run log (the planner runs without it). Use an
@@ -584,10 +775,11 @@ ordered by reach:
    are not injected until they are promoted (the reviewer may be shown INFERRED
    entries as promotion candidates to verify, never as facts).
 
-> **Rule of thumb:** durable cross-cutting conventions -> `bd remember` under an
-> `+all+` or `+<role>+` key (and `CLAUDE.md` as belt-and-suspenders); sprint-scoped
-> direction -> the requirements file; per-work-item constraints -> bead acceptance
-> criteria.
+> **Rule of thumb:** standing security, quality and ordering rules every change must
+> meet -> `requirements.md` (Section 2.7), reviewed in your own pull requests;
+> durable cross-cutting conventions -> `bd remember` under an `+all+` or `+<role>+`
+> key (and `CLAUDE.md` as belt-and-suspenders); sprint-scoped direction -> the
+> requirements file; per-work-item constraints -> bead acceptance criteria.
 
 ---
 
@@ -654,14 +846,20 @@ written synchronously and the supervisor stops. A launch from an interactive
 console now detaches by default, so closing that console no longer stops the
 supervisor; only an explicit `--foreground` launch stays attached to it.
 
-**Sprint lock.** Each (branch, members) pair has a machine-local pidfile lock
-(directory overridable with `APRA_FLEET_SPRINT_LOCK_DIR`; test sandboxes set
-it). The first line is always a bare pid. On a conflict the engine inspects
-the live pid's command line. Only a real engine counts: the fleet-sprint
+**Sprint lock.** Each (branch, members) pair has a machine-local lock directory,
+`<key>.lock.d` (parent directory overridable with `APRA_FLEET_SPRINT_LOCK_DIR`;
+test sandboxes set it). Every engine creates its own entry in it, named
+`<start-time>-<pid>`, and starts only when that is the only live entry. Two
+launches at the same instant may both be refused; launch again. It also takes
+the single pidfile `<key>.lock` of older versions, so an engine that is already
+running refuses both older and newer ones. Launching an older and a newer engine
+at the same moment over a stale `<key>.lock` is not protected. On a conflict the
+engine inspects the live pid's command line. Only a real engine counts: the fleet-sprint
 `bin/cli.mjs` entry, `runner.js`, or `apra-fleet workflow fleet-sprint` (not
 the fleet server, the supervisor, or any other `cli.mjs`). An engine whose
 `--branch`/`-b` matches (case-insensitive, as the lock file is keyed) raises
 `SprintLockHeldError`; any other process, or an engine for another branch,
-means the pid was recycled and the lock is reclaimed with a log line. An
+means the pid was recycled and the lock is reclaimed with a log line. So is a
+lock that names the engine's own pid although this engine does not hold it. An
 unreadable command line, or an engine command line with no `--branch`, fails
 closed and the error names the lock path so the operator can decide.

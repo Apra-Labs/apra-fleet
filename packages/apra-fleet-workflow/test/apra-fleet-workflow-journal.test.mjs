@@ -303,6 +303,35 @@ describe('apra-fleet-unw.11 (F6): journal shape, crash+resume, and prompt-diverg
     }
 });
 
+test('command replay returns structured stdout across repeated resumes', async (t) => {
+    const tmpDir = await makeTmpDir();
+    t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+    const journalPath = path.join(tmpDir, 'journal.jsonl');
+    const script = fixture('test-journal-command-failsoft.mjs');
+    const stdoutByCommand = { 'test -f deploy-marker': '', 'echo plain-output': '{"ready":true}' };
+    const displayText = (stdout) => `Exit code: 0\n${stdout}`;
+    const live = new WorkflowEngine(new FleetWorkflow({
+        async executeCommand({ command }) {
+            const stdout = stdoutByCommand[command];
+            return { content: [{ text: displayText(stdout) }], structuredContent: { exitCode: 0, stdout } };
+        }
+    }));
+    const expected = await live.executeFile(script, {}, { journal: journalPath });
+    assert.strictEqual(expected.probe.output, '');
+    assert.deepStrictEqual(JSON.parse(expected.plain), { ready: true });
+
+    const wf = new FleetWorkflow({
+        async executeCommand() { assert.fail('Replay should not redispatch a completed command'); }
+    });
+    const engine = new WorkflowEngine(wf);
+    const outputs = [];
+    wf.on('activity:end', ({ output }) => outputs.push(output));
+    for (let i = 0; i < 2; i++) {
+        assert.deepStrictEqual(await engine.executeFile(script, {}, { resumeJournal: journalPath }), expected);
+        assert.deepStrictEqual(outputs.splice(0), Object.values(stdoutByCommand).map(displayText));
+    }
+});
+
 describe('apra-fleet-unw2.13 (N5): replay honors the failSoft result shape for command()', () => {
     test('a resumed run replays a failSoft probe as { ok, output, error } (matching the live shape), so a Deploy/Integ-style gate is NOT silently skipped; a non-failSoft command still replays as the raw string', async () => {
         const tmpDir = await makeTmpDir();
@@ -665,6 +694,56 @@ describe('apra-fleet-unw2.14 (N18): replayed agent activities re-debit the run b
 
         await fs.rm(tmpDir, { recursive: true, force: true });
     });
+});
+
+test('resume restores all paid schema repair attempts before checking the budget', async (t) => {
+    const dir = await makeTmpDir();
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const journal = path.join(dir, 'journal.jsonl');
+    const replayJournal = path.join(dir, 'replay.jsonl');
+    const script = path.join(dir, 'repair-budget.mjs');
+    await fs.writeFile(script, `
+        export async function main({ agent, args, budget }) {
+            budget.total = 0.025;
+            const options = { member_name: 'fleet-dev', model: 'gpt-4o' };
+            const output = await agent('return a result', {
+                ...options,
+                schema: { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean' } } }
+            });
+            if (args.followUp) await agent('follow-up', options);
+            return { output, spent: budget.spent() };
+        }
+    `);
+
+    let attempts = 0;
+    const recording = new WorkflowEngine(new FleetWorkflow({
+        async executePrompt() {
+            attempts += 1;
+            return {
+                content: [{ text: attempts === 1 ? '{}' : '{"ok":true}' }],
+                structuredContent: { sessionId: 'repair-session' },
+                usage: { input_tokens: 1000, output_tokens: 500, total_tokens: 1500 }
+            };
+        }
+    }));
+    const recorded = await recording.executeFile(script, {}, { journal });
+    assert.strictEqual(attempts, 2);
+    assert.deepStrictEqual(recorded, { output: { ok: true }, spent: 0.025 });
+
+    const resumedApi = createTrackingFleetApi();
+    const resumed = new WorkflowEngine(new FleetWorkflow(resumedApi));
+    await assert.rejects(resumed.executeFile(script, { followUp: true }, { resumeJournal: journal }), {
+        code: 'BUDGET_EXCEEDED', details: { spent: 0.025, total: 0.025, member: 'fleet-dev' }
+    });
+    assert.deepStrictEqual(resumedApi.calls, []);
+
+    // Replaying again from the appended journal must neither lose nor double-count the charge.
+    const replayed = await resumed.executeFile(script, {}, { resumeJournal: journal, journal: replayJournal });
+    assert.deepStrictEqual(replayed, recorded);
+    // The new journal contains only the replay event and must carry the same charge on its own.
+    const replayedAgain = await resumed.executeFile(script, {}, { resumeJournal: replayJournal });
+    assert.deepStrictEqual(replayedAgain, recorded);
+    assert.deepStrictEqual(resumedApi.calls, []);
 });
 
 describe('apra-fleet-unw.11 (F6): off by default', () => {

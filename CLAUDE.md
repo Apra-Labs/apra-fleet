@@ -12,7 +12,8 @@ Read `README.md` in this repo for the full tool reference, installation, member 
 
 ```bash
 npm install && npm run build   # Build from source
-npm test                       # Unit tests (vitest + apra-fleet-se), wall-clock bounded
+npm test                       # Unit tests (vitest + apra-fleet-se), core lane, wall-clock bounded
+APRA_TEST_LANE=full npm test   # Every test file (what CI runs on each push to main)
 npm run build:binary           # Build single-executable binary
 node dist/index.js install     # Dev-mode install
 ```
@@ -24,9 +25,29 @@ apra-fleet-se workspace's own `npm test` (`packages/apra-fleet-se/scripts/run-te
 immediate child) on timeout, so a hung suite can never hold a dispatch open
 indefinitely. Do not invoke `vitest run` or `node --test` directly for a
 tracked task's verification step. `test:slow` in `packages/apra-fleet-se`
-is a deliberate exception: it is a manual/regression-playbook lane invoked
-directly, not part of the `npm test` chain, so it is intentionally left
-unbounded by this rule.
+is a manual/regression-playbook lane outside the `npm test` chain; it runs in
+the same test sandbox with the same wall-clock bound.
+
+One test file, still bounded and sandboxed (POSIX shell quoting; prefix
+`APRA_TEST_LANE=full` for a file outside the core lane, see below):
+
+```bash
+APRA_TEST_SUITES_JSON='[{"name":"one","cmd":"npx","args":["vitest","run","tests/<file>.test.ts"]}]' node scripts/run-all-tests.mjs
+npm test --workspace=@apralabs/apra-fleet-se -- test/<file>.test.mjs
+```
+
+Never leave `APRA_TEST_SUITES_JSON` set for a full run: it replaces every suite.
+
+Test lanes (`scripts/test-lanes.mjs`): pull requests and the merge queue run
+the core lane, on Linux and Windows; each push to main, release tags and `workflow_dispatch` run the
+full lane on all 3 OS, red on failure. The core lane leaves to the full lane
+the apra-fleet-se real bd/git/repo files, a few slow end-to-end files, and,
+off Linux, an explicit reviewed list of OS-agnostic, non-security KB,
+memory-contract and code-index files. A new test file runs in both lanes on
+all 3 OS unless listed there. CI splits each OS into 2 shards
+(`APRA_TEST_SHARD=i/n`); the required `build-and-test (<os>)` checks pass only
+when every shard of that OS passed. On pull requests and in the merge queue the
+macOS check passes without running: macOS tests run on main after the merge.
 
 ## Conventions
 
@@ -39,6 +60,7 @@ unbounded by this rule.
 - `packages/apra-fleet-client` must always be updated to catch up with any changes to the fleet MCP tools (`src/tools/*` schemas/behavior) in the same change -- it is the thin client wrapper other packages (fleet-sprint, apra-pm, workflows) use to call those tools, and a drifted client silently gives callers a stale or inconsistent view of what the server actually accepts/does. This is not optional cleanup; treat it as part of the tool change itself.
 - Any change to the memory subsystem (its tools, schemas, or bindings) must land together with the corresponding `memory-contract/v1` spec, schema, and conformance updates in the same change -- not as a separate follow-up cleanup -- because a drifted contract silently misrepresents what the server actually accepts and does.
 - Never rely on shell-level variable expansion in a member-bound command string ($VAR/path, ~/, backticks) -- the target member's shell may be PowerShell, not POSIX. Resolve paths in JavaScript before building the command using `probeCommandFor(targetOs, shell)` (src/services/member-home.ts) or branching on the member's OS/shell via `isPosixShell(agentOs, shell)` (src/providers/claude.ts). Wrap PowerShell commands explicitly (powershell -EncodedCommand, per src/os/windows.ts) rather than assuming the member's shell. A POSIX-only feature must hard-fail on Windows or gate with a surfaced error -- an advisory warning that never blocks is a false success.
+- A new `*.mjs`/`*.js` file under `packages/apra-fleet-se/fleet-sprint/` is registered in `GUARDED_MODULES`, or with a written reason in `GUARD_REGISTRATION_EXEMPT` (both in `fleet-sprint/guarded-modules.mjs`), in the same commit, and adding or removing a `command()` or `agent()` call there updates that module's expected count in `test/dispatch-safety-guard.test.mjs`.
 - Never cite a bead id (apra-fleet-XXXX) in any LLM-facing text: prompts, playbooks, schema descriptions, or strings a script prints/writes at runtime. Bead ids are fine only in code comments and docs/.
 - The fleet-sprint engine (`packages/apra-fleet-se/fleet-sprint/**` plus the role prompts in `packages/apra-fleet-se/apra-pm/agents/**`) is a GENERIC product that runs sprints for any target repo; apra-fleet building itself with it is the build method, not the product scope. LLM-facing text there (prompt strings, role-prompt markdown) must never assume the target is apra-fleet -- its build commands, env vars, ports, repo layout, bead ids, or deploy.md/playbook sections beyond the documented contract. Target-specific content belongs in the target's own deploy.md/playbooks/CLAUDE.md. Enforced by `packages/apra-fleet-se/scripts/check-generic-boundary.mjs` (part of `npm test`); rule and exception mechanism in docs/generic-engine-boundary.md.
 - No references to a specific customer or third-party implementation (product, company or host names, or sample paths/ids built from them) in code, tests, docs or `memory-contract/`. Describe the generic contract instead (e.g. "a server that does not implement the optional list route"). Reviewers treat any such reference as a must-fix. Commit messages are exempt.

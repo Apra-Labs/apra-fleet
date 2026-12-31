@@ -5,6 +5,8 @@
 // base64 + eval, so the member must receive the exact argv. Each case echoes
 // its argv back so the driver can compare it byte for byte.
 
+import { createHash } from 'node:crypto';
+
 export const QUOTE_LED_CASES = Object.freeze([
   {
     id: 'single-quoted-path',
@@ -19,6 +21,39 @@ export const QUOTE_LED_CASES = Object.freeze([
     expected: 'a "quoted" b|c',
   },
 ]);
+
+/**
+ * A long command of exactly `totalBytes` ASCII bytes: one double-quoted
+ * string that holds almost all of it, then a line printing the string's
+ * length and sha256. Remote Git Bash members used to receive commands over
+ * ~8KB truncated; both sizes (after the base64 + eval wrap) exceed the 4KB
+ * inline limit, so they travel on the SSH channel's stdin.
+ */
+export function longCommand(totalBytes) {
+  const prefix = 's="';
+  const suffix = '"; printf \'%s %s\\n\' "${#s}" "$(printf \'%s\' "$s" | sha256sum | cut -d\' \' -f1)"';
+  const n = totalBytes - prefix.length - suffix.length;
+  let payload = '';
+  for (let i = 0; payload.length < n; i++) payload += `w${String(i).padStart(5, '0')} it's-${i % 7} `;
+  payload = payload.slice(0, n);
+  const command = prefix + payload + suffix;
+  const expected = `${payload.length} ${createHash('sha256').update(payload, 'utf8').digest('hex')}`;
+  return { command, expected, quoteOpen: prefix.length - 1, quoteClose: prefix.length + payload.length };
+}
+
+/**
+ * Long-command cases for the Q pass. Each echoes "<length> <sha256>" of its
+ * quoted string, so a truncated or reordered payload is caught without
+ * printing 12KB back. `label` is what the report records instead of the
+ * whole command.
+ */
+export const LONG_COMMAND_CASES = Object.freeze([
+  { id: 'long-6kb', title: 'a ~6KB command reaches the member intact', bytes: 6 * 1024 },
+  { id: 'long-12kb', title: 'a ~12KB command with a quoted string crossing the 8KB mark reaches the member intact', bytes: 12 * 1024 },
+].map(c => {
+  const { command, expected } = longCommand(c.bytes);
+  return Object.freeze({ ...c, command, expected, label: `long command (${command.length} bytes)` });
+}));
 
 /** Compare what the member echoed with the case's expected argv echo (trailing newlines ignored). */
 export function verifyEcho(testCase, output) {
@@ -100,6 +135,20 @@ export function supervisorCopyCommand(fleetHome = '$HOME/.apra-fleet') {
   const dst = `$HOME/${SUPERVISOR_COPY_DIR}`;
   const copies = SUPERVISOR_COPY_PARTS.map(p => `cp -R "${fleetHome}/${p}" "${dst}/${p}"`).join(' && ');
   return `rm -rf "${dst}" && mkdir -p "${dst}" && ${copies} && test -f "${dst}/workflows/fleet-sprint/bin/serve.mjs" && test -d "${dst}/${SUPERVISOR_RUNTIME_PACKAGE}" && echo copied`;
+}
+/**
+ * Copies RFS's runtime copy back into the install (workflows/ + node_modules/,
+ * merged over what is there) and prints `restored` when serve.mjs and the
+ * runtime package are in place. RBS runs its supervisor from the install's own
+ * tree: the install guard (0.4.7+) skips a supervisor whose command line names
+ * another path's fleet-sprint script as another install's, so one run from
+ * ~/SUPERVISOR_COPY_DIR would not be the target's, and a real full install's
+ * supervisor always runs from <install>/workflows.
+ */
+export function supervisorRestoreCommand(fleetHome = '$HOME/.apra-fleet') {
+  const src = `$HOME/${SUPERVISOR_COPY_DIR}`;
+  const copies = SUPERVISOR_COPY_PARTS.map(p => `mkdir -p "${fleetHome}/${p}" && cp -R "${src}/${p}/." "${fleetHome}/${p}/"`).join(' && ');
+  return `${copies} && test -f "${fleetHome}/workflows/fleet-sprint/bin/serve.mjs" && test -d "${fleetHome}/${SUPERVISOR_RUNTIME_PACKAGE}" && echo restored`;
 }
 /** The candidate installer, copied to the member home to run its read-only `fleet-se-check`. */
 export const CHECK_BIN = 'candidate-check.exe';
@@ -410,9 +459,21 @@ export function launchFailureLine(text) {
   return (pick ?? lines.slice(-3).join(' | ') ?? '').slice(0, 300) || '(no output)';
 }
 
-/** A long-lived stand-in for a running sprint (no LLM): node idling, its command line tagged as fleet-sprint. */
-export function standInSprintCommandLine({ node }) {
-  return `"${node}" -e "setTimeout(function(){}, 3600000)" ${STANDIN_SPRINT_TAG}`;
+/** The installed sprint entry a real sprint's command line names (Windows path, resolved from home). */
+export function installedSprintEntryPath(home) {
+  return winJoin(home, '.apra-fleet', 'workflows', 'fleet-sprint', 'bin', 'cli.mjs');
+}
+
+/**
+ * A long-lived stand-in for a running sprint (no LLM): node idling, its command
+ * line naming the installed sprint entry (as a real `node <install>/workflows/
+ * fleet-sprint/bin/cli.mjs` run does) plus a tag. The guard (0.4.7+) attributes
+ * a sprint to the install only by a path under it; one naming no install path
+ * is reported `unverified unattributed` (fail closed), which is not what this
+ * step proves. node -e ignores the extra argv.
+ */
+export function standInSprintCommandLine({ node, home }) {
+  return `"${node}" -e "setTimeout(function(){}, 3600000)" "${installedSprintEntryPath(home)}" ${STANDIN_SPRINT_TAG}`;
 }
 
 function checkPid(pid) {
@@ -464,20 +525,25 @@ export function parseFleetSe(stdout) {
     supervisor: sup ? { pid: Number(sup[1]), port: Number(sup[2]) } : null,
     sprints: lines.map(l => /^FLEET_SE sprint pid=(\d+)/.exec(l)).filter(Boolean).map(m => Number(m[1])),
     unverified: lines.map(l => /^FLEET_SE sprint pid=(\d+) (?:.* )?unverified\b/.exec(l)).filter(Boolean).map(m => Number(m[1])),
+    unattributed: lines.map(l => /^FLEET_SE sprint pid=(\d+) (?:.* )?unattributed\b/.exec(l)).filter(Boolean).map(m => Number(m[1])),
   };
 }
 
 /**
  * Verdict for the stand-in sprint detection step. The candidate reads command
- * lines without WMI, so a sprint it sees but cannot verify (`unverified`) means
- * that reader regressed and the guard fell back to failing closed: exit 1.
+ * lines without WMI, so a sprint it sees but cannot verify is exit 1:
+ * `unverified` alone means that reader returned nothing; `unverified
+ * unattributed` means it read a command line naming no path under the install.
  */
 export function sprintDetectionOutcome(stdout, pid) {
   const f = parseFleetSe(stdout);
   const seen = f.sprints.includes(pid);
   const unverified = seen && f.unverified.includes(pid);
-  return { seen, unverified, exit: seen && !unverified ? 0 : 1,
-    observed: unverified ? `sprint pid ${pid} seen but unverified: the WMI-free command-line reader did not identify it` : '' };
+  const unattributed = unverified && f.unattributed.includes(pid);
+  const observed = !unverified ? ''
+    : unattributed ? `sprint pid ${pid} seen but unverified unattributed: its command line was read but names no path under the install`
+      : `sprint pid ${pid} seen but unverified: the WMI-free command-line reader did not identify it`;
+  return { seen, unverified, unattributed, exit: seen && !unverified ? 0 : 1, observed };
 }
 
 /** Whether replace-full's result says it stopped the idle supervisor (src/services/member-fleet-install.ts). */

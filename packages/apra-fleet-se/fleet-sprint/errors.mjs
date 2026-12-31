@@ -34,6 +34,13 @@ import { WorkflowError } from '@apralabs/apra-fleet-workflow';
 //                         conflicted state. Never retried blindly -- under the
 //                         single-writer stance this is proof the invariant is
 //                         already broken.
+//   MERGE_CONFLICT        A REFINEMENT of DIVERGED (dolt provider only): a
+//                         pull's merge stopped on row conflicts and was
+//                         aborted, nothing changed. Collapses to the same
+//                         'diverged' verdict everywhere (toDoltVerdict); only
+//                         the launch/member-setup D-pull branches on it, to
+//                         try the flattened-remote recovery before settle
+//                         (see vcs-providers/dolt.mjs).
 //   TRANSIENT             A network / server / lock blip. The ONLY kind for
 //                         which `retryable` is true.
 //   NO_REMOTE             No remote is configured at all -- there is nothing
@@ -72,6 +79,7 @@ export const VCS_FAILURE_KINDS = Object.freeze({
     AUTH_EXPIRED: 'AUTH_EXPIRED',
     AUTH_DENIED: 'AUTH_DENIED',
     DIVERGED: 'DIVERGED',
+    MERGE_CONFLICT: 'MERGE_CONFLICT',
     TRANSIENT: 'TRANSIENT',
     NO_REMOTE: 'NO_REMOTE',
     EMPTY_REMOTE: 'EMPTY_REMOTE',
@@ -200,16 +208,16 @@ export class StalledSprintError extends WorkflowError {
      *   closedThisRun / openAtGoalIds / deferredAtGoal / reopenedThenClosed /
      *   lastReview: what the [ABORTED] PR body reports about the run's work;
      *   kept in details only when given.
+     *   Every other key a caller passes is kept in details as given, so a new
+     *   diagnostic at a throw site cannot be lost here.
      */
     constructor(message, opts = {}) {
-        const { staleCycles = null, closedCountHistory = [], highWaterClosedCount = null, thrashIds = [], blockerIds = [], blockerReasons = {}, setAside = [], waited = [], cycle, details, cause } = opts;
-        const work = {};
-        for (const k of ['closedThisRun', 'openAtGoalIds', 'deferredAtGoal', 'reopenedThenClosed', 'lastReview']) {
-            if (opts[k] !== undefined) work[k] = opts[k];
-        }
+        const { staleCycles = null, closedCountHistory = [], highWaterClosedCount = null, thrashIds = [], blockerIds = [], blockerReasons = {}, setAside = [], waited = [], cycle, details, cause, ...given } = opts;
+        const extra = Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined));
+        if (waited.length > 0) extra.waited = waited;
         super(message, {
             code: 'SPRINT_STALLED',
-            details: { staleCycles, closedCountHistory, highWaterClosedCount, thrashIds, blockerIds, blockerReasons, setAside, cycle, ...work, ...details },
+            details: { staleCycles, closedCountHistory, highWaterClosedCount, thrashIds, blockerIds, blockerReasons, setAside, cycle, ...extra, ...details },
             cause,
         });
         this.staleCycles = staleCycles;
@@ -753,6 +761,10 @@ export class DoltBinaryUnavailableError extends WorkflowError {
 // but undeliverable, so provision_llm_auth self-heal cannot fix it; the
 // operator must enable SFTP or clear/provide the credential on the member.
 export const SECRET_DELIVERY_UNAVAILABLE_REASON = 'secret_delivery_unavailable';
+// execute_command refused a {{secret.NAME}} before running anything (missing,
+// expired, not shared with the member, deny policy, failed live helper): the
+// same call refuses again until the operator changes the secret.
+export const SECRET_REFUSED_REASON = 'secret_refused';
 export const SECRET_DELIVERY_UNAVAILABLE_REMEDY = 'enable SFTP on the member, or clear its stored credentials (provision_llm_auth with clear_stored_credentials) and provide the credential on the member itself';
 
 // execute_prompt early rejections (dispatched:false) that depend only on the
@@ -762,6 +774,12 @@ export const SECRET_DELIVERY_UNAVAILABLE_REMEDY = 'enable SFTP on the member, or
 export const DETERMINISTIC_REJECTION_REASONS = Object.freeze([
     'secret_in_prompt', 'invalid_arguments', 'substitution_failed', 'provider_none', 'agent_file_not_found',
 ]);
+// The member's LLM CLI refused the model and the server's own one-shot
+// fallback (the first model the CLI lists) found nothing it accepts.
+// Deterministic -- the model setting does not change between attempts -- so
+// a retry would only repeat the refusal. Fixed by correcting the member's
+// model_tiers.
+export const INVALID_MODEL_DISPATCH_REASON = 'invalid_model';
 
 const NON_RETRYABLE_DISPATCH_RE = /authentication failed|failed to authenticate|oauth session expired|could not be refreshed|not logged in|workspace not trusted|has not been trusted/i;
 
@@ -777,6 +795,8 @@ export function isNonRetryableDispatchError(err) {
     if (reason === 'auth' || reason === 'workspace_not_trusted'
         || reason === 'preflight_auth_missing' || reason === 'preflight_auth_expired'
         || reason === SECRET_DELIVERY_UNAVAILABLE_REASON
+        || reason === SECRET_REFUSED_REASON
+        || reason === INVALID_MODEL_DISPATCH_REASON
         || DETERMINISTIC_REJECTION_REASONS.includes(reason)) return true;
     return NON_RETRYABLE_DISPATCH_RE.test(String(err?.message ?? ''));
 }
@@ -987,14 +1007,14 @@ export class UsageLimitWaitExhaustedError extends WorkflowError {
 }
 
 // ---------------------------------------------------------------------------
-// apra-fleet-eft.75.2 -- sprint-launch machine-local pidfile mutex
+// apra-fleet-eft.75.2 -- sprint-launch machine-local mutex
 // ---------------------------------------------------------------------------
 
 /**
  * Thrown by sprint-lock.mjs's acquireSprintLock() when a duplicate `auto-
  * sprint` engine start is attempted for the SAME sprint (branch+members)
- * while a live process already holds that sprint's pidfile lock, OR when a
- * concurrent process wins a stale-pidfile reclaim race. Root incident
+ * while another live process holds, or is acquiring, that sprint's lock (so two
+ * starts at the same instant may both be refused). Root incident
  * (apra-fleet-eft.75): a duplicate concurrent runner was previously stopped
  * only by an ACCIDENTAL viewer-port-8080 collision (itself trivially avoided
  * with a different --viewer-port) -- this is the explicit, always-on mutex

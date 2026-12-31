@@ -36,6 +36,9 @@ function findProjectRoot(): string {
   throw new Error('Cannot find project root (version.json not found)');
 }
 
+/** How long start waits for the server it launched to answer. */
+export const START_WAIT_MS = 20_000;
+
 function directSpawn(): void {
   let cmd: string;
   let spawnArgs: string[];
@@ -168,7 +171,14 @@ export async function runStart(_args: string[]): Promise<void> {
   }
 
   await new Promise<void>(resolve => setTimeout(resolve, 2000));
-  const result = await checkRunningInstance();
+  let result = await checkRunningInstance();
+  // A launch can take longer: the first start after an install or on a busy
+  // computer, or (Windows) a task that cannot run and falls back to a direct
+  // launch after a wait. Keep checking, bounded.
+  for (let waited = 2000; !result.running && waited < START_WAIT_MS; waited += 1000) {
+    await new Promise<void>(resolve => setTimeout(resolve, 1000));
+    result = await checkRunningInstance();
+  }
   if (result.running) {
     console.log(`Server started at ${result.url} pid=${result.pid}`);
   } else {

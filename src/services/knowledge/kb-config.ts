@@ -44,6 +44,8 @@ export interface KbConfigFile {
   token_ref?: string;
   request_timeout_ms?: number;
   bible?: { autoCommit?: boolean };
+  /** embedding.model: a built-in profile name, a custom-model object, or 'none' (see embedding/profiles.ts). */
+  embedding?: { model?: unknown };
   /**
    * Install-wide KB tool profile for FULL sessions (src/services/kb-tool-profile.ts):
    * "full" (default when absent), "developer", or "custom" with the kb_* names
@@ -56,6 +58,97 @@ export interface KbConfigFile {
 }
 
 export const KB_CONFIG_PATH = path.join(FLEET_DIR, 'knowledge', 'config.json');
+
+/**
+ * True when this install has a KB config (kb_setup, `apra-fleet kb profile` or
+ * `apra-fleet kb embedding` wrote one). The file is not read: an unreadable one
+ * still means the user set up the KB, and the kb_* tools report what is wrong
+ * with it.
+ */
+export function kbConfigPresent(): boolean {
+  return fs.existsSync(KB_CONFIG_PATH);
+}
+
+/** While this file exists, the server sends no KB usage rules, to any client. Its content is not read. */
+export const KB_USAGE_RULES_OFF_PATH = path.join(FLEET_DIR, 'knowledge', 'usage-rules-off');
+
+/** Whether sessions get the KB usage rules: this install has a KB config and nobody turned the rules off. */
+export function kbUsageRulesWanted(): boolean {
+  return kbConfigPresent() && !fs.existsSync(KB_USAGE_RULES_OFF_PATH);
+}
+
+/** Turn the KB usage rules off. Returns false when they already were. Throws when the file cannot be written. */
+export function turnKbUsageRulesOff(): boolean {
+  if (fs.existsSync(KB_USAGE_RULES_OFF_PATH)) return false;
+  fs.mkdirSync(path.dirname(KB_USAGE_RULES_OFF_PATH), { recursive: true });
+  fs.writeFileSync(KB_USAGE_RULES_OFF_PATH, 'The apra-fleet server sends no KB usage rules while this file exists. To get them again, first remove the setting that turned them off (FLEET_KB_HOOK, APRA_FLEET_KB_RULES or a disabled fleet-kb@apra), then delete this file; otherwise the next install writes it again.\n');
+  return true;
+}
+
+/**
+ * Write an empty KB config ({}, mode 0600) when there is none; never touches an
+ * existing one. It sets nothing, so every reader answers as for no config (the
+ * local sqlite KB; kbConfigMatch: 'missing'); it only marks this install as
+ * using the KB, which kbUsageRulesWanted() needs before the rules are sent.
+ * Returns false when a config was already there. Throws when
+ * the file cannot be written.
+ */
+export function writeEmptyKbConfigIfAbsent(): boolean {
+  fs.mkdirSync(path.dirname(KB_CONFIG_PATH), { recursive: true });
+  try {
+    fs.writeFileSync(KB_CONFIG_PATH, '{}\n', { mode: 0o600, flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  }
+  return true;
+}
+
+/**
+ * The raw embedding.model value from the KB config, resolved to a profile or
+ * the disabled state by resolveEmbeddingModel (embedding/profiles.ts). Kept
+ * apart from readKbConfigFromDisk (which throws on a broken http config) so a
+ * bad file can never break embedding resolution, and a bad embedding key can
+ * never break the provider path. Never throws: an absent file or key returns
+ * undefined (the default profile); an unreadable file or a non-object
+ * "embedding" logs a warning and also returns undefined. The warning never
+ * quotes the file (a JSON parser's message can repeat part of it, including
+ * the encrypted token).
+ */
+export function readEmbeddingModelSetting(): unknown {
+  const checked = readEmbeddingModelSettingChecked();
+  if (checked.ok) return checked.raw;
+  logWarn('kb_config', `${checked.reason}; using the default embedding model`);
+  return undefined;
+}
+
+/**
+ * Like readEmbeddingModelSetting, but tells an unusable file apart from an
+ * absent value: { ok: true, raw } for an absent file or key (raw undefined:
+ * the default model) or a present value; { ok: false, reason } when the file
+ * cannot be read or parsed, is not a JSON object, or "embedding" is not an
+ * object. A re-read on a config change can use it to keep the current model
+ * when the file is caught mid-write or broken by hand, instead of silently
+ * switching to the default. Never throws, never logs, never quotes the file.
+ */
+export function readEmbeddingModelSettingChecked(): { ok: true; raw: unknown } | { ok: false; reason: string } {
+  if (!fs.existsSync(KB_CONFIG_PATH)) return { ok: true, raw: undefined };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(KB_CONFIG_PATH, 'utf-8'));
+  } catch {
+    return { ok: false, reason: `KB config at ${KB_CONFIG_PATH} cannot be read or is not valid JSON` };
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: `KB config at ${KB_CONFIG_PATH} is not a JSON object` };
+  }
+  const embedding = (parsed as KbConfigFile).embedding;
+  if (embedding === undefined) return { ok: true, raw: undefined };
+  if (embedding === null || typeof embedding !== 'object' || Array.isArray(embedding)) {
+    return { ok: false, reason: `KB config at ${KB_CONFIG_PATH} has "embedding" that is not an object` };
+  }
+  return { ok: true, raw: (embedding as { model?: unknown }).model };
+}
 
 /**
  * The KB config file cannot be read or parsed, as opposed to holding a bad
@@ -260,4 +353,31 @@ function readRequestTimeout(value: unknown): number {
     `${MIN_REQUEST_TIMEOUT_MS} and ${MAX_REQUEST_TIMEOUT_MS}; using the default ${DEFAULT_REQUEST_TIMEOUT_MS}`,
   );
   return DEFAULT_REQUEST_TIMEOUT_MS;
+}
+
+/** How this install's KB config relates to a remote KB url and the secret its token should come from. */
+export type KbConfigMatch = 'match' | 'missing' | 'not-http' | 'other-remote' | 'other-token' | 'unreadable';
+
+/**
+ * Whether the KB config selects provider http at `remote` (a trailing slash is
+ * ignored) with its token from secret `secretName`. Read only. `missing`: no
+ * config file, or an empty one (writeEmptyKbConfigIfAbsent), which chooses no
+ * KB either. `not-http`: sqlite. `other-token`: the right remote with a literal token or
+ * another secret.
+ */
+export function kbConfigMatch(remote: string, secretName: string): KbConfigMatch {
+  if (!fs.existsSync(KB_CONFIG_PATH)) return 'missing';
+  let config: KbConfigResult;
+  let empty: boolean;
+  try {
+    config = readKbConfigFromDisk();
+    empty = Object.keys(readKbConfigForMerge()).length === 0;
+  } catch {
+    return 'unreadable';
+  }
+  if (empty) return 'missing';
+  if (config.provider !== 'http' || !config.url) return 'not-http';
+  const norm = (u: string) => u.replace(/\/+$/, '');
+  if (norm(config.url) !== norm(remote)) return 'other-remote';
+  return config.tokenSecretName === secretName ? 'match' : 'other-token';
 }

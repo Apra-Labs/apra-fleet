@@ -42,7 +42,7 @@ jobs:
       # Single source of truth for the beads version the e2e requires: the installer's pin
       # (BEADS_VERSION in src/cli/beads-pin.ts; tests/apra-pm-beads-pin.test.ts fails on drift).
       # Referenced by both the version-gate step and the opencode CLI-install step below.
-      BEADS_REQ: "1.3.0"
+      BEADS_REQ: "1.3.4"
     runs-on: ${{ inputs.runner != '' && inputs.runner || 'self-hosted' }}
     timeout-minutes: 120
     steps:
@@ -88,17 +88,18 @@ jobs:
       # (fleet-win11) and its npm-managed bd is not checked or upgraded by this step, and the
       # release tarball below is not published for Windows -- guessing an asset name here
       # would break the job rather than protect it.
-      - name: Ensure beads >= required version
+      # Same major.minor as the pin (what the pm skill gate accepts): a newer minor such as
+      # 1.4.x would STOP the skill and migrate the shared beads remote, so it is replaced too.
+      - name: Ensure beads matches the pinned major.minor
         if: ${{ runner.os != 'Windows' }}
         shell: bash
         run: |
           REQ="${BEADS_REQ}"   # single-sourced from the job-level env (see BEADS_REQ above)
           CUR="$(bd version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
-          LOWEST="$(printf '%s\n%s\n' "$REQ" "$CUR" | sort -V | head -1)"
-          if [ -n "$CUR" ] && [ "$LOWEST" = "$REQ" ]; then
-            echo "beads $CUR present (>= $REQ) -- keeping it"
+          if [ -n "$CUR" ] && [ "${CUR%.*}" = "${REQ%.*}" ]; then
+            echo "beads $CUR present (same major.minor as $REQ) -- keeping it"
           else
-            echo "beads '${CUR:-none}' is missing or older than $REQ -- installing $REQ job-locally"
+            echo "beads '${CUR:-none}' is missing or not ${REQ%.*}.x -- installing $REQ job-locally"
             if   [ "$RUNNER_OS" = "Linux" ]; then BEADS_ARCH="linux_amd64"
             elif [ "$RUNNER_OS" = "macOS" ]; then BEADS_ARCH="darwin_arm64"
             fi

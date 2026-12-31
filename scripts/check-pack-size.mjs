@@ -34,11 +34,11 @@ import fs from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 
-// Measured on the comment-stripped package (scripts/pack-stripped.mjs): about
-// 6.07 MB unpacked (9.53 MB unstripped; clean dist/ without SEA artifacts).
-// The threshold sits just above the stripped size, so a regression that stops
-// stripping (or ships stale SEA artifacts) fails the guard.
-export const DEFAULT_THRESHOLD_BYTES = 6500000;
+// The comment-stripped package (scripts/pack-stripped.mjs) is about 8.0 MB
+// unpacked; the unstripped package is about 1.5 times larger. The limit leaves
+// headroom for new runtime code and stays well below the unstripped size, so a
+// regression that stops stripping (or ships stale SEA artifacts) fails the guard.
+export const DEFAULT_THRESHOLD_BYTES = 9000000;
 
 /**
  * Sum of regular-file sizes inside a gzipped tar (what npm reports as

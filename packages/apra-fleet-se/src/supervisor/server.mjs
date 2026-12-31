@@ -214,6 +214,9 @@ export function sendJson(res, status, payload) {
     res.end(body);
 }
 
+/** How long the supervisor keeps an idle keep-alive connection (see start()). */
+export const SERVER_KEEP_ALIVE_TIMEOUT_MS = 65_000;
+
 /**
  * Creates (but does not start) the always-on supervisor. Returns a handle whose
  * `start()`/`stop()` own the full lifecycle; `route()` lets later tasks register
@@ -328,6 +331,10 @@ export function createSupervisor(deps = {}) {
         // process killed mid-settle, leaving a detached ephemeral
         // `dolt sql-server` holding a member's beads data-dir lock.
         doltOrphanSweep: deps.doltOrphanSweep ?? makeSeamStub('doltOrphanSweep'),
+        // The terminal-event history. Its start() is driven by the caller;
+        // only stop() is run here, to drain pending history writes (the
+        // watchdog and spawner record fire-and-forget) before the process exits.
+        history: deps.history ?? makeSeamStub('history'),
     };
 
     /** @type {Map<string, Function>} keyed by `METHOD path` (exact paths). */
@@ -370,7 +377,12 @@ export function createSupervisor(deps = {}) {
             const m = pr.regex.exec(path);
             if (!m) continue;
             const params = {};
-            pr.paramNames.forEach((name, i) => { params[name] = decodeURIComponent(m[i + 1]); });
+            try {
+                pr.paramNames.forEach((name, i) => { params[name] = decodeURIComponent(m[i + 1]); });
+            } catch {
+                // A malformed %-escape in a path segment: the caller's mistake.
+                return { badAddress: true };
+            }
             return { handler: pr.handler, params };
         }
         return null;
@@ -394,10 +406,19 @@ export function createSupervisor(deps = {}) {
      */
     async function handleRequest(req, res) {
         const method = (req.method || 'GET').toUpperCase();
-        const url = new URL(req.url || '/', `http://localhost:${port}`);
-        const path = url.pathname;
+        let path = '(unparsed address)';
 
         try {
+            let url;
+            try {
+                url = new URL(req.url || '/', `http://localhost:${port}`);
+            } catch {
+                // A request line such as `GET //` has no valid address.
+                if (typeof req.resume === 'function') req.resume();
+                sendJson(res, 400, { error: 'bad request address' });
+                return;
+            }
+            path = url.pathname;
             // Authentication first (a no-op in `none` mode): a request with an
             // X-Fleet-Identity header must verify, an unsigned one must come
             // from loopback. The 401 body is constant.
@@ -451,6 +472,11 @@ export function createSupervisor(deps = {}) {
             const matched = matchPattern(method, path);
             if (!matched) {
                 sendJson(res, 404, { error: `no route for ${method} ${path}` });
+                return;
+            }
+            if (matched.badAddress) {
+                if (typeof req.resume === 'function') req.resume();
+                sendJson(res, 400, { error: 'bad request address' });
                 return;
             }
             await matched.handler(req, res, { url, params: matched.params, auth });
@@ -602,7 +628,7 @@ export function createSupervisor(deps = {}) {
             }), seamStopTimeoutMs);
             // Stop seams in reverse of a natural start order; isolate each so
             // one failing or hung seam cannot block the others' teardown.
-            const ordered = [['doltOrphanSweep', seams.doltOrphanSweep], ['idAllocator', seams.idAllocator], ['doltMutex', seams.doltMutex], ['dashboard', seams.dashboard], ['watchdog', seams.watchdog], ['spawner', seams.spawner], ['ledger', seams.ledger]];
+            const ordered = [['doltOrphanSweep', seams.doltOrphanSweep], ['idAllocator', seams.idAllocator], ['doltMutex', seams.doltMutex], ['dashboard', seams.dashboard], ['watchdog', seams.watchdog], ['spawner', seams.spawner], ['history', seams.history], ['ledger', seams.ledger]];
             for (const [key, seam] of ordered) {
                 await boundedStop(seam.name ?? key, () => seam.stop?.(), seamStopTimeoutMs);
             }
@@ -642,7 +668,20 @@ export function createSupervisor(deps = {}) {
         }
 
         const factory = deps.createServer ?? ((h) => http.createServer(h));
-        server = factory((req, res) => { handleRequest(req, res); });
+        // http.createServer ignores the returned promise: anything that escapes
+        // handleRequest's own catch must end this request, not the process.
+        server = factory((req, res) => {
+            handleRequest(req, res).catch((err) => {
+                logError('[supervisor] request handling failed:', err && err.stack ? err.stack : err);
+                try { res.destroy(); } catch { /* already gone */ }
+            });
+        });
+
+        // Keep idle connections well past a stalled event loop: with Node's
+        // 5 s default, a loop stalled at that moment drops a request a client
+        // has already sent on a kept-alive connection (ECONNRESET).
+        server.keepAliveTimeout = SERVER_KEEP_ALIVE_TIMEOUT_MS;
+        server.headersTimeout = SERVER_KEEP_ALIVE_TIMEOUT_MS + 1000;
 
         await new Promise((resolve, reject) => {
             const onError = (err) => {

@@ -83,6 +83,11 @@ export function packAndInstall(repoRoot: string): PackInstallResult {
   fs.mkdirSync(consumerDir, { recursive: true });
   execFileSync('npm', ['init', '-y'], { cwd: consumerDir, encoding: 'utf8', shell: true });
 
+  // Log the cache npm resolves under the sandboxed env: a slow install on one OS
+  // is then attributable to a cold cache or not from the log alone.
+  const npmCache = execFileSync('npm', ['config', 'get', 'cache'], { cwd: consumerDir, encoding: 'utf8', shell: true }).trim();
+  console.log(`[pack-install] npm cache: ${npmCache}`);
+
   // 3. Install the packed tarball as a real dependency of the consumer project.
   execFileSync('npm', ['install', tarballPath], { cwd: consumerDir, encoding: 'utf8', shell: true, timeout: 5 * 60 * 1000 });
 

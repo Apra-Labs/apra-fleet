@@ -84,6 +84,11 @@ API-route and MCP-tool maps, not module/community maps.
 
 ### Output shapes (confirmed by sample calls against this repo's index)
 
+Each result's first text block is the JSON below followed by a
+`\n\n---\n**Next:** ...` hint (query, context, impact, cypher and others), so
+parse only the part before that separator (`splitPayload` in
+src/tools/code-intelligence-gitnexus.ts).
+
 `query` -- returns a JSON object (as text content):
 ```
 {

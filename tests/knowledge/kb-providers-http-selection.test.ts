@@ -12,9 +12,9 @@ import { readKbConfigFromDisk } from '../../src/services/knowledge/kb-config.js'
 import { getActiveLogFile, logLine } from '../../src/utils/log-helpers.js';
 import { kbSetup } from '../../src/tools/kb-setup.js';
 
-// FLEET_DIR is pinned to a per-run tmpdir by tests/setup.ts, and vitest.config.ts
-// sets fileParallelism:false, so writing the single global KB config file here
-// cannot flip another test file's providers into http mode mid-run.
+// FLEET_DIR is this file's own temp data dir (tests/setup.ts gives each test
+// file its own), so writing the KB config file here cannot flip another test
+// file's providers into http mode mid-run.
 const KB_CONFIG_DIR = path.join(FLEET_DIR, 'knowledge');
 const KB_CONFIG_PATH = path.join(KB_CONFIG_DIR, 'config.json');
 

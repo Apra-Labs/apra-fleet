@@ -244,20 +244,25 @@ export function parseBibleDocumentText(text: string): CanonicalBibleDocument | n
   }
 }
 
+// Cap for the bible git add/commit: long enough for a slow hook or a loaded
+// machine, short enough that a hung git does not block the server for long.
+const BIBLE_COMMIT_TIMEOUT_MS = 60_000;
+
 /**
  * PATHSPEC-ONLY commit of the bible file with the dedicated pm-kb identity:
  * git add <path> then a commit scoped to -- <path>, so unrelated staged or
  * dirty working-tree state is never swept in. Throws on any git failure; the
  * caller decides whether that is fatal. Never pushes.
+ * The commit runs the repo's own hooks and may take seconds.
  */
 export function commitBiblePath(repoPath: string, outPath: string, message: string): void {
   execFileSync(gitExecutable(), ['add', outPath], {
-    cwd: repoPath, timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    cwd: repoPath, timeout: BIBLE_COMMIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });
   execFileSync(
     gitExecutable(),
     ['-c', 'user.name=pm-kb', '-c', 'user.email=kb@pm.local', 'commit', '-m', message, '--', outPath],
-    { cwd: repoPath, timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+    { cwd: repoPath, timeout: BIBLE_COMMIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
   );
 }
 

@@ -587,7 +587,12 @@ export function notFoundName(result: unknown): string | null {
   return m ? m[1] : null;
 }
 
-function splitPayload(result: unknown): { payload: Record<string, unknown>; suffix: string; first: Record<string, unknown>; content: unknown[] } | null {
+/**
+ * The JSON object in a child tool result's first text block, cut before the
+ * "\n\n---\n**Next:**..." hint suffix the child appends (context, impact,
+ * cypher, ...), plus that suffix. Null for an error result or any other shape.
+ */
+export function splitPayload(result: unknown): { payload: Record<string, unknown>; suffix: string; first: Record<string, unknown>; content: unknown[] } | null {
   if (isErrorResult(result) || !result || typeof result !== 'object' || !('content' in result)) return null;
   const content = (result as { content: unknown }).content;
   if (!Array.isArray(content) || content.length === 0) return null;
@@ -840,9 +845,9 @@ interface ImpactPayload {
 
 // The child's `impact` tool result is an MCP content array whose text is
 // JSON (per the confirmed shape in docs/code-intelligence-child-surface.md).
-// Some child tools (cypher) append a "\n\n---\n**Next:**..." hint suffix
-// after the JSON payload; strip it defensively here too in case impact does
-// the same, mirroring extractCypherPayload's approach.
+// The child appends a "\n\n---\n**Next:**..." hint suffix after the JSON
+// payload (impact included); strip it before parsing, as
+// extractCypherPayload does.
 function extractImpactPayload(result: unknown): ImpactPayload | null {
   if (!result || typeof result !== 'object' || !('content' in result)) return null;
   const content = (result as { content: unknown }).content;

@@ -328,7 +328,7 @@ describe('member KB write policy: kb_setup / kb_export never, kb_promote / kb_re
 /**
  * The kb_maintainer-grant suites spawn many git processes per test (init,
  * commits, clones, rev-parse through the tool handlers); on CI macOS/Windows
- * runners one test routinely takes 6-8s, past the 5s vitest default. Every
+ * runners one test routinely takes 6-8s. Every
  * describe that uses useKbMemberRepo passes KB_GIT_SUITE.
  */
 const KB_GIT_SUITE = { timeout: 30_000 };
@@ -1230,8 +1230,9 @@ describe('kb_capture supersedes needs the kb_maintainer grant to retire a CONFIR
 // tests (the plain session neither lists nor can call it).
 describe('kb_capabilities in member sessions', KB_GIT_SUITE, () => {
   const fx = useKbMemberRepo();
-  // Every answer also carries the answering fleet server's own build.
-  const expected = { ...JSON.parse(JSON.stringify(KB_SERVER_CAPABILITIES)), fleet_build: fleetBuild() };
+  // Every answer also carries the answering fleet server's own build. Embedding
+  // is off in this process (APRA_FLEET_KB_EMBED=off), so semantic is false.
+  const expected = { ...JSON.parse(JSON.stringify(KB_SERVER_CAPABILITIES)), semantic: false, fleet_build: fleetBuild() };
 
   it('a member session without the kb_maintainer grant lists and calls kb_capabilities', async () => {
     const handle = await startServer();

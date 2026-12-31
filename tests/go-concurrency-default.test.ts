@@ -78,7 +78,7 @@ describe('remote Windows member command strings carry the GOMAXPROCS default', (
 
 describe('linux/macOS member command strings are byte-identical to before', () => {
   // Captured from the builders before the GOMAXPROCS change.
-  const PROMPT = '{ (set -o pipefail) 2>/dev/null && set -o pipefail; cd "/home/u/work" && export PATH="$HOME/.local/bin:$PATH:$HOME/.apra-fleet/bin" && unset ANTIGRAVITY_SOURCE_METADATA CLAUDE_SOURCE_METADATA COPILOT_SOURCE_METADATA CODEX_SOURCE_METADATA && claude -p "[inv1] Your task is described in .fleet-task.md in the current directory. Read that file first, then execute the task." --output-format json --max-turns 10 --resume "sess-1" --permission-mode auto --model "opus" | tee "/tmp/.fleet-out-inv1.json"; } & _fleet_pid=$!; printf \'FLEET_PID:%s\\n\' "$_fleet_pid"; wait "$_fleet_pid"; exit $?';
+  const PROMPT = '{ (set -o pipefail) 2>/dev/null && set -o pipefail; cd "/home/u/work" && export PATH="$HOME/.local/bin:$PATH:$HOME/.apra-fleet/bin" && unset ANTIGRAVITY_SOURCE_METADATA CLAUDE_SOURCE_METADATA COPILOT_SOURCE_METADATA CODEX_SOURCE_METADATA && claude -p "[inv1] Your task is described in .fleet-task.md in the current directory. Read that file first, then execute the task. The file now holds a new message, different from the one you read earlier in this session, so read it again before you answer." --output-format json --max-turns 10 --resume "sess-1" --permission-mode auto --model "opus" | tee "/tmp/.fleet-out-inv1.json"; } & _fleet_pid=$!; printf \'FLEET_PID:%s\\n\' "$_fleet_pid"; wait "$_fleet_pid"; exit $?';
   const WRAP = 'cd "/home/u/work" && export PATH="$PATH:$HOME/.apra-fleet/bin" && bd dolt pull';
 
   for (const os of ['linux', 'macos'] as const) {

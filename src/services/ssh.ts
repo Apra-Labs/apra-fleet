@@ -6,11 +6,13 @@ import { v4 as uuid } from 'uuid';
 import type { Agent, SSHExecResult } from '../types.js';
 import { decryptPassword } from '../utils/crypto.js';
 import { verifyHostKey, replaceKnownHost, HostKeyMismatchError } from './known-hosts.js';
-import { setStoredPid, clearStoredPid, getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
+import { createPidMarkerFilter } from './fleet-pid-marker.js';
+import { clearStoredPidIf, getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { getOsCommands } from '../os/index.js';
 import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
 import { logWarn } from '../utils/log-helpers.js';
 import { parseKillSurvivors, trackTreeKill } from '../utils/tree-kill-tracker.js';
+import { remoteExecDelivery, type RemoteExecDelivery } from './gitbash-command-delivery.js';
 
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -137,6 +139,11 @@ function connectClient(config: ConnectConfig, key: string): Promise<Client> {
   });
 }
 
+/** A connection to the member is open now. Opens none. */
+export function hasOpenConnection(agent: Agent): boolean {
+  return pool.has(poolKey(agent));
+}
+
 export async function getConnection(agent: Agent): Promise<Client> {
   const key = poolKey(agent);
   const entry = pool.get(key);
@@ -255,6 +262,16 @@ export async function openPooledChannel<T>(
   }
 }
 
+/**
+ * End the exec channel's stdin, first writing the command payload when
+ * remoteExecDelivery moved it there (oversized Git Bash command). Commands
+ * that read stdin (e.g. claude -p) still get EOF right after it.
+ */
+function endExecStdin(stream: ClientChannel, delivery: RemoteExecDelivery): void {
+  if (delivery.stdinPayload !== undefined) stream.write(delivery.stdinPayload);
+  stream.end();
+}
+
 function openExec(client: Client, command: string): Promise<ClientChannel> {
   return new Promise<ClientChannel>((resolve, reject) => {
     client.exec(command, (err, stream) => {
@@ -348,7 +365,8 @@ export async function execCommand(
     let resolveSurvivors: (pids: number[]) => void = () => {};
     trackTreeKill(agent.id, new Promise<number[]>((r) => { resolveSurvivors = r; }));
     let killOut = '';
-    openPooledChannel(agent, (c) => openExec(c, killCmd)).then(({ channel: killStream, release }) => {
+    const killDelivery = remoteExecDelivery(agent, killCmd);
+    openPooledChannel(agent, (c) => openExec(c, killDelivery.wire)).then(({ channel: killStream, release }) => {
       let done = false;
       const finish = (): void => {
         if (done) return;
@@ -362,7 +380,7 @@ export async function execCommand(
         finish();
       }, 30000);
       killTimer.unref();
-      try { killStream.end(); } catch { /* best-effort */ }
+      try { endExecStdin(killStream, killDelivery); } catch { /* best-effort */ }
       killStream.on('data', (d: Buffer) => { if (killOut.length < 65536) killOut += d.toString(); });
       killStream.stderr?.on('data', () => {});
       killStream.on('close', finish);
@@ -376,6 +394,7 @@ export async function execCommand(
   return new Promise<SSHExecResult>((resolve, reject) => {
     let settled = false;
     let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
+    let stdoutSpillPath: string | null = null;
     function settle(fn: () => void) {
       if (settled) return;
       settled = true;
@@ -405,12 +424,16 @@ export async function execCommand(
       maxTotalTimer = setTimeout(() => {
         killRemoteTree();
         closeStream();
-        settle(() => reject(new Error(`Command exceeded max total time of ${maxTotalMs}ms`)));
+        // Output over the cap is on disk by then: named, so a caller can delete it.
+        settle(() => reject(Object.assign(new Error(`Command exceeded max total time of ${maxTotalMs}ms`), { spillFile: stdoutSpillPath })));
       }, maxTotalMs);
       maxTotalTimer.unref();
     }
 
-    openPooledChannel(agent, (c) => openExec(c, command)).then((lease) => {
+    // Oversized commands for a Windows Git Bash member travel on the channel
+    // stdin, never in the exec request (see GITBASH_INLINE_COMMAND_MAX_BYTES).
+    const delivery = remoteExecDelivery(agent, command);
+    openPooledChannel(agent, (c) => openExec(c, delivery.wire)).then((lease) => {
       const stream = lease.channel;
       if (settled) {
         // A timer settled this call before the channel opened: nobody will
@@ -424,7 +447,8 @@ export async function execCommand(
       releaseChannel = lease.release;
 
       // Close stdin so commands that read from it (e.g. claude -p) get EOF
-      stream.end();
+      // (after the command payload, when it travels on stdin).
+      endExecStdin(stream, delivery);
 
       let stdout = '';
       let stderr = '';
@@ -432,24 +456,15 @@ export async function execCommand(
       let stderrLen = 0;
       let stdoutSpillStream: fs.WriteStream | null = null;
       let stderrSpillStream: fs.WriteStream | null = null;
-      let stdoutSpillPath: string | null = null;
       let stderrSpillPath: string | null = null;
-      let pidExtracted = false;
+      const pidMarker = createPidMarkerFilter(command, (pid) => {
+        capturedPid = pid;
+        onPidCaptured?.(pid);
+      });
 
       stream.on('data', (data: Buffer) => {
         resetInactivityTimer();
-        let chunk = data.toString();
-        if (!pidExtracted) {
-          const m = /^FLEET_PID:(\d+)\r?$/m.exec(chunk);
-          if (m) {
-            const pid = parseInt(m[1], 10);
-            capturedPid = pid;
-            setStoredPid(agent.id, pid);
-            onPidCaptured?.(pid);
-            chunk = chunk.replace(/^FLEET_PID:\d+\r?(?:\n|$)/m, '');
-            pidExtracted = true;
-          }
-        }
+        const chunk = pidMarker.push(data.toString());
         stdoutLen += data.length;
         if (stdoutLen <= MAX_OUTPUT_BYTES) {
           stdout += chunk;
@@ -479,7 +494,12 @@ export async function execCommand(
       });
 
       const finalize = (code: number | null) => {
-        clearStoredPid(agent.id);
+        const heldBack = pidMarker.flush();
+        if (heldBack && !settled) {
+          if (stdoutSpillStream) stdoutSpillStream.write(heldBack);
+          else stdout += heldBack;
+        }
+        clearStoredPidIf(agent.id, capturedPid);
         if (stdoutSpillStream) stdoutSpillStream.end();
         if (stderrSpillStream) stderrSpillStream.end();
         if (stdoutSpillPath) {
@@ -544,7 +564,7 @@ export async function execCommand(
       }
 
       stream.on('error', (err: Error) => {
-        clearStoredPid(agent.id);
+        clearStoredPidIf(agent.id, capturedPid);
         if (stdoutSpillStream) stdoutSpillStream.end();
         if (stderrSpillStream) stderrSpillStream.end();
         try { stream.close(); } catch { /* best-effort */ }

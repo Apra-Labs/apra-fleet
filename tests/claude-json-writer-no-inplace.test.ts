@@ -42,6 +42,7 @@ const busy = () => Object.assign(new Error('EBUSY: resource busy or locked, rena
 const perm = () => Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
 
 describe('~/.claude.json writers never fall back to an in-place write', () => {
+  // Explicit timeout: 3.2 s serially (bounded retry budget), 3.1 s in parallel on the 4-core macOS Intel CI runner.
   it('registerClaudeHttpMcp: a rename failing on every attempt throws naming the file, which stays byte-identical', () => {
     const f = path.join(tmpHome, '.claude.json');
     const seed = JSON.stringify({ numStartups: 3, projects: { a: {} } }, null, 2);
@@ -57,8 +58,9 @@ describe('~/.claude.json writers never fall back to an in-place write', () => {
     vi.restoreAllMocks();
     expect(fs.readFileSync(f, 'utf8')).toBe(seed);
     expect(fs.readdirSync(tmpHome)).toEqual(['.claude.json']);
-  });
+  }, 20_000);
 
+  // Explicit timeout: 3.2 s serially (bounded retry budget), 3.0 s in parallel on the 4-core macOS Intel CI runner.
   it('refreshClaudeLocalScopeEntries: same, with EPERM', () => {
     const f = path.join(tmpHome, '.claude.json');
     const seed = JSON.stringify({ projects: { '/w': { mcpServers: { 'apra-fleet': { type: 'http', url: URL_ } } } } }, null, 2);
@@ -68,7 +70,7 @@ describe('~/.claude.json writers never fall back to an in-place write', () => {
     vi.restoreAllMocks();
     expect(fs.readFileSync(f, 'utf8')).toBe(seed);
     expect(fs.readdirSync(tmpHome)).toEqual(['.claude.json']);
-  });
+  }, 20_000);
 });
 
 describe('registry.json strict writer: a few seconds of bounded backoff', () => {
@@ -100,6 +102,7 @@ describe('registry.json strict writer: a few seconds of bounded backoff', () => 
     expect(fs.readdirSync(path.dirname(REGISTRY_PATH)).filter(n => n.endsWith('.tmp'))).toEqual([]);
   });
 
+  // Explicit timeout: 4.0 s serially (bounded lock budget), 3.1 s in parallel on the 4-core macOS Intel CI runner.
   it('a lock that is never released fails within the bounded budget, naming attempts and elapsed time', () => {
     const seed = fs.readFileSync(REGISTRY_PATH);
     vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw busy(); });
@@ -110,7 +113,7 @@ describe('registry.json strict writer: a few seconds of bounded backoff', () => 
     expect(took).toBeLessThan(RENAME_RETRY_BUDGET_MS + 2000);
     vi.restoreAllMocks();
     expect(fs.readFileSync(REGISTRY_PATH).equals(seed)).toBe(true);
-  });
+  }, 20_000);
 });
 
 describe('sameWin32Path', () => {

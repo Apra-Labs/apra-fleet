@@ -2,8 +2,9 @@ import fs from 'fs/promises';
 import { createHash } from 'crypto';
 import { AgentOutputError, AgentDispatchError, FleetTransportError, CommandError, WorkflowError, BudgetExceededError, CancelledError } from '@apralabs/apra-fleet-workflow';
 import {
-    ROLES, planReviewerVerdict, doerReport, reviewerVerdict, streakAssignment,
+    ROLES, plannerReport, planReviewerVerdict, doerReport, reviewerVerdict, streakAssignment,
     deployerReport, integReport, regressionReport, finalVerdict, harvesterReport, wrapUntrustedBlock,
+    withoutSchemaFileMetadata,
 } from './contracts.mjs';
 import { SprintPlanRejectedError, SprintBlockedOnOperatorError, StalledSprintError, ReviewerContractViolationError, DoltSyncError, GitSyncError,PlanReviewDispatchFailedError, PreSprintValidationError, PRE_SPRINT_REFUSAL_REASONS, isNonRetryableDispatchError, isAuthDispatchError, isInfraDispatchFailure, isPostDispatchSyncFailure } from './errors.mjs';
 // The ONLY dolt command surface in fleet-sprint (apra-fleet-417.2.1). Every
@@ -59,6 +60,8 @@ import { resultText, toolErrorText } from './mcp-result.mjs';
 import { resolveMemberTarget, resolveMemberOs, clearMemberOsCache, resolveMemberKind } from './member-target.mjs';
 import { createMemberCall, buildRemoteCallCommand, MemberCallError, MEMBER_CALL_ARGS_DIR } from './member-call.mjs';
 import { createDispatchAccounting } from './dispatch-accounting.mjs';
+import { KB_USAGE_ROLES, recordKbUsage, buildKbUsageReport } from './kb-usage.mjs';
+import { createKbOffInjection, withoutKbSchemaFields, withKbOffNotice, KB_OFF_LOG_LINE } from './kb-off.mjs';
 import { lowerQuality, logLowerQualityWarn } from './lower-quality.mjs';
 import { createMemberInitProbe, MEMBER_INIT_LOG_PREFIX, MEMBER_INIT_STATE_NAMESPACE } from './member-init-probe.mjs';
 import { createSprintState, sprintScopedFleetApi, resolveSettleShellWith } from './sprint-state.mjs';
@@ -101,11 +104,14 @@ import {
     createLlmAuthSelfHealCallback,
     assertPrMemberProviderMatchesRepo,
 } from './vcs-auth.mjs';
-import { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget } from './sprint-args.mjs';
-import { verifyBeadsIdentity, createBeadsIdentityProber, BEADS_READING_ROLES } from './beads-identity-check.mjs';
+import { createAppSignInRenewal } from './app-sign-in-renewal.mjs';
+import { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget, validateDispatchTimeoutS, validateSprintName } from './sprint-args.mjs';
+import { verifyBeadsIdentity, createBeadsIdentityProber, ensureBlockedRecomputed, BEADS_READING_ROLES } from './beads-identity-check.mjs';
 import { ROLE_BACKLOG, selectBacklogMember, formatBacklogSelection } from './backlog-role.mjs';
 import { createKbMaintainerSelector, createMemberDetailResolver, ROLE_KB_MAINTAINER } from './kb-maintainer.mjs';
+import { createRoleMemberResolver } from './role-members.mjs';
 import { sweepTokenMemories } from './beads-memory-hygiene.mjs';
+import { checkBeadsPrefix } from './beads-prefix.mjs';
 import {
     buildPlannerPrompt, buildPlanReviewerPrompt, buildStreakAssignmentPrompt, buildDoerPrompt,
     buildReviewerPrompt, buildFinalVerdictPrompt, buildHarvesterPrompt,
@@ -121,6 +127,7 @@ import {
     appendRejectedFindingToParentNotes, sanitizeNewTaskTitle, sanitizeNewTaskDescription,
 } from './abort.mjs';
 import { decideEnsureBranchAction } from './branch-ensure.mjs';
+import { settleStoppedRun, sprintPromptMembers, STOP_TEARDOWN_MS } from './sprint-stop.mjs';
 // The git/dolt sync brackets: withGitSync (the full dispatch bracket), the
 // standalone bracket helpers every other sync/push site here goes through,
 // and the openSyncBracketCount clean-state pause-guard counter they share.
@@ -157,7 +164,7 @@ import { runPlanPhase } from './phases/plan.mjs';
 // already incremented; see each module's header for where its boundary is
 // drawn and why the loop control around it stayed here.
 import { runReplanPhase } from './phases/replan.mjs';
-import { runDevelopPhase } from './phases/develop.mjs';
+import { runDevelopPhase, plannedDoerTiers } from './phases/develop.mjs';
 // apra-fleet-3swo.6.5: the next two phase() boundaries -- the per-round Review
 // and the per-cycle Deploy. Review still runs inside the Develop/Review round
 // loop (so it too takes `devRounds` already incremented) and hands back the
@@ -167,7 +174,7 @@ import { runDevelopPhase } from './phases/develop.mjs';
 // around Deploy, and the dashboard/still-open loop control after Review,
 // stayed here.
 import { runReviewPhase, runReviewCatchUpPhase } from './phases/review.mjs';
-import { runDeployPhase, latestDeployFailure, formatDeployFailureReason, formatDeploySetAsideNotes, DEPLOY_RETRY_CYCLE_LIMIT } from './phases/deploy.mjs';
+import { runDeployPhase, latestDeployFailure, formatDeployFailureReason, formatDeploySetAsideNotes, DEPLOY_RETRY_CYCLE_LIMIT, shouldRetryDeployInCycle, repeatedDeployFailureEnd } from './phases/deploy.mjs';
 import { collectSetAsideEntries, evaluateSetAsideStall, formatSetAsideStallMessage, stuckBehindSetAside, collectWaitEntries, closedWorkThisRun, stallSettlementSummary, buildSetAsideCarryOver, buildPlanRejectedCarryOver, formatCarryOverNotes } from './set-aside.mjs';
 import { openAtGoalLeafIds, isNoProgressCycle, noProgressReason, buildNoProgressCarryOver } from './no-progress.mjs';
 import { NEEDS_EXTERNAL_EVIDENCE_CYCLE_LIMIT, recordInconclusiveVerifyCycle, stillOpenVerifyIdsForExit, syncDeferredVerifyIds, buildVerifyCarryOver, formatVerifyCarryOverNotes, isReopenGuardEntry } from './verify-carry-over.mjs';
@@ -299,7 +306,7 @@ import {
 // not reimplemented there.
 import {
     isReviewerContractViolation, applyGuardedReopens,
-    parseIdWithReasonEntry,
+    parseIdWithReasonEntry, normalizeReviewerVerdict,
 } from './beads-transitions.mjs';
 // The verdict/newTask text surface: extractContestedBeadIds, SAFE_TEXT_RE,
 // normalizeTierToken and the pending-rejected-newTask resurfacing pipeline
@@ -343,11 +350,15 @@ import {
 } from './verify-block.mjs';
 import { formatRedBuildIntegSkipReason, redBuildIntegSkipEntry } from './red-build-integ-gate.mjs';
 import { resolveTierPolicy, fixedRoleTierTable, roleTierTable, holdTierPolicy, describeTierPolicy } from './tier-policy.mjs';
+import { buildTierRouting, parseMemberModelTiers, formatUnservedRefusal, formatDoerTierRefusal, TierEligibilityError } from './tier-eligibility.mjs';
 import { holdTierEscalations } from './tier-escalation.mjs';
 // The premium-cap gate (after plan approval, before Develop) and the
 // decision it raises when two scoped re-plans leave the plan over the cap.
 import { runPremiumCapGate, holdPremiumCapBaseline } from './tier-cap.mjs';
 import { recordPendingDecision, allRemainingWorkOperatorGated, collectPendingDecisions } from './decisions.mjs';
+import {
+    withOperatorDecisions, markDecisionsDelivered, refreshDecisionLineage, reopenClosedDecisionSubjects, decisionReopenCommand,
+} from './decision-binding.mjs';
 // The dispatch-outcome classification surface: isTerminalSprintFailure,
 // isNoMutationDispatchFailure and withDispatchWatchdog. Extracted out of
 // runner.js (apra-fleet-3swo.6.15); imported only to be re-exported below,
@@ -365,6 +376,16 @@ import {
 import {
     installFatalDiagnosticsGuard, findDoltDivergedCause, resolveTerminalReason, captureDoltConflictDump,
 } from './fatal-diagnostics.mjs';
+// KB token keeping and the KB auth heal around each dispatch.
+import { createKbAuthKeeper } from './kb-auth-keeper.mjs';
+import {
+    createTeardownController, createInstanceRecords, makeCommandExec, makeDirectExec, readBaseDeployMd,
+    extractTeardownSection, hasCheckLine, teardownLooksRunnable, repoKeyOf, TEARDOWN_MISSING_WARNING,
+} from './teardown.mjs';
+import {
+    ledgerOf, recordPlan, recordDeploy, recordTeardown, recordInteg, recordCommits, parseGitLogLines, newCommits,
+} from './cycle-ledger.mjs';
+import { decidePlanSkip } from './plan-skip.mjs';
 
 // Re-exported so importers of parseUnmergedPaths from runner.js keep working;
 // conflict-ladder.mjs is the single source of truth for its implementation.
@@ -389,7 +410,7 @@ export {
 // Re-exported so importers of the CLI arg-contract validators from runner.js
 // keep working (notably bin/cli.mjs); sprint-args.mjs is the single source of
 // truth for their implementation (apra-fleet-3swo.3.3).
-export { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget };
+export { validateIssueId, validateBranchName, validateBranchPair, validateArgs, validateGoal, validateMaxCycles, validateBudget, validateDispatchTimeoutS, validateSprintName };
 // Re-exported so importers of the five previously-exported prompt builders
 // from runner.js keep working; prompts.mjs is the single source of truth for
 // their implementation (apra-fleet-3swo.3.4). buildPlanReviewerPrompt and
@@ -632,6 +653,12 @@ async function gitRefPathCmd(memberShell, memberName, gitCommand) {
     return (await memberShell(memberName)).gitRefPathCommand(gitCommand);
 }
 
+// The member record ({id, name, type}) a member-init record resolved, or null.
+function memberInitRecord(records, name) {
+    const r = Array.isArray(records) ? records.find((x) => x && x.member === name) : null;
+    return r && typeof r.memberId === 'string' && r.memberId ? { id: r.memberId, name, type: r.type || undefined } : null;
+}
+
 // Factory for kbWork.demotionCandidates()'s branchWithdrawals callback: the
 // entries an EARLIER final review on this sprint branch withdrew, so a
 // relaunched sprint's final review can hold (restore) one. A withdrawal is a
@@ -745,6 +772,35 @@ function createBaseBibleIds({ command, bibleFile = '.fleet/kb-canonical.json', m
     };
 }
 export { createBaseBibleIds };
+
+// Factory for kbWork's bibleEntriesById callback: the entries the sprint
+// branch's committed bible (`git show HEAD:<bible>` on the maintainer, which
+// the candidate read has just fast-forwarded) carries for the given ids, as
+// candidate rows. A bible entry is CONFIRMED by definition. No bible on the
+// branch: no rows; an unreadable one: ok:false.
+function createBibleEntriesById({ command, bibleFile = '.fleet/kb-canonical.json', memberShell }) {
+    return async (memberName, ids) => {
+        const want = new Set(Array.isArray(ids) ? ids : []);
+        const cmd = await gitRefPathCmd(memberShell, memberName, `git show HEAD:${bibleFile}`);
+        const res = await command(cmd, { member_name: memberName, silent: true, failSoft: true });
+        if (!res || !res.ok) {
+            const ls = await command(`git ls-tree --name-only HEAD -- ${bibleFile}`, { member_name: memberName, silent: true, failSoft: true });
+            if (ls && ls.ok && String(ls.output || '').trim() === '') return { ok: true, rows: [] };
+            return { ok: false, rows: [], error: `'${cmd}' on '${memberName}' failed${failedCommandDetail(res)}` };
+        }
+        let doc;
+        try {
+            doc = JSON.parse(String(res.output || ''));
+        } catch {
+            return { ok: false, rows: [], error: `'${cmd}' on '${memberName}': not a readable bible` };
+        }
+        const rows = (doc && Array.isArray(doc.entries) ? doc.entries : [])
+            .filter((e) => e && typeof e.id === 'string' && want.has(e.id))
+            .map((e) => ({ ...e, confidence: typeof e.confidence === 'string' ? e.confidence : 'CONFIRMED' }));
+        return { ok: true, rows };
+    };
+}
+export { createBibleEntriesById };
 
 // The PR body's "KB changes on merge" report at publish and at abort:
 // kbWork.kbChangesOnMerge() (this run's verdicts plus the withdrawn tombstones
@@ -1266,7 +1322,10 @@ async function runSprintCycle(context) {
     // from the reservation's OWNING sprint, even when it dispatches through a
     // shared fleet HTTP singleton with no per-sprint identity of its own. One
     // wrapper covers every call site in this file; an explicit `sprint_id` in an
-    // individual call's opts wins via the spread order.
+    // individual call's opts wins via the spread order. In a KB-off sprint
+    // (launch option kb=off) every dispatch also carries kb_off: true, so the
+    // fleet server serves the dispatched member sessions no kb_* tool for the
+    // duration of the dispatch (src/services/kb-off-members.ts).
     //
     // KB audit follow-up: this wrapper is also where the KNOWLEDGE BANK block
     // reaches the roles whose prompt builders do not place it themselves.
@@ -1300,6 +1359,15 @@ async function runSprintCycle(context) {
     // Assigned once kbPriming exists (below); until then (no dispatch can run
     // before it) a pass-through.
     let dispatchAccounting = { around: (_info, fn) => fn() };
+    // Launch-time tier routing (tier-eligibility.mjs), built once the role ->
+    // member mapping is resolved below. Until then (no dispatch runs before
+    // it) and when no assigned member declares model_tiers, every request
+    // passes through unchanged.
+    let tierRouting = null;
+    // Doer-tier WARNs already logged (checked once per cycle after planning).
+    const loggedDoerTierWarnings = new Set();
+    // Unserved-dispatch WARNs already logged (tierFallback=fail only).
+    const loggedUnservedDispatchWarnings = new Set();
     // KNOWLEDGE BANK injection (kb-injection.mjs), bound once kbWork exists
     // below; sprint-level hint sources the dispatch wrapper falls back to.
     let kbInjection = null;
@@ -1307,13 +1375,23 @@ async function runSprintCycle(context) {
     // bead id -> bead, refreshed with the sprint tree; the reviewer's hint
     // sources (titles of the beads under review) are read from it.
     let kbBeadIndex = new Map();
+    // Bound below, next to onLlmAuthFailure (kb-auth-keeper.mjs).
+    let kbAuthKeeper = null;
+    const withoutWatchdogLease = ({ watchdogLease: _lease, ...rest }) => rest;
     const kbBeadTitles = (ids) => (Array.isArray(ids) ? ids : []).map((id) => kbBeadIndex.get(id)?.title).filter((t) => typeof t === 'string' && t);
     const agent = async (prompt, opts = {}) => {
+        // dispatch-role's watchdog lease is for the KB auth keeper only, never a dispatch option.
+        const { watchdogLease } = opts;
+        if (watchdogLease !== undefined) opts = withoutWatchdogLease(opts);
         // tier_context is engine-internal (bead ids, tierReason, escalations
         // for the tier log line); it never reaches the workflow agent.
         const { tier_context: tierContext, ...optsRest } = opts;
-        opts = optsRest;
-        let finalPrompt = prompt;
+        // KB-off sprint: every dispatch carries execute_prompt kb_off: true
+        // (an explicit kb_off in a call site's opts wins).
+        // Its prompts also open with the KB-off notice the role agent
+        // definitions gate their knowledge-bank steps on.
+        opts = validated.kb === 'off' ? { kb_off: true, ...optsRest } : optsRest;
+        let finalPrompt = withKbOffNotice(validated.kb === 'off', prompt);
         if (opts.agentType && KB_BLOCK_ROLES.has(opts.agentType)
             && !KB_SELF_INJECTING_ROLES.has(opts.agentType) && opts.member_name) {
             // Only planner and plan-reviewer reach here (KB_BLOCK_ROLES minus
@@ -1331,7 +1409,7 @@ async function runSprintCycle(context) {
                     captureChannel,
                 })
                 : kbKnowledgeBlock(kbPriming.knowledgeOf(opts.member_name), { captureChannel });
-            if (block) finalPrompt = prompt + '\n\n' + block;
+            if (block) finalPrompt = finalPrompt + '\n\n' + block;
         }
         return withKbDispatchLifecycle(opts.member_name, async () => {
             try {
@@ -1342,16 +1420,40 @@ async function runSprintCycle(context) {
                 // resolved_model for the per-dispatch tier log line.
                 let resolvedTierInfo = null;
                 opts.onResolvedTier = (r) => { resolvedTierInfo = r; };
+                // Tier eligibility: the dispatch asks the member for the tier
+                // it serves under tierFallback; the [tier] line shows both.
+                // A dispatch naming no tier runs at the member default,
+                // standard, so that is the tier checked.
+                const requestedTier = opts.model;
+                let effectiveTier = requestedTier;
+                if (tierRouting && tierRouting.active && opts.member_name) {
+                    const checkedTier = requestedTier === undefined ? 'standard' : requestedTier;
+                    const eff = tierRouting.effectiveTier(opts.member_name, checkedTier);
+                    if (requestedTier === undefined ? eff !== 'standard' : eff !== requestedTier) {
+                        effectiveTier = eff;
+                        opts = { ...opts, model: eff };
+                    }
+                    // Under fail: loud (once per role+member+tier) when a
+                    // dispatch the routing checks did not cover runs unserved.
+                    const unservedWarn = tierRouting.unservedDispatchWarning(opts.member_name, checkedTier, opts.agentType);
+                    if (unservedWarn && !loggedUnservedDispatchWarnings.has(unservedWarn)) {
+                        loggedUnservedDispatchWarnings.add(unservedWarn);
+                        log(unservedWarn);
+                    }
+                }
                 return await dispatchAccounting.around(
                     {
                         memberName: opts.member_name,
                         role: opts.agentType,
                         label: opts.label,
-                        requestedTier: opts.model,
+                        requestedTier,
+                        effectiveTier,
                         tierContext,
                         resolved: () => resolvedTierInfo,
                     },
-                    () => agentRaw(finalPrompt, { sprint_id: sprintMutexId, ...opts }),
+                    () => (kbAuthKeeper
+                        ? kbAuthKeeper.dispatch({ member: opts.member_name, prompt: finalPrompt, opts: { sprint_id: sprintMutexId, ...opts, watchdogLease }, run: agentRaw })
+                        : agentRaw(finalPrompt, { sprint_id: sprintMutexId, ...opts })),
                 );
             } finally {
                 if (opts.member_name) DoltSync.noteMemberDispatchCompleted(opts.member_name);
@@ -1461,6 +1563,7 @@ async function runSprintCycle(context) {
     const sprintState = createSprintState({
         callTool: (args && typeof args.callTool === 'function') ? args.callTool : undefined,
         log,
+        publishState: typeof publishState === 'function' ? publishState : undefined,
     });
     // One-step tier escalations (tier-escalation.mjs), held on the run
     // context like the tier policy so a resume never escalates a bead twice.
@@ -1599,6 +1702,19 @@ async function runSprintCycle(context) {
             : undefined
     );
 
+    // KB counterpart of the two self-heals above (kb-auth-keeper.mjs): keeps
+    // each member's KB token fresh around its dispatches and heals, then
+    // resumes once, a dispatch whose toolErrors show E-KB-HTTP-AUTH. Read by
+    // the agent() wrapper above, which no dispatch reaches before this line.
+    // Same precedence shape: context.kbAuthKeeper, else args.callTool, else
+    // none (dispatches run as before). A sprint with KB off gets no keeper at
+    // all: no token is minted or pushed to any member.
+    kbAuthKeeper = validated.kb === 'off' ? null : context.kbAuthKeeper ?? (
+        (args && typeof args.callTool === 'function')
+            ? createKbAuthKeeper({ callTool: args.callTool, log })
+            : null
+    );
+
     // Provisions a member unattended='auto' right before its deployer /
     // integ-test-runner / regression-test-runner dispatch, so those
     // real-command/real-suite roles never stall on an interactive permission
@@ -1734,7 +1850,14 @@ async function runSprintCycle(context) {
     // constructs nothing extra.
     let memberCaller = context.memberCall ?? null;
     const canMemberCall = !!memberCaller || !!(args && typeof args.callTool === 'function');
-    const kbMemberCall = canMemberCall
+    // KB switch for this sprint (launch option kb). Off: every KB client below
+    // is built without a member channel, so it is inert -- no kb_* call, no
+    // priming, no candidate read, no KB write, no bible commit -- the injection
+    // is a stub that adds no block, and the role output schemas lose their kb_*
+    // fields. Non-KB member calls (code index, session stats) are unaffected.
+    const kbOff = validated.kb === 'off';
+    if (kbOff) log(KB_OFF_LOG_LINE);
+    const memberCallFn = canMemberCall
         ? (member, tool, toolArgs, callOpts) => {
             memberCaller ??= createMemberCall({ fleetApi: sprintScopedFleetApi({ callTool: args.callTool, log }), log });
             // callOpts carries the kb_maintainer grant (kb.mjs passes it only
@@ -1744,6 +1867,7 @@ async function runSprintCycle(context) {
                 : memberCaller.memberCall(member, tool, toolArgs, callOpts);
         }
         : undefined;
+    const kbMemberCall = kbOff ? undefined : memberCallFn;
     // One beads-identity prober per run, shared by kb_maintainer selection
     // (which reads each member's origin remote from it) and the beads identity
     // precondition below: each member's probes run once, never twice.
@@ -1778,17 +1902,19 @@ async function runSprintCycle(context) {
     // context (context.memberInit) and in the published viewer state. The
     // KNOWLEDGE BANK injection does not read them: it is on for every member.
     // context.memberInitProbe is the test seam.
-    const kbListTools = canMemberCall
+    const memberToolsList = canMemberCall
         ? (member) => {
             memberCaller ??= createMemberCall({ fleetApi: sprintScopedFleetApi({ callTool: args.callTool, log }), log });
             if (typeof memberCaller.listTools !== 'function') throw new Error('member session channel has no listTools');
             return memberCaller.listTools(member);
         }
         : undefined;
+    // The KB clients' listTools: absent when the KB is off.
+    const kbListTools = kbOff ? undefined : memberToolsList;
     // The member-call --kb-maintainer capability verdict (cached per member on
     // the same memberCaller the KB writes use): member-init warns about a
     // remote kb_maintainer whose install cannot open the grant.
-    const kbMaintainerCapability = canMemberCall
+    const kbMaintainerCapability = canMemberCall && !kbOff
         ? (member) => {
             memberCaller ??= createMemberCall({ fleetApi: sprintScopedFleetApi({ callTool: args.callTool, log }), log });
             return typeof memberCaller.kbMaintainerCapability === 'function' ? memberCaller.kbMaintainerCapability(member) : 'inconclusive';
@@ -1798,8 +1924,9 @@ async function runSprintCycle(context) {
         members: physicalMembers,
         roleMap: validated.roleMap,
         callTool: (args && typeof args.callTool === 'function') ? args.callTool : undefined,
-        memberCall: kbMemberCall,
-        listTools: kbListTools,
+        memberCall: memberCallFn,
+        kbOff,
+        listTools: memberToolsList,
         fleetApi: sprintState.fleetApi,
         kbMaintainers: () => context.kbMaintainers,
         kbMaintainerCapability,
@@ -1844,12 +1971,16 @@ async function runSprintCycle(context) {
     // reads themselves are not counted); records land in sprint state and
     // are published to the viewer. context.dispatchAccounting is a test seam.
     dispatchAccounting = context.dispatchAccounting ?? createDispatchAccounting({
-        memberCall: kbMemberCall,
-        memberOf: (name) => (typeof kbPriming.memberOf === 'function' ? kbPriming.memberOf(name) : null),
+        memberCall: memberCallFn,
+        // KB-off: priming is inert and resolves no member, so the record comes
+        // from member-init (its member_detail id), or every count is unknown.
+        memberOf: (name) => (typeof kbPriming.memberOf === 'function' ? kbPriming.memberOf(name) : null)
+            ?? (kbOff ? memberInitRecord(sprintState.memberInit, name) : null),
         getMemberInit: (name) => sprintState.memberInit.find((r) => r && r.member === name) || null,
         store: sprintState.dispatchToolCalls,
         publishState,
         log,
+        kbOff,
     });
 
     // The role output schemas are shared with apra-pm, so every role dispatched
@@ -1898,12 +2029,17 @@ async function runSprintCycle(context) {
         maintainers: () => context.kbMaintainers,
         gPull: (maintainerName, options) => gitSync.pullGitBefore(maintainerName, options),
         sprintChangedFiles,
+        // Entries a doer or reviewer reported wrong (kb_wrong): offered to the
+        // final review's demotion block and first in the harvest review, never
+        // demoted by the engine itself.
+        reportedWrong: () => sprintState.kbUsage.wrongEntries(),
         // Feature detection for merge-carried withdrawals on the maintainer,
         // local or remote: its session must list kb_capabilities (whose
         // routes must then include `withdraw`).
         listTools: kbListTools,
         branchWithdrawals,
         baseBibleIds: context.baseBibleIds ?? createBaseBibleIds({ command, memberShell: bibleReadShell }),
+        bibleEntriesById: context.bibleEntriesById ?? createBibleEntriesById({ command, memberShell: bibleReadShell }),
         // D6 in-sprint ping-pong guard (promotionCandidates): re-hash a
         // candidate's cited files on demand to tell "basis unchanged since
         // the demotion" from "basis moved on" -- see createCurrentFileHashes.
@@ -1938,12 +2074,14 @@ async function runSprintCycle(context) {
     // handler can seal the bible commit: an aborted sprint commits nothing
     // further to the bible.
     context.kbWork = kbWork;
+    // Read by main()'s abort path: the reopens applied so far, for the [ABORTED] PR body.
+    context.reopenLog = sprintState.reopenLog;
     // Engine-side KNOWLEDGE BANK injection: applied to every dispatched member
     // (the maintainer is the knowledge source; a member's own KB is not primed).
     if (typeof validated.goal === 'string' && validated.goal.trim() && !isPriorityTierToken(validated.goal.trim())) {
         kbSprintContext.goals = [validated.goal.trim()];
     }
-    kbInjection = context.kbInjection ?? createKbInjection({
+    kbInjection = context.kbInjection ?? (kbOff ? createKbOffInjection() : createKbInjection({
         kbWork,
         // Deploy targets: the file paths named in the runbook the role follows
         // (deploy.md for the deployer, the playbooks for the test runners).
@@ -1963,7 +2101,7 @@ async function runSprintCycle(context) {
             return String(res.output || '').split('\n').map((l) => l.trim()).filter(Boolean);
         },
         log,
-    });
+    }));
     // Dispatch lifecycle for the KB write queue: a member is busy from the
     // moment its dispatch bracket opens until it closes, and writes queued for
     // a repository it maintains are applied when it goes idle. Both hooks are
@@ -1972,77 +2110,11 @@ async function runSprintCycle(context) {
         started: (memberName) => (typeof kbWork.dispatchStarted === 'function' ? kbWork.dispatchStarted(memberName) : undefined),
         ended: (memberName) => (typeof kbWork.dispatchEnded === 'function' ? kbWork.dispatchEnded(memberName) : undefined),
     };
-    // A member named in ANY roleMap value is a "specialist" for whatever
-    // role(s) named it -- e.g. a member pinned to roleMap.reviewer has been
-    // deliberately reserved for review. Without this, a role the caller left
-    // UNMAPPED falls back to raw array position (physicalMembers[0], or "all
-    // members" for doer/reviewer), which can silently hand that specialist's
-    // dedicated machine an unrelated role (or vice versa) purely because of
-    // where it happens to sit in `members` -- not because anyone intended it.
-    // Members named in NO roleMap value ("generalists") are therefore the
-    // correct default pool for any unmapped role: they are, by construction,
-    // the members nobody has already committed to something specific.
-    // If every member is a specialist (no generalists exist), there is no
-    // safer pool to prefer, so this degrades to the original physicalMembers
-    // fallback -- unchanged behavior in that case, and also unchanged
-    // whenever roleMap is absent entirely (every member is a generalist).
-    const roleMapSpecialists = new Set();
-    if (validated.roleMap) {
-        for (const [role, list] of Object.entries(validated.roleMap)) {
-            // kb_maintainer is not a dispatched role: naming a member as its
-            // repository's KB maintainer must not take it out of the
-            // generalist pool for unmapped roles.
-            if (role === ROLE_KB_MAINTAINER) continue;
-            if (Array.isArray(list)) for (const m of list) roleMapSpecialists.add(m);
-        }
-    }
-    // apra-fleet: roleMap.backlog members are excluded from BOTH the
-    // generalist pool and its degenerate physicalMembers fallback -- not just
-    // from the generalist filter -- because the orchestrator role may be a
-    // shared/unreservable, git-less member (docs/design-orchestrator-
-    // worktree-model-v2.md). Without this, the "every member is a specialist"
-    // degradation re-selects the orchestrator for OTHER unmapped roles
-    // (harvester/planner/deployer/etc.), silently undoing the branchEnsureMembers
-    // removal and every probeFileExists/publishGitMember fix elsewhere in this
-    // file: those call getMemberForRole()/getMembersForRole() for roles that
-    // still expect a real git checkout.
-    const backlogRoleMapMembers = new Set(
-        (validated.roleMap && Array.isArray(validated.roleMap[ROLE_BACKLOG]))
-            ? validated.roleMap[ROLE_BACKLOG]
-            : []
-    );
-    const unmappedRoleFallbackPool = (() => {
-        const eligible = physicalMembers.filter((m) => !backlogRoleMapMembers.has(m));
-        const generalists = eligible.filter((m) => !roleMapSpecialists.has(m));
-        if (generalists.length > 0) return generalists;
-        if (eligible.length > 0) return eligible;
-        // Every physical member IS the mapped orchestrator (e.g. a single-member
-        // launch that role-maps the same member as both a dispatch role and
-        // orchestrator): there is no other member to fall back to, so this
-        // degrades to the original physicalMembers behavior rather than
-        // resolving to an empty pool.
-        return physicalMembers;
-    })();
-
-    const getMemberForRole = (role) => {
-        if (validated.roleMap && validated.roleMap[role] && validated.roleMap[role].length > 0) {
-            return validated.roleMap[role][0];
-        }
-        return unmappedRoleFallbackPool[0];
-    };
-
-    const getMembersForRole = (role) => {
-        if (validated.roleMap && validated.roleMap[role]) {
-            return validated.roleMap[role];
-        }
-        // Role keys MUST be the canonical lowercase contracts.ROLES strings
-        // (ROLE_DOER/ROLE_REVIEWER), which is exactly what every call site
-        // passes -- a capitalized literal here would silently never match.
-        if (role === ROLE_DOER || role === ROLE_REVIEWER) {
-            return unmappedRoleFallbackPool; // generalists act as Doers/Reviewers by default
-        }
-        return [unmappedRoleFallbackPool[0]];
-    };
+    // Role -> member resolution (role-members.mjs), shared with the
+    // supervisor's launch preflight so both agree on who serves a role.
+    const {
+        backlogRoleMapMembers, getMemberForRole, getMembersForRole,
+    } = createRoleMemberResolver({ members: physicalMembers, roleMap: validated.roleMap });
 
     // Uses the canonical ROLE_BACKLOG constant, not a literal -- see its
     // doc comment for why 'orchestrator' is an application-level pseudo-role
@@ -2059,6 +2131,51 @@ async function runSprintCycle(context) {
     // Deprecated-alias warnings (deprecated orchestrator key -> backlog),
     // collected by validateArgs() and/or forwarded by bin/cli.mjs.
     for (const w of (validated.roleMapWarnings || [])) log(`[role-map] WARNING: ${w}`);
+
+    // Tier eligibility, decided once here from each member's DECLARED
+    // model_tiers (never from load): which tiers each role's members serve
+    // and where an unserved tier runs under tierFallback. A WARN per role+tier
+    // fallback; tierFallback=fail refuses the launch before any dispatch.
+    // `context.memberModelTiers` (a Map) is the test seam; otherwise one
+    // list_members read through the fleet connection.
+    {
+        let memberTiers = context.memberModelTiers instanceof Map ? context.memberModelTiers : null;
+        if (!memberTiers && args && typeof args.callTool === 'function') {
+            let parsed;
+            try {
+                parsed = parseMemberModelTiers(await args.callTool('list_members', { format: 'json' }));
+            } catch (err) {
+                parsed = { ok: false, error: err && err.message ? err.message : String(err) };
+            }
+            if (parsed.ok) memberTiers = parsed.tiers;
+            else if (tierPolicy.tierFallback === 'fail') {
+                // fail promises no tier runs unserved; unread tiers cannot keep it.
+                const message = `[tier-routing] launch refused (tierFallback=fail): could not read member tiers (${parsed.error}). ` +
+                    'Fix the fleet connection, or relaunch with tierOverrides {"tierFallback": "up"} (or "down") to run without tier routing.';
+                log(message);
+                throw new TierEligibilityError(message);
+            } else {
+                // Loud, and kept for the sprint summary.
+                sprintState.tierRoutingDisabled = parsed.error;
+                log(`[tier-routing] WARN: tier routing disabled: could not read member tiers (${parsed.error}); every member is treated as serving every tier this run.`);
+            }
+        }
+        const routing = buildTierRouting({
+            policy: tierPolicy,
+            membersForRole: (role) => (role === ROLE_DOER ? getMembersForRole(ROLE_DOER) : [getMemberForRole(role)]),
+            memberTiers,
+        });
+        if (routing.unserved.length > 0) {
+            const message = formatUnservedRefusal(routing.unserved);
+            log(message);
+            throw new TierEligibilityError(message, { unserved: routing.unserved });
+        }
+        for (const w of routing.warnings) log(w);
+        tierRouting = routing;
+        // Escalation only raises a bead to a tier some doer serves
+        // (tier-escalation.mjs servedTiers).
+        sprintState.doerServedTiers = routing.doerServedTiers();
+    }
 
     // Beads identity precondition: prove which .beads every member's bd
     // resolves to BEFORE the first mutating bd command (the earliest bd
@@ -2263,6 +2380,12 @@ async function runSprintCycle(context) {
         })
         : null;
     if (decisionWait) sprintState.recordDecisionAnswer = decisionWait.recordDecisionAnswer;
+    // A duplicate request merged into a pending decision re-publishes the
+    // decisions namespace so the banner lists it (decisions.mjs).
+    if (decisionWait) sprintState.republishDecisions = () => decisionWait.publish();
+    // The sprint roots: an answer on one never counts as already settling a
+    // question on a bead below it (decision-binding.mjs reasksDecision).
+    sprintState.decisionRootIds = new Set((targetIssues || []).map(String));
     // Operator notification (message + email, once per decision, never fatal).
     // Targets are resolved ONCE here at launch (default message target: the
     // operator's orchestrating session); a channel with no target is logged
@@ -2299,12 +2422,24 @@ async function runSprintCycle(context) {
     // can be consumed by an engine rather than by a scanner.
     const dispatchCtx = {
         agent,
+        // Operator decisions are binding on every later role
+        // (decision-binding.mjs): dispatchRole appends the 'Operator
+        // decisions' block to a decision-aware role's prompt when a decision
+        // touches its scope; with no decision the prompt is unchanged.
+        decorateRolePrompt: (role, prompt, { beadIds } = {}) => withOperatorDecisions(prompt, { sprintState, role, beadIds }),
+        // A dispatch that carried the answers and succeeded settles its beads
+        // against them (decision-binding.mjs markDecisionsDelivered).
+        onDecisionsDelivered: (role, { beadIds } = {}) => markDecisionsDelivered(sprintState, role, beadIds),
         withGitSync,
         withDispatchWatchdog,
         log,
         getMemberForRole,
         memberSessionGuard,
         onLlmAuthFailure,
+        // The KB auth keeper's pre-dispatch work (KB config, member type, the
+        // token push), run before the watchdog race starts so it never eats the
+        // dispatch's watchdog grace.
+        beforeAgentDispatch: (info) => (kbAuthKeeper ? kbAuthKeeper.prepare(info) : undefined),
         // 'local' | 'remote' for a member: picks the right LLM-auth fix wording.
         memberKind: (member) => resolveMemberKind({
             fleetApi: (args && typeof args.callTool === 'function') ? sprintScopedFleetApi({ callTool: args.callTool, log }) : undefined,
@@ -2327,7 +2462,8 @@ async function runSprintCycle(context) {
             REGRESSION_TEST_MAX_TOTAL_S,
             ...usageLimitBudgets,
         },
-        schemas: {
+        schemas: withoutSchemaFileMetadata(withoutKbSchemaFields(kbOff, {
+            plannerReport,
             planReviewerVerdict,
             streakAssignment,
             harvesterReport,
@@ -2337,7 +2473,7 @@ async function runSprintCycle(context) {
             finalVerdict,
             reviewerVerdict,
             doerReport,
-        },
+        })),
         isNoMutationDispatchFailure,
         invalidateAllBeadsCache,
         // The named steps role-policies.mjs records for a row, implemented
@@ -2350,11 +2486,17 @@ async function runSprintCycle(context) {
             // role and the engine hands back the member it dispatched, so this
             // one implementation serves the harvester, the doer, the per-round
             // reviewer and the final review alike.
-            'kb-apply': async ({ policy, value, member }) => {
+            'kb-apply': async ({ policy, value, member, opts }) => {
                 // `member` is the member the engine dispatched: it names the
                 // repository the writes belong to, and kbWork routes them to
                 // that repository's kb_maintainer.
                 await kbWork.apply(policy.agentType, member, value);
+                // One [kb-usage] line per doer/reviewer dispatch, and the
+                // per-entry counts behind it (kb-usage.mjs). Telemetry only:
+                // it never fails the dispatch and never calls a KB write.
+                if (KB_USAGE_ROLES.has(policy.agentType)) {
+                    recordKbUsage({ sprintState, policy, value, member, opts });
+                }
             },
             // deploy.md's active-sprints gate stops for a FOREIGN reservation,
             // so a deployer prompt that does not state this sprint's OWN
@@ -2696,7 +2838,7 @@ async function runSprintCycle(context) {
      * `ReviewerContractViolationError` rather than returning a verdict that
      * would silently accumulate toward stall-abort as legitimate no-progress.
      * @param {{ beadIds: string[], acceptanceCriteriaJson: string }} opts
-     * @returns {Promise<{ verdict: string, notes: string, reopenIds: string[], replanIds?: string[], newTasks: object[] }>}
+     * @returns {Promise<{ verdict: string, notes: string, reopenIds: string[], reopenReasons: Record<string, string>, reopenRefused: string[], replanIds?: string[], newTasks: object[] }>}
      */
     // roundTier: the per-round review's tier (tier-policy.mjs roleTier
     // 'reviewer-round'); absent = the dispatch context's 'reviewer' tier, the
@@ -2720,13 +2862,12 @@ async function runSprintCycle(context) {
             mergeBaseSha = await reviewMergeBaseFor(reviewerPool[0]);
         } catch (err) {
             if (!(err instanceof GitSyncError)) throw err;
-            return degradedReviewForReviewBase(err);
+            return normalizeReviewerVerdict(degradedReviewForReviewBase(err), { log });
         }
         // apra-fleet-0ef: fetch the INFERRED entries this reviewer may promote
-        // and hand them to it in the prompt. The reviewer has no MCP kb_* tools
-        // of its own, so without this it can never name an entry id and
-        // `kb_promotions` comes back empty every round -- which is exactly why
-        // kb_promote had never once fired. Read from the reviewer's
+        // and hand them to it in the prompt. The list is the reviewer's only
+        // source of promotable ids: without it `kb_promotions` comes back empty
+        // every round. Read from the reviewer's
         // repository kb_maintainer -- the session every KB write is routed to,
         // so the one holding this sprint's captures -- and best-effort: a
         // cold KB must not fail the review.
@@ -2777,6 +2918,8 @@ async function runSprintCycle(context) {
         //     cannot be repaired in place. Once the budget is spent the caller
         //     gets a ReviewerContractViolationError, never a fabricated verdict.
         const reviewOutcome = await dispatchRole(dispatchCtx, 'reviewer', {
+            // The beads under review, for the per-dispatch [kb-usage] line.
+            usageBeadIds: Array.isArray(beadIds) ? beadIds : [],
             prompt: buildReviewerPrompt({
                 beadIds,
                 acceptanceCriteriaJson,
@@ -2841,10 +2984,19 @@ async function runSprintCycle(context) {
         // Remember this round's verdict (a genuine one only -- a degraded
         // dispatch-failure carries no findings) for the next round of THIS
         // cycle's fresh reviewer prompt.
-        if (reviewOutcome.value && !reviewOutcome.value.dispatchFailed) {
-            priorReviewFindings = { cycle, verdict: reviewOutcome.value };
+        // The verdict boundary: reopenIds entries arrive as bead id strings
+        // (one-release compatibility) or {id, reason} objects. Normalize them
+        // ONCE here, for the per-round review and the Re-Review alike, so
+        // every downstream consumer (contract checks, foldReplanIds, the
+        // NEEDS-DECISION reopen entry, below-goal accounting, per-bead
+        // feedback, the prior-round prompt render) sees plain string ids,
+        // with each id's reason in the parallel reopenReasons map. A refused
+        // entry is logged SKIPPED here and never reopened.
+        const reviewValue = normalizeReviewerVerdict(reviewOutcome.value, { log });
+        if (reviewValue && !reviewValue.dispatchFailed) {
+            priorReviewFindings = { cycle, verdict: reviewValue };
         }
-        return reviewOutcome.value;
+        return reviewValue;
     }
 
     // The sprint branch must be git-ensured on EVERY member that will operate
@@ -2935,6 +3087,12 @@ async function runSprintCycle(context) {
     // (beads-flatten-recovery.mjs). Commands built per member OS/shell.
     await gitSync.syncBeadsBefore(backlogMember, { readinessGate: true, flattenRecovery: memberSeCommands, settle: buildSettleCallback(backlogMember, { command, log, shell: preflightSettleShell }) });
 
+    // One-time is_blocked repair on every beads-reading clone, now that all of
+    // them are set up and pulled: a bd 1.3 schema migration can mark unblocked
+    // beads blocked, hiding them from `bd ready`. Marker-recorded per clone,
+    // a failure only warns (see ensureBlockedRecomputed).
+    await (context.ensureBlockedRecomputed ?? ensureBlockedRecomputed)({ command, members: beadsSetupMembers, memberShell: memberSeCommands, log });
+
     // =======================
     // 0. Git Setup: ensure the sprint branch exists off base_branch
     // =======================
@@ -2946,6 +3104,9 @@ async function runSprintCycle(context) {
     await runEnsureSprintBranchPhase({
         command, log, group, phase, endGroup, publishState,
         branchEnsureMembers, validated,
+        onAuthFailure: args && typeof args.callTool === 'function'
+            ? createAppSignInRenewal({ callTool: args.callTool, command, log })
+            : undefined,
     });
 
     // NON-DESTRUCTIVE re-ensure of the sprint branch on every member: an agent
@@ -3129,6 +3290,19 @@ async function runSprintCycle(context) {
             );
         }
     }
+
+    // The beads database's configured issue prefix must match the targets'
+    // ids, or bd refuses every follow-up child created under them (the
+    // review's findings then land in notes, silently). Repairs the one safe,
+    // config-only case; warns on anything else. Never throws.
+    // `context.checkBeadsPrefix` is the test seam.
+    await (context.checkBeadsPrefix ?? checkBeadsPrefix)({
+        command,
+        member: backlogMember,
+        targetIds: targetIssues,
+        log,
+        pushBeads: () => gitSync.syncBeadsAfter(backlogMember, { pushBeads: true }),
+    });
 
     // readyLeafBeads(), not raw bdListScoped('--ready --json'): bd's own
     // `--ready` reports a decomposed childful target (e.g. this sprint's own
@@ -3777,6 +3951,9 @@ async function runSprintCycle(context) {
     // evidence-based prompt below -- never silently swallowed.
     const deployFailures = [];
     const integFailures = [];
+    // cycle -> bug ids that cycle's Integration Test reported filing (passed
+    // or not); the next cycle's plan-skip decision keeps Plan for them.
+    const integBugsByCycle = new Map();
     // apra-fleet-b4g.102.1: the LATEST cycle's deploy outcome ({cycle, notes}
     // when deploy.md exists and that cycle's deploy failed, else null), and
     // how many consecutive cycles ended otherwise-satisfied but deploy-blocked.
@@ -3869,6 +4046,102 @@ async function runSprintCycle(context) {
     // forces the sprint verdict to FAIL.
     let redBuildIntegSkip = null;
 
+    // deploy.md's Teardown, run by the engine (./teardown.mjs). The text is
+    // deploy.md at the tip of origin/<base> as read NOW, frozen for the whole
+    // sprint -- never the sprint branch, so no doer change alters which command
+    // lines the engine runs (the scripts those lines call are the checkout's
+    // own, so a doer's edit to them does run). One controller holds every placement: per cycle after
+    // deploy + integration test, before every deploy when an instance record
+    // is still there, at the end of the cycle loop, and in main() for an
+    // abort or a stop. A target without a Teardown only gets the warning.
+    // deploy.md absent at the base commit (it may exist only on the sprint
+    // branch): warned once, at the first deploy dispatch.
+    let teardownBaseDeployAbsent = false;
+    let teardownBaseAbsentWarned = false;
+    const teardownCtl = await setUpTeardown();
+    context.teardownCtl = teardownCtl;
+    const teardownMembers = () => [...new Set([getMemberForRole('deployer')].filter(Boolean))];
+    // Commits already attributed to an earlier cycle of the per-cycle record.
+    const ledgerSeenCommits = new Set();
+
+    function runStopped() {
+        return !!(stopSignal && stopSignal() && stopSignal().aborted);
+    }
+
+    // seedOnly (sprint start): the commits a relaunched sprint's branch
+    // already carries are marked seen, so cycle 1 lists only its own work.
+    async function recordCycleCommits(cycleNo, { seedOnly = false } = {}) {
+        try {
+            const member = getMemberForRole(ROLE_REVIEWER);
+            const res = await command(`git log --format=%h%x09%s -n 50 origin/${validated.baseBranch}..HEAD`, {
+                member_name: member, silent: true, failSoft: true, label: `Commits on the branch after C${cycleNo}`,
+            });
+            if (seedOnly) { if (res && res.ok) newCommits(parseGitLogLines(res.output), ledgerSeenCommits); return; }
+            if (!res || !res.ok) { recordCommits(sprintState, cycleNo, null); return; }
+            recordCommits(sprintState, cycleNo, newCommits(parseGitLogLines(res.output), ledgerSeenCommits));
+        } catch (err) {
+            if (runStopped()) throw err;
+            if (!seedOnly) recordCommits(sprintState, cycleNo, null);
+        }
+    }
+    await recordCycleCommits(0, { seedOnly: true });
+
+    async function setUpTeardown() {
+        const deployer = getMemberForRole('deployer');
+        const exec = makeCommandExec(command);
+        let base = { sha: null, sectionText: null };
+        let gitRefPath = (c) => c;
+        let repoKey = null;
+        try {
+            const seCmds = await memberSeCommands(deployer);
+            gitRefPath = seCmds.gitRefPathCommand.bind(seCmds);
+            // Records are tied to this repository: a record another target
+            // left on the same member is never read or acted on.
+            const origin = await exec({ member: deployer, command: 'git remote get-url origin', label: 'Teardown: repository' });
+            repoKey = origin && origin.ok ? repoKeyOf(origin.output) : null;
+            const read = await (context.readBaseDeployMd ?? readBaseDeployMd)({ exec, member: deployer, baseBranch: validated.baseBranch, gitRefPath });
+            if (!read.ok) {
+                base = { ...base, unread: true };
+                log(`[teardown] WARNING: deploy.md could not be read at origin/${validated.baseBranch} (${read.error}); the engine runs no deploy.md Teardown this sprint (an instance record an earlier sprint left is still torn down).`);
+            } else if (read.absent) {
+                teardownBaseDeployAbsent = true;
+            } else if (!read.absent) {
+                const sectionText = extractTeardownSection(read.text);
+                base = { sha: read.sha, sectionText, checkLine: hasCheckLine(read.text) };
+                if (sectionText === null) log(`[teardown] WARNING: ${TEARDOWN_MISSING_WARNING}`);
+                else if (teardownLooksRunnable(sectionText)) log(`[teardown] deploy.md's Teardown read at ${read.sha} (origin/${validated.baseBranch}).`);
+            }
+        } catch (err) {
+            base = { ...base, unread: true };
+            log(`[teardown] WARNING: reading deploy.md's Teardown at origin/${validated.baseBranch} failed (${err && err.message ? err.message : String(err)}); the engine runs no deploy.md Teardown this sprint.`);
+        }
+        const fleetApi = (args && typeof args.callTool === 'function') ? sprintScopedFleetApi({ callTool: args.callTool, log }) : undefined;
+        const ctl = createTeardownController({
+            sprintId: sprintSelfId,
+            repoKey,
+            base,
+            baseBranch: validated.baseBranch,
+            gitRefPath,
+            exec,
+            directExec: (args && typeof args.callTool === 'function') ? makeDirectExec(args.callTool) : null,
+            resolveTarget: context.resolveTeardownTarget
+                ?? ((member) => resolveMemberTarget({ fleetApi, member, log, unresolved: { os: '', shell: '' } })),
+            records: context.teardownRecords ?? createInstanceRecords({ log }),
+            log,
+            publish: (state) => { if (typeof publishState === 'function') publishState('teardown', state); },
+            isStopped: runStopped,
+        });
+        // A record an earlier sprint left on the deployer's member (crash,
+        // kill, reboot): its teardown runs before this sprint deploys.
+        if (deployer) {
+            // Settles the deployer's shell: the engine tears down only where a
+            // block of the Teardown fits it (else a loud warning).
+            if (await ctl.prepare(deployer)) log(`[teardown] the engine runs deploy.md's Teardown on ${deployer} after every integration test.`);
+            for (const ev of await ctl.recoverLeftover({ member: deployer })) recordTeardown(sprintState, 0, ev);
+        }
+        return ctl;
+    }
+
     while (cycle <= effectiveMaxCycles) {
         group(`Sprint Cycle ${cycle}`);
 
@@ -3899,7 +4172,35 @@ async function runSprintCycle(context) {
         // every cycle (no persisted list); classification itself counts as
         // sprint progress (see the stall-detector high-water-mark change
         // below), which is the actual fix for tonight's false-stall bug.
+        // Operator decisions answered this run (decision-binding.mjs): a
+        // closed subject or in-scope ancestor no successful dispatch carried
+        // the answer to is reopened (once per decision, through the same
+        // goal-scope guard as every verdict reopen) so the rework the answer
+        // may require is plannable, instead of deadlocking behind it.
+        if (sprintState.answeredDecisions instanceof Map && sprintState.answeredDecisions.size > 0) {
+            const decisionSnapshot = await fetchAllBeadsShared();
+            refreshDecisionLineage(sprintState, decisionSnapshot);
+            const decisionScopeIds = new Set(beadsScope.scopedFromSnapshot(decisionSnapshot).map((b) => String(b.id)));
+            const reopenedForDecisions = await gitSync.withOpenSyncBracket(() => reopenClosedDecisionSubjects({
+                sprintState, beads: decisionSnapshot, scopeIds: decisionScopeIds, command, member: backlogMember, log,
+                reopen: (entries) => applyGuardedReopens({
+                    entries, bdListScoped, goalMax, goal: validated.goal, log, command,
+                    member: backlogMember,
+                    workedOnIds: workedOnBeadIds,
+                    logPrefix: 'Operator decision reopen',
+                    parseEntry: parseIdWithReasonEntry,
+                    buildReopenCommand: decisionReopenCommand,
+                    onReopened: ({ id, reason }) => log(`Operator decision reopen: reopened ${id} -- ${reason}`),
+                    onEntryError: ({ id }, err) => log(`Operator decision reopen FAILED (non-fatal) for '${id}': ${err.message}`),
+                }),
+            }));
+            if (reopenedForDecisions.length > 0) {
+                await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
+                invalidateAllBeadsCache();
+            }
+        }
         const routeBeads = await fetchAllBeadsShared();
+        refreshDecisionLineage(sprintState, routeBeads);
         const { verifyIds: verifySetThisCycle, ineligible: routeIneligible } = classifyVerifySet(routeBeads, targetIssues);
         for (const id of verifySetThisCycle) verifyEverIds.add(id);
         // Rule 4 (any open child holds a parent out of verify) is kept, but a
@@ -3924,6 +4225,9 @@ async function runSprintCycle(context) {
         // call at all unless a doer streak of this run failed.
         await reclaimInRunOrphanedClaims({ reasonTag: `Cycle ${cycle} in-run reclaim` });
 
+        // From here the sprint has started work: a failure is no longer an
+        // init failure (see markInitFailure / main()).
+        context.sprintWorkStarted = true;
         // apra-fleet-zrjl.1: remember the open at-goal set this cycle started
         // with (after Route); the cycle's evaluation compares it with the end
         // state to detect a no-progress cycle (./no-progress.mjs).
@@ -3983,8 +4287,30 @@ async function runSprintCycle(context) {
                 }
             }
         }
+        // Nothing to plan (./plan-skip.mjs): every open bead in scope is
+        // verify-routed this cycle, so planner and plan-reviewer are skipped.
+        // Decided on Route's snapshot; a skip is confirmed on a fresh read, so
+        // a bead a role filed after that snapshot was cached keeps Plan.
+        const planSkipInputs = {
+            targetIssues, verifyIds: verifySetThisCycle, cycle,
+            requirementsContent, pendingRejectedNewTasks,
+            // Any operator answer this run may need rework planned: keep Plan.
+            reworkLiftIds: (sprintState.answeredDecisions instanceof Map && sprintState.answeredDecisions.size > 0) ? ['answered-decision'] : [],
+            filedLastCycleIds: [...new Set([
+                ...(integBugsByCycle.get(cycle - 1) || []),
+                ...integFailures.filter((f) => f && f.cycle === cycle - 1).flatMap((f) => (Array.isArray(f.bugsFiled) ? f.bugsFiled : [])),
+            ])],
+        };
+        const planSkip = await decidePlanSkip({
+            snapshot: routeBeads, ...planSkipInputs,
+            refetch: async () => { invalidateAllBeadsCache(); return fetchAllBeadsShared(); },
+        });
         let planOutcome;
-        try {
+        if (planSkip.skip) {
+            log(`Plan C${cycle} skipped: nothing to plan -- ${planSkip.reason}.`);
+            recordPlan(sprintState, cycle, 'skipped (nothing to plan)');
+            planOutcome = { planCapDeferredIds: [], lastVerdict: null, planningRounds: 0, pendingRejectedNewTasks };
+        } else try {
             planOutcome = await runPlanPhase({
                 phase, log, command, dispatchCtx,
                 cycle, validated, targetIssues, requirementsContent,
@@ -4006,6 +4332,7 @@ async function runSprintCycle(context) {
             if (!(err instanceof SprintPlanRejectedError)) throw err;
             const planCarryOver = await planRejectedCarryOver(err, { where: `Plan C${cycle}`, cycle });
             if (!planCarryOver) throw err;
+            recordPlan(sprintState, cycle, 'plan review rejected every round; the sprint went on to its end phases');
             carryOverExit = planCarryOver;
             log(`Cycle ${cycle}: ${formatCarryOverNotes(carryOverExit)} Exiting cycle loop to Finalization${carryOverExit.atGoalIds.length > 0 ? '; the sprint verdict will be FAIL' : ''}.`);
             endGroup();
@@ -4013,6 +4340,15 @@ async function runSprintCycle(context) {
         }
         pendingRejectedNewTasks = planOutcome.pendingRejectedNewTasks;
         const { planCapDeferredIds, lastVerdict, planningRounds } = planOutcome;
+        if (!planSkip.skip) recordPlan(sprintState, cycle, `plan review ${lastVerdict && lastVerdict.verdict ? lastVerdict.verdict : '(none)'} after ${planningRounds} round(s)`);
+        // Beads the planner just created (rework tasks especially) join the
+        // lineage of the operator decisions they fall under, so their doer and
+        // reviewer dispatches carry the binding answer (decision-binding.mjs).
+        if ((sprintState.answeredDecisions instanceof Map && sprintState.answeredDecisions.size > 0)
+            || (sprintState.pendingDecisions instanceof Map && sprintState.pendingDecisions.size > 0)) {
+            invalidateAllBeadsCache();
+            refreshDecisionLineage(sprintState, await fetchAllBeadsShared());
+        }
         for (const id of planCapDeferredIds) planCapDeferredEverIds.add(id);
 
         // =======================
@@ -4080,6 +4416,44 @@ async function runSprintCycle(context) {
                     'its premium bead(s) stay set aside and Develop runs the rest of the plan.');
             },
         });
+
+        // =======================
+        // 1c. Doer tier eligibility (tier-eligibility.mjs)
+        // =======================
+        // Run before EVERY Develop round (the plan, reviewer newTasks and
+        // re-plans can change the open beads): check the tiers the open task
+        // beads run at against the doers' declared tiers. Under up/down a
+        // WARN once per tier in use that falls back; under fail the sprint
+        // stops there, before that round's doer dispatch, naming each tier,
+        // its beads and the doers' tiers.
+        const checkPlannedDoerTiers = async () => {
+            if (!tierRouting || !tierRouting.active) return;
+            const [scopeAll, parentIds, liveLeafIds] = await Promise.all([
+                bdListScoped(''), decomposedParentIds(), beadsScope.liveEvidenceLeafIds(),
+            ]);
+            const targets = new Set(targetIssues);
+            // The tier each bead runs at, by Develop's own lane/segment rule
+            // (a [test] bead rides its lane's tier).
+            const planned = plannedDoerTiers({
+                beads: scopeAll
+                    .filter((b) => b.status !== 'closed' && !parentIds.has(b.id) && !liveLeafIds.has(b.id))
+                    .filter((b) => targets.has(b.id) || !b.issue_type || b.issue_type === 'task'),
+                tierPolicy,
+                escalations: sprintState.tierEscalations,
+                normalizeTierToken,
+            });
+            const doerCheck = tierRouting.checkDoerTiers(planned);
+            if (doerCheck.unserved.length > 0) {
+                const message = formatDoerTierRefusal(doerCheck.unserved, tierRouting.doerServedSummary());
+                log(message);
+                throw new TierEligibilityError(message, { unserved: doerCheck.unserved });
+            }
+            for (const w of doerCheck.warnings) {
+                if (loggedDoerTierWarnings.has(w)) continue;
+                loggedDoerTierWarnings.add(w);
+                log(w);
+            }
+        };
 
         // =======================
         // 2. Execution Prep
@@ -4177,6 +4551,10 @@ async function runSprintCycle(context) {
         // Cycle Evaluation so a permanently-blocked bead is surfaced by the
         // stall-abort / final-verdict evidence rather than by this loop
         // silently `break`-ing out and being mistaken for success.
+        // Whether this cycle left nothing a doer could still work: no ready
+        // bead at all, or the Develop/Review loop ended with none open. Read
+        // by the in-cycle deploy retry below.
+        let nothingLeftToDevelop = readyBeads.length === 0;
         if (readyBeads.length === 0) {
             log('No ready beads to dispatch this cycle (may be blocked/in_progress work remaining) -- skipping Develop/Review loop for this cycle.');
         } else {
@@ -4218,6 +4596,11 @@ async function runSprintCycle(context) {
         const doerPool = getMembersForRole(ROLE_DOER);
 
         while (devRounds < 3) {
+            // Answers recorded while the previous round ran are applied (and
+            // pushed) now, inside a sync bracket, so the released bead is in
+            // this round's ready set instead of waiting for the next cycle.
+            await applyRecordedDecisionAnswers();
+
             // Same stable ordering and doer-dispatchability filter as
             // `readyBeads` above, and both must apply HERE too: this in-loop
             // list is the one that actually feeds the streak-assignment prompt
@@ -4348,6 +4731,7 @@ async function runSprintCycle(context) {
             // below reads: this round's per-streak attribution and the stable
             // (title, id) sort key that keeps Review's evidence command and
             // reviewer prompt free of doer-completion-order drift.
+            await checkPlannedDoerTiers();
             const { streakOutcomes, readyTitleById } = await runDevelopPhase({
                 phase, log, command, parallel, dispatchCtx,
                 cycle, validated, args, backlogMember,
@@ -4361,6 +4745,7 @@ async function runSprintCycle(context) {
                 normalizeTierToken,
                 kbQueryTerms,
                 tierPolicy,
+                tierRouting,
             });
             for (const o of streakOutcomes) {
                 for (const id of (o.beadIds || [])) workedOnBeadIds.add(id);
@@ -4415,6 +4800,7 @@ async function runSprintCycle(context) {
 
             if (stillOpen.length === 0) {
                 log('All beads processed this cycle -- cycle organically complete.');
+                nothingLeftToDevelop = true;
                 break;
             } else {
                 log(`System found ${stillOpen.length} beads still open/ready. Looping back to develop.`);
@@ -4446,41 +4832,18 @@ async function runSprintCycle(context) {
         const hasPlaybook = await probeFileExists('integ-test-playbook.md', getMemberForRole('integ-test-runner'));
 
         let deployedThisCycle = false;
-        if (deployProbe.failed) {
-            deployFailures.push({ cycle, notes: `deploy.md probe failed, deploy status unknown (fail closed): ${deployProbe.error}` });
-        }
-
-        // Deploy set aside for the run (a Permissions pre-step failure in an
-        // earlier cycle -- see DEPLOY SET-ASIDE in ./phases/deploy.mjs): never
-        // dispatch the deployer again; this cycle's deploy counts as failed.
-        const deploySetAside = sprintState.deploySetAside || null;
-        if (deployProbe.failed) {
-            log(`Skipping Deploy Phase C${cycle}: the deploy.md probe failed (${deployProbe.error}); counting this cycle's deploy as failed. Skipping Integration Test phase.`);
-        } else if (hasDeploy && deploySetAside) {
-            log(`Skipping Deploy Phase C${cycle}: ${formatDeploySetAsideNotes(deploySetAside)}. Skipping Integration Test phase.`);
-        } else if (hasDeploy) {
-            // The phase body lives in ./phases/deploy.mjs
-            // (apra-fleet-3swo.6.5), which receives its state explicitly
-            // instead of closing over runSprintCycle's locals. The
-            // `probeFileExists('deploy.md')` probe above and the `else` branch
-            // below stay here: the probe is what decides whether this phase
-            // runs at all, and the flag it produces is read much later by
-            // Cycle Evaluation. A failure is pushed onto `deployFailures` in
-            // place, exactly as the closure did; `deployedThisCycle` is the one
-            // value that is reassigned, so it comes back as a return value.
-            ({ deployedThisCycle } = await runDeployPhase({
-                phase, log, dispatchCtx,
-                cycle, sprintSelfIdLine,
-                getMemberForRole, ensureUnattendedAuto, ensureDeployPermissions,
-                sprintState,
-                deployFailures, deployedThisCycle,
-            }));
-        } else {
-            log('Skipping Deploy Phase (no deploy.md found, or the probe itself failed -- see prior log line)');
-        }
-        lastDeployFailure = latestDeployFailure({ hasDeploy, deployedThisCycle, cycle, deployFailures, deploySetAside });
-        if (!lastDeployFailure) deployBlockedCycles = 0;
-
+        // Teardown bookkeeping for this cycle (see the finally below).
+        const deployerMember = getMemberForRole('deployer');
+        let deployDispatchedThisCycle = false;
+        let deployRetriedThisCycle = false;
+        // The last deploy attempt got no report from the deployer (an outage, a
+        // timeout): no deploy result, so it neither retries here nor ends the sprint.
+        let deployUnreported = false;
+        let integRanThisCycle = false;
+        let teardownAfterLastDeploy = true;
+        // Whether the engine tears down after this cycle's deploy (the
+        // deployer's shell has a Teardown block): drives the role prompts.
+        let engineTeardownThisCycle = false;
         // apra-fleet-66u.2: declared here, OUTSIDE the `if (hasPlaybook &&
         // deployedThisCycle)` block below, so Cycle Evaluation's
         // verifyDispatchAttempts/verifyDispatchClosures tracking can see it
@@ -4494,6 +4857,97 @@ async function runSprintCycle(context) {
         // This cycle's per-verify-bead integ outcome (phases/integ-test.mjs),
         // null when Integration Test did not run.
         let integVerifyOutcome = null;
+        // Deploy + Integration Test run inside this try: its finally runs
+        // deploy.md's Teardown whenever a deploy was dispatched this cycle --
+        // after the test passed, failed or was skipped, and after a deploy
+        // that failed half way -- never between deploy and test.
+        try {
+        if (deployProbe.failed) {
+            deployFailures.push({ cycle, notes: `deploy.md probe failed, deploy status unknown (fail closed): ${deployProbe.error}` });
+        }
+
+        // Deploy set aside for the run (a Permissions pre-step failure in an
+        // earlier cycle -- see DEPLOY SET-ASIDE in ./phases/deploy.mjs): never
+        // dispatch the deployer again; this cycle's deploy counts as failed.
+        const deploySetAside = sprintState.deploySetAside || null;
+        if (deployProbe.failed) {
+            log(`Skipping Deploy Phase C${cycle}: the deploy.md probe failed (${deployProbe.error}); counting this cycle's deploy as failed. Skipping Integration Test phase.`);
+            recordDeploy(sprintState, cycle, { ok: false, blocked: true, notes: `the deploy.md probe failed (${deployProbe.error}); counted as failed` });
+        } else if (hasDeploy && deploySetAside) {
+            log(`Skipping Deploy Phase C${cycle}: ${formatDeploySetAsideNotes(deploySetAside)}. Skipping Integration Test phase.`);
+            recordDeploy(sprintState, cycle, { ok: false, blocked: true, notes: `set aside for the run: ${formatDeploySetAsideNotes(deploySetAside)}` });
+        } else if (hasDeploy) {
+            // The phase body lives in ./phases/deploy.mjs
+            // (apra-fleet-3swo.6.5), which receives its state explicitly
+            // instead of closing over runSprintCycle's locals. The
+            // `probeFileExists('deploy.md')` probe above and the `else` branch
+            // below stay here: the probe is what decides whether this phase
+            // runs at all, and the flag it produces is read much later by
+            // Cycle Evaluation. A failure is pushed onto `deployFailures` in
+            // place, exactly as the closure did; `deployedThisCycle` is the one
+            // value that is reassigned, so it comes back as a return value.
+            //
+            // Each attempt is preceded by teardownCtl.beforeDeploy: an
+            // instance record still there (an earlier teardown failed, or an
+            // earlier sprint crashed) is torn down first, and a teardown that
+            // fails again means this deploy is not started.
+            const runDeployAttempt = async () => {
+                const pre = await teardownCtl.beforeDeploy({ member: deployerMember, cycle });
+                for (const ev of pre.events) recordTeardown(sprintState, cycle, ev);
+                if (!pre.proceed) {
+                    deployFailures.push({ cycle, notes: pre.reason });
+                    recordDeploy(sprintState, cycle, { ok: false, notes: pre.reason, blocked: true });
+                    log(`Deploy C${cycle} NOT started: ${pre.reason} Skipping Integration Test phase.`);
+                    return false;
+                }
+                if (teardownBaseDeployAbsent && !teardownBaseAbsentWarned) {
+                    teardownBaseAbsentWarned = true;
+                    log(`[teardown] WARNING: deploy.md is not on the base branch origin/${validated.baseBranch}, so the engine runs no Teardown this sprint; instances this sprint's deploys start are left running. Merge deploy.md with a Teardown section to the base branch.`);
+                }
+                deployDispatchedThisCycle = true;
+                teardownAfterLastDeploy = false;
+                engineTeardownThisCycle = !!pre.engineTeardown;
+                ({ deployedThisCycle, unreported: deployUnreported } = await runDeployPhase({
+                    phase, log, dispatchCtx,
+                    cycle, sprintSelfIdLine,
+                    getMemberForRole, ensureUnattendedAuto, ensureDeployPermissions,
+                    sprintState,
+                    deployFailures, deployedThisCycle,
+                    engineTeardown: engineTeardownThisCycle,
+                }));
+                const failure = latestDeployFailure({ hasDeploy: true, deployedThisCycle, cycle, deployFailures });
+                recordDeploy(sprintState, cycle, { ok: deployedThisCycle, notes: failure ? failure.notes : null, unreported: deployUnreported });
+                return true;
+            };
+            const dispatched = await runDeployAttempt();
+            // A failed deploy with nothing left to develop: after a verified
+            // teardown, deploy (and test) once more in this same cycle instead
+            // of paying a whole new cycle for it. Never without a teardown that
+            // passed (the old instance would make the retry fail the same way),
+            // never for a deploy set aside for the run.
+            if (dispatched && shouldRetryDeployInCycle({
+                deployedThisCycle, nothingLeftToDevelop,
+                deploySetAside: sprintState.deploySetAside || null,
+                teardownRunnable: engineTeardownThisCycle,
+                unreported: deployUnreported,
+                stopped: runStopped(),
+            })) {
+                teardownAfterLastDeploy = true;
+                const td = await teardownCtl.afterDeploy({ member: deployerMember, cycle, when: 'after the failed deploy' });
+                if (td) recordTeardown(sprintState, cycle, td);
+                if (td && td.status === 'verified') {
+                    log(`Deploy C${cycle} failed with nothing left to develop; the teardown passed, so the deploy runs once more in this cycle.`);
+                    deployRetriedThisCycle = await runDeployAttempt();
+                } else {
+                    log(`Deploy C${cycle} failed with nothing left to develop; it is not retried in this cycle because the teardown did not pass.`);
+                }
+            }
+        } else {
+            log('Skipping Deploy Phase (no deploy.md found, or the probe itself failed -- see prior log line)');
+        }
+        lastDeployFailure = latestDeployFailure({ hasDeploy, deployedThisCycle, cycle, deployFailures, deploySetAside });
+        if (!lastDeployFailure) deployBlockedCycles = 0;
+
         if (hasPlaybook && deployedThisCycle && lastBuildFailing) {
             // The last review that ran reported the build/tests failing and no
             // later review has reported them passing: Integration Test is not
@@ -4502,6 +4956,7 @@ async function runSprintCycle(context) {
             // in integFailures so Final Review and the sprint report see it.
             log(formatRedBuildIntegSkipReason(cycle));
             integFailures.push(redBuildIntegSkipEntry(cycle));
+            recordInteg(sprintState, cycle, { ran: false, notes: 'skipped: the last review reported the build or tests failing' });
             redBuildIntegSkip = { cycle };
         } else if (hasPlaybook && deployedThisCycle) {
             redBuildIntegSkip = null;
@@ -4517,6 +4972,8 @@ async function runSprintCycle(context) {
             // the three genuinely reassigned values come back. The verify
             // bounce cap on the gap bugs it filed runs at Cycle Evaluation,
             // after the backlog D-pull (applyVerifyGapAccounting below).
+            const integFailuresBefore = integFailures.length;
+            integRanThisCycle = true;
             ({ verifySetForIntegTest, integTestRunnerDispatchCount, integTestRunnerSpend, integVerifyOutcome } = await runIntegTestPhase({
                 phase, log, dispatchCtx,
                 cycle, targetIssues, sprintSelfIdLine,
@@ -4533,12 +4990,40 @@ async function runSprintCycle(context) {
                     ...[...deferredVerifyIds].filter(([, v]) => isReopenGuardEntry(v)).map(([id]) => id),
                     ...[...reopenGuardDecisionIds].filter((id) => sprintState.doctorBlockedIds instanceof Map && sprintState.doctorBlockedIds.has(id)),
                 ]),
+                engineTeardown: engineTeardownThisCycle,
             }));
+            if (integVerifyOutcome && Array.isArray(integVerifyOutcome.bugsFiled)) integBugsByCycle.set(cycle, integVerifyOutcome.bugsFiled);
+            const newIntegFailure = integFailures.length > integFailuresBefore ? integFailures[integFailures.length - 1] : null;
+            recordInteg(sprintState, cycle, {
+                ran: true, ok: !newIntegFailure, inconclusive: !!(newIntegFailure && newIntegFailure.inconclusive),
+                notes: newIntegFailure ? newIntegFailure.notes : null,
+            });
         } else if (hasPlaybook && !deployedThisCycle) {
             log('Skipping Integration Test Phase (deploy did not succeed this cycle, or no deploy.md was present to attempt)');
+            recordInteg(sprintState, cycle, { ran: false, notes: 'skipped: no successful deploy this cycle' });
         } else {
             log('Skipping Integration Test Phase (no playbook found, or the probe itself failed -- see prior log line)');
+            recordInteg(sprintState, cycle, { ran: false, notes: 'skipped: no integ-test-playbook.md, or its probe failed' });
         }
+        } finally {
+            // Never after a stop: the deployer's or test runner's prompt may
+            // still be running then; main() runs the teardown once the
+            // sprint's prompts have ended.
+            if (deployDispatchedThisCycle && !teardownAfterLastDeploy && !runStopped()) {
+                try {
+                    teardownAfterLastDeploy = true;
+                    const when = !deployedThisCycle ? 'after the failed deploy' : integRanThisCycle ? 'after integration test' : 'after the deploy (no integration test ran)';
+                    const td = await teardownCtl.afterDeploy({ member: deployerMember, cycle, when, keepRecord: deployUnreported });
+                    if (td) recordTeardown(sprintState, cycle, td);
+                } catch (err) {
+                    log(`[teardown] WARNING: the teardown after this cycle's deploy could not run: ${err && err.message ? err.message : String(err)}`);
+                }
+            }
+        }
+        // The commits first seen on the branch this cycle, for the per-cycle
+        // record of the Final Review (one read-only git log on the reviewer's
+        // member, which pulled the branch for this cycle's review).
+        await recordCycleCommits(cycle);
 
         // =======================
         // 5. Cycle Evaluation: goal-priority exit + stall-abort
@@ -4571,6 +5056,7 @@ async function runSprintCycle(context) {
             const { gapParentIds } = await applyVerifyGapAccounting({
                 log, command, cycle, backlogMember,
                 bugsFiled: integVerifyOutcome.bugsFiled,
+                namedGaps: integVerifyOutcome.namedGaps,
                 verifySetIds: integVerifyOutcome.dispatchedIds,
                 verifyGapCounts, integFailures, deferredVerifyIds,
                 parseBdJson, VERIFY_GAP_LIMIT,
@@ -4783,6 +5269,20 @@ async function runSprintCycle(context) {
         if (cycleStall && cycleStall.carryOver) {
             carryOverExit = cycleStall.carryOver;
             log(`Cycle ${cycle}: ${formatCarryOverNotes(carryOverExit)} Exiting cycle loop to Finalization${carryOverExit.atGoalIds.length > 0 ? '; the sprint verdict will be FAIL' : ''}.`);
+            endGroup();
+            break;
+        }
+
+        // End rule (repeatedDeployFailureEnd): the deploy failed twice in
+        // this cycle with nothing left to develop -- end as not passed now,
+        // naming the deploy failure; Final Review's deploy-failure gate forces
+        // FAIL and the branch keeps its work.
+        const deployFailureEnd = repeatedDeployFailureEnd({
+            deployRetriedThisCycle, lastDeployFailure, nothingLeftToDevelop, unreported: deployUnreported,
+            developableOpenIds: openAtGoal.map((b) => b.id).filter((id) => !verifySetThisCycle.includes(id)),
+        });
+        if (deployFailureEnd) {
+            log(`Cycle ${cycle}: ending the sprint as not passed -- ${deployFailureEnd.reason} The work stays on its branch.`);
             endGroup();
             break;
         }
@@ -5146,6 +5646,18 @@ async function runSprintCycle(context) {
     // below must report the last cycle actually run.
     const finalCycleLabel = Math.min(cycle, effectiveMaxCycles);
 
+    // Sprint end, before Final Review: a deploy whose teardown has not run
+    // yet (normally none -- every cycle tears down after its test) is torn
+    // down now, so the result reaches the review, the PR body and the report.
+    try {
+        for (const ev of await teardownCtl.atEnd({ members: teardownMembers(), cycle: finalCycleLabel })) {
+            recordTeardown(sprintState, finalCycleLabel, ev);
+        }
+    } catch (err) {
+        if (runStopped()) throw err;
+        log(`[teardown] WARNING: the end-of-sprint teardown could not run: ${err && err.message ? err.message : String(err)}`);
+    }
+
     // =======================
     // 6. Finalization: the evidence-based final verdict drives the return value
     // =======================
@@ -5196,7 +5708,7 @@ async function runSprintCycle(context) {
     };
     const { finalVerdictResult, finalClosedCount, finalOpenAtGoalCount, finalDeferredAtGoalIds, verifyCarryOver } = await runFinalReviewPhase({
         phase, log, command, dispatchCtx,
-        args, validated, targetIssues, backlogMember, finalCycleLabel, sprintState,
+        args, validated, targetIssues, requirementsContent, backlogMember, finalCycleLabel, sprintState,
         gitSync,
         deployFailures, integFailures, rejectedNewTasks, verifyEverIds,
         lastDeployFailure,
@@ -5215,6 +5727,7 @@ async function runSprintCycle(context) {
         computeChildFloor, createChildBeadWithAllocatedId, sanitizePrText,
         reviewMergeBaseFor,
         reviewCatchUp,
+        publishState,
     });
 
     // =======================
@@ -5293,6 +5806,7 @@ async function runSprintCycle(context) {
         integTestRunnerSpend, integTestRunnerDispatchCount,
         finalVerdictResult, finalClosedCount, finalOpenAtGoalCount, finalDeferredAtGoalIds, regressionResult, regressionSkippedBy,
         dispatchToolCalls: sprintState.dispatchToolCalls,
+        tierRoutingDisabled: sprintState.tierRoutingDisabled || null,
         setAside: collectSetAsideEntries(sprintState),
         waited: collectWaitEntries(sprintState),
         kbWork,
@@ -5319,13 +5833,26 @@ async function runSprintCycle(context) {
     const lowerQualityBanner = logLowerQualityWarn(log, MEMBER_INIT_LOG_PREFIX, sprintState.memberInit, 'summary');
     const { pushed, prSkipped, beadsSyncFailure } = await runPublishPrPhase({
         lowerQualityBanner,
-        phase, log, command,
+        teardownWarnings: teardownCtl.publicWarnings(),
+        phase, log, command, publishState,
         args, validated, targetIssues, backlogMember, finalCycleLabel,
         gitSync, getMemberForRole,
         finalVerdictResult, costAnalysis,
         setAside: collectSetAsideEntries(sprintState),
         waited: collectWaitEntries(sprintState),
-        kbChanges: await kbChangesForPrBody(kbWork, log),
+        // Resolved by the phase after its branch push: that push can land a
+        // bible commit holding a restore, which must not read as withdrawn.
+        kbChanges: async () => {
+            if (kbWork && typeof kbWork.branchPublished === 'function') {
+                try { await kbWork.branchPublished(); } catch (err) { log(`[kb-work] WARN: settling restores after the branch push failed (non-fatal): ${err && err.message ? err.message : String(err)}`); }
+            }
+            return kbChangesForPrBody(kbWork, log);
+        },
+        reopenLog: sprintState.reopenLog,
+        kbUsage: buildKbUsageReport(sprintState.kbUsage, typeof kbWork.demotionVerdicts === 'function' ? kbWork.demotionVerdicts() : [],
+            { kbOff: validated.kb === 'off', dispatchToolCalls: sprintState.dispatchToolCalls,
+              harvest: typeof kbWork.harvestVerdicts === 'function' ? kbWork.harvestVerdicts() : undefined }),
+        kbHarvest: typeof kbWork.harvestWrites === 'function' ? kbWork.harvestWrites() : [],
     });
 
     // Final summary line: a skipped PR must not read as a clean success.
@@ -5337,6 +5864,14 @@ async function runSprintCycle(context) {
     }
 
     endGroup();
+
+    const teardownWarnings = teardownCtl.warnings();
+    for (const w of teardownWarnings) log(`[Sprint Summary] ${finalVerdictResult.verdict}, with a teardown warning: ${w}`);
+    const resultWarnings = [
+        ...(prSkipped ? [`${prSkipped.message} (reason: ${prSkipped.reason})`] : []),
+        ...(beadsSyncFailure ? [`${beadsSyncFailure.message} (reason: ${beadsSyncFailure.reason})`] : []),
+        ...teardownWarnings,
+    ];
 
     // The final verdict -- not a blanket, unconditional 'success' -- drives the
     // return value, so a downstream caller (CLI, CI, a human reading the run)
@@ -5377,7 +5912,6 @@ async function runSprintCycle(context) {
         ...(prSkipped ? {
             ...(finalVerdictResult.verdict === 'PASS' ? { status: 'success-with-warnings' } : {}),
             prSkipped,
-            warnings: [`${prSkipped.message} (reason: ${prSkipped.reason})`],
         } : {}),
         // Present only when beads changes still had not reached the shared
         // remote after the terminal retry ({ reason: 'beads-sync-failed',
@@ -5386,11 +5920,16 @@ async function runSprintCycle(context) {
         ...(beadsSyncFailure ? {
             ...(finalVerdictResult.verdict === 'PASS' ? { status: 'success-with-warnings' } : {}),
             beadsSyncFailure,
-            warnings: [
-                ...(prSkipped ? [`${prSkipped.message} (reason: ${prSkipped.reason})`] : []),
-                `${beadsSyncFailure.message} (reason: ${beadsSyncFailure.reason})`,
-            ],
         } : {}),
+        // Present only when a deploy.md Teardown ran and failed this sprint
+        // (./teardown.mjs): one line per failure, naming the member, the
+        // commands, the check and its output. Never a verdict change: a PASS
+        // ends 'success-with-warnings', like prSkipped.
+        ...(teardownWarnings.length > 0 ? {
+            ...(finalVerdictResult.verdict === 'PASS' ? { status: 'success-with-warnings' } : {}),
+            teardownWarnings,
+        } : {}),
+        ...(resultWarnings.length > 0 ? { warnings: resultWarnings } : {}),
     };
 }
 
@@ -5414,6 +5953,19 @@ async function runSprintCycle(context) {
 // A non-terminal error (isTerminalSprintFailure() === false: CancelledError
 // from a cooperative /stop, or an untyped Error/TypeError -- a real bug) is
 // re-thrown immediately with no finalizeAbort()/history-record side effects.
+/**
+ * Marks an error thrown before the sprint started work (argument validation,
+ * lock, preflight, member/beads set-up, the launch beads-health gate) so the
+ * CLI can exit at once instead of lingering for its failure grace window.
+ * Best-effort: a frozen or non-object error is left unmarked.
+ */
+export function markInitFailure(err) {
+    if (err && typeof err === 'object') {
+        try { err.sprintInitFailure = true; } catch { /* unmarkable: keeps the grace window */ }
+    }
+    return err;
+}
+
 export async function main(context) {
     const { command, log = () => {}, publishState, phase: rawPhase, args } = context;
 
@@ -5424,8 +5976,14 @@ export async function main(context) {
     // the same shared git branch/beads DB. validateArgs() is pure, so
     // running it here ahead of runSprintCycle()'s own call changes nothing
     // for invalid args except failing one call frame higher.
-    const validatedForLock = validateArgs(args);
-    const sprintLock = acquireSprintLock({ branch: validatedForLock.branch, members: validatedForLock.members });
+    let validatedForLock;
+    let sprintLock;
+    try {
+        validatedForLock = validateArgs(args);
+        sprintLock = acquireSprintLock({ branch: validatedForLock.branch, members: validatedForLock.members });
+    } catch (err) {
+        throw markInitFailure(err);
+    }
 
     // apra-fleet-5d5.1: the SAME reactive git/dolt credential self-heal
     // callback runSprintCycle wires into every withGitSync bracket (see its
@@ -5461,9 +6019,59 @@ export async function main(context) {
         kbWorkOf: () => runContext.kbWork,
     });
 
+    // A stop ends the sprint's own prompts once the run has unwound: it starts
+    // no other one then, and the engine has not yet persisted the final state,
+    // so the result is in it.
+    const settleStop = (err) => settleStoppedRun({
+        err,
+        stopSignal: typeof context.stopSignal === 'function' ? context.stopSignal() : undefined,
+        endPrompts: args && args.endPrompts,
+        publishState,
+        log,
+    });
+
+    // deploy.md's Teardown for a deploy whose teardown has not run yet (a
+    // typed abort or a stop between a deploy and its teardown), once the
+    // sprint's own prompts have ended and BEFORE the end is written. After a
+    // stop agent()/command() reject, so the controller runs it through the
+    // fleet client directly, within STOP_TEARDOWN_MS. Never throws.
+    const endTeardown = async (stopResult = null) => {
+        const ctl = runContext.teardownCtl;
+        if (!ctl) return;
+        const stopped = typeof context.stopSignal === 'function' && context.stopSignal() && context.stopSignal().aborted;
+        const deadline = stopped ? Date.now() + STOP_TEARDOWN_MS : null;
+        let timer = null;
+        try {
+            const run = ctl.atEnd({
+                members: sprintPromptMembers(validatedForLock.members, validatedForLock.roleMap),
+                // A member whose prompt could not be shown to have ended may
+                // still start an instance: its record is kept after the teardown.
+                keepRecords: new Set(stopResult && Array.isArray(stopResult.notEnded) ? stopResult.notEnded : []),
+                deadline,
+                when: stopped ? 'sprint stop' : 'sprint end',
+            });
+            // After a stop the end never waits past STOP_TEARDOWN_MS, whatever
+            // a member call does (the stop budget, sprint-stop.mjs).
+            await (deadline === null ? run : Promise.race([run, new Promise((resolve) => {
+                timer = setTimeout(() => {
+                    log(`[teardown] WARNING: the end-of-sprint teardown did not finish within ${STOP_TEARDOWN_MS / 1000} s of the stop; the end is reported without it.`);
+                    resolve();
+                }, Math.max(0, deadline - Date.now()) + 1000);
+            })]));
+        } catch (tdErr) {
+            log(`[teardown] WARNING: the end-of-sprint teardown could not run: ${tdErr && tdErr.message ? tdErr.message : String(tdErr)}`);
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    };
+
     try {
-        return await runSprintCycle(runContext);
+        const result = await runSprintCycle(runContext);
+        await endTeardown(await settleStop());
+        return result;
     } catch (err) {
+        if (!runContext.sprintWorkStarted) markInitFailure(err);
+        await endTeardown(await settleStop(err));
         // An aborted sprint commits nothing further to the KB bible: its
         // queued confirmations are not flushed.
         if (runContext.kbWork && typeof runContext.kbWork.seal === 'function') {
@@ -5523,6 +6131,10 @@ export async function main(context) {
                     // one's) committed travel with the branch: the
                     // [ABORTED] body must list them.
                     kbChanges: await kbChangesForPrBody(runContext.kbWork, log),
+                    reopenLog: runContext.reopenLog,
+                    // The launch's human-readable name, for the [ABORTED]
+                    // title (same shape as the PASS/FAIL title).
+                    sprintName: validatedForLock && validatedForLock.sprintName,
                 });
             } catch (finalizeErr) {
                 log(

@@ -56,7 +56,7 @@ describe.skipIf(process.platform !== 'win32')('LocalStrategy: process-tree kill 
       }
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
-  }, 10000);
+  });
 
   it('kills a detached grandchild process after the inactivity timeout fires, not just the shell wrapper', async () => {
     const member = makeTestLocalAgent({ workFolder: tmpDir });
@@ -93,5 +93,5 @@ describe.skipIf(process.platform !== 'win32')('LocalStrategy: process-tree kill 
     const sizeLater = fs.existsSync(heartbeatPath) ? fs.statSync(heartbeatPath).size : 0;
 
     expect(sizeLater).toBe(sizeAfterKill);
-  }, 15000);
+  });
 });

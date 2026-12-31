@@ -30,7 +30,7 @@ import {
 import { findSentinel } from './helpers/sentinel-scan.js';
 import {
   MEMBER_SECRET_HEADER, getOrCreateMemberAccessSecret, memberAccessSecretMatches, memberAccessSecretPath,
-  readMemberAccessSecret,
+  readMemberAccessSecret, secretsEqual,
 } from '../src/services/member-access-secret.js';
 import { sessionMcpConfigContent, writeSessionMcpConfig } from '../src/services/session-mcp-config.js';
 import { ClaudeProvider } from '../src/providers/claude.js';
@@ -111,6 +111,14 @@ describe('the secret file', () => {
     expect(memberAccessSecretMatches(SECRET.slice(1), SECRET)).toBe(false);
     expect(memberAccessSecretMatches(SECRET, null)).toBe(false);
     expect(memberAccessSecretMatches([SECRET], SECRET)).toBe(false);
+  });
+
+  it('secretsEqual is exact and does not throw on a length mismatch', () => {
+    expect(secretsEqual(SECRET, SECRET)).toBe(true);
+    expect(secretsEqual('f'.repeat(64), SECRET)).toBe(false);
+    expect(secretsEqual(SECRET.slice(1), SECRET)).toBe(false);
+    expect(secretsEqual(`${SECRET} `, SECRET)).toBe(false);
+    expect(secretsEqual('', SECRET)).toBe(false);
   });
 });
 

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { describeErrorCause, redactFreeText } from '../utils/describe-error-cause.js';
 
 const GITHUB_API = 'https://api.github.com';
 
@@ -30,11 +31,24 @@ export function createAppJWT(appId: string, privateKey: string): string {
 }
 
 async function githubGet(path: string, jwt: string): Promise<{ ok: boolean; status: number; data: any }> {
-  const res = await fetch(`${GITHUB_API}${path}`, {
-    headers: { Authorization: `Bearer ${jwt}`, Accept: 'application/vnd.github+json' },
-  });
-  const data = await res.json();
-  return { ok: res.ok, status: res.status, data };
+  try {
+    const res = await fetch(`${GITHUB_API}${path}`, {
+      headers: { Authorization: `Bearer ${jwt}`, Accept: 'application/vnd.github+json' },
+    });
+    const data = await res.json();
+    return { ok: res.ok, status: res.status, data };
+  } catch (err: any) {
+    throw new Error(
+      `GitHub request failed: ${redactFreeText(String(err?.message ?? err), [jwt])}${describeErrorCause(err, [jwt])}`,
+    );
+  }
+}
+
+/** The default branch of `owner/name`, asked with the App itself. Throws when it does not answer. */
+export async function readDefaultBranch(appId: string, privateKey: string, installationId: number, repo: string): Promise<string | null> {
+  const { token } = await mintGitToken(appId, privateKey, installationId, [repo], { metadata: 'read' });
+  const r = await githubGet(`/repos/${repo}`, token);
+  return r.ok && typeof r.data?.default_branch === 'string' && r.data.default_branch ? r.data.default_branch : null;
 }
 
 /**
@@ -88,6 +102,11 @@ export function mapAccessLevel(level: string): Record<string, string> {
   // a GitHub App to create or update workflow ... without workflows
   // permission", regardless of git_access level.
   //
+  // 'vulnerability_alerts' (Dependabot alerts) and 'security_events' (code
+  // scanning alerts) are fine-grained App permissions too; same constraint as
+  // above: the App must hold BOTH or the mint 422s. Granted on 'security' and
+  // 'full' only. Secret scanning is deliberately not requested by any level.
+  //
   // 'actions' on 'push+pr' lets the agent re-run failed CI jobs
   // (gh run rerun --failed) on its own PRs.
   const levels: Record<string, Record<string, string>> = {
@@ -96,7 +115,9 @@ export function mapAccessLevel(level: string): Record<string, string> {
     'push+pr': { contents: 'write', pull_requests: 'write', metadata: 'read', workflows: 'write', actions: 'write' },
     admin: { contents: 'write', administration: 'write', actions: 'write', metadata: 'read', workflows: 'write' },
     issues: { issues: 'write', pull_requests: 'write', discussions: 'write', metadata: 'read' },
-    full: { contents: 'write', administration: 'write', issues: 'write', pull_requests: 'write', actions: 'write', discussions: 'write', metadata: 'read', workflows: 'write' },
+    review: { contents: 'read', pull_requests: 'write', issues: 'write', checks: 'write', metadata: 'read' },
+    security: { vulnerability_alerts: 'write', security_events: 'write', metadata: 'read' },
+    full: { contents: 'write', administration: 'write', issues: 'write', pull_requests: 'write', actions: 'write', discussions: 'write', metadata: 'read', workflows: 'write', vulnerability_alerts: 'write', security_events: 'write' },
   };
   return levels[level] ?? levels.read;
 }
@@ -125,17 +146,26 @@ export async function mintGitToken(
     body.repositories = repoNames;
   }
 
-  const res = await fetch(`${GITHUB_API}/app/installations/${installationId}/access_tokens`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${jwt}`,
-      Accept: 'application/vnd.github+json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
-
-  const data = await res.json();
+  let res: Response;
+  let data: any;
+  try {
+    res = await fetch(`${GITHUB_API}/app/installations/${installationId}/access_tokens`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${jwt}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+    data = await res.json();
+  } catch (err: any) {
+    // Node's fetch hides the real reason (ECONNRESET, ENOTFOUND, cert...) in err.cause.
+    const secrets = [jwt, privateKey];
+    throw new Error(
+      `Token mint request failed: ${redactFreeText(String(err?.message ?? err), secrets)}${describeErrorCause(err, secrets)}`,
+    );
+  }
   if (!res.ok) {
     // GitHub returns 422 (not 403) when the installation token request asks
     // for a permission the App's own permission set doesn't grant -- e.g.
@@ -154,7 +184,10 @@ export async function mintGitToken(
         `then accept the resulting installation permission-update request, before this operation can succeed.`,
       );
     }
-    throw new Error(`Token mint failed (${res.status}): ${data?.message ?? 'unknown error'}`);
+    const clock = res.status === 401 && /exp|iat|clock|time/i.test(String(data?.message ?? ''))
+      ? ' Hint: the JWT expiry/issued-at was rejected; check the host clock is in sync (NTP).'
+      : '';
+    throw new Error(`Token mint failed (${res.status}): ${data?.message ?? 'unknown error'}${clock}`);
   }
 
   return { token: data.token, expiresAt: data.expires_at };

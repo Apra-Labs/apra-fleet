@@ -137,8 +137,10 @@ specifying `model_tiers`):
 - `premium`: `opencode/nemotron-3-ultra-free` -- best agentic coding, no auth required
 
 All three defaults are zero-setup: no API key, no subscription, no local GPU needed.
-Override any tier via `update_member model_tiers: { premium: "google/gemini-2.5-pro" }`
-once you have Google auth configured (see Option B above).
+To change a tier, pass the full map with `update_member model_tiers: { cheap: ..., standard: ...,
+premium: "google/gemini-2.5-pro" }` once you have Google auth configured (see Option B above).
+The map replaces the stored one, and the tiers you list are the tiers the member serves:
+`{ premium: ... }` alone makes it a premium-only member.
 
 **Rate limits:** Free models are rate-limited per IP (typically 20-50 requests/day).
 Fine for testing; for production use, subscribe to OpenCode Go ($10/month) to unlock

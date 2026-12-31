@@ -22,6 +22,12 @@
 // so a wording change made in one copy could silently desynchronize the
 // other file's contract while leaving both suites green. This module is the
 // single source of truth those two copies now both import.
+//
+// Neither gate spawns nested suites any more (re-running the mock-sprint or
+// golden-transcript suites nested duplicated the package glob's direct run;
+// test/nested-mock-sprint-run-census.test.mjs now forbids it). The helper stays
+// because other nested-spawn callers (e.g. nested-runner-late-exit.test.mjs)
+// still use it, and both gates keep its unit cases.
 // =============================================================================
 
 /** Length cap on how much of a failing child's stdout/stderr is quoted into

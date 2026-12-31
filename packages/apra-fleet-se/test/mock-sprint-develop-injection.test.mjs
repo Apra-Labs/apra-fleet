@@ -4,12 +4,16 @@ import { runCmd, runDevelopLoopScenario, withScenarioMarkers } from './helpers/m
 import { getSeCommands } from '../fleet-sprint/se-os-commands.mjs';
 import { SPRINT_ANALYSIS_EXCLUDE_PATTERN } from '../fleet-sprint/phases/harvest.mjs';
 import { VCS_PAYLOAD_SUBDIR } from '../fleet-sprint/vcs-payload.mjs';
+import { BEADS_RECOMPUTE_BLOCKED_MARKER } from '../fleet-sprint/beads-identity-check.mjs';
 
 const check = (cond, msg) => assert.ok(cond, msg);
 const HARVEST_GIT_EXCLUDE = getSeCommands({ os: 'linux', shell: 'bash' }).ensureGitExcluded(SPRINT_ANALYSIS_EXCLUDE_PATTERN);
 // The engine's git-exclude of the VCS request-body staging directory
 // (vcs-payload.mjs): a constant engine script, no sprint-derived text.
 const VCS_PAYLOAD_GIT_EXCLUDE = getSeCommands({ os: 'linux', shell: '' }).ensureGitExcluded(`${VCS_PAYLOAD_SUBDIR}/`);
+// The one-time is_blocked repair's git-exclude of its marker (ensureBlockedRecomputed):
+// a constant engine script, no sprint-derived text.
+const RECOMPUTE_MARKER_GIT_EXCLUDE = getSeCommands({ os: 'linux', shell: '' }).ensureGitExcluded(BEADS_RECOMPUTE_BLOCKED_MARKER);
 
 // =============================================================================
 // apra-fleet-unw2.3 (N3): reviewer-authored newTasks containing shell-
@@ -83,6 +87,7 @@ test('mock sprint: malicious reviewer newTasks are rejected without aborting the
             // pattern, no sprint-derived text) is the one exact exemption.
             if (cmd === HARVEST_GIT_EXCLUDE) continue;
             if (cmd === VCS_PAYLOAD_GIT_EXCLUDE) continue;
+            if (cmd === RECOMPUTE_MARKER_GIT_EXCLUDE) continue;
             for (const snippet of DANGEROUS_SNIPPETS) {
                 check(
                     !cmd.includes(snippet),

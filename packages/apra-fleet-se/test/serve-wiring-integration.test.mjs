@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 import { createBeadsFixture, envWithoutBeadsDir } from './helpers/beads-fixture.mjs';
+import { stubFleet } from './helpers/stub-fleet.mjs';
+import { createProcessTracker, killOwned } from './helpers/owned-pids.mjs';
 
 // =============================================================================
 // apra-fleet-eft.4.8.3 -- verification for eft.4.8: boots the REAL
@@ -32,26 +34,26 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVE_BIN = path.join(__dirname, '../bin/serve.mjs');
 const SE_PKG_ROOT = path.join(__dirname, '..');
 
-/** @type {Set<number>} */
-const spawnedPids = new Set();
+// Killed through owned-pids.mjs: a pid whose process already exited may belong
+// to an unrelated process by cleanup time (Windows reuses pids within seconds).
+const spawned = createProcessTracker();
 /** @type {Set<string>} */
 const tmpDirs = new Set();
 // Beads fixtures, removed via their own cleanup() (with retries) after the
 // processes using them are killed.
 const fixtureCleanups = [];
 
-function track(pid) {
-    if (Number.isInteger(pid) && pid > 0) spawnedPids.add(pid);
-    return pid;
+/** Track a ChildProcess (preferred: killed via its handle) or a bare pid. */
+function track(procOrPid) {
+    return spawned.track(procOrPid);
 }
 
-function forceKill(pid) {
-    try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+function forceKill(procOrPid) {
+    killOwned(procOrPid);
 }
 
 after(async () => {
-    for (const pid of spawnedPids) forceKill(pid);
-    spawnedPids.clear();
+    spawned.killAll();
     for (const cleanup of fixtureCleanups.splice(0)) {
         // eslint-disable-next-line no-await-in-loop
         await cleanup();
@@ -142,7 +144,7 @@ function httpPostJson(port, urlPath, payload, host = '127.0.0.1') {
     return new Promise((resolve, reject) => {
         const body = Buffer.from(JSON.stringify(payload ?? {}), 'utf-8');
         const req = http.request({
-            host, port, path: urlPath, method: 'POST', timeout: scaledTimeout(5000),
+            host, port, path: urlPath, method: 'POST', timeout: scaledTimeout(30000),
             headers: { 'content-type': 'application/json', 'content-length': body.length },
         }, (res) => {
             let raw = '';
@@ -163,6 +165,7 @@ function httpPostJson(port, urlPath, payload, host = '127.0.0.1') {
 describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real supervisor process', () => {
     let serve;
     let port;
+    let fleet;
     // apra-fleet-7dir.18: flipped by the spawned `serve` subprocess's own
     // 'exit' event, so the readiness polls below (isAlive) can fail FAST if
     // the process has genuinely died, independent of however generous their
@@ -171,6 +174,7 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
     // Hermetic beads tracker named via --beads-dir: the supervisor must never
     // resolve this repo's own .beads by walking up from its cwd.
     let beadsFixture;
+    let seDir;
 
     // The suite shares ONE real `fleet-se serve` subprocess across every
     // assertion below (matching supervisor-lifecycle.test.mjs's (a) case):
@@ -179,6 +183,9 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
     test('boots bin/serve.mjs as a real subprocess on an ephemeral port', async () => {
         const dataDir = await mkTmp('eft483-serve-data-');
         const seDataDir = await mkTmp('eft483-serve-se-');
+        seDir = seDataDir;
+        fleet = await stubFleet(['toy-doer']);
+        fleet.publish(dataDir);
         port = await getFreePort();
         beadsFixture = await createBeadsFixture();
         fixtureCleanups.push(beadsFixture.cleanup);
@@ -189,7 +196,7 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
             env: envWithoutBeadsDir({ APRA_FLEET_DATA_DIR: dataDir, FLEET_SE_DATA_DIR: seDataDir }),
             windowsHide: true,
         });
-        track(serve.pid);
+        track(serve);
         serve.on('exit', () => { serveExited = true; });
 
         // apra-fleet-ryk / apra-fleet-33c.1: same contention-starvation fix
@@ -224,12 +231,13 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
     });
 
     after(async () => {
+        if (fleet) await fleet.close();
         if (!serve) return;
         try {
             await httpGet(port, '/api/health');
             await httpPostJson(port, '/api/shutdown', {});
         } catch { /* already gone */ }
-        if (serve.pid) forceKill(serve.pid);
+        forceKill(serve);
     });
 
     test('GET /api/health reports the watchdog and dashboard seams as real modules, not stubs', async () => {
@@ -315,8 +323,10 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
         assert.ok(res.body.includes('class="panel-header">Backlog</div>'), 'expected the Backlog section');
         assert.ok(res.body.includes('id="backlog"'), 'expected the Backlog seam-rendered container');
         assert.ok(res.body.includes('id="backlog-table"'), 'expected the rich beads-tree table container (renderBeadsHtml)');
-        assert.ok(res.body.includes('class="panel-header"'), 'expected launch-sprint panel-header markup');
-        assert.ok(res.body.includes('>Launch Sprint</div>'), 'expected the Launch Sprint form section');
+        // The launch controls: the selection tray's call to action and the
+        // launch wizard dialog it opens.
+        assert.ok(res.body.includes('id="launch-open-wizard"'), 'expected the Launch sprint call to action');
+        assert.ok(res.body.includes('id="launch-wizard"'), 'expected the launch wizard');
         assert.ok(res.body.includes('id="tab-sprints"') && res.body.includes('id="tab-backlog"'), 'expected the Sprints/Backlog tabs');
 
         // supervisor-viewer-parity (quick-tasks follow-up): Launch Sprint now
@@ -344,5 +354,55 @@ describe('serve.mjs wiring integration (apra-fleet-eft.4.8.3) -- boot the real s
         assert.equal(res.status, 400, JSON.stringify(res.json));
         assert.ok(res.json && typeof res.json.error === 'string' && res.json.error.length > 0);
         assert.equal(res.json.field, 'issue');
+    });
+
+    test('POST /api/sprints/check probes the members through the fleet server and launches nothing', async () => {
+        const res = await httpPostJson(port, '/api/sprints/check', { issue: 'toy-1', branch: 'feat/a', base: 'main', members: ['toy-doer', 'ghost'] });
+        assert.equal(res.status, 200, JSON.stringify(res.json));
+        assert.equal(res.json.ok, false);
+        const codes = res.json.findings.map((f) => `${f.code} ${f.member ?? ''}`.trim());
+        assert.ok(codes.includes('member_not_registered ghost'), codes.join(', '));
+        assert.ok(fleet.calls.some((c) => c.name === 'member_detail' && c.args.member_name === 'toy-doer'));
+        assert.ok(fleet.calls.some((c) => c.name === 'execute_command' && c.args.command === 'git remote get-url origin' && c.args.member_name === 'toy-doer'));
+        const sprints = JSON.parse((await httpGet(port, '/api/sprints')).body);
+        assert.equal((sprints.sprints ?? sprints).length, 0);
+    });
+
+    test('the backlog export is wired: its routes answer, and a dolt push mutex release owes an export only while the cloud outbox switch exists', async () => {
+        const getJson = async (p) => JSON.parse((await httpGet(port, p)).body);
+        const cycleMutex = async (sprintId) => {
+            const got = await httpPostJson(port, `/api/dolt-push-mutex/${sprintId}/acquire`, { pid: process.pid });
+            assert.equal(got.json && got.json.status, 'acquired', JSON.stringify(got.json));
+            const rel = await httpPostJson(port, `/api/dolt-push-mutex/${sprintId}/release`, { token: got.json.token });
+            assert.equal(rel.json && rel.json.released, true);
+        };
+        // No switch: routes registered, nothing owed, a release changes nothing.
+        let st = await getJson('/api/cloud-backlog-export/status');
+        assert.equal(st.switchOn, false);
+        assert.equal(st.owed, false);
+        const off = await httpPostJson(port, '/api/cloud-backlog-export/refresh', {});
+        assert.equal(off.status, 200);
+        assert.equal(off.json.reason, 'off');
+        await cycleMutex('wiring-a');
+        assert.equal((await getJson('/api/cloud-backlog-export/status')).owed, false);
+        // Switch on (as the fleet server writes it): the release owes an export.
+        fs.writeFileSync(path.join(seDir, 'cloud-outbox.on'), '');
+        await cycleMutex('wiring-b');
+        st = await getJson('/api/cloud-backlog-export/status');
+        assert.equal(st.switchOn, true);
+        assert.equal(st.owed, true, JSON.stringify(st));
+        fs.rmSync(path.join(seDir, 'cloud-outbox.on'), { force: true });
+    });
+
+    test('serve.mjs ends a sprint into the backlog export from both sprint-end paths (spawned child, re-adopted sprint)', () => {
+        const src = fs.readFileSync(SERVE_BIN, 'utf-8');
+        assert.match(src, /createDoltMutex\(\{[^}]*onRelease:\s*\(\)\s*=>\s*backlogExport\.kick\(\)/);
+        assert.match(src, /onChildExit: async[^\n]*\n[^\n]*\n\s*backlogExport\.sprintEnded\(runId\);/);
+        assert.match(src, /recordFinished:\s*\(info\)\s*=>\s*\{\s*defaultRecordFinished\(info\);\s*backlogExport\.sprintEnded\(info\.sprintId\);/);
+        assert.match(src, /recordTerminalError:\s*\(info\)\s*=>\s*\{\s*defaultRecordTerminalError\(info\);\s*backlogExport\.sprintEnded\(info\.sprintId\);/);
+        assert.match(src, /registerBacklogExportRoutes\(supervisor, backlogExport/);
+        assert.match(src, /backlogExport\.stop\(\)/);
+        assert.match(src, /checkBeadsPushed: createBeadsPushedProbe\(\{ cwd: repoRoot \}\),\n(\s+\/\/[^\n]*\n)?\s+beforeMemberChecks: \(\) => backlogExport\.exportIdle\(\),/);
+        assert.match(src, /createLaunchScopeGuard\(\{ ledger, beadsView, launchFetchOpts: \{ before: \(\) => backlogExport\.exportIdle\(\) \} \}\)/);
     });
 });

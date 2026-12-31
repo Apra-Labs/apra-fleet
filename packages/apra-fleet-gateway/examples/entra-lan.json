@@ -1,0 +1,15 @@
+{
+  "$comment": "Microsoft Entra ID sign-in on a LAN, behind a TLS-terminating reverse proxy that forwards https://<gateway-host>/ to this machine's port 8790. Replace every <placeholder>.",
+  "supervisor": { "url": "http://127.0.0.1:8787" },
+  "gateway": {
+    "keyDir": "keys",
+    "publicOrigin": "https://<gateway-host>"
+  },
+  "identity": {
+    "preset": "entra",
+    "tenantId": "<tenant-id>",
+    "apiAppId": "<api-app-id>",
+    "clientId": "<spa-app-id>"
+  },
+  "transport": { "type": "listen", "host": "127.0.0.1", "port": 8790 }
+}

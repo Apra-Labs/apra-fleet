@@ -132,8 +132,8 @@ describe('apra-fleet-7h6n.8: supervisor-dashboard/backlog mocked fixtures spawn 
             );
 
             // No absolute wall-clock threshold is asserted here (apra-fleet-3swo.36.3.1):
-            // under full-suite contention (e.g. the Phase 3 nested-test gate
-            // running concurrently) this nested `node --test` child has been
+            // under full-suite contention (e.g. other heavy files running
+            // concurrently) this nested `node --test` child has been
             // observed taking up to ~6.9s even on a passing, non-live-spawn
             // run, leaving no headroom for a stable absolute budget. The
             // property this test exists to defend -- no fixture spawns a live

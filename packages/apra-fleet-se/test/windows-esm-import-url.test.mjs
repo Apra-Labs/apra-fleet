@@ -18,8 +18,8 @@ const SELF_BASENAME = path.basename(__filename);
 // import() works on POSIX but throws on win32 (ERR_UNSUPPORTED_ESM_URL_SCHEME,
 // received protocol 'c:') because Node parses the path's drive letter as a
 // URL scheme. The sibling impl task (apra-fleet-3swo.36.1) fixed the six
-// call sites this reproduced on -- phase0-seams-facade.test.mjs (140, 147,
-// 156) and phase1-leaf-facade-completeness.test.mjs (236, 242, 258) -- by
+// call sites this reproduced on -- three each in phase0-seams-facade.test.mjs
+// and phase1-leaf-facade-completeness.test.mjs (their falsification tests) -- by
 // wrapping the sandbox path in pathToFileURL(...).href before every dynamic
 // import(). This test locks that invariant in so it cannot silently
 // regress from any OTHER test file, and so a reintroduced raw-path call

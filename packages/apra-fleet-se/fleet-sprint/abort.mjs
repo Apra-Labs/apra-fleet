@@ -32,7 +32,7 @@ import {
 import { ApraFleet } from '@apralabs/apra-fleet-client';
 import { resolveProvider, capabilities as vcsCapabilities } from './vcs-module.mjs';
 import { raiseVcsPrForMember, PR_SKIPPED_NO_MCP_CLIENT } from './vcs-auth.mjs';
-import { buildSprintPrBody, buildKbChangesSection, sprintPrTitleFor, SECTION_PRIORITY } from './pr-body.mjs';
+import { buildSprintPrBody, buildKbChangesSection, buildReopenedSection, buildSprintPrTitle, sprintPrTitleFor, SECTION_PRIORITY } from './pr-body.mjs';
 import {
     findDoltDivergedCause, runGitStep, sanitizePrText, stageCommandBodyMemberSide, SAFE_TEXT_RE,
 } from './runner.js';
@@ -69,7 +69,9 @@ export async function persistNewTaskBestEffort({ createFn, command, member, pare
 }
 
 const SAFE_DESCRIPTION_RE = /^[\t\n\r\x20-\x7E]+$/;
-const SAFE_PRIORITY_RE = /^P[0-4]$/;
+// The filed form is `P0`..`P4`. A lower-case p, a missing P and surrounding
+// spaces are harmless variants of it; anything else is ambiguous and rejected.
+const PRIORITY_RE = /^\s*p?([0-4])\s*$/i;
 
 // Unicode arrow code points the newTask sanitisers recognise (kept as \u
 // escapes so this source stays ASCII-only):
@@ -104,7 +106,40 @@ const DESCRIPTION_SUBSTITUTIONS = [
     [/\u2265/g, '>='], // greater-than or equal (\u2265)
     [/\u2264/g, '<='], // less-than or equal (\u2264)
     [/\u2260/g, '!='], // not equal (\u2260)
+    [/\u00d7/g, 'x'], // multiplication sign (\u00d7), e.g. a close button drawn as it
+    [/\u00f7/g, '/'], // division sign (\u00f7)
+    [/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, ' '], // non-breaking and other Unicode spaces
+    [/[\u200b-\u200d\u2060\ufeff]/g, ''], // zero-width spaces/joiners, BOM
+    [/[\u2022\u25cf\u25aa\u2023\u2043]/g, '*'], // bullets
+    [/\u00b7/g, '.'], // middle dot (\u00b7)
+    [/[\u2032\u2035]/g, "'"], // prime, reversed prime
+    [/[\u2033\u2036]/g, '"'], // double prime, reversed double prime
+    [/[\u201a\u201b]/g, "'"], // low-9 / reversed-9 single quotes
+    [/[\u201e\u201f]/g, '"'], // low-9 / reversed-9 double quotes
+    [/[\u2010\u2011\u2012\u2212]/g, '-'], // hyphen, non-breaking hyphen, figure dash, minus sign
 ];
+
+/**
+ * Last step of sanitizeNewTaskDescription(): after the fixed table, fold
+ * Latin accents to their base letter (NFKD, then drop the combining marks:
+ * `caf\u00e9` -> `cafe`) and write every character that is still outside
+ * printable ASCII as a `\uXXXX` escape (UTF-16 code units, so an emoji becomes
+ * its surrogate pair). The description travels through `bd create
+ * --body-file` and is never shell-interpolated, so the escape is safe and
+ * loses nothing; it replaces the old behaviour of rejecting the whole finding
+ * over a single character.
+ * @param {string} text
+ * @returns {string}
+ */
+function escapeResidualNonAscii(text) {
+    return text
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(
+            /[^\t\n\r\x20-\x7E]/g,
+            (ch) => `\\u${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`,
+        );
+}
 
 /**
  * Fixed substitution table for newTask TITLES. Title must pass SAFE_TEXT_RE,
@@ -160,15 +195,17 @@ function applySubstitutions(text, table) {
  * newTask descriptions -- em/en dashes, curly quotes, ellipsis, Unicode
  * arrows and comparison signs -- to ASCII equivalents before
  * SAFE_DESCRIPTION_RE validation, so a description is not rejected wholesale
- * over characters that lose no meaning when normalized. This is a FIXED
- * substitution table (DESCRIPTION_SUBSTITUTIONS), not a general Unicode
- * stripper: anything still outside the allowlist afterwards is still a hard
- * rejection. See sanitizeNewTaskTitle() below for title's own, stricter table.
+ * over characters that lose no meaning when normalized. The FIXED
+ * substitution table (DESCRIPTION_SUBSTITUTIONS) runs first; whatever is
+ * still non-ASCII afterwards is accent-folded or escaped as `\uXXXX` by
+ * escapeResidualNonAscii(), so a non-empty description always passes. See
+ * sanitizeNewTaskTitle() below for title's own, stricter table (titles are
+ * shell-interpolated, so they are NOT escaped this way).
  * @param {string} description
  * @returns {string}
  */
 export function sanitizeNewTaskDescription(description) {
-    return applySubstitutions(String(description ?? ''), DESCRIPTION_SUBSTITUTIONS);
+    return escapeResidualNonAscii(applySubstitutions(String(description ?? ''), DESCRIPTION_SUBSTITUTIONS));
 }
 
 /**
@@ -273,10 +310,12 @@ export function buildFallbackNewTask(newTask) {
  * @returns {{ ok: true, title: string, description: string, priority: string } | { ok: false, reason: string }}
  */
 export function validateNewTask(newTask) {
-    const priority = String(newTask && newTask.priority);
-    if (!SAFE_PRIORITY_RE.test(priority)) {
-        return { ok: false, reason: `priority '${priority}' does not match required pattern ${SAFE_PRIORITY_RE}` };
+    const rawPriority = String(newTask && newTask.priority);
+    const priorityMatch = PRIORITY_RE.exec(rawPriority);
+    if (!priorityMatch) {
+        return { ok: false, reason: `priority '${rawPriority}' is not one of P0, P1, P2, P3, P4` };
     }
+    const priority = `P${priorityMatch[1]}`;
     const sanitizedTitle = sanitizeNewTaskTitle(newTask && newTask.title);
     if (!sanitizedTitle || !SAFE_TEXT_RE.test(sanitizedTitle)) {
         return { ok: false, reason: `title fails safe-character allowlist ${SAFE_TEXT_RE} (or is empty): ${JSON.stringify(sanitizedTitle)}` };
@@ -503,6 +542,7 @@ export function buildAbortWorkSections(details) {
  *   onAuthFailure?: (info: { member: string, label: string, cmd?: string, error: string, source: 'git'|'dolt', failureKind: string }) => Promise<void>,
  *   callTool?: (name: string, args: object) => Promise<any>,
  *   kbChanges?: object|null,
+ *   reopenLog?: Array<object>,
  * }} opts
  * `kbChanges` is kbWork.kbChangesOnMerge(): a final review -- this run's, or
  * an earlier run's on the same branch -- can have committed withdrawals to
@@ -511,7 +551,7 @@ export function buildAbortWorkSections(details) {
  * exactly as the PASS/FAIL body does.
  * @returns {Promise<{ prUrl: string|null, reason: string, pushed: boolean, commitCount: number }>}
  */
-export async function finalizeAbort({ error, branch, baseBranch, member, command, log = () => {}, onAuthFailure, callTool, runId, kbChanges = null }) {
+export async function finalizeAbort({ error, branch, baseBranch, member, command, log = () => {}, onAuthFailure, callTool, runId, kbChanges = null, reopenLog = [], sprintName }) {
     // Built up-front (not just at the PR-creation step further down) so the
     // SAME ApraFleet client can also resolve `member`'s VCS provider
     // (apra-fleet-417.7) for the runGitStep calls below -- avoids
@@ -640,7 +680,7 @@ export async function finalizeAbort({ error, branch, baseBranch, member, command
         return { prUrl: null, reason: 'non-hosted-remote', pushed: true, commitCount };
     }
 
-    const prTitle = `fleet-sprint [ABORTED]: ${branch}`;
+    const prTitle = buildSprintPrTitle({ verdict: 'ABORTED', branch, name: sprintName });
     // The error's code/message/details can originate from agent output, and
     // this text is embedded in a VCSModule-built PR body -- same sanitization
     // rationale as the PASS/FAIL Publish PR step.
@@ -679,7 +719,7 @@ export async function finalizeAbort({ error, branch, baseBranch, member, command
         // What the run did and what it left (a StalledSprintError, or any
         // typed abort whose details carry the same fields), above the abort
         // details so the error message is never the only explanation.
-        sections: [...buildAbortWorkSections(error && error.details), ...(kbChangesSection ? [kbChangesSection] : [])],
+        sections: [...buildAbortWorkSections(error && error.details), ...[buildReopenedSection(reopenLog), kbChangesSection].filter(Boolean)],
         previousBody,
         ...(limits.descriptionMaxLength ? { maxLength: limits.descriptionMaxLength } : {}),
         ...(limits.commentMaxLength ? { commentMaxLength: limits.commentMaxLength } : {}),
@@ -748,8 +788,12 @@ export async function finalizeAbort({ error, branch, baseBranch, member, command
             // -- can never itself be killed by the very auth failure it is
             // trying to report. The branch is still pushed (`pushed: true`)
             // even though the [ABORTED] PR could not be raised.
-            log(`finalizeAbort: [Publish Abort PR] failed with an auth failure that survived the reactive self-heal retry for branch '${branch}' -> '${baseBranch}': ${prResult.error} -- degrading (not throwing) so the abort can still be recorded.`);
+            log(`finalizeAbort: [Publish Abort PR] failed with an auth failure${prResult.skipPr ? '' : ' that survived the reactive self-heal retry'} for branch '${branch}' -> '${baseBranch}': ${prResult.error} -- degrading (not throwing) so the abort can still be recorded.`);
             return { prUrl: null, reason: 'pr-auth-failed', pushed: true, commitCount };
+        }
+        if (prResult.skipPr) {
+            log(`finalizeAbort: [Publish Abort PR] the [ABORTED] PR for branch '${branch}' -> '${baseBranch}' was not opened, or not confirmed (branch is pushed): ${prResult.error}`);
+            return { prUrl: null, reason: 'pr-create-failed', pushed: true, commitCount };
         }
         throw new CommandError(
             `[Publish Abort PR Failed] VCSModule create-pull-request failed for branch '${branch}' -> '${baseBranch}': ${prResult.error}`,

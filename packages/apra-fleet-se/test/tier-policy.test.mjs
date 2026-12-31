@@ -143,13 +143,29 @@ describe('resolveTierPolicy validation', () => {
 });
 
 describe('tierOverrides: per-role tiers, doerDefault, doerCeiling and premiumCapPct', () => {
-    test('OVERRIDE_KEYS are every fixed role plus doerDefault, doerCeiling and premiumCapPct', () => {
+    test('OVERRIDE_KEYS are every fixed role plus doerDefault, doerCeiling, premiumCapPct and tierFallback', () => {
         assert.deepStrictEqual([...OVERRIDE_KEYS].sort(), [
             'deployer', 'doerCeiling', 'doerDefault', 'final-review', 'harvester', 'integ-test-runner',
             'plan-reviewer', 'planner', 'premiumCapPct', 're-planner', 'regression-test-runner',
-            'reviewer-round', 'streakAssignment',
+            'reviewer-round', 'streakAssignment', 'tierFallback',
         ]);
     });
+
+    test('tierFallback: every preset defaults to up; up | down | fail are accepted', () => {
+        for (const name of ['balanced', 'economy', 'quality']) assert.strictEqual(resolveTierPolicy(name).tierFallback, 'up');
+        for (const v of ['up', 'down', 'fail']) assert.strictEqual(resolveTierPolicy('balanced', { tierFallback: v }).tierFallback, v);
+    });
+
+    for (const bad of ['sideways', 'premium', null, 1]) {
+        test(`rejects tierFallback=${JSON.stringify(bad)}, naming tierOverrides.tierFallback and up | down | fail`, () => {
+            assert.throws(() => resolveTierPolicy('balanced', { tierFallback: bad }), (err) => {
+                assert.match(err.message, /^\[Arg Contract\]/);
+                assert.ok(err.message.includes('tierOverrides.tierFallback'), err.message);
+                assert.ok(err.message.includes('up | down | fail'), err.message);
+                return true;
+            });
+        });
+    }
 
     test('a role override pins that role and leaves the others at the preset tier', () => {
         const p = resolveTierPolicy('balanced', { planner: 'standard', harvester: 'cheap', 'final-review': 'standard' });

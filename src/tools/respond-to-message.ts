@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { resolvePending } from '../services/pending-responses.js';
+import { noteDispatchReply } from '../utils/dispatch-pid-hook.js';
 
 /**
  * A connected member's response to a prompt delivered via execute_prompt's
@@ -16,6 +17,8 @@ export const respondToMessageSchema = z.object({
 export type RespondToMessageInput = z.infer<typeof respondToMessageSchema>;
 
 export async function respondToMessage(input: RespondToMessageInput): Promise<string> {
+  // Also for a reply nobody waits for any more: the prompt is over then too.
+  noteDispatchReply(input.reply_to);
   const delivered = resolvePending(input.reply_to, input.content);
   if (!delivered) {
     return JSON.stringify({

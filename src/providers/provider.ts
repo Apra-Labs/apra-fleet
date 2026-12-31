@@ -191,6 +191,10 @@ export interface PromptOptions {
    *  `--mcp-config <file>`), already written by the caller. Ignored by
    *  providers without {@link ProviderAdapter.mcpConfigFlag}. */
   mcpConfigPath?: string;
+  /** Tool names the dispatched session must not be given (Claude:
+   *  `--disallowedTools`). Ignored by providers without
+   *  {@link ProviderAdapter.deniedToolsFlag}; the caller checks for it. */
+  deniedTools?: string[];
 }
 
 /**
@@ -465,6 +469,24 @@ export function suggestedGrantForDenial(item: PermissionDenialItem): string | un
 }
 
 /** Context parseResponse may use; providers that do not need it ignore it. */
+/** One model a provider CLI accepts: the id passed to its model flag, and the
+ *  human-readable name the CLI prints next to it, when it prints one. */
+export interface ModelCatalogEntry {
+  id: string;
+  displayName?: string;
+}
+
+/** A provider CLI's refusal of the requested model (see detectInvalidModel). */
+export interface InvalidModelRejection {
+  /** The model the CLI says it rejected, when the message names it. */
+  requestedModel?: string;
+  /** The model names the rejection lists as available, in the CLI's order
+   *  (these may be display names, not ids). */
+  availableNames: string[];
+  /** The rejection text, trimmed. */
+  message: string;
+}
+
 export interface ParseResponseContext {
   /** The member's OS (e.g. agy's permission-denial hint differs on Windows). */
   agentOs?: 'linux' | 'macos' | 'windows';
@@ -568,6 +590,23 @@ export interface EnsureWorkspaceTrustedResult {
   mcpServersSeeded?: string[];
 }
 
+/** What a tool call does, under one name for every provider's CLI. A fleet tool
+ *  keeps its own name (kb_query, code_impact, ...); a tool that is not listed
+ *  here keeps the name the CLI gave it. */
+export type CommonToolName =
+  | 'read_file' | 'search_text' | 'find_files' | 'run_command' | 'write_file' | 'start_agent' | 'use_web';
+
+/** One tool call of a session, as the CLI recorded it. */
+export interface SessionToolCall {
+  tool: CommonToolName | (string & {});
+  /** False when the call was refused, failed, or never got an answer. */
+  ok: boolean;
+  /** True when the CLI did not let the tool run. A tool that ran and failed is not refused. */
+  refused: boolean;
+  /** What the tool answered, or why it failed. */
+  answer: string;
+}
+
 export interface ProviderAdapter {
   readonly name: LlmProvider;
   readonly processName: string;
@@ -600,6 +639,10 @@ export interface ProviderAdapter {
    *  version and writes the option only at or above this, logging a WARN
    *  otherwise. Optional: providers without one never get the option. */
   mcpAlwaysLoadMinVersion?(): string;
+  /** The CLI flag that removes `names` from the dispatched session's tools.
+   *  Same placement rule as mcpConfigFlag (after every positional argument).
+   *  Optional: a provider without one cannot deny a tool per dispatch. */
+  deniedToolsFlag?(names: string[]): string;
 
   // Permission bypass flag
   skipPermissionsFlag(): string;
@@ -698,11 +741,37 @@ export interface ProviderAdapter {
    *  null when this provider has no pollable log directory at all, or when the
    *  member's home directory could not be resolved. */
   resolveSessionLogDir(workFolder: string, homeDir?: string | null, targetOs?: TargetOS): string | null;
+  /** Was the session new? When its first entry was written (ms since epoch), from the content of the
+   *  log at {@link resolveSessionLogPath}; null when the log has no dated entry. A session that
+   *  continues an older one starts before the dispatch that used it.
+   *  Omitted: not implemented for this provider yet. */
+  sessionStartedAt?(log: string): number | null;
+  /** Did the tools work? Every tool call in the log, in order, with what it answered.
+   *  Omitted: not implemented for this provider yet. */
+  sessionToolCalls?(log: string): SessionToolCall[];
 
   // Model tier mapping
   modelTiers(): Record<'cheap' | 'standard' | 'premium', string>;
   modelForTier(tier: 'cheap' | 'standard' | 'premium'): string;
   modelFlag(model: string): string;
+
+  /** Arguments of the CLI subcommand that lists the models this CLI accepts
+   *  (run through OsCommands.agentCommand, so the member's OS and shell decide
+   *  the wrapper). Omitted by providers whose CLI has no such listing. */
+  listModelsArgs?(): string;
+  /** Parses the output of the listModelsArgs() command into the model catalog,
+   *  in the order the CLI printed it. Present whenever listModelsArgs is. */
+  parseModelList?(output: string): ModelCatalogEntry[];
+  /** Recognises the CLI's "unknown model" rejection in a dispatch result, which
+   *  may otherwise parse as a successful reply. Returns null for any other
+   *  result. execute_prompt answers a rejection by retrying once with the first
+   *  model of the catalog, or by failing with reason 'invalid_model'. Omitted
+   *  by providers whose rejection already fails the dispatch. */
+  detectInvalidModel?(result: SSHExecResult, parsed: ParsedResponse): InvalidModelRejection | null;
+  /** True when the CLI refused to start because it has no conversation with this
+   *  session id. execute_prompt reports it as session_not_found for an explicit
+   *  resume or fork. Omitted by providers with no known message for it. */
+  isSessionNotFound?(result: SSHExecResult, sessionId: string): boolean;
 
   // Agent directory resolution
   /** Returns the project-relative and home-relative paths for an agent file.
@@ -719,6 +788,14 @@ export interface ProviderAdapter {
   /** Returns the CLI flag/prefix for activating a named agent.
    *  Claude/AGY: '--agent "name"'. Others: ''. */
   agentNameFlag(agentName: string): string;
+
+  /** For a provider whose CLI has no way to start a session as a named agent
+   *  (no --agent flag): a sentence put in front of the dispatch instruction
+   *  that makes the session load and follow that agent's role file. Both the
+   *  POSIX command (buildPromptCommand) and the Windows one
+   *  (buildAgentPromptCommand) use it. Omitted by providers with an
+   *  agentNameFlag. */
+  roleInstruction?(agentName: string): string;
 
   // Error classification
   classifyError(output: string): PromptErrorCategory;

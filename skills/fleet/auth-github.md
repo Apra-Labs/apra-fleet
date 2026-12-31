@@ -74,7 +74,7 @@ execute_command  command="curl -H 'Authorization: Bearer {{secret.github_pat}}' 
 execute_command  command="git remote set-url origin https://token:{{secret.github_pat}}@github.com/Org/Repo.git"
 ```
 
-The token is resolved server-side and redacted in output (`[REDACTED:github_pat]`) - it never appears in the LLM conversation or command logs.
+The token is resolved server-side and redacted in output (`[REDACTED]`) - it never appears in the LLM conversation or command logs.
 
 ## Troubleshooting
 

@@ -3,7 +3,9 @@ import { updateAgent as updateInRegistry, hasDuplicateFolder } from '../services
 import { encryptPassword } from '../utils/crypto.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { collectOobPassword } from '../services/auth-socket.js';
-import { credentialResolve } from '../services/credential-store.js';
+import { credentialResolve, type CredentialMeta } from '../services/credential-store.js';
+import { cloudSignInsBeforeMove } from '../services/vcs-cloud-sign-in-removal.js';
+import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { isValidIcon, resolveIcon, DEFAULT_ICON } from '../services/icons.js';
 import { writeStatusline } from '../services/statusline.js';
 import { logLine, logWarn } from '../utils/log-helpers.js';
@@ -12,6 +14,8 @@ import { invalidatePreflightCache } from '../services/preflight-check.js';
 import type { Agent } from '../types.js';
 import { CURATED_CHEAP_MODELS, CURATED_STANDARD_MODELS, CURATED_PREMIUM_MODELS } from '../cli/config.js';
 import { validateOpenCodeModelTiers } from '../utils/opencode-model-validation.js';
+import { validateProviderModelTiers } from '../services/provider-models.js';
+import { getProvider } from '../providers/index.js';
 import { provisionAgents, remoteAgentsDir } from '../services/agent-provisioner.js';
 import { recheckProjectAgentShadows, invalidateProjectAgentShadowCache } from '../services/agent-shadow.js';
 import { getStrategy } from '../services/strategy.js';
@@ -21,6 +25,7 @@ import { beadsStatusNote, refreshMemberFleetMcp, getMemberFleetMcpDeps, fleetIns
 import { composePermissions, removeComposedMemberConfig, missingClaudeAllowRules } from './compose-permissions.js';
 import { memberMcpAllowRules } from '../services/member-config-io.js';
 import { isFullyQualifiedPath, workFolderNotAbsoluteError } from '../utils/work-folder-validation.js';
+import { servedTiersNote } from '../services/model-tier-resolution.js';
 
 export const updateMemberSchema = z.object({
   ...memberIdentifier,
@@ -36,7 +41,7 @@ export const updateMemberSchema = z.object({
   port: z.number().optional().describe('New SSH port (remote members only)'),
   username: z.string().optional().describe('New SSH username (remote members only)'),
   auth_type: z.enum(['password', 'key']).optional().describe('New auth method (remote members only)'),
-  password: z.string().optional().describe('New SSH password. Omit for out-of-band entry — a password prompt will open in a separate terminal window. Supports {{secret.NAME}} token — value is resolved from the credential store before use.'),
+  password: z.string().optional().describe('New SSH password. Omit for out-of-band entry — a password prompt will open in a separate terminal window. Supports {{secret.NAME}} token — value is resolved from the credential store before use. A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
   rotate_password: z.boolean().optional().describe(
     'Trigger out-of-band password re-entry for a member already using password auth. '
     + 'A password prompt will open in a separate terminal window. Ignored if auth_type is not password.'
@@ -46,7 +51,7 @@ export const updateMemberSchema = z.object({
     .regex(/^[^<>\n\r]+$/, 'work_folder must not contain angle brackets or newlines')
     .optional()
     .describe('New working directory on target machine. For non-local (remote/relay) members, must be a fully-qualified/absolute path (e.g. "/home/bella/repo" or "C:\\Users\\bella\\repo") -- "~" and relative paths are rejected, since they are never resolved for a non-local member. A folder may hold at most one LLM member and one LLM-less (llm_provider none) member.'),
-  git_access: z.enum(['read', 'push', 'admin', 'issues', 'full']).optional().describe('Git access level for this member'),
+  git_access: z.enum(['read', 'push', 'admin', 'issues', 'security', 'full']).optional().describe('Git access level for this member'),
   git_repos: z.array(z.string()).optional().describe('Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"])'),
   icon: z.string().optional().describe('Override the auto-assigned emoji icon. Use named aliases: blue-circle, green-square, red-circle, etc. (8 colors × 2 shapes: circle, square). Or pass raw emoji.'),
   // Cloud fields
@@ -62,7 +67,7 @@ export const updateMemberSchema = z.object({
     cheap: z.string().optional(),
     standard: z.string().optional(),
     premium: z.string().optional(),
-  }).optional().describe('Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). A single model fills all tiers. At least one model required.'),
+  }).optional().describe('Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). The tiers you list are the tiers this member serves; a one-entry map serves only that tier (direct dispatches of other tiers resolve to it via the nearest-tier rule: round down first, then up). At least one model required.'),
   unattended: z.preprocess(
     (v) => v === false ? 'false' : v,
     z.enum(['false', 'auto', 'dangerous'])
@@ -153,6 +158,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   // Resolve {{secret.NAME}} / legacy {{secure.NAME}} tokens in password field
   let resolvedPassword = input.password;
   let passwordLegacyNames: string[] = [];
+  let passwordFromCloud: CredentialMeta['cloud'];
   if (resolvedPassword) {
     const tokens = findSecretTokens(resolvedPassword);
     let resolved = resolvedPassword;
@@ -161,10 +167,11 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
     for (const name of tokenNames) {
       const entry = credentialResolve(name, existing.friendlyName);
       if (!entry) return `❌ Credential "${name}" not found. Run credential_store_set first. Member was NOT updated.`;
-      if ('denied' in entry) return `❌ ${entry.denied} Member was NOT updated.`;
+      if ('denied' in entry) return { text: `[FAIL] ${entry.denied} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
       if ('expired' in entry) return `❌ ${entry.expired} Member was NOT updated.`;
-      resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
-      resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
+      passwordFromCloud ??= entry.meta.cloud;
+      resolved = resolved.replaceAll(`{{secret.${name}}}`, () => entry.plaintext);
+      resolved = resolved.replaceAll(`{{secure.${name}}}`, () => entry.plaintext); // legacy spelling
     }
     resolvedPassword = resolved;
     if (passwordLegacyNames.length > 0) {
@@ -194,16 +201,9 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
     if (values.length === 0) {
       return '[-] model_tiers was provided but contains no models. Supply at least one model. Member was NOT updated.';
     }
-    let normalizedModelTiers: { cheap?: string; standard?: string; premium?: string };
-    if (values.length === 1) {
-      normalizedModelTiers = { cheap: values[0], standard: values[0], premium: values[0] };
-    } else {
-      normalizedModelTiers = { ...input.model_tiers };
-      const fallback = input.model_tiers.standard ?? input.model_tiers.cheap ?? values[0];
-      if (!normalizedModelTiers.cheap) normalizedModelTiers.cheap = fallback;
-      if (!normalizedModelTiers.standard) normalizedModelTiers.standard = fallback;
-      if (!normalizedModelTiers.premium) normalizedModelTiers.premium = normalizedModelTiers.standard;
-    }
+    // Stored as declared: the keys present are the tiers this member serves
+    // (fleet-sprint routes by them). Never fill missing tiers here.
+    const normalizedModelTiers: { cheap?: string; standard?: string; premium?: string } = { ...input.model_tiers };
     updates.modelTiers = normalizedModelTiers;
 
     // --- Validate opencode model_tiers against available models ---
@@ -215,6 +215,18 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
           updates.modelTiers as { cheap?: string; standard?: string; premium?: string },
         );
         warnings.push(...tierWarnings);
+      } else {
+        // Providers whose CLI lists its models (agy), run over the member's
+        // current connection (later fields of this update are not applied yet).
+        const provider = getProvider(effectiveProvider);
+        if (provider.listModelsArgs) {
+          const { warnings: tierWarnings } = await validateProviderModelTiers(
+            { ...existing, ...updates } as Agent,
+            provider,
+            updates.modelTiers as { cheap?: string; standard?: string; premium?: string },
+          );
+          warnings.push(...tierWarnings);
+        }
       }
     }
   }
@@ -278,12 +290,18 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
     try {
       const ensured = await ensureAgyProject(preview, { persist: false });
       updates.agyProjectId = ensured.projectId;
+      if (ensured.modelWarning) warnings.push(ensured.modelWarning);
     } catch (e: any) {
       return `ERROR: could not create the agy project for "${existing.friendlyName}": ${e?.message ?? String(e)}\nMember was NOT updated.`;
     }
   }
 
+  if (existing.agentType === 'remote' && (hostChanged || portChanged || (!!input.username && input.username !== existing.username))) {
+    warnings.push(...await cloudSignInsBeforeMove(existing, { ...existing, ...updates }));
+  }
+
   const updated = updateInRegistry(existing.id, updates);
+  if (updated && updates.encryptedPassword) noteCloudSecretCopy(preEncryptedPassword ? undefined : passwordFromCloud, 'ssh-password', existing.id);
   if (!updated) {
     return `Failed to update member "${existing.id}".`;
   }
@@ -503,6 +521,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   if (updated.modelTiers) {
     const mt = updated.modelTiers;
     result += `  Model Tiers: cheap=${mt.cheap ?? '-'} standard=${mt.standard ?? '-'} premium=${mt.premium ?? '-'}\n`;
+    result += servedTiersNote(mt);
   }
   if (fleetMcpLine) result += `  fleetMcp: ${fleetMcpLine}\n`;
 

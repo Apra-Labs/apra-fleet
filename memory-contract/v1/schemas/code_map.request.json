@@ -9,7 +9,13 @@
         "top": {
           "type": "integer",
           "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
           "description": "Maximum number of communities to return (default 20)."
+        },
+        "repo_folder": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Pass on every call when the opened folder holds several repositories: the folder of the one to use, absolute or relative to the opened folder. Other paths are then relative to that repository. Not for member sessions."
         }
       },
       "additionalProperties": false

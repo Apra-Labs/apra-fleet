@@ -11,8 +11,20 @@ with `provider: 'github'`):
 | GitHub App (recommended for orgs) | `github-app` (default) | One App, once, via this guide + `setup_git_app` | ~1 hour, re-minted by fleet |
 | Personal access token | `pat` | Nothing here -- pass `token` | Whatever you chose |
 
-This guide is only for GitHub App mode. PAT mode ignores `git_access`
-entirely; its reach is whatever scopes you gave the PAT.
+The rest of this guide is for GitHub App mode.
+
+### Personal access token instead of an App
+
+PAT mode ignores `git_access`: the token can do what you gave it on GitHub.
+To push a sprint branch and open its pull request it needs:
+
+- **Fine-grained token:** access to the repository, with **Contents: Read and
+  write** and **Pull requests: Read and write**; also **Workflows: Read and
+  write** when a sprint changes files under `.github/workflows/`.
+- **Classic token:** the `repo` scope; also `workflow` for the same case.
+- **Approval by the organization:** where it enforces single sign-on, authorize
+  a classic token for it ("Configure SSO" in the GitHub token settings); a
+  fine-grained token may have to be approved by an organization owner.
 
 ## How permissions work (read this first)
 
@@ -34,16 +46,19 @@ Set these under the App's **Repository permissions**. In the GitHub UI,
 "read" is **Read-only** and "write" is **Read and write**. **Metadata:
 Read-only** is mandatory on every App and is requested by every level.
 
-| App permission (UI name) | `read` | `push` | `push+pr` | `admin` | `issues` | `full` |
-|---|---|---|---|---|---|---|
-| Metadata | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only |
-| Contents | Read-only | Read and write | Read and write | Read and write | - | Read and write |
-| Workflows | - | Read and write | Read and write | Read and write | - | Read and write |
-| Pull requests | - | - | Read and write | - | Read and write | Read and write |
-| Actions | - | - | Read and write | Read and write | - | Read and write |
-| Administration | - | - | - | Read and write | - | Read and write |
-| Issues | - | - | - | - | Read and write | Read and write |
-| Discussions | - | - | - | - | Read and write | Read and write |
+| App permission (UI name) | `read` | `push` | `push+pr` | `admin` | `issues` | `review` | `security` | `full` |
+|---|---|---|---|---|---|---|---|---|
+| Metadata | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only | Read-only |
+| Contents | Read-only | Read and write | Read and write | Read and write | - | Read-only | - | Read and write |
+| Workflows | - | Read and write | Read and write | Read and write | - | - | - | Read and write |
+| Pull requests | - | - | Read and write | - | Read and write | Read and write | - | Read and write |
+| Actions | - | - | Read and write | Read and write | - | - | - | Read and write |
+| Administration | - | - | - | Read and write | - | - | - | Read and write |
+| Issues | - | - | - | - | Read and write | Read and write | - | Read and write |
+| Checks | - | - | - | - | - | Read and write | - | - |
+| Discussions | - | - | - | - | Read and write | - | - | Read and write |
+| Dependabot alerts (`vulnerability_alerts`) | - | - | - | - | - | - | Read and write | Read and write |
+| Code scanning alerts (`security_events`) | - | - | - | - | - | - | Read and write | Read and write |
 
 Source of truth: `mapAccessLevel()` in `src/services/github-app.ts`. If this
 table and that function ever disagree, the function wins -- please file an
@@ -55,6 +70,11 @@ Why some of these are there:
 - **Actions** (`push+pr`, `admin`, `full`): lets an agent re-run failed CI jobs
   (`gh run rerun --failed`) on its own PR. Added to `push+pr` in 0.4.3.
 - **Discussions** (`issues`, `full`): the Discussions GraphQL API.
+- **Checks** (`review`): the PR reviewer shows its state on a pull request. Only
+  `apra-fleet operator-auth github --access review` asks for this level.
+- **Dependabot alerts, Code scanning alerts** (`security`, `full`): list and
+  dismiss/reopen alerts on the repository's Security tab. Secret scanning
+  alerts are never requested.
 
 ### Which to pick
 
@@ -64,10 +84,13 @@ Grant the union of every level you will actually use. Common cases:
   Metadata, Contents, Workflows, Pull requests, Actions. Sprints mint `push`
   for sync and `push+pr` just before raising the PR, so both must succeed.
 - **Plus issue/Discussions triage:** add Issues and Discussions.
+- **Plus security-alert triage:** add Dependabot alerts and Code scanning
+  alerts (the `security` column). `full` requests both too, so an App without
+  them fails `full` mints with a 422.
 - **Everything fleet can request:** the `full` column.
 
 Note: `register_member` / `update_member` accept `git_access` values
-`read | push | admin | issues | full` only. `push+pr` is passed per call to
+`read | push | admin | issues | security | full` only. `push+pr` is passed per call to
 `provision_vcs_auth` (fleet-sprint does this itself).
 
 ## Step 1 -- Create the App
@@ -136,15 +159,19 @@ Mint the highest level you plan to use on one member, e.g.:
                        github_mode: "github-app", git_access: "push+pr",
                        repos: ["<org>/<repo>"])
 
+In App mode each entry of `repos`, or of the member's `git_repos` when `repos` is not given, must be
+`owner/name`: a full address is refused.
+
 Expected:
 - `structuredContent.ok: true`.
 - `metadata.permissions` lists every permission of that level -- for
   `push+pr`: `contents`, `pull_requests`, `metadata`, `workflows`, `actions`.
   A successful mint IS the proof the App has them all.
 - `reason: "ok"` and `verified: true` when the member has `git_repos`
-  registered (fleet runs `git ls-remote` on the first one).
+  registered (fleet runs `git ls-remote` on the first one on github.com, given as
+  `owner/name` or as a full address). On a public repository this says nothing about the token.
   `reason: "deployed_verification_skipped"` just means the member has no
-  registered `git_repos` -- the credential is still deployed.
+  registered github.com repository in `git_repos` -- the credential is still deployed.
 - `metadata.ghCliAuth: ok` if the `gh` CLI on the member accepted the token.
 
 ## Troubleshooting
@@ -168,7 +195,9 @@ A repo in `repos` is not in the installation's repository selection. Add it
 under the installation's **Repository access** (Step 3).
 
 **`GitHub App not configured. Run setup_git_app first.`** -- Step 4 not done
-on this fleet server (or a different data dir).
+on this fleet server (or a different data dir). Without an App, deploy a
+personal access token instead (`provision_vcs_auth`, `github_mode: pat`; see
+[its permissions](#personal-access-token-instead-of-an-app)).
 
 **`No git_access level specified and none on agent config.`** -- pass
 `git_access`, or set it with `update_member`.

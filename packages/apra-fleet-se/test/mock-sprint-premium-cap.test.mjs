@@ -84,7 +84,7 @@ async function capScenario(tag, { tierPolicy, fixOnReplan = false, answer = fals
             if (fixOnReplan && opts.prompt.startsWith('PREMIUM-CAP REPLAN')) {
                 await rc(`bd update ${seen.ids[P2]} --set-metadata model=standard`, td);
             }
-            return { content: [{ text: 'Plan reviewed; no changes needed.' }] };
+            return { content: [{ text: JSON.stringify({ status: 'OK', notes: 'Plan reviewed; no changes needed.' }) }] };
         },
         onWorkflow: async (workflow) => {
             workflow.on('state', (e) => { if (e.namespace === 'decisions') seen.states.push(e.data); });

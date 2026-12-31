@@ -21,7 +21,8 @@ rollback paths from the latest release, on a disposable Windows VM.
   scenario plan, verdict + report). Unit tests: `tests/member-host-harness.test.ts`,
   `tests/member-host-scenarios.test.ts`.
 
-Passes: Q (quote-led commands), RF (replace-full), RB (rollback), RFS
+Passes: Q (quote-led commands, plus ~6KB and ~12KB commands that must arrive
+intact over the Git Bash stdin delivery), RF (replace-full), RB (rollback), RFS
 (replace-full refuses while a sprint runs, reason fleet-se-running, changing
 nothing; with only the idle supervisor left it stops it itself and replaces),
 RBS (the rollback's reinstall, run alone over the member install: bare, a
@@ -67,8 +68,12 @@ How the driver talks to the member:
   product's own rollback steps do. The candidate's own `fleet-se-check`,
   copied to the member home, detects them (the release binary has no such verb).
 - RFS copies the release's `workflows/` and `node_modules/` (same layout) to
-  `~/supervisor-runtime` right after installing it; RBS starts its supervisor
-  from that copy (a member install has no fleet-sprint). serve.mjs imports
+  `~/supervisor-runtime` right after installing it; RBS copies it back into
+  `~/.apra-fleet` (a member install has no fleet-sprint) and starts its
+  supervisor from there: the install guard skips a supervisor run from another
+  path's fleet-sprint as another install's. The stand-in sprint's command line
+  names `~/.apra-fleet/workflows/fleet-sprint/bin/cli.mjs` for the same reason
+  (one naming no install path is `unverified unattributed`). serve.mjs imports
   bare `@apralabs/*` packages that resolve only from a `node_modules/` next to
   `workflows/`. A supervisor that is not seen gets report notes: pid alive
   (Get-Process), `~/supervisor.log` size and tail, and the tail of the
@@ -87,8 +92,11 @@ old binary), as docs/install.md says: uninstall; put the old data back from
 `data.replaced-<stamp>` (data/ kept if never moved; the backup's data/ only
 when neither exists); restore fleet.key only if missing; reinstall the old
 binary. Each step is gated on the previous one (`&&`) and ending in `ROLLBACK-OK`. RB and
-RBS then require the data dir listing and fleet.key hash to EQUAL the snapshot
-taken right before that pass's replace-full. RBS's refusal attempt runs only
+RBS then require the data dir listing to EQUAL the snapshot taken right before
+that pass's replace-full, and a fleet.key that existed then to come back with
+the same hash (a key absent then has nothing to restore: one created later,
+e.g. by the first authenticated request to the candidate's server, is reported,
+not failed; the rollback itself must still leave it unchanged). RBS's refusal attempt runs only
 the guarded step (the old binary's reinstall) with the supervisor running, so
 an unguarded uninstall or data restore can never run during the attempt that
 must prove nothing changed.
@@ -122,6 +130,13 @@ on start, and nothing else in the regression suite starts a `--member` http
 server on Windows. A crash is `SERVER-CRASHED` (FAIL). The log tails and the
 task's Last Result go to the notes. The gap is listed under Overall at the
 top of report.md and as a CI warning. Any other `rf-tools` failure is FAIL.
+
+`rf-outlives-session` (after rf-tools) runs `apra-fleet stop; apra-fleet start`
+over a separate `ssh` connection that closes when the command ends, then runs
+`apra-fleet status` (which never auto-starts) from a later session: SURVIVED
+only when the start printed "Server started ... pid=N" and the "It outlives
+this session" note, and status reports pid N running, so the directly started
+server must outlive the SSH connection that started it.
 
 A stale or missing release baseline is INCONCLUSIVE (exit 3), never PASS. Every spawned process gets HOME,
 USERPROFILE and GIT_CONFIG_GLOBAL pointed at a temp sandbox.

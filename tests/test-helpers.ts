@@ -2,6 +2,7 @@
  * Shared test helpers for registry-backed tests.
  * Eliminates duplicated makeAgent/beforeEach/afterEach patterns.
  */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -66,6 +67,19 @@ export function makeConfigAwareExec(defaultStdout = 'Linux'): (cmd: string, ...r
   };
 }
 
+/**
+ * Windows: the accounts with rights on a file that are neither this user, nor
+ * SYSTEM, nor the Administrators, by SID. Those two are set by Windows itself
+ * on a new file in a folder that passes no rights on. S-1-5-5-*: this login session.
+ */
+export function otherAccountsOn(file: string): string[] {
+  const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+    `$s=[Security.Principal.SecurityIdentifier]; [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; [IO.File]::GetAccessControl('${file.replace(/'/g, "''")}').GetAccessRules($true,$true,$s) | % { $_.IdentityReference.Value }`], { encoding: 'utf-8' });
+  const [me, ...sids] = out.trim().split(/\r?\n/);
+  if (!sids.includes(me)) throw new Error('this user has no rights on the file');
+  return sids.filter((s) => s !== me && s !== 'S-1-5-18' && s !== 'S-1-5-32-544' && !s.startsWith('S-1-5-5-'));
+}
+
 export const FLEET_DIR = process.env.APRA_FLEET_DATA_DIR ?? path.join(os.tmpdir(), 'apra-fleet-test-data');
 export const REGISTRY_PATH = path.join(FLEET_DIR, 'registry.json');
 
@@ -115,7 +129,8 @@ export function makeTestLocalAgent(overrides: Partial<Agent> = {}): Agent {
     username: undefined,
     authType: undefined,
     encryptedPassword: undefined,
-    workFolder: path.join(os.tmpdir(), `fleet-test-${Date.now()}`),
+    // Random suffix: test files run in parallel and share the run's temp dir.
+    workFolder: path.join(os.tmpdir(), `fleet-test-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`),
     os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux',
     ...overrides,
   });
@@ -133,6 +148,13 @@ export function backupAndResetRegistry(): void {
     fs.mkdirSync(FLEET_DIR, { recursive: true });
   }
   fs.writeFileSync(REGISTRY_PATH, JSON.stringify({ version: '1.0', agents: [] }, null, 2));
+  clearPermissionLedgers();
+}
+
+/** compose_permissions keeps a default per-member ledger in the data dir,
+ *  keyed by member name: clear it so no test inherits another's grants. */
+function clearPermissionLedgers(): void {
+  fs.rmSync(path.join(FLEET_DIR, 'permission-ledgers'), { recursive: true, force: true });
 }
 
 /**
@@ -146,6 +168,7 @@ export function restoreRegistry(): void {
   } else if (fs.existsSync(REGISTRY_PATH)) {
     fs.writeFileSync(REGISTRY_PATH, JSON.stringify({ version: '1.0', agents: [] }, null, 2));
   }
+  clearPermissionLedgers();
 }
 
 /**
@@ -160,4 +183,13 @@ export function memberSecretHeaders(): Record<string, string> {
 /** `requestInit` for an SDK StreamableHTTPClientTransport carrying memberSecretHeaders. */
 export function memberSecretRequestInit(): { headers: Record<string, string> } {
   return { headers: memberSecretHeaders() };
+}
+
+/**
+ * For a stand-in member: the token in the command that writes a git sign-in
+ * file on a POSIX member (gitCredentialHelperWrite), undefined for any other
+ * command. Only for tokens without a single quote.
+ */
+export function tokenInSignInWrite(cmd: string): string | undefined {
+  return /'password=([^']*)'/.exec(cmd)?.[1];
 }

@@ -217,7 +217,7 @@ describe('vcs_credential_exec: basic-auth username placeholders (apra-fleet-qeq1
       expect(dispatchedCommand()).toBe(`curl --user ${quoted} --pass ${quoted} https://api.bitbucket.org`);
     });
 
-    it('and the two halves are scrubbed back out under DISTINCT redaction markers', async () => {
+    it('and the two halves are scrubbed back out under the same plain marker', async () => {
       const member = makeTestAgent({ friendlyName: 'bare-username-markers', os: 'linux' });
       addAgent(member);
       stubCredentialHelper({ echoCommand: true });
@@ -228,9 +228,9 @@ describe('vcs_credential_exec: basic-auth username placeholders (apra-fleet-qeq1
       });
 
       expect(result.structuredContent.reason).toBe('ok');
-      // A reader of a redacted stream can tell WHICH half was removed.
+      // The marker never says which half (or what type of value) was removed.
       expect(result.structuredContent.stdout).toBe(
-        'sent: curl --user [REDACTED:vcs_username] --pass [REDACTED:vcs_token] https://api.bitbucket.org',
+        'sent: curl --user [REDACTED] --pass [REDACTED] https://api.bitbucket.org',
       );
     });
   });
@@ -303,7 +303,7 @@ describe('vcs_credential_exec: basic-auth username placeholders (apra-fleet-qeq1
 
       expect(result.structuredContent.reason).toBe('ok');
       expect(result.structuredContent.stdout).toContain('x-access-token');
-      expect(result.structuredContent.stdout).not.toContain('[REDACTED:vcs_username]');
+      expect(result.structuredContent.stdout.split('[REDACTED]').length - 1).toBe(1);
       // Exactly the token's own redactions: one in stdout, one in stderr.
       expect(result.structuredContent.tokenRedactions).toBe(2);
     });

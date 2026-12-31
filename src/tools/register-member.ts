@@ -10,7 +10,9 @@ import { getOsCommands } from '../os/index.js';
 import { shouldProbeShell, probeWindowsShell } from '../services/shell-probe.js';
 import { getProvider } from '../providers/index.js';
 import { addAgent, getAgent, getAllAgents, hasDuplicateFolder, updateAgent } from '../services/registry.js';
-import { credentialResolve, credentialSet, sessionSetBlockedByExpiredPersistent } from '../services/credential-store.js';
+import { credentialResolve, credentialSet, isLiveSecret, sessionSetBlockedByExpiredPersistent, type CredentialMeta } from '../services/credential-store.js';
+import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
+import { toolRefusal } from './credential-store-set.js';
 import { getStrategy } from '../services/strategy.js';
 import { assignIcon } from '../services/icons.js';
 import { writeStatusline } from '../services/statusline.js';
@@ -22,6 +24,7 @@ import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.j
 import { CURATED_CHEAP_MODELS, CURATED_STANDARD_MODELS, CURATED_PREMIUM_MODELS } from '../cli/config.js';
 import { writeAgyWorkspaceOverlays } from '../cli/install.js';
 import { validateOpenCodeModelTiers } from '../utils/opencode-model-validation.js';
+import { validateProviderModelTiers } from '../services/provider-models.js';
 import { checkRunningInstance } from '../services/singleton.js';
 import { provisionAgents, type ProvisionResult } from '../services/agent-provisioner.js';
 import { recheckProjectAgentShadows } from '../services/agent-shadow.js';
@@ -32,6 +35,7 @@ import { getMemberHomeDir } from '../services/member-home.js';
 import { beadsStatusNote, refreshMemberFleetMcp, getMemberFleetMcpDeps, fleetInstallWarning } from '../services/member-fleet-install.js';
 import { ensureAgyProject } from '../services/agy-project.js';
 import { detectVcsProviderFromRemoteUrl } from '../utils/vcs-provider-detect.js';
+import { servedTiersNote } from '../services/model-tier-resolution.js';
 
 export const registerMemberSchema = z.object({
   friendly_name: z.string()
@@ -43,15 +47,15 @@ export const registerMemberSchema = z.object({
   port: z.number().default(22).describe('SSH port (default: 22, remote members only)'),
   username: z.string().optional().describe('SSH username (required for remote members). Spaces are allowed (e.g. "tester tester" on Windows) — passed directly to SSH, never shell-interpolated.'),
   auth_type: z.enum(['password', 'key']).optional().describe('Authentication method (required for non-cloud remote members; cloud members default to "key")'),
-  password: z.string().optional().describe('SSH password. Omit for out-of-band entry — a password prompt will open in a separate terminal window. Supports {{secret.NAME}} token — value is resolved from the credential store before use.'),
+  password: z.string().optional().describe('SSH password. Omit for out-of-band entry — a password prompt will open in a separate terminal window. Supports {{secret.NAME}} token — value is resolved from the credential store before use. A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
   key_path: z.string().optional().describe('Path to SSH private key. Used for both regular SSH connections and cloud instance lifecycle.'),
   work_folder: z.string().regex(/^[^<>\n\r]+$/, 'work_folder must not contain angle brackets or newlines').describe('Working directory on the target machine. For remote members, must be a fully-qualified/absolute path (e.g. "/home/bella/repo" or "C:\\Users\\bella\\repo") -- "~" and relative paths are rejected, since they are never resolved for a remote member. A folder may hold at most one LLM member and one LLM-less (llm_provider none) member.'),
-  git_access: z.enum(['read', 'push', 'admin', 'issues', 'full']).optional().describe('Git access level for this member'),
+  git_access: z.enum(['read', 'push', 'admin', 'issues', 'security', 'full']).optional().describe('Git access level for this member'),
   git_repos: z.array(z.string()).optional().describe('Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"])'),
   vcs_provider: z.enum(['github', 'bitbucket', 'azure-devops', 'none']).optional().describe('VCS provider this member pushes to and opens pull requests against. Omit to auto-detect it from the member\'s git "origin" remote; pass "none" to record that this member deliberately has no VCS provider (suppresses the auto-detect warning). A member with no VCS provider CANNOT push or open a PR.'),
   // Cloud fields
   cloud_provider: z.enum(['aws'], {
-    errorMap: () => ({ message: "Only 'aws' is supported as a cloud provider. GCP and Azure support is planned." }),
+    error: "Only 'aws' is supported as a cloud provider. GCP and Azure support is planned.",
   }).optional().describe('Cloud provider (e.g. "aws"). When set, cloud_instance_id and key_path are required.'),
   cloud_instance_id: z.string().regex(/^i-[0-9a-f]{8,17}$/, 'cloud_instance_id must match pattern i-[0-9a-f]{8,17} (e.g. "i-0abc123def456789a")').optional().describe('EC2 instance ID (e.g. "i-0abc123def456789a"). Required when cloud_provider is set.'),
   cloud_region: z.string().regex(/^[a-z]{2}-[a-z]+-\d+$/, 'cloud_region must be a valid AWS region (e.g. "us-east-1")').optional().default('us-east-1').describe('AWS region (default: "us-east-1")'),
@@ -75,7 +79,7 @@ export const registerMemberSchema = z.object({
     cheap: z.string().optional(),
     standard: z.string().optional(),
     premium: z.string().optional(),
-  }).optional().describe('Per-member model tier map. Keys: cheap, standard, premium. Values: model IDs (e.g. "ollama/qwen3-coder:30b"). A single model fills all tiers. At least one model recommended for opencode members.'),
+  }).optional().describe('Per-member model tier map. Keys: cheap, standard, premium. Values: model IDs (e.g. "ollama/qwen3-coder:30b"). The tiers you list are the tiers this member serves; a one-entry map serves only that tier (direct dispatches of other tiers resolve to it via the nearest-tier rule: round down first, then up). At least one model recommended for opencode members.'),
   code_intel_provider: z.enum(['codebase-memory', 'gitnexus', 'none']).optional().describe('Code-intelligence provider for this member (default: fleet-wide config).'),
   unreservable: z.boolean().optional().describe('Mark this member as never exclusively reservable, so it can be shared by more than one sprint at once (e.g. a member filling fleet-sprint\'s shared "backlog" role). reserve/release/force_release become no-op successes and overlap guards skip it. Default: false.'),
   fleet_install: z.enum(['auto', 'skip', 'replace-full']).optional().default('auto').describe('Whether registration installs/updates apra-fleet on the member so it has its own fleet server (default "auto": probe the member, install or upgrade when missing/older, self-register it, write its per-folder apra-fleet MCP entry, verify a MEMBER session; local members only get the MEMBER-session probe; an install without the member-install marker, i.e. a full install, is never touched). "replace-full" does what "auto" does and explicitly opts in to REPLACING such a full install with a member install (backup of data and fleet.key, uninstall, member install, self-register); refused with no destructive command when the marker probe fails. "skip" performs no install and reports the probe result only. Registration succeeds either way; the result reports the recoverable fleetMcp status (re-probe with member_detail refresh:true). A requested install/upgrade that cannot happen (no release for this build, checksum or download failure, unsupported platform, full install present, ...) adds a WARNING naming the consequence, the exact reason and OS-correct manual install steps (also in fleetMcp.manualInstall).'),
@@ -143,6 +147,38 @@ export function launchInteractiveClaude(
   });
 }
 
+/** Interactive claude processes this server launched, by pid. The handle,
+ *  not the bare pid, decides whether a later kill is still ours. */
+const launchedInteractive = new Map<number, ChildProcess>();
+
+/** Remember an interactive claude this server launched. */
+export function trackLaunchedInteractive(proc: ChildProcess): void {
+  if (proc.pid) launchedInteractive.set(proc.pid, proc);
+}
+
+/**
+ * Kill the remembered interactive claude for a member, only through the handle
+ * of one this server launched and that still reports running: a remembered pid
+ * can be reused by an unrelated process. Any other pid is not killed; a
+ * warning names it. Returns whether a kill was sent.
+ */
+export function killLaunchedInteractive(pid: number, memberName: string): boolean {
+  const launched = launchedInteractive.get(pid);
+  launchedInteractive.delete(pid);
+  if (!launched) {
+    logWarn('register_member', `Not killing pid=${pid} for member ${memberName}: it is not a claude process this server launched, so its identity cannot be confirmed. Check pid ${pid} yourself.`);
+    return false;
+  }
+  if (launched.exitCode !== null || launched.signalCode !== null) return false; // exited: the pid is not ours any more
+  try {
+    launched.kill();
+    logLine('register_member', `Killed existing claude pid=${pid} for member ${memberName}`);
+    return true;
+  } catch {
+    return false; // already gone
+  }
+}
+
 function interactiveBootstrapEnabled(): boolean {
   // Disabled until the interactive-bootstrap lifecycle is fixed: the detached
   // `claude --dangerously-load-development-channels` process this spawns has
@@ -160,6 +196,11 @@ export interface RegisterMemberOptions {
    * registerMemberSchema (the MCP tool input), so the tool surface is unchanged.
    */
   id?: string;
+  /**
+   * Fields for the registry entry that no caller of the tool can give, written
+   * in the same write as the member (an order of the cloud console).
+   */
+  record?: Pick<Agent, 'cloudMember' | 'cloudOrder' | 'gitAccess'>;
   /** Set by the shell CLI: it IS the member-side self-registration (or a manual
    *  shell registration), so it never installs/probes fleetMcp (that would recurse). */
   skipFleetMcp?: boolean;
@@ -178,7 +219,7 @@ export interface RegisterMemberOptions {
   skipCompose?: boolean;
 }
 
-export async function registerMember(input: RegisterMemberInput, opts: RegisterMemberOptions = {}): Promise<string> {
+export async function registerMember(input: RegisterMemberInput, opts: RegisterMemberOptions = {}): Promise<string | { text: string; isError: true }> {
   const warnings: string[] = [];
   const isLocal = input.member_type === 'local';
   const isCloud = !!input.cloud_provider;
@@ -218,25 +259,33 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
   // Resolve {{secret.NAME}} / legacy {{secure.NAME}} tokens in password field
   let resolvedPassword = input.password;
   let passwordLegacyNames: string[] = [];
+  let passwordFromCloud: CredentialMeta['cloud'];
   if (resolvedPassword) {
     const tokens = findSecretTokens(resolvedPassword);
     let resolved = resolvedPassword;
     const tokenNames = new Set(tokens.map((t) => t.name));
     passwordLegacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
     for (const name of tokenNames) {
+      if (isLiveSecret(name)) {
+        return toolRefusal(`[FAIL] '${name}' is a live secret, not a static secret, and cannot be used in the password field. Member was NOT registered.`);
+      }
       const entry = credentialResolve(name, input.friendly_name);
-      if (entry && 'denied' in entry) return `❌ ${entry.denied} Member was NOT registered.`;
-      if (entry && 'expired' in entry) return `❌ ${entry.expired} Member was NOT registered.`;
+      if (entry && 'denied' in entry) return toolRefusal(`[FAIL] ${entry.unavailable ? 'E-SECRET-UNAVAILABLE' : 'E-SECRET-MEMBER-NOT-ALLOWED'}: ${entry.denied} Member was NOT registered.`);
+      if (entry && 'expired' in entry) return toolRefusal(`[FAIL] E-SECRET-EXPIRED: ${entry.expired} Member was NOT registered.`);
       if (entry) {
-        resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
-        resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
+        passwordFromCloud ??= entry.meta.cloud;
+        resolved = resolved.replaceAll(`{{secret.${name}}}`, () => entry.plaintext);
+        resolved = resolved.replaceAll(`{{secure.${name}}}`, () => entry.plaintext); // legacy spelling
         continue;
       }
       // Credential not found — auto-create via OOB
       // The validator refuses a delivery whose tier choice cannot be stored, so the
       // operator sees the refusal at delivery time instead of 'delivered'.
       const oob = await collectOobApiKey(name, 'register_member', {
-        askPersist: true,
+        // The field is the SSH password: never ask for it as an "API key".
+        prompt: `Enter the SSH password for ${input.username ?? 'the member'}@${input.host ?? input.friendly_name} (stored as secret ${name})`,
+        storesSecret: true,
+        tierFromDelivery: true,
         validator: (persist) => sessionSetBlockedByExpiredPersistent(name, persist),
       });
       // A refusal fallback (the terminal ended after the validator refused the
@@ -245,12 +294,14 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       if ('fallback' in oob) return oob.fallback ?? 'Error: OOB operation cancelled.';
       if (!oob.password) return `❌ No credential received for "${name}". Member was NOT registered.`;
       // Kept after delivery: the persistent record can expire after the validator ran.
-      const blocked = sessionSetBlockedByExpiredPersistent(name, !!oob.persist);
+      // The tier comes with the delivery: persistent unless --persist:false was typed.
+      const persist = oob.persist !== false;
+      const blocked = sessionSetBlockedByExpiredPersistent(name, persist);
       if (blocked) return `[FAIL] ${blocked} Member was NOT registered.`;
       const plaintext = decryptPassword(oob.password);
-      credentialSet(name, plaintext, !!oob.persist, 'deny');
-      resolved = resolved.replaceAll(`{{secret.${name}}}`, plaintext);
-      resolved = resolved.replaceAll(`{{secure.${name}}}`, plaintext); // legacy spelling
+      credentialSet(name, plaintext, persist, 'deny');
+      resolved = resolved.replaceAll(`{{secret.${name}}}`, () => plaintext);
+      resolved = resolved.replaceAll(`{{secure.${name}}}`, () => plaintext); // legacy spelling
     }
     resolvedPassword = resolved;
     if (passwordLegacyNames.length > 0) {
@@ -276,15 +327,9 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     if (values.length === 0) {
       return '[-] model_tiers was provided but contains no models. Supply at least one model. Member was NOT registered.';
     }
-    if (values.length === 1) {
-      normalizedModelTiers = { cheap: values[0], standard: values[0], premium: values[0] };
-    } else {
-      normalizedModelTiers = { ...input.model_tiers };
-      const fallback = input.model_tiers.standard ?? input.model_tiers.cheap ?? values[0];
-      if (!normalizedModelTiers.cheap) normalizedModelTiers.cheap = fallback;
-      if (!normalizedModelTiers.standard) normalizedModelTiers.standard = fallback;
-      if (!normalizedModelTiers.premium) normalizedModelTiers.premium = normalizedModelTiers.standard;
-    }
+    // Stored as declared: the keys present are the tiers this member serves
+    // (fleet-sprint routes by them). Never fill missing tiers here.
+    normalizedModelTiers = { ...input.model_tiers };
   } else if ((input.llm_provider ?? 'claude') === 'opencode') {
     warnings.push('No model_tiers provided for opencode member -- adapter defaults will be used. Consider setting model_tiers for correct model resolution.');
   }
@@ -378,6 +423,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     codeIntelProvider: input.code_intel_provider,
     unreservable: input.unreservable ?? false,
     shell: input.shell,
+    ...opts.record,
   };
 
   // --- SSH-dependent steps (skipped for stopped cloud instances) ---
@@ -524,7 +570,8 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     // runs after mkdirCheck.
     if (connResult.ok && providerName === 'agy') {
       try {
-        await ensureAgyProject(tempAgent, { persist: false });
+        const ensured = await ensureAgyProject(tempAgent, { persist: false });
+        if (ensured.modelWarning) warnings.push(ensured.modelWarning);
       } catch (e: any) {
         return `ERROR: could not create the agy project for "${input.friendly_name}": ${e?.message ?? String(e)}\nMember was NOT registered.`;
       }
@@ -554,8 +601,17 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       const { warnings: tierWarnings } = await validateOpenCodeModelTiers(tempAgent, normalizedModelTiers);
       warnings.push(...tierWarnings);
     }
+    // Providers whose CLI lists its models (agy): same check, and a member
+    // that cannot run the listing still registers, with a warning.
+    if (!skipSshOps && provider.listModelsArgs && normalizedModelTiers) {
+      const { warnings: tierWarnings } = await validateProviderModelTiers(tempAgent, provider, normalizedModelTiers);
+      warnings.push(...tierWarnings);
+    }
   } else {
     tempAgent.os = detectedOS;
+    if (normalizedModelTiers && getProvider(input.llm_provider ?? 'claude').listModelsArgs) {
+      warnings.push('model_tiers were saved without checking against the CLI\'s model list: the member is not reachable yet. Run update_member with model_tiers once it is.');
+    }
     if (isCloud && (input.llm_provider ?? 'claude') !== 'none') {
       warnings.push(`${input.llm_provider ?? 'claude'} CLI and auth not verified — run provision_llm_auth after the instance starts.`);
       warnings.push('Agent files not provisioned -- run update_member after the instance starts.');
@@ -590,6 +646,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
   } else {
     addAgent(tempAgent);
   }
+  if (tempAgent.encryptedPassword) noteCloudSecretCopy(passwordFromCloud, 'ssh-password', tempAgent.id);
   logLine('register_member', `id=${tempAgent.id} name=${tempAgent.friendlyName} type=${tempAgent.agentType}`, tempAgent);
   writeStatusline();
 
@@ -669,19 +726,13 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     // CRITICAL-2: Kill existing claude process for this member before re-spawning
     const { sessionRegistry } = await import('../services/session-registry.js');
     const existingSession = sessionRegistry.get(issuer.workspaceId(), tempAgent.id);
-    if (existingSession?.pid) {
-      try {
-        process.kill(existingSession.pid);
-        logLine('register_member', `Killed existing claude pid=${existingSession.pid} for member ${name}`);
-      } catch {
-        // Process already gone -- ignore
-      }
-    }
+    if (existingSession?.pid) killLaunchedInteractive(existingSession.pid, name);
 
     try {
       const proc = launchInteractiveClaude(input.work_folder);
       proc.unref();
       if (proc.pid) {
+        trackLaunchedInteractive(proc);
         sessionRegistry.register({
           member_id: tempAgent.id,
           workspace_id: issuer.workspaceId(),
@@ -762,6 +813,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
   if (tempAgent.modelTiers) {
     const mt = tempAgent.modelTiers;
     result += `  Model Tiers: cheap=${mt.cheap ?? '-'} standard=${mt.standard ?? '-'} premium=${mt.premium ?? '-'}\n`;
+    result += servedTiersNote(mt);
   }
   if (claudeVersion) {
     result += `  CLI:     ${claudeVersion}\n`;

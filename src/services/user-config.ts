@@ -27,7 +27,36 @@ export interface UserConfig {
      *  only attaches the structured warning. */
     mode?: 'enforce' | 'warn';
   };
+  /** Live secret refresh threshold T = min(refreshFraction x lifetime, refreshMaxSeconds). */
+  liveSecrets?: {
+    refreshFraction?: number;
+    refreshMaxSeconds?: number;
+  };
+  /**
+   * Cloud device sync of workspace secrets. Off unless deviceSync is true;
+   * it also needs this device joined to the cloud (apra-fleet join).
+   * See src/services/cloud-secret-sync.ts.
+   */
+  cloud?: {
+    deviceSync?: boolean;
+    /**
+     * How the device learns of cloud changes: "ws", "heartbeat" or "both"
+     * (default). Kept as given; the sync validates it and logs a bad value
+     * (cloud-change-channel.ts resolveChangeChannels).
+     */
+    changeChannel?: unknown;
+    /**
+     * Minimum seconds between two uploads of a project's beads snapshot
+     * (default 60, clamped to 15-3600). Kept as given; the beads sync
+     * validates it (cloud-beads-snapshot.ts resolveMinUploadIntervalMs).
+     */
+    beadsMinUploadIntervalSec?: unknown;
+    // mainFolder and allowedGit: read fresh at each use, see cloud-member-settings.ts.
+  };
 }
+
+export const DEFAULT_LIVE_SECRET_REFRESH_FRACTION = 0.1;
+export const DEFAULT_LIVE_SECRET_REFRESH_MAX_SECONDS = 600;
 
 /**
  * Default length of the command/prompt preview kept on a fleet-log line. The
@@ -171,6 +200,46 @@ export function loadUserConfig(): UserConfig {
     result.contextAdmission = parsedCa;
   }
 
+  if (obj.liveSecrets && typeof obj.liveSecrets === 'object' && !Array.isArray(obj.liveSecrets)) {
+    const ls = obj.liveSecrets as Record<string, unknown>;
+    const parsedLs: NonNullable<UserConfig['liveSecrets']> = {};
+
+    if (ls.refreshFraction !== undefined) {
+      if (typeof ls.refreshFraction === 'number' && ls.refreshFraction > 0 && ls.refreshFraction < 1) {
+        parsedLs.refreshFraction = ls.refreshFraction;
+      } else {
+        console.error('[fleet] user config: liveSecrets.refreshFraction must be a number between 0 and 1 (both exclusive), using the default');
+      }
+    }
+
+    if (ls.refreshMaxSeconds !== undefined) {
+      if (typeof ls.refreshMaxSeconds === 'number' && Number.isFinite(ls.refreshMaxSeconds) && ls.refreshMaxSeconds > 0) {
+        parsedLs.refreshMaxSeconds = ls.refreshMaxSeconds;
+      } else {
+        console.error('[fleet] user config: liveSecrets.refreshMaxSeconds must be a positive number, using the default');
+      }
+    }
+
+    result.liveSecrets = parsedLs;
+  } else if (obj.liveSecrets !== undefined) {
+    console.error('[fleet] user config: liveSecrets must be an object, using the defaults');
+  }
+
+  if (obj.cloud && typeof obj.cloud === 'object' && !Array.isArray(obj.cloud)) {
+    const cl = obj.cloud as Record<string, unknown>;
+    if (cl.deviceSync !== undefined) {
+      if (typeof cl.deviceSync === 'boolean') {
+        result.cloud = { deviceSync: cl.deviceSync };
+      } else {
+        console.error('[fleet] user config: cloud.deviceSync must be true or false, using false');
+      }
+    }
+    if (cl.changeChannel !== undefined) result.cloud = { ...result.cloud, changeChannel: cl.changeChannel };
+    if (cl.beadsMinUploadIntervalSec !== undefined) result.cloud = { ...result.cloud, beadsMinUploadIntervalSec: cl.beadsMinUploadIntervalSec };
+  } else if (obj.cloud !== undefined) {
+    console.error('[fleet] user config: cloud must be an object, using the defaults');
+  }
+
   cached = result;
   return cached;
 }
@@ -183,6 +252,71 @@ export function getModelOverride(provider: LlmProvider, tier: ModelTier): string
 /** Characters of command/prompt text to keep on a fleet-log line (config-driven). */
 export function getLogPreviewChars(): number {
   return loadUserConfig().logging?.previewChars ?? DEFAULT_LOG_PREVIEW_CHARS;
+}
+
+/** The live secret refresh settings (config-driven); an absent or invalid value gives the default. */
+export function getLiveSecretRefreshConfig(): { refreshFraction: number; refreshMaxSeconds: number } {
+  const ls = loadUserConfig().liveSecrets;
+  return {
+    refreshFraction: ls?.refreshFraction ?? DEFAULT_LIVE_SECRET_REFRESH_FRACTION,
+    refreshMaxSeconds: ls?.refreshMaxSeconds ?? DEFAULT_LIVE_SECRET_REFRESH_MAX_SECONDS,
+  };
+}
+
+/**
+ * True only when config.json certainly does not turn cloud.deviceSync on: it
+ * reads, and the switch is absent or false. A missing, damaged or unreadable
+ * file, or another value, says nothing (false): secrets are deleted on a true.
+ * Reads the file.
+ */
+export function cloudDeviceSyncTurnedOff(): boolean {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(FLEET_DIR, 'config.json'), 'utf-8')) as { cloud?: { deviceSync?: unknown } } | null;
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return false;
+    if (cfg.cloud === undefined) return true;
+    if (!cfg.cloud || typeof cfg.cloud !== 'object' || Array.isArray(cfg.cloud)) return false;
+    return cfg.cloud.deviceSync === undefined || cfg.cloud.deviceSync === false;
+  } catch { return false; }
+}
+
+/** True only when config.json sets cloud.deviceSync to true. */
+export function cloudDeviceSyncSwitchOn(): boolean {
+  return loadUserConfig().cloud?.deviceSync === true;
+}
+
+/**
+ * cloud.deviceSync as config.json has it now. 'absent': no file, or no switch
+ * in it. 'unclear': the file cannot be read, is not valid, or holds something
+ * that is neither true nor false. A file with a byte order mark is not read by
+ * loadUserConfig, so its `true` counts as absent (writing it again repairs that).
+ */
+export function readDeviceSyncSwitch(): 'on' | 'off' | 'absent' | 'unclear' {
+  let text: string;
+  try { text = fs.readFileSync(path.join(FLEET_DIR, 'config.json'), 'utf-8'); } catch (err: any) {
+    return err?.code === 'ENOENT' ? 'absent' : 'unclear';
+  }
+  try {
+    const cfg = JSON.parse(text.replace(/^\uFEFF/, '')) as { cloud?: { deviceSync?: unknown } } | null;
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return 'unclear';
+    if (cfg.cloud === undefined) return 'absent';
+    if (!cfg.cloud || typeof cfg.cloud !== 'object' || Array.isArray(cfg.cloud)) return 'unclear';
+    const v = cfg.cloud.deviceSync;
+    if (v === true) return text.startsWith('\uFEFF') ? 'absent' : 'on';
+    return v === undefined ? 'absent' : v === false ? 'off' : 'unclear';
+  } catch { return 'unclear'; }
+}
+
+/**
+ * Takes the `cloud` part of config.json as it is now into the cached config.
+ * Everything else stays as it was read first: a running server must not take up
+ * other edits of the file in the middle of a sprint. Returns the way back.
+ */
+export function refreshCloudConfig(): () => void {
+  const before = loadUserConfig();
+  cached = undefined;
+  const { cloud } = loadUserConfig();
+  cached = { ...before, cloud };
+  return () => { cached = before; };
 }
 
 /** Reset the cached config -- for testing only. */

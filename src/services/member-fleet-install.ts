@@ -38,6 +38,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BD_VERSION_MISMATCH_CODE, beadsMismatchFix } from '../cli/beads-install.js';
+import { lockFilesText } from '../cli/fleet-se-guard.js';
 import { BEADS_VERSION } from '../cli/beads-pin.js';
 import { checkPinnedVersion, parseVersionLine } from '../cli/version-pin.js';
 import type { Agent, FleetMcpStatus, LlmProvider, SSHExecResult } from '../types.js';
@@ -51,8 +52,8 @@ import { serverVersion } from '../version.js';
 import { BUILTIN_DEFAULT_PORT, validPort } from '../paths.js';
 import { FULL_INSTALL_RUNNING_CODE, FORCE_STOP_FULL_INSTALL_FLAG } from '../cli/install-guard.js';
 import { parseVersion, isNewer } from './update-check.js';
-import { recordFleetMcpStatus, updateAgent } from './registry.js';
-import { encryptPassword } from '../utils/crypto.js';
+import { getAgent, recordFleetMcpStatus, updateAgent } from './registry.js';
+import { decryptPassword, encryptPassword } from '../utils/crypto.js';
 import { ensureRemoteMemberAccessSecret, type StageSecretFileFn } from './member-access-secret.js';
 import { removeMemberSecretFile, writeMemberSecretFile } from './member-secret-env.js';
 import { probeMemberClaudeConfigDir, claudeLocalScopeConfigFile } from '../providers/claude.js';
@@ -1420,11 +1421,15 @@ async function replaceFullInstall(
       const found = fleetSeLines(r.stdout);
       // A live sprint refuses up front; an idle supervisor is stopped next.
       if (found.some(l => l.startsWith('FLEET_SE sprint '))) {
-        // An unverified sprint is a live lock pid whose command line could not be read.
+        // An unverified sprint is a live lock pid whose command line could not be
+        // read, or (unattributed) was read but names no path under the install.
         const stale = found.filter(l => l.startsWith('FLEET_SE sprint ') && / unverified( |$)/.test(l)).map(l => {
           const pid = /pid=(\d+)/.exec(l)?.[1] ?? '?';
           const lock = / lock=(.+)$/.exec(l)?.[1];
-          return `pid ${pid}'s command line could not be read; if it is not a fleet-sprint (a stale lock whose pid was reused), delete the lock file ${lock ?? 'named by fleet-se-check'} on the member, then run replace-full again`;
+          if (/ unattributed( |$)/.test(l)) {
+            return `pid ${pid} is a fleet-sprint run whose command line names no path under the member's install, so it cannot be ruled out as a sprint of that install; stop it, or, if it is not a fleet-sprint (a stale lock whose pid was reused), delete the ${lockFilesText(lock ?? 'named by fleet-se-check')} on the member, then run replace-full again`;
+          }
+          return `pid ${pid}'s command line could not be read; if it is not a fleet-sprint (a stale lock whose pid was reused), delete the ${lockFilesText(lock ?? 'named by fleet-se-check')} on the member, then run replace-full again`;
         });
         return failedAt(step.name, `fleet-sprint work is running on the member (${found.join('; ')})${stale.length > 0 ? `. ${stale.join('. ')}` : ''}`);
       }
@@ -2120,8 +2125,15 @@ export function defaultMemberFleetMcpDeps(): MemberFleetMcpDeps {
       return m.writeMemberMcpEntry(agent);
     },
     stageSecretFile: (agent: Agent, content: string) => writeMemberSecretFile(agent, content, 'member-access'),
-    recordMemberSecret: (memberId: string, secret: string) => { updateAgent(memberId, { encryptedMemberMcpSecret: encryptPassword(secret) }); },
+    recordMemberSecret: recordMemberAccessSecret,
   };
+}
+
+/** Stores a member's access secret; the same one again changes nothing (exported for tests). */
+export function recordMemberAccessSecret(memberId: string, secret: string): void {
+  const stored = getAgent(memberId)?.encryptedMemberMcpSecret;
+  try { if (stored && decryptPassword(stored) === secret) return; } catch { /* unreadable: stored anew */ }
+  updateAgent(memberId, { encryptedMemberMcpSecret: encryptPassword(secret) });
 }
 
 const MEMBER_CALL_TIMEOUT_MS = 60_000;
@@ -2400,7 +2412,9 @@ export function memberBeadsPath(home: string, targetOs: TargetOS, shell: MemberS
 /**
  * The member-side bd probe: bd on the member's PATH first, else the member
  * install's <home>/.apra-fleet/bin copy -- the same order every fleet-built
- * member command resolves it in (BIN_DIR is appended to PATH). Tagged like
+ * member command resolves it in (BIN_DIR is appended to PATH). When PATH itself
+ * finds the bin dir copy (the installer puts that folder on the user's Path on
+ * Windows), the answer is tagged as the bin dir copy too: its repair differs. Tagged like
  * buildFleetVersionProbe: always exits 0, outcome in stdout.
  */
 /** Printed before the version when the bd that answered is the fleet bin dir copy. */
@@ -2411,11 +2425,12 @@ export function buildBeadsProbe(bdPath: string, targetOs: TargetOS, shell: Membe
   const ps = psQuote(bdPath);
   return memberCommandFor(targetOs, shell, {
     posix:
-      `if command -v bd >/dev/null 2>&1; then bd --version 2>/dev/null || printf '%s\\n' '${EXEC_FAILED_SENTINEL}'; ` +
+      `if command -v bd >/dev/null 2>&1; then if [ "$(command -v bd)" -ef ${p} ]; then printf '%s\\n' '${BD_IN_BIN_DIR_TAG}'; fi; bd --version 2>/dev/null || printf '%s\\n' '${EXEC_FAILED_SENTINEL}'; ` +
       `elif [ -x ${p} ]; then printf '%s\\n' '${BD_IN_BIN_DIR_TAG}'; ${p} --version 2>/dev/null || printf '%s\\n' '${EXEC_FAILED_SENTINEL}'; ` +
       `else printf '%s\\n' '${NO_INSTALL_SENTINEL}'; fi`,
     powershell:
-      `if (Get-Command bd -ErrorAction SilentlyContinue) { $bd = 'bd' } elseif (Test-Path -LiteralPath ${ps}) { $bd = ${ps}; [Console]::Out.Write('${BD_IN_BIN_DIR_TAG}' + [Environment]::NewLine) } else { $bd = $null }; ` +
+      `$onPath = Get-Command bd -ErrorAction SilentlyContinue | Select-Object -First 1; ` +
+      `if ($onPath) { $bd = 'bd'; if ($onPath.Source -eq ${ps}) { [Console]::Out.Write('${BD_IN_BIN_DIR_TAG}' + [Environment]::NewLine) } } elseif (Test-Path -LiteralPath ${ps}) { $bd = ${ps}; [Console]::Out.Write('${BD_IN_BIN_DIR_TAG}' + [Environment]::NewLine) } else { $bd = $null }; ` +
       `if ($bd) { try { $out = & $bd --version; if ($LASTEXITCODE -ne 0) { [Console]::Out.Write('${EXEC_FAILED_SENTINEL}') } ` +
       `else { [Console]::Out.Write(($out | Out-String)) } } catch { [Console]::Out.Write('${EXEC_FAILED_SENTINEL}') } } ` +
       `else { [Console]::Out.Write('${NO_INSTALL_SENTINEL}') }; exit 0`,

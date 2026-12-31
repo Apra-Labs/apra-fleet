@@ -27,6 +27,7 @@ describe('undici / Node 20 compatibility (apra-fleet-0v0 regression)', () => {
     expect(() => require('undici')).not.toThrow();
   });
 
+  // Explicit timeout: npm ls of the whole workspace tree took 4.6 s with files in parallel on the 4-core Windows CI runner, and over 5 s once.
   it('has no undici 8.x anywhere in the resolved dependency tree', () => {
     // Walk the full `npm ls undici` output (root + all workspaces) rather
     // than trusting a single resolved copy -- this is what would catch a
@@ -60,7 +61,7 @@ describe('undici / Node 20 compatibility (apra-fleet-0v0 regression)', () => {
       expect(version.startsWith('8.')).toBe(false);
       expect(version).toMatch(/^7\./);
     }
-  });
+  }, 20_000);
 
   it('pins undici via an npm override so transitive deps cannot escape 7.x', () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires

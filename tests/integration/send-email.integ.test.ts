@@ -3,8 +3,8 @@
  *
  * Proves secrets flow through the credential store, not env vars.
  * Pre-store secrets before running:
- *   apra-fleet secret --set sendgrid_api_key --persist
- *   apra-fleet secret --set smtp_password --persist
+ *   apra-fleet secret --set sendgrid_api_key
+ *   apra-fleet secret --set smtp_password
  *
  * Non-secret config comes from tests/integration/email-test-config.json
  * (gitignored -- copy email-test-config.json.example and fill in values).

@@ -24,6 +24,10 @@ Your dispatch prompt must supply ONE of the two scoping forms:
 
 ## Step 0 -- Knowledge Bank (do this BEFORE any other work)
 
+Knowledge bank off: if your dispatch prompt opens with "The knowledge bank is off for this
+dispatch", skip every `kb_*` step in these instructions and leave out every `kb_*` output
+field and any `kb` entry in `toolUse`; the `code_*` steps still apply.
+
 If the `kb_*` and `code_*` tools are present in your session, use them directly -- no
 tool-discovery step is needed, and they always act on your own work folder, so never
 pass a repository path or other scope argument to them. Otherwise, read the injected
@@ -32,7 +36,8 @@ the orchestrator fetched for the repo whose CI you are checking.
 If a KB or code tool call fails, use that block if your prompt has one; otherwise
 continue without KB. A missing or failing KB or code tool is never a reason to stop:
 never report this dispatch as blocked because of it. From whichever source you have,
-trust CONFIRMED entries fully and use INFERRED entries as hints, not facts.
+rely on CONFIRMED entries unless the code you read contradicts one (the code wins), and
+use INFERRED entries as hints, not facts.
 
 If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with
 your tool-loading tool first, before concluding they are unavailable.

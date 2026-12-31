@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { resolveModelForTier } from '../src/tools/execute-prompt.js';
+import { resolveModelForTier, resolveTierForMember } from '../src/tools/execute-prompt.js';
 import { makeTestAgent, backupAndResetRegistry, restoreRegistry, makeConfigAwareExec } from './test-helpers.js';
 import { addAgent, getAgent, getAllAgents } from '../src/services/registry.js';
 import { executePrompt } from '../src/tools/execute-prompt.js';
@@ -105,6 +105,22 @@ describe('resolveModelForTier', () => {
 
     expect(resolveModelForTier(agent, 'cheap', opencode)).toBe('ollama/premium-only:70b');
     expect(resolveModelForTier(agent, 'standard', opencode)).toBe('ollama/premium-only:70b');
+  });
+
+  it('nearest-tier rule rounds down first: {cheap, standard} asked for premium runs standard', () => {
+    const agent = makeTestAgent({ modelTiers: { cheap: 'm-cheap', standard: 'm-std' } });
+    expect(resolveTierForMember(agent, 'premium', opencode)).toEqual({ tier: 'standard', model: 'm-std' });
+  });
+
+  it('nearest-tier rule rounds up when nothing is lower: {premium} asked for cheap runs premium', () => {
+    const agent = makeTestAgent({ modelTiers: { premium: 'm-prem' } });
+    expect(resolveTierForMember(agent, 'cheap', opencode)).toEqual({ tier: 'premium', model: 'm-prem' });
+    expect(resolveTierForMember(agent, 'standard', opencode)).toEqual({ tier: 'premium', model: 'm-prem' });
+  });
+
+  it('nearest-tier rule: {cheap, premium} asked for standard rounds down to cheap; {standard, premium} asked for cheap rounds up to standard', () => {
+    expect(resolveTierForMember(makeTestAgent({ modelTiers: { cheap: 'c', premium: 'p' } }), 'standard', opencode)).toEqual({ tier: 'cheap', model: 'c' });
+    expect(resolveTierForMember(makeTestAgent({ modelTiers: { standard: 's', premium: 'p' } }), 'cheap', opencode)).toEqual({ tier: 'standard', model: 's' });
   });
 
   it('falls back to adapter defaults when modelTiers is undefined', () => {
@@ -241,7 +257,7 @@ describe('register_member model_tiers normalization', () => {
     restoreRegistry();
   });
 
-  it('single model fills all three tiers', async () => {
+  it('a one-entry map is stored as declared (serves only that tier)', async () => {
     const result = await registerMember({
       friendly_name: 'mt-single-test',
       member_type: 'local',
@@ -254,11 +270,7 @@ describe('register_member model_tiers normalization', () => {
     const agents = getAllAgents();
     const created = agents.find(a => a.friendlyName === 'mt-single-test');
     expect(created).toBeDefined();
-    expect(created!.modelTiers).toEqual({
-      cheap: 'ollama/qwen3-coder:30b',
-      standard: 'ollama/qwen3-coder:30b',
-      premium: 'ollama/qwen3-coder:30b',
-    });
+    expect(created!.modelTiers).toEqual({ standard: 'ollama/qwen3-coder:30b' });
   });
 
   it('rejects empty model_tiers', async () => {
@@ -274,7 +286,7 @@ describe('register_member model_tiers normalization', () => {
     expect(result).toContain('NOT registered');
   });
 
-  it('fills missing tiers with fallback from standard', async () => {
+  it('keeps a partial map as declared -- no missing tier is filled', async () => {
     const result = await registerMember({
       friendly_name: 'mt-partial-test',
       member_type: 'local',
@@ -287,9 +299,10 @@ describe('register_member model_tiers normalization', () => {
     const agents = getAllAgents();
     const created = agents.find(a => a.friendlyName === 'mt-partial-test');
     expect(created).toBeDefined();
-    expect(created!.modelTiers!.cheap).toBe('ollama/small:7b');
-    expect(created!.modelTiers!.standard).toBe('ollama/medium:14b');
-    expect(created!.modelTiers!.premium).toBe('ollama/medium:14b');
+    expect(created!.modelTiers).toEqual({ cheap: 'ollama/small:7b', standard: 'ollama/medium:14b' });
+    expect(created!.modelTiers!.premium).toBeUndefined();
+    // The result says which tiers the partial map serves.
+    expect(result).toContain('Serves:  cheap, standard (only these tiers');
   });
 
   it('stores full model_tiers map on member record', async () => {
@@ -307,6 +320,7 @@ describe('register_member model_tiers normalization', () => {
 
     expect(result).toContain('registered successfully');
     expect(result).toContain('Model Tiers');
+    expect(result).not.toContain('Serves:');
     const agents = getAllAgents();
     const created = agents.find(a => a.friendlyName === 'mt-full-test');
     expect(created).toBeDefined();
@@ -344,7 +358,7 @@ describe('update_member model_tiers normalization', () => {
     restoreRegistry();
   });
 
-  it('single model fills all three tiers', async () => {
+  it('a one-entry map is stored as declared (serves only that tier)', async () => {
     await registerMember({
       friendly_name: 'upd-mt-single',
       member_type: 'local',
@@ -353,14 +367,11 @@ describe('update_member model_tiers normalization', () => {
     });
     const created = getAllAgents().find(a => a.friendlyName === 'upd-mt-single')!;
 
-    await updateMember({ member_id: created.id, model_tiers: { standard: 'ollama/qwen3-coder:30b' } });
+    const result = await updateMember({ member_id: created.id, model_tiers: { standard: 'ollama/qwen3-coder:30b' } });
 
     const updated = getAgent(created.id)!;
-    expect(updated.modelTiers).toEqual({
-      cheap: 'ollama/qwen3-coder:30b',
-      standard: 'ollama/qwen3-coder:30b',
-      premium: 'ollama/qwen3-coder:30b',
-    });
+    expect(updated.modelTiers).toEqual({ standard: 'ollama/qwen3-coder:30b' });
+    expect(result).toContain('Serves:  standard (only these tiers');
   });
 
   it('rejects empty model_tiers', async () => {
@@ -378,7 +389,7 @@ describe('update_member model_tiers normalization', () => {
     expect(result).toContain('NOT updated');
   });
 
-  it('fills missing tiers with fallback from standard', async () => {
+  it('keeps a partial map as declared -- no missing tier is filled', async () => {
     await registerMember({
       friendly_name: 'upd-mt-partial',
       member_type: 'local',
@@ -390,9 +401,23 @@ describe('update_member model_tiers normalization', () => {
     await updateMember({ member_id: created.id, model_tiers: { cheap: 'ollama/small:7b', standard: 'ollama/medium:14b' } });
 
     const updated = getAgent(created.id)!;
-    expect(updated.modelTiers!.cheap).toBe('ollama/small:7b');
-    expect(updated.modelTiers!.standard).toBe('ollama/medium:14b');
-    expect(updated.modelTiers!.premium).toBe('ollama/medium:14b');
+    expect(updated.modelTiers).toEqual({ cheap: 'ollama/small:7b', standard: 'ollama/medium:14b' });
+    expect(updated.modelTiers!.premium).toBeUndefined();
+  });
+
+  it('an already-stored filled map is left unchanged by an update that does not touch model_tiers', async () => {
+    await registerMember({
+      friendly_name: 'upd-mt-legacy',
+      member_type: 'local',
+      work_folder: `/tmp/upd-mt-legacy-${Date.now()}`,
+      llm_provider: 'opencode',
+      model_tiers: { cheap: 'ollama/m:14b', standard: 'ollama/m:14b', premium: 'ollama/m:14b' },
+    });
+    const created = getAllAgents().find(a => a.friendlyName === 'upd-mt-legacy')!;
+
+    await updateMember({ member_id: created.id, tags: ['x'] });
+
+    expect(getAgent(created.id)!.modelTiers).toEqual({ cheap: 'ollama/m:14b', standard: 'ollama/m:14b', premium: 'ollama/m:14b' });
   });
 
   it('stores full model_tiers map on member record', async () => {

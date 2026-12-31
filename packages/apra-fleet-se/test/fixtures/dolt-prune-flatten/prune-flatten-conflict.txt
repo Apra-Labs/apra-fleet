@@ -1,0 +1,21 @@
+# Verbatim output of `bd dolt pull` on a bootstrapped clone (B) after another
+# clone (A) ran the beads maintenance playbook against the shared remote:
+#   bd prune --pattern "*" --force; bd flatten --force; bd dolt remote reset-data origin --yes
+# The prune removed 3 closed bead(s) on A (7 -> 4 issues).
+# B pulled (ids: epic pf-2ag, children pf-2ag.1 pf-2ag.2 pf-2ag.3, open pf-lzc,
+# closed pf-olj pf-2ag.1 pf-2ag.2); A then added child pf-2ag.4 and renamed pf-lzc
+# and pushed, B did not pull again, and A ran the maintenance.
+# Control: clone C, bootstrapped after A's last change (in sync), pulled with exit 0
+# -- a clone that is not behind the flattened remote merges; one that is behind conflicts.
+# After that clean pull C holds 7 issue(s) against the remote's 4
+# (more means the merge against the flattened root kept the rows the prune deleted).
+# bd: bd version 1.3.0 (f45b249ce)
+# dolt: dolt version 2.2.0
+# exit status: 1
+# Re-record: node test/fixtures/dolt-prune-flatten/record-prune-flatten.mjs
+# Everything below the "---" line is the raw stderr then stdout.
+---
+Error: merge origin/main: merge conflicts in child_counters, issues require operator resolution; merge aborted and working set restored
+
+[stdout]
+Pulling from Dolt remote...

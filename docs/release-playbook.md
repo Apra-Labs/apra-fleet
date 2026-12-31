@@ -21,8 +21,9 @@ Both files must be bumped together, in the same commit. This is not
 optional: CI does NOT commit a version bump back to git for you. It only
 injects the tag value into these files transiently, inside the release
 runner, for the artifact it's building at that moment (see
-`.github/workflows/ci.yml`, the "Inject version from tag" steps in the
-`build-binary` and `npm-publish` jobs) -- that injected value is never
+the "Inject version from tag" steps in
+`.github/actions/build-installer/action.yml` and in the `npm-publish` job of
+`.github/workflows/ci.yml`) -- that injected value is never
 pushed back to the repo. If you skip this step, the committed
 `version.json`/`package.json` stay stale for anyone building from source at
 that commit.
@@ -57,6 +58,17 @@ empty. Only the release cut edits this file: feature PRs and sprints never do
 
 ## 3. Tag and push
 
+Before tagging, the push run of CI for the release commit itself must be green on
+main. It is the only run of the Intel macOS tests and installer before the tag:
+pull requests skip them. A merge queue group gives one run, for its last commit,
+so tag a commit that has its own run.
+
+The release commit also needs a green Apple silicon run
+(`macos-arm-nightly.yml`: the full test lane, and the installer build with its
+smoke tests): dispatch it on main (`gh workflow run
+macos-arm-nightly.yml --ref main`) and check that the run's headSha is the
+release commit (`gh run list --workflow=macos-arm-nightly.yml --limit 1 --json headSha,conclusion`).
+
 Releases are tag-triggered. Pushing a `v*` tag kicks off the `release` job
 in `.github/workflows/ci.yml`, which builds the binaries and creates the
 GitHub release.
@@ -72,7 +84,9 @@ git push origin vX.Y.Z
 gh run list --workflow=ci.yml --branch vX.Y.Z --limit 3
 ```
 
-Wait until it shows `completed / success`.
+Wait until it shows `completed / success`. A tag build runs the full test
+lane (every test file, all 3 OS). Tag only a main commit whose own push
+run, also the full lane, is green.
 
 ## 5. Clean up the release notes
 
@@ -106,5 +120,23 @@ Right after the tag, bump `package.json`, `package-lock.json` and
 `version.json` on main to the next patch (X.Y.Z+1) in a PR. Main pushes
 publish prereleases named `v<version.json>_<sha>`; without the bump they are
 labelled with the version just released.
+
+## 8. Announce the release in Discussions
+
+Post two discussions in the **Announcements** category, modelled on the
+previous release's pair:
+
+- **`Apra Fleet X.Y.Z -- what changes and how to upgrade`**: for users on
+  the previous release. Numbered upgrade steps first (every required action:
+  stopping sprints/supervisor, re-provisioning, API or config changes), then
+  one section per user-visible change.
+- **`Apra Fleet X.Y.Z is released`**: short. Links the release page and the
+  npm command, lists what is new, and links the upgrade post.
+
+Then add both links to the top of the release list in the pinned FAQ Index
+discussion (`FAQ Index -- Start Here`).
+
+The owner approves both drafts before they are posted. The release is not
+done until this step is.
 
 Done.

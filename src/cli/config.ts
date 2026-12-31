@@ -8,6 +8,21 @@ import type { LlmProvider } from '../types.js';
 const home = os.homedir();
 export const FLEET_BASE = path.join(home, '.apra-fleet');
 export const BIN_DIR = path.join(FLEET_BASE, 'bin');
+/**
+ * True when `execPath` is the installed binary in BIN_DIR, also when it was
+ * started through a link. False when either path cannot be resolved.
+ */
+export function isInstalledBinary(execPath: string = process.execPath, binDir: string = BIN_DIR, platform: NodeJS.Platform = process.platform): boolean {
+  const real = (p: string) => {
+    const r = fs.realpathSync.native(p);
+    return platform === 'win32' ? r.toLowerCase() : r;
+  };
+  try {
+    return real(execPath) === real(path.join(binDir, platform === 'win32' ? 'apra-fleet.exe' : 'apra-fleet'));
+  } catch {
+    return false;
+  }
+}
 export const HOOKS_DIR = path.join(FLEET_BASE, 'hooks');
 export const SCRIPTS_DIR = path.join(FLEET_BASE, 'scripts');
 export const DATA_DIR = path.join(FLEET_BASE, 'data');
@@ -17,30 +32,36 @@ export const INSTALL_CONFIG_PATH = path.join(DATA_DIR, 'install-config.json');
 export const NODE_MODULES_DIR = path.join(FLEET_BASE, 'node_modules');
 export const SCHEMAS_DIR = path.join(FLEET_BASE, 'schemas');
 export const WORKFLOWS_DIR = path.join(FLEET_BASE, 'workflows');
+// fleet-gateway (packages/apra-fleet-gateway): the installed package, replaced on every install, and
+// the operator's own files (config, Entra ids, per-supervisor gateway.json and signing keys), which no
+// install, update or uninstall touches. GATEWAY_HOME_DIR is the deploy kit's default FLEET_GATEWAY_HOME
+// (packages/apra-fleet-gateway/deploy/azure/lib.sh) -- keep the two in step.
+export const GATEWAY_DIR = path.join(FLEET_BASE, 'gateway');
+export const GATEWAY_HOME_DIR = path.join(FLEET_BASE, 'gateway-home');
 
 // Claude entries use the bare family aliases (haiku/sonnet/opus) instead of
 // dated model IDs -- the claude CLI/settings.json resolve these to the
 // current generation automatically, so they never go stale as Anthropic
 // ships new models. Other providers' CLIs don't share this alias support,
 // so their entries stay pinned to literal model IDs.
-// The gemini-*/claude-*-thinking entries are AGY's (Antigravity's) own model
-// ids, not the removed gemini provider's -- AGY is built on Google's Gemini
-// stack and inherits its model catalog. They are the STABLE slug ids `agy
-// models` prints, and must stay in step with AGY_MODEL_FOR_TIER in
-// src/providers/agy.ts: a slug AGY does not recognize is not a soft fallback,
-// it fails the dispatch outright with "invalid model selection".
+// The gemini-* and claude-opus-5-5-* entries are AGY's (Antigravity's) own
+// model ids, not the removed gemini provider's -- AGY is built on Google's
+// Gemini stack and inherits its model catalog. They are the STABLE slug ids
+// `agy models` prints, and must stay in step with AGY_MODEL_FOR_TIER in
+// src/providers/agy.ts: AGY refuses a slug it does not recognize ("invalid
+// model selection"), and execute_prompt then falls back to the first model
+// `agy models` lists, with a warning.
 export const CURATED_CHEAP_MODELS = [
   'gpt-oss-120b',
   'gpt-120',
-  'gemini-3.8-flash-low',
+  'gemini-4-hydrogen-medium',
   'haiku',
   'gpt-5.4-mini',
 ] as const;
 
 export const CURATED_STANDARD_MODELS = [
-  'gemini-3.8-flash-high',
-  'gemini-3.8-flash-medium',
-  'gemini-3.1-pro-low',
+  'gemini-4-neon-high',
+  'gemini-4-neon-medium',
   'gpt-oss-120b',
   'gpt-120',
   'sonnet',
@@ -50,8 +71,8 @@ export const CURATED_STANDARD_MODELS = [
 export const CURATED_PREMIUM_MODELS = [
   'sonnet',
   'opus',
-  'gemini-3.1-pro-high',
-  'claude-opus-4-6-thinking',
+  'gemini-4-neon-xhigh',
+  'claude-opus-5-5-high',
   'gpt-oss-120b',
 ] as const;
 
@@ -59,7 +80,7 @@ export const PROVIDER_STANDARD_MODELS: Record<string, string> = {
   claude: 'sonnet',
   codex: 'gpt-5.4',
   copilot: 'claude-sonnet-4-5',
-  agy: 'gemini-3.8-flash-high',
+  agy: 'gemini-4-neon-high',
   opencode: 'ollama/qwen3-coder:30b',
 };
 
@@ -85,6 +106,24 @@ export interface MultiProviderInstallConfig {
     workflowsMode?: 'all' | 'none';
     installedAt: string;
   }>;
+  /** What the installer did to put apra-fleet on the user's PATH (user-path.ts). */
+  path?: UserPathRecord;
+}
+
+/** Only what the installer itself added, so uninstall never takes off anything else. */
+export interface UserPathRecord {
+  /** `install --no-path` was given; `install --path` clears it. */
+  optOut?: boolean;
+  /** Windows: the entry added to the user Path, as written. */
+  entry?: string;
+  /** Windows: there was no user Path value before. */
+  createdValue?: boolean;
+  /** Linux/macOS: the link in ~/.local/bin. */
+  link?: string;
+  /** Linux/macOS: start-up files holding our marked block; `newline`: we also ended their last line. */
+  blocks?: { file: string; newline?: boolean }[];
+  /** Additions the user has taken off again (entry, link or file): never added back without `--path`. */
+  removedByUser?: string[];
 }
 
 export function getProviderInstallConfig(provider: LlmProvider, homeDir = home): ProviderInstallConfig {
@@ -104,7 +143,7 @@ export function getProviderInstallConfig(provider: LlmProvider, homeDir = home):
         settingsFile: path.join(homeDir, '.codex', 'config.toml'),
         skillsDir: path.join(homeDir, '.codex', 'skills', 'pm'),
         fleetSkillsDir: path.join(homeDir, '.codex', 'skills', 'fleet'),
-        agentsDir: undefined,
+        agentsDir: path.join(homeDir, '.codex', 'agents'),
         name: 'Codex',
       };
     case 'copilot':
@@ -140,7 +179,7 @@ export function getProviderInstallConfig(provider: LlmProvider, homeDir = home):
 
 /**
  * Home-relative agents dir for a provider (e.g. '.claude/agents'), or undefined
- * when the provider has no agents dir (codex, copilot). Derived from
+ * when the provider has no agents dir (copilot). Derived from
  * getProviderInstallConfig() so install and remote provisioning cannot drift.
  */
 export function getAgentsDirRelative(provider: LlmProvider): string | undefined {
@@ -379,6 +418,15 @@ export function writeInstallConfig(
     workflowsMode,
     installedAt: new Date().toISOString()
   };
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(INSTALL_CONFIG_PATH, JSON.stringify(config, null, 2), { mode: 0o600 });
+}
+
+/** Replace the PATH record in install-config.json, keeping everything else; an empty one is removed. */
+export function writeUserPathRecord(record: UserPathRecord): void {
+  const config = readInstallConfig();
+  if (Object.keys(record).length === 0) delete config.path;
+  else config.path = record;
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(INSTALL_CONFIG_PATH, JSON.stringify(config, null, 2), { mode: 0o600 });
 }

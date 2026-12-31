@@ -210,6 +210,11 @@ git config --global credential.helper ~/.fleet-git-credential`);
 > member's helpers per scope URL, so every git it starts -- in the clone, a worktree,
 > or bd/dolt's own cache repository -- finds them. See `src/services/vcs-git-env.ts`.
 >
+> When a token's recorded expiry passes, the server removes the helper and its record. A
+> GitHub App token leaves a mark on the member (`expiredAppSignIns`: label, scope, expiry; no
+> token), so a sprint launch can tell it from a token a person deployed and mint a new one.
+> The mark is not a credential; a new sign-in for that scope or label, or a revoke, removes it.
+>
 > The `gh` CLI is different: it keeps one login per OS user, so a GitHub deploy
 > runs `gh auth login` only for label `github` on a remote member no other
 > registered member shares, unless the caller passes `gh_login: true` (or never,
@@ -227,7 +232,25 @@ git config --global credential.helper ~/.fleet-git-credential`);
 > A legacy entry (deployed by an older release, still in the member's record) is
 > registered too, from its shared legacy file, on a scope that also has a
 > member-scoped helper: the prefix resets that scope's global list, which would
-> otherwise hide it. Order is the provider-named label first, either kind.
+> otherwise hide it. Scope groups go from the least to the most specific scope
+> URL (each group starts with a reset, and git applies every matching
+> credential.<url> entry in order, so the most specific matching scope wins);
+> within one scope, the provider-named label first, then alphabetical, either
+> kind.
+>
+> Choosing a credential by URL: `vcs_credential_exec` takes `url` instead of
+> `label` and picks, server-side, the credential git uses for that URL -- the
+> member's credentials for the URL's provider (github.com, bitbucket.org,
+> dev.azure.com, *.visualstudio.com, or a self-hosted host the member holds a
+> credential scoped to) whose scope covers it, the most specific scope first,
+> then the order above. Git and this resolver share one matcher and one
+> ordering (`src/services/vcs-credential-resolve.ts`), so they cannot pick
+> different credentials. A machine-wide legacy helper is never chosen when the
+> member has its own credential on that host; with no covering credential the
+> call is refused (`no_matching_credential`) naming the provision_vcs_auth
+> call that adds one. The sprint engine (Publish PR, the VCS preflight probe,
+> the CI gate) passes the origin URL it acts on and logs the credential used
+> (label, scope, member-scoped, expiry -- never the token).
 
 #### Upgrading from 0.4.5 or older
 
@@ -548,6 +571,13 @@ secret the tool exists to protect.
   same probe-first path: they are no longer re-provisioned on every bracket,
   so a PAT rotated in the credential store is picked up only once the old one
   fails its probe -- re-run `provision_vcs_auth` to deploy it sooner.
+- **GitHub without an App.** When no GitHub App is configured on the fleet
+  server (`reason: app_not_configured`), the sprint uses the GitHub credential
+  already deployed on the member (e.g. a personal access token, with
+  [these permissions](github-app-setup.md#personal-access-token-instead-of-an-app)) for its push
+  and its pull request. Any failure to open the pull request with it is a
+  skipped pull request; the sprint keeps its verdict. A configured App whose
+  mint fails never falls back to another credential.
 - **Upgrading from 0.4.4.**
   - Secret name: the secret is `bitbucket_api_token`. Users who followed the
     older skill doc stored it as `bitbucket_token`; store it again under

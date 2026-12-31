@@ -71,7 +71,9 @@ describe('WindowsServiceManager task reuse on /create failure', () => {
       ['/query', '/tn', 'ApraFleet', '/xml'],
       ['/query', '/tn', 'ApraFleet'],
       ['/change', '/tn', 'ApraFleet', '/enable'],
+      ['/query', '/tn', 'ApraFleet', '/fo', 'csv', '/v', '/nh'],
       ['/run', '/tn', 'ApraFleet'],
+      ['/query', '/tn', 'ApraFleet', '/fo', 'csv', '/v', '/nh'],
     ]);
   });
 

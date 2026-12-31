@@ -22,6 +22,7 @@ import {
     LLM_AUTH_SELF_HEAL_REMEDY,
 } from './errors.mjs';
 import { AgentOutputError, AgentDispatchError, FleetTransportError, WorkflowError } from '@apralabs/apra-fleet-workflow';
+import { describeRefusedCall } from './member-provisioning.mjs';
 
 // =============================================================================
 // apra-fleet-3swo.5.3 -- dispatchRole(ctx, roleName, opts): the ONE dispatch
@@ -720,6 +721,10 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
     // pre-claim scope.
     // The tier the main dispatch of this role was priced at (see runDispatch).
     let pricedTier;
+    // The bead scope whose operator decisions were appended to a dispatched
+    // prompt (ctx.decorateRolePrompt); reported to ctx.onDecisionsDelivered
+    // only when the dispatch succeeds.
+    let decisionDeliveryScope;
     const runDispatch = (dispatch, defaultPrompt, defaultLabel, attemptOpts, extra = {}) => {
         // `bracketInfo` is what the git-sync bracket's pre-dispatch sync
         // handed over (withGitSync passes it; an unwrapped dispatch gets none).
@@ -775,6 +780,15 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             for (const key of Object.keys(options)) {
                 if (options[key] === undefined) delete options[key];
             }
+            // The watchdog fills in renew() below; the KB auth keeper calls it
+            // to give its heal and resume their own budget.
+            const watchdogLease = {};
+            // Pre-dispatch work that must not count against the watchdog
+            // budget (the KB auth keeper's token push): awaited before the
+            // agent() call, so before the race starts.
+            if (typeof ctx.beforeAgentDispatch === 'function') {
+                await ctx.beforeAgentDispatch({ member, lease: watchdogLease });
+            }
             // Window hook: 'before' fires AFTER the bracket's pre-dispatch
             // sync and 'after' BEFORE its post-dispatch sync, so a caller
             // comparing the member's checkout across the window never sees a
@@ -785,6 +799,18 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
             // APPENDED, never prepended: callers and the transport identify a
             // prompt by its opening text.
             let dispatchedPrompt = prepared.prompt ?? defaultPrompt;
+            // Operator decisions (decision-binding.mjs): the runner injects
+            // ctx.decorateRolePrompt, which appends the binding "Operator
+            // decisions" block for a decision-aware role when a decision
+            // touches this dispatch's beads (bead-scoped roles) or the sprint
+            // (sprint-wide roles). No decision: the prompt is unchanged.
+            if (typeof ctx.decorateRolePrompt === 'function' && typeof dispatchedPrompt === 'string') {
+                const scoped = Array.isArray(opts.usageBeadIds) && opts.usageBeadIds.length > 0
+                    ? opts.usageBeadIds
+                    : (options.tier_context && Array.isArray(options.tier_context.beadIds) ? options.tier_context.beadIds : null);
+                dispatchedPrompt = ctx.decorateRolePrompt(roleName, dispatchedPrompt, { beadIds: scoped });
+                decisionDeliveryScope = scoped;
+            }
             // A retry whose pre-dispatch reset salvaged the killed attempt's
             // work: say whether it was restored into the checkout or must be
             // restored by the agent from the named local ref. APPENDED, like
@@ -798,8 +824,15 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
                 if (notice) dispatchedPrompt = `${dispatchedPrompt}\n\n${notice}`;
             }
             if (opts.onDispatchWindow) await opts.onDispatchWindow('before');
+            // policy.unvalidatedTextFallback: the role's real work is not in
+            // its reply, so its invalid replies are kept (used below), and it
+            // is re-asked only in the session that did the work: a fresh one
+            // would get the whole prompt again and could do the work twice.
+            const invalidReplies = [];
             const inFlight = agent(dispatchedPrompt, {
                 ...options,
+                ...(policy.unvalidatedTextFallback ? { onInvalidOutput: (text) => invalidReplies.push(text), repairOnlyInSession: true } : {}),
+                watchdogLease,
                 member_name: member,
             });
             // Raced against a client-side watchdog so a frozen-but-alive
@@ -816,14 +849,35 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
                 );
             };
             const loggedInFlight = inFlight.then((v) => { logModel(); return v; }, (e) => { logModel(e); throw e; });
-            const settled = !dispatch.watchdog.armed
+            const raced = !dispatch.watchdog.armed
                 ? loggedInFlight
                 : ctx.withDispatchWatchdog(loggedInFlight, {
                     timeoutS: resolveBudget(ctx, dispatch.watchdog.timeoutS),
                     member,
                     label: resolveWatchdogLabel(dispatch.watchdog.label, localBindings),
                     log: ctx.log,
+                    lease: watchdogLease,
                 });
+            // Once the role HAS replied, a reply that never validates, or a
+            // repair round that fails to dispatch or outlives the watchdog,
+            // resolves to its raw replies instead of failing -- and so
+            // repeating -- the work. Applied to the settled race, so the
+            // watchdog's own timeout is covered too.
+            const settled = !policy.unvalidatedTextFallback ? raced : raced.catch(async (err) => {
+                const fallsBack = invalidReplies.length > 0
+                    && (err instanceof AgentOutputError || err instanceof AgentDispatchError || err instanceof FleetTransportError);
+                if (!fallsBack) throw err;
+                const replies = [...invalidReplies];
+                ctx.log(
+                    `WARN: ${roleLabel}: the dispatch did its work but never returned a valid JSON result (${err.message}) -- ` +
+                    `continuing with its reply text (${replies.length} repl${replies.length === 1 ? 'y' : 'ies'}); ` +
+                    'a status or decision it reported is honoured only if it can be read from that text.'
+                );
+                // The abandoned repair round may still be running: stop it, so
+                // it cannot write beads next to whatever is dispatched next.
+                if (err.details && err.details.reason === 'watchdog_timeout') await runPreDispatchSteps(ctx, { preDispatch: ['kill-stale-session'] }, member);
+                return replies;
+            });
             if (!opts.onDispatchWindow) return settled;
             const windowResult = await settled;
             await opts.onDispatchWindow('after');
@@ -1070,7 +1124,10 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
         const actions = denial && denial.denials.length
             ? denial.denials.map((d) => (d.target ? `${d.action} "${d.target}"` : d.action))
             : ((denial && denial.actions) || []);
-        const actionText = actions.length ? actions.join(', ') : 'unknown actions';
+        // Error/log text names each refused call by a one-line, masked
+        // summary; `actions` (error details) keeps the full calls.
+        const shownActions = denial && denial.denials.length ? denial.denials.map(describeRefusedCall) : actions;
+        const actionText = shownActions.length ? shownActions.join(', ') : 'unknown actions';
         const suggested = (denial && denial.suggestedGrants) || [];
         // Every refused call maps to no grant (no per-call suggestedGrants and
         // no dispatch-level ones -- e.g. a chained or backgrounded shell
@@ -1578,6 +1635,9 @@ export async function dispatchRole(ctx, roleName, opts = {}) {
         validation = verdictOfCandidate.result;
     }
 
+    if (decisionDeliveryScope !== undefined && typeof ctx.onDecisionsDelivered === 'function') {
+        ctx.onDecisionsDelivered(roleName, { beadIds: decisionDeliveryScope });
+    }
     return {
         ok: true,
         value,

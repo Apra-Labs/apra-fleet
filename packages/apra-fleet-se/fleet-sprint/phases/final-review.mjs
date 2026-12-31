@@ -76,6 +76,7 @@
 // turns red instead of landing on an unguarded site.
 // =============================================================================
 
+import { renderCycleLedger, ledgerOf } from '../cycle-ledger.mjs';
 import { dispatchRole, secondaryMaxTurns } from '../dispatch-role.mjs';
 import { buildFinalVerdictPrompt } from '../prompts.mjs';
 import { resolveFinalReviewMergeBase } from '../git-topology.mjs';
@@ -96,6 +97,9 @@ import { applyVerifyBlockVerdictGate } from '../verify-block.mjs';
 import { applyCarryOverVerdictGate, applyOpenWorkVerdictGate } from '../set-aside.mjs';
 import { buildVerifyCarryOver, applyVerifyCarryOverVerdictGate } from '../verify-carry-over.mjs';
 import { applyRedBuildIntegSkipVerdictGate, formatRedBuildIntegSkipVerdictReason } from '../red-build-integ-gate.mjs';
+
+/** The run-state namespace that records the final verdict the engine ended with. */
+export const FINAL_REVIEW_STATE_NAMESPACE = 'finalReview';
 
 /**
  * Runs the Final Review phase: the sprint's closing evidence-based verdict,
@@ -124,6 +128,9 @@ export async function runFinalReviewPhase({
     args,
     validated,
     targetIssues,
+    // The sprint's requirements file content (runner.js reads it once, up
+    // front), for the requirement-coverage check in the final verdict prompt.
+    requirementsContent = null,
     backlogMember,
     finalCycleLabel,
     sprintState,
@@ -203,6 +210,8 @@ export async function runFinalReviewPhase({
     // Called once, after this phase's D-pull and fresh reads; when it ran
     // (reviewed or reopened beads) the reads below are taken again.
     reviewCatchUp = null,
+    // Optional: records the final verdict in the run state (see below).
+    publishState = undefined,
 }) {
     phase(`Final Review C${finalCycleLabel}`);
 
@@ -390,6 +399,8 @@ export async function runFinalReviewPhase({
             branch: validated.branch,
             baseBranch: validated.baseBranch,
             mergeBaseSha: finalMergeBaseSha,
+            requirementsFile: validated.requirementsFile,
+            requirementsContent,
             goal: validated.goal,
             cyclesRun: finalCycleLabel,
             closedCount: finalClosedCount,
@@ -399,6 +410,7 @@ export async function runFinalReviewPhase({
             rejectedNewTasks,
             unclosedVerifyIds: finalUnclosedVerifyIds,
             deferredAtGoalIds: finalDeferredAtGoalIds,
+            cycleLedger: renderCycleLedger(ledgerOf(sprintState)),
             kbCandidates: finalKbCandidates,
             kbDemoteCandidates: finalKbDemoteCandidates,
             kbKnowledge: kbInjection ? undefined : finalKbKnowledgeMinusOffered(kbPriming.knowledgeOf(getMemberForRole('reviewer'))),
@@ -420,6 +432,14 @@ export async function runFinalReviewPhase({
         resumeLabel: `Final Review (resume, max_turns=${secondaryMaxTurns('final-review')})`,
     });
     finalVerdictResult = finalReviewOutcome.value;
+    // What the reviewer itself answered (null: the engine made the verdict),
+    // and the first gate below that turns its PASS into a FAIL. Recorded as
+    // codes for readers of the run state; neither changes anything here.
+    const reviewerVerdict = finalReviewOutcome.degraded ? null : finalVerdictResult?.verdict ?? null;
+    let forcedBy = null;
+    const noteForcedBy = (gate) => {
+        if (!forcedBy && reviewerVerdict === 'PASS' && finalVerdictResult?.verdict !== 'PASS') forcedBy = gate;
+    };
     // The merge assessment is advisory for humans and must never change the
     // verdict: the schema accepts any shape for it, and it is normalized here
     // (valid fields kept, the rest dropped and named) before anything renders it.
@@ -441,16 +461,19 @@ export async function runFinalReviewPhase({
     if (lastDeployFailure) {
         const llmVerdict = finalVerdictResult && finalVerdictResult.verdict;
         finalVerdictResult = applyDeployFailureVerdictGate(finalVerdictResult, lastDeployFailure);
+        noteForcedBy('deploy');
         log(`Final Review: sprint verdict forced to FAIL (Final Review returned ${llmVerdict ?? '(none)'}) -- ${formatDeployFailureReason(lastDeployFailure)}`);
     }
     if (verifyBlockDiagnosis) {
         const llmVerdict = finalVerdictResult && finalVerdictResult.verdict;
         finalVerdictResult = applyVerifyBlockVerdictGate(finalVerdictResult, verifyBlockDiagnosis);
+        noteForcedBy('verify-block');
         log(`Final Review: sprint verdict forced to FAIL (Final Review returned ${llmVerdict ?? '(none)'}) -- ${verifyBlockDiagnosis}`);
     }
     if (carryOverExit) {
         const llmVerdict = finalVerdictResult && finalVerdictResult.verdict;
         finalVerdictResult = applyCarryOverVerdictGate(finalVerdictResult, carryOverExit);
+        noteForcedBy('carry-over');
         log(carryOverExit.atGoalIds.length > 0
             ? `Final Review: sprint verdict forced to FAIL (Final Review returned ${llmVerdict ?? '(none)'}) -- ${carryOverExit.atGoalIds.length} at/above-goal bead(s) carried over: ${carryOverExit.atGoalIds.join(', ')}`
             : `Final Review: carry-over named in the verdict notes: ${carryOverExit.entries.map((e) => e.id).join(', ')}`);
@@ -458,6 +481,7 @@ export async function runFinalReviewPhase({
     if (verifyCarryOver) {
         const llmVerdict = finalVerdictResult && finalVerdictResult.verdict;
         finalVerdictResult = applyVerifyCarryOverVerdictGate(finalVerdictResult, verifyCarryOver);
+        noteForcedBy('verify-carry-over');
         const forcedIds = [...verifyCarryOver.needsEvidenceIds, ...verifyCarryOver.bounceCapIds];
         log(forcedIds.length > 0
             ? `Final Review: sprint verdict forced to FAIL (Final Review returned ${llmVerdict ?? '(none)'}) -- ${forcedIds.length} verify-routed bead(s) carried over as needs-external-evidence or deferred by the verify bounce cap: ${forcedIds.join(', ')}`
@@ -466,6 +490,7 @@ export async function runFinalReviewPhase({
     if (redBuildIntegSkip) {
         const llmVerdict = finalVerdictResult && finalVerdictResult.verdict;
         finalVerdictResult = applyRedBuildIntegSkipVerdictGate(finalVerdictResult, redBuildIntegSkip);
+        noteForcedBy('red-build');
         log(`Final Review: sprint verdict forced to FAIL (Final Review returned ${llmVerdict ?? '(none)'}) -- ${formatRedBuildIntegSkipVerdictReason(redBuildIntegSkip)}`);
     }
     // A sprint cannot PASS while at/above-goal work is still open or a
@@ -489,6 +514,7 @@ export async function runFinalReviewPhase({
         ];
         const openAtGoalIds = finalOpenAtGoal.map((b) => b.id);
         finalVerdictResult = applyOpenWorkVerdictGate(finalVerdictResult, { openAtGoalIds, unclosedVerifyIds: blockingVerifyIds, alreadyNamedIds });
+        noteForcedBy('open-work');
         log(`Final Review: sprint verdict forced to FAIL (Final Review returned ${llmVerdict ?? '(none)'}) -- open at/above goal: ${openAtGoalIds.join(', ') || '(none)'}; unclosed verify-routed: ${blockingVerifyIds.join(', ') || '(none)'}`);
     }
     if (finalVerdictResult && belowGoalCarryOverIds && belowGoalCarryOverIds.size > 0) {
@@ -508,6 +534,18 @@ export async function runFinalReviewPhase({
         const prior = typeof finalVerdictResult.notes === 'string' ? finalVerdictResult.notes : '';
         finalVerdictResult = { ...finalVerdictResult, notes: prior ? `${prior}\n\n${cappedNote}` : cappedNote };
         log(`Final Review: ${cappedNote}`);
+    }
+    if (typeof publishState === 'function' && finalVerdictResult) {
+        try {
+            publishState(FINAL_REVIEW_STATE_NAMESPACE, {
+                verdict: finalVerdictResult.verdict === 'PASS' ? 'PASS' : 'FAIL',
+                ...(finalReviewOutcome.degraded ? { made: 'engine' } : {}),
+                ...(forcedBy ? { forcedBy } : {}),
+                at: new Date().toISOString(),
+            });
+        } catch (err) {
+            log(`Final Review: could not record the verdict in the run state (non-fatal): ${(err && err.message) || err}`);
+        }
     }
     // Advisory merge recommendation must agree with the final (post-gate)
     // verdict: a non-PASS verdict never carries `merge`. Verdict unchanged.
@@ -575,6 +613,9 @@ export async function runFinalReviewPhase({
     if (finalNewTasks.length > 0) {
         const createdIds = [];
         let createdCountUnknownId = 0;
+        // Titles of findings that did NOT become beads (rejected, or bd
+        // refused the create), named in the verdict notes below.
+        const notFiledTitles = [];
         for (const newTask of finalNewTasks) {
             let validation = validateNewTask(newTask);
             if (!validation.ok) {
@@ -609,6 +650,7 @@ export async function runFinalReviewPhase({
                 } catch (noteErr) {
                     log(`[fleet-sprint] rejected-finding notes fallback FAILED (non-fatal): ${noteErr.message}; finding preserved VERBATIM in this run log: ${JSON.stringify(newTask)}`);
                 }
+                notFiledTitles.push(String((newTask && newTask.title) ?? ''));
                 continue;
             }
             const { title, description, priority } = validation;
@@ -634,10 +676,21 @@ export async function runFinalReviewPhase({
                     createdCountUnknownId += 1;
                     log(`Final Review newTasks: created a follow-up task ("${title}") under ${targetIssues[0]} (bd-derived id, not tracked by the allocator).`);
                 }
+            } else {
+                notFiledTitles.push(title);
             }
         }
         if (createdIds.length > 0 || createdCountUnknownId > 0) {
             log(`Final Review: persisted ${createdIds.length + createdCountUnknownId} finding(s) to beads as follow-up task(s) under ${targetIssues[0]}${createdIds.length > 0 ? `: ${createdIds.join(', ')}` : ''}.`);
+        }
+        // A finding that did not become a bead is invisible to the next
+        // sprint's planner; say so in the verdict notes (and so the PR), not
+        // only in the run log, so a PASS does not read as "nothing left".
+        if (finalVerdictResult && notFiledTitles.length > 0) {
+            const notFiledNote = `${notFiledTitles.length} of ${finalNewTasks.length} follow-up finding(s) could not be filed as beads and were appended to the notes of ${targetIssues[0]} instead (see the sprint log for why): ${notFiledTitles.map((t) => JSON.stringify(t)).join(', ')}.`;
+            const prior = typeof finalVerdictResult.notes === 'string' ? finalVerdictResult.notes : '';
+            finalVerdictResult = { ...finalVerdictResult, notes: prior ? `${prior}\n\n${notFiledNote}` : notFiledNote };
+            log(`Final Review: ${notFiledNote}`);
         }
     }
 

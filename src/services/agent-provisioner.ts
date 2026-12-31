@@ -20,7 +20,7 @@ import { uploadContentToHome } from './sftp.js';
 import { loadAgentAssets } from '../cli/install.js';
 import { getAgentsDirRelative } from '../cli/config.js';
 import { getProvider } from '../providers/index.js';
-import { memberMcpToolGrants } from '../cli/agent-transform.js';
+import { memberMcpToolGrants, installedAgentRelPath } from '../cli/agent-transform.js';
 
 export interface CanonicalAgentFile {
   relPath: string;
@@ -51,11 +51,12 @@ export function loadCanonicalAgentSet(provider: LlmProvider): CanonicalAgentFile
     // and an LF binary (SEA asset) produce identical hashes for the same file.
     const normalized = content.replace(/\r\n/g, '\n');
     const transformed = adapter.transformAgent(normalized, relPath);
-    return { relPath, content: transformed, sha256: sha256Hex(transformed) };
+    // relPath is where the file lands on the member (Codex roles are <role>.toml).
+    return { relPath: installedAgentRelPath(provider, relPath), content: transformed, sha256: sha256Hex(transformed) };
   });
 }
 
-/** Home-relative agents dir for a provider, or null when the provider has no agent files (codex, copilot, none). */
+/** Home-relative agents dir for a provider, or null when the provider has no agent files (copilot, none). */
 export function remoteAgentsDir(provider: LlmProvider): string | null {
   // 'none' (apra-fleet-us9.14, no-LLM executor members) postdates this
   // provisioner's provider map: such members run no agent CLI at all, so

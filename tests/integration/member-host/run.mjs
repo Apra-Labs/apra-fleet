@@ -28,18 +28,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DISPOSABLE_FLAG, disposableRefusal } from './lib/opt-in.mjs';
 import {
-  QUOTE_LED_CASES, verifyEcho, memberWorkFolder, baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome,
+  QUOTE_LED_CASES, LONG_COMMAND_CASES, verifyEcho, memberWorkFolder, baselineInstallArgs, supervisorStartCommand, supervisorStartOutcome,
   CHECK_BIN, NODE_PATH_COMMAND, SUPERVISOR_COPY_DIR, detachedLaunchCommand, launchedPid, standInSprintCommandLine,
   sprintLockCommand, sprintStopCommand, fleetSeCheckCommand, waitSupervisorUpCommand, supervisorStopCommand,
   parseFleetSe, sprintDetectionOutcome, idleSupervisorStoppedNote, launchFailureLine, serviceDiagCommand, cimProbeCommand, diagLine,
-  supervisorCopyCommand, supervisorDiagCommand, gitBashPath,
+  supervisorCopyCommand, supervisorRestoreCommand, supervisorDiagCommand, gitBashPath,
   candidateInstallCommand, detachSupervisorStartCommand, detachEvidenceCommand, detachOutcome,
   supervisorTaskCreateRunCommand, supervisorTaskStateCommand, supervisorTaskDeleteCommand,
 } from './lib/commands.mjs';
 import {
   TASK_SKIPPED, supervisorTaskOutcome,
   PASS_IDS, REFUSAL_CODE, compareSnapshots, planPasses, resolveBaseline, toolListKeyline, namedServerLog, serverLogCrashed, taskRunState,
-  SERVER_NOT_STARTED, SERVER_CRASHED,
+  SERVER_NOT_STARTED, SERVER_CRASHED, outlivesKeyline,
 } from './lib/scenarios.mjs';
 import { assertInside, resolveSandbox, sandboxEnv } from './lib/sandbox.mjs';
 import {
@@ -266,10 +266,10 @@ async function realRun(o) {
     try {
       log(`pass ${pass}`);
       if (pass === 'Q') {
-        for (const c of QUOTE_LED_CASES) {
+        for (const c of [...QUOTE_LED_CASES, ...LONG_COMMAND_CASES]) {
           const r = await exec(c.command, 60);
           const v = verifyEcho(c, r.stdout);
-          rec('Q', `q-${c.id}`, c.command, r.exitCode, v.ok ? 'MATCH' : 'MISMATCH', `expected ${JSON.stringify(v.expected)} got ${JSON.stringify(v.got)}${r.failure ? ` (${r.failure})` : ''}`);
+          rec('Q', `q-${c.id}`, c.label ?? c.command, r.exitCode, v.ok ? 'MATCH' : 'MISMATCH', `expected ${JSON.stringify(v.expected)} got ${JSON.stringify(v.got)}${r.failure ? ` (${r.failure})` : ''}${v.ok ? '' : ` [stderr] ${tail(r.stderr)}`}`);
         }
       } else if (pass === 'RF') {
         if (!baseline.tag || !baseline.asset) throw new Error('no usable release baseline');
@@ -310,6 +310,15 @@ async function realRun(o) {
         rec('RF', 'rf-tools', 'call --list-tools', t.exitCode, toolsKey, tail(out(t)));
         // The gap path above already recorded the service diag.
         if (toolsKey === 'TOOLS-WRONG') await serviceDiag('RF, after the candidate member install');
+        // The server start launches over SSH must outlive that SSH connection:
+        // stop + start over a separate ssh connection that closes when the
+        // command ends, then ask status from a later session (status never
+        // auto-starts the server).
+        const startCmd = `"${MH}/bin/apra-fleet.exe" stop; "${MH}/bin/apra-fleet.exe" start`;
+        const st = run('ssh', ['-n', ...sshOpts, '-p', String(info.port ?? 22), `${info.user}@127.0.0.1`, startCmd], { timeoutMs: 180000 });
+        const ss = await exec(`sleep 3; "${MH}/bin/apra-fleet.exe" status`, 60);
+        rec('RF', 'rf-outlives-session', `ssh: ${startCmd}; later session: status`, ss.exitCode, outlivesKeyline(st.code, st.out, ss.stdout),
+          `start (exit ${st.code}): ${tail(st.out, 230)} | status: ${tail(out(ss), 150)}`);
       } else if (pass === 'RFS') {
         if (!baseline.tag || !baseline.asset) throw new Error('no usable release baseline');
         await installBaselineOnMember(pass);
@@ -325,7 +334,7 @@ async function realRun(o) {
         let sprintPid = null;
         let sprintSeen = false;
         if (memberNode) {
-          const l = await exec(detachedLaunchCommand(standInSprintCommandLine({ node: memberNode }), info.home), 60);
+          const l = await exec(detachedLaunchCommand(standInSprintCommandLine({ node: memberNode, home: info.home }), info.home), 60);
           sprintPid = launchedPid(l.stdout);
           if (sprintPid) {
             const w = await exec(sprintLockCommand(sprintPid), 60);
@@ -419,7 +428,10 @@ async function realRun(o) {
             rec('RBS', 'rbs-member-host-refused', mhProbe, 0, keyline, `${tail(out(mh), 240)}${cmp.unchanged ? '' : ` | ${cmp.diffs.join('; ')}`}`);
           }
           const probe = fleetSeRefusalProbeCommand(backup);
-          if (await startSupervisor('RBS', true)) {
+          // The supervisor runs from the install's own tree (see supervisorRestoreCommand).
+          const restore = await exec(supervisorRestoreCommand(MH), 300);
+          if (!/restored/.test(restore.stdout)) notes.push(`RBS: restoring ~/${SUPERVISOR_COPY_DIR} into ${MH} failed: ${tail(out(restore), 300)}`);
+          if (await startSupervisor('RBS')) {
             const pre = await snapshot();
             const refused = await exec(probe, 300);
             rec('RBS', 'rbs-refused', probe, 0, out(refused).includes(REFUSAL_CODE) ? REFUSAL_CODE : 'NOT-REFUSED', tail(out(refused), 300));
@@ -431,10 +443,11 @@ async function realRun(o) {
           await stopSupervisor('RBS');
         }
         const cmd = rollbackCommand(backup);
+        const preRollback = await snapshot();
         const r = await exec(cmd, 600);
         rec(pass, `${lc}-rollback`, cmd, rollbackSucceeded({ isError: r.exitCode !== 0, text: r.stdout }) ? 0 : 1, '', tail(out(r), 300));
         const post = await snapshot();
-        const checks = restoreChecks({ preReplace: preReplaceBy[pass === 'RB' ? 'RF' : 'RFS'], post, releaseVersion: baseline.tag });
+        const checks = restoreChecks({ preReplace: preReplaceBy[pass === 'RB' ? 'RF' : 'RFS'], post, releaseVersion: baseline.tag, preRollback });
         rec(pass, `${lc}-version`, 'member --version', 0, checks.version.keyline, checks.version.detail);
         rec(pass, `${lc}-data`, 'data dir listing vs before replace-full', 0, checks.data.keyline, checks.data.detail);
         rec(pass, `${lc}-key`, 'fleet.key hash vs before replace-full', 0, checks.key.keyline, checks.key.detail);

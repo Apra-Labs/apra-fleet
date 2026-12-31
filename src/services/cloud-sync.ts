@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { FLEET_DIR } from '../paths.js';
-import { HUB_CREDENTIALS_PATH, type HubCredentials } from '../cli/join.js';
+import { HUB_CREDENTIALS_PATH, type HubCredentials } from './cloud-joined.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
 
 export const CLOUD_CACHE_PATH = path.join(FLEET_DIR, 'cloud-cache.json');
@@ -54,7 +54,9 @@ const realDeps: CloudSyncDeps = {
 export function readHubCredentials(): HubCredentials | null {
   if (!fs.existsSync(HUB_CREDENTIALS_PATH)) return null;
   try {
-    return JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8')) as HubCredentials;
+    const creds = JSON.parse(fs.readFileSync(HUB_CREDENTIALS_PATH, 'utf-8')) as HubCredentials;
+    // A device joined with `apra-fleet join --key` stores a different shape; this retired flow does not apply.
+    return typeof creds?.hubUrl === 'string' && typeof creds.jwt === 'string' ? creds : null;
   } catch {
     return null;
   }

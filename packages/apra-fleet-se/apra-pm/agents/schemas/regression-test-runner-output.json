@@ -18,7 +18,7 @@
         "required": ["name", "passed"],
         "properties": {
           "name": { "type": "string", "description": "The part's name exactly as the playbook names it." },
-          "passed": { "type": "boolean" },
+          "passed": { "type": "boolean", "description": "True only if everything in this part passed." },
           "detail": { "type": "string", "description": "Optional one-line result detail (counts, failing step)." }
         }
       },

@@ -104,13 +104,13 @@ describe('register-member interactive bootstrap gate', () => {
     vi.resetModules();
   });
 
-  // Generous timeout (vitest default is 5000ms): registerMember() for a
+  // Slow, within the 30 s testTimeout of vitest.config.ts: registerMember() for a
   // local member still runs real subprocess-based connection/version/auth
   // checks and workspace-trust seeding unconditionally (compose_permissions
   // itself is now mocked -- my-beads-db-27m.15 -- but those other real steps
   // are not, since this test isn't asserting anything about them). That real
-  // subprocess work is measurably slower on Windows CI runners than the
-  // default budget allows, especially under full-suite parallel load.
+  // subprocess work takes over 5 s on Windows CI runners, especially under
+  // full-suite parallel load.
   it('does NOT call checkRunningInstance or spawn a process under NODE_ENV=test', async () => {
     expect(process.env.NODE_ENV).toBe('test');
     delete process.env.APRA_FLEET_ENABLE_INTERACTIVE_BOOTSTRAP;
@@ -147,7 +147,7 @@ describe('register-member interactive bootstrap gate', () => {
     } finally {
       __resetInteractiveBootstrapDeps();
     }
-  }, 30000);
+  });
 
   // Regression guard: interactiveBootstrapEnabled() used to opt back in under
   // APRA_FLEET_ENABLE_INTERACTIVE_BOOTSTRAP=1 -- it no longer does. This proves
@@ -185,5 +185,5 @@ describe('register-member interactive bootstrap gate', () => {
     } finally {
       __resetInteractiveBootstrapDeps();
     }
-  }, 30000);
+  });
 });

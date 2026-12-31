@@ -34,12 +34,20 @@
  *
  * PRIMARY CHANNEL (structured): the plan-reviewer contract carries an optional
  * per-bead `findings` array of `{ id, kind, detail }`. When it is PRESENT the
- * contested set is read from it directly -- no text scanning at all. Per the
- * contract, an EMPTY findings array is the explicit "the objection is
- * plan-wide and names no individual bead" signal, so an empty array yields an
- * empty contested set, which the caller already treats as whole-plan
- * contested. `findings` ids are still intersected with `taskAssignments`, so
- * this function keeps returning a SUBSET of the in-scope task ids in
+ * contested set is read from it directly -- no text scanning at all. An EMPTY
+ * contested set is what the caller treats as whole-plan contested, and it is
+ * returned in two cases:
+ *   - `findings` is empty: the contract's explicit plan-wide signal;
+ *   - any finding is not on a known task (a feature or other bead that still
+ *     has open children, `plan`, an unknown or missing id). Such an objection
+ *     cannot be settled by deferring tasks, so returning only the task findings
+ *     next to it would drop it and send an unapproved plan to Develop. A
+ *     feature is deliberately not mapped to its own tasks: a coverage or
+ *     missing-test finding is about work that is in no task yet. At the plan
+ *     cap the caller passes every open leaf bead in scope as a known task
+ *     (scopeTaskIds), so a feature with no open children, or a leaf bug, is
+ *     deferred like a task.
+ * Otherwise the result is a SUBSET of the in-scope task ids, in
  * taskAssignments order -- exactly what the notes scan returned.
  *
  * FALLBACK CHANNEL (deprecated prose scan): a verdict produced against the
@@ -49,9 +57,15 @@
  * selects the fallback, which is why the two cases cannot be conflated.
  *
  * @param {{ notes?: string, findings?: Array<{ id?: string }>, taskAssignments?: Array<{ id?: string }> }} verdict
+ * @param {{ nonBlockingIds?: Iterable<string>, scopeTaskIds?: Iterable<string> }} [opts]
+ *   nonBlockingIds: ids held for an operator decision; a finding on one is
+ *   non-blocking, so it never makes the verdict plan-wide. scopeTaskIds: the
+ *   open leaf beads in scope (tasks, leaf bugs, features with no open
+ *   children); a finding on one the reviewer left out of
+ *   taskAssignments is still a finding on a known task, and is returned last.
  * @returns {string[]} the subset of taskAssignments ids the verdict calls out
  */
-export function extractContestedBeadIds(verdict) {
+export function extractContestedBeadIds(verdict, { nonBlockingIds = [], scopeTaskIds = [] } = {}) {
     if (!verdict || !Array.isArray(verdict.taskAssignments)) {
         return [];
     }
@@ -60,12 +74,11 @@ export function extractContestedBeadIds(verdict) {
         .filter((id) => typeof id === 'string' && id.length > 0);
 
     if (Array.isArray(verdict.findings)) {
-        const namedIds = new Set(
-            verdict.findings
-                .map((f) => f && f.id)
-                .filter((id) => typeof id === 'string' && id.length > 0)
-        );
-        return allIds.filter((id) => namedIds.has(id));
+        const namedIds = new Set(verdict.findings.map((f) => (f && typeof f.id === 'string' ? f.id.trim() : null)));
+        const taskIds = [...new Set([...allIds, ...scopeTaskIds])];
+        const known = new Set([...taskIds, ...nonBlockingIds]);
+        if ([...namedIds].some((id) => !known.has(id))) return [];
+        return taskIds.filter((id) => namedIds.has(id));
     }
 
     return contestedBeadIdsFromNotesProse(verdict.notes, allIds);

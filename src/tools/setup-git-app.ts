@@ -6,36 +6,47 @@ import crypto from 'node:crypto';
 import { loadPrivateKey, verifyAppConnectivity } from '../services/github-app.js';
 import { setGitHubApp } from '../services/git-config.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
-import { credentialResolve } from '../services/credential-store.js';
+import { credentialResolve, tryRememberGitSecretNames, type CredentialMeta } from '../services/credential-store.js';
+import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
+import { toolRefusal } from './credential-store-set.js';
 import { FLEET_DIR } from '../paths.js';
 import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.js';
 const STORED_KEY_PATH = path.join(FLEET_DIR, 'github-app.pem');
 
 export const setupGitAppSchema = z.object({
   app_id: z.string().regex(/^\d+$/, 'App ID must be numeric').describe('The GitHub App ID (numeric string)'),
-  private_key_path: z.string().describe('Path to the GitHub App private key (.pem) file. Supports {{secret.NAME}} token — if the resolved value starts with -----BEGIN it is treated as PEM key content directly (no file needed).'),
+  private_key_path: z.string().describe('Path to the GitHub App private key (.pem) file. Supports {{secret.NAME}} token — if the resolved value starts with -----BEGIN it is treated as PEM key content directly (no file needed). A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
   installation_id: z.number().describe('The GitHub App installation ID for your organization'),
 });
 
 export type SetupGitAppInput = z.infer<typeof setupGitAppSchema>;
 
-export async function setupGitApp(input: SetupGitAppInput): Promise<string> {
+export async function setupGitApp(input: SetupGitAppInput): Promise<string | { text: string; isError: true }> {
   // Resolve {{secret.NAME}} / legacy {{secure.NAME}} token in private_key_path if present
   let keyPath = input.private_key_path;
   let tempKeyPath: string | undefined;
   let legacyWarning: string | undefined;
+  let fromCloud: CredentialMeta['cloud'];
   const [tokenMatch] = findSecretTokens(input.private_key_path);
   if (tokenMatch) {
     const entry = credentialResolve(tokenMatch.name, '*');
     if (!entry) return `❌ Credential "${tokenMatch.name}" not found. Run credential_store_set first.`;
-    if ('denied' in entry) return `❌ ${entry.denied}`;
+    if ('denied' in entry) return toolRefusal(`[FAIL] ${entry.denied}`);
     if ('expired' in entry) return `❌ ${entry.expired}`;
     if (tokenMatch.legacy) legacyWarning = legacyTokenWarning([tokenMatch.name]);
+    // Records that this secret backs git (names only). Never fails the setup
+    // and never logs (the cloud upload reports an unreadable list itself).
+    // Not for a cloud secret: that one is no local secret to keep back.
+    fromCloud = entry.meta.cloud;
+    if (!fromCloud) tryRememberGitSecretNames([tokenMatch.name], () => {});
     const resolved = entry.plaintext;
     if (resolved.startsWith('-----BEGIN')) {
       tempKeyPath = path.join(os.tmpdir(), `apra-fleet-gitapp-${crypto.randomBytes(8).toString('hex')}.pem`);
       fs.writeFileSync(tempKeyPath, resolved, { mode: 0o600 });
       keyPath = tempKeyPath;
+    } else if (fromCloud) {
+      // Never tried as a path: an error about it would show the value.
+      return toolRefusal(`[FAIL] Credential '${tokenMatch.name}' does not hold a private key in PEM form (it must start with -----BEGIN). Store the content of the key file, not its path, in the cloud console.`);
     } else {
       keyPath = resolved;
     }
@@ -68,6 +79,7 @@ export async function setupGitApp(input: SetupGitAppInput): Promise<string> {
     }
     fs.writeFileSync(STORED_KEY_PATH, privateKey + '\n', { mode: 0o600 });
     enforceOwnerOnly(STORED_KEY_PATH);
+    noteCloudSecretCopy(fromCloud, 'github-app-key');
 
     // Store config
     setGitHubApp({

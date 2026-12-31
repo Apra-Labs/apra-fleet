@@ -1,12 +1,15 @@
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs/promises';
-import { readFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'os';
 import crypto from 'node:crypto';
 import { runCmd as bdRunCmd } from './bd-replay.mjs';
+import { BEADS_RECOMPUTE_BLOCKED_MARKER } from '../../fleet-sprint/beads-identity-check.mjs';
+import { FILE_PROBE_ABSENT } from '../../fleet-sprint/se-posix.mjs';
 import { FleetWorkflow, AgentDispatchError, FleetTransportError } from '@apralabs/apra-fleet-workflow';
 import { WorkflowEngine } from '@apralabs/apra-fleet-workflow/engine';
+import { withKbOffNotice } from '../../fleet-sprint/kb-off.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -441,12 +444,12 @@ function mockEscapeShellArg(s) {
     return `'${mockEscapeShellArgInner(s)}'`;
 }
 
-const VCS_CREDENTIAL_EXEC_REDACTION = '[REDACTED:vcs_token]';
-// Distinct marker for the username half, mirroring
-// src/tools/vcs-credential-exec.ts's USERNAME_REDACTION -- a reader of a
-// redacted stream needs to know WHICH half of the basic-auth pair was
-// scrubbed out of it.
-const VCS_USERNAME_EXEC_REDACTION = '[REDACTED:vcs_username]';
+const VCS_CREDENTIAL_EXEC_REDACTION = '[REDACTED]';
+// Same plain marker for the username half, mirroring
+// src/tools/vcs-credential-exec.ts USERNAME_REDACTION: the marker must
+// not reveal which value or type was
+// scrubbed out.
+const VCS_USERNAME_EXEC_REDACTION = '[REDACTED]';
 
 /** Replace every occurrence of `secret` in `output`, and report how many. */
 function redactVcsCredentialToken(output, secret) {
@@ -455,7 +458,7 @@ function redactVcsCredentialToken(output, secret) {
     return { text: parts.join(VCS_CREDENTIAL_EXEC_REDACTION), count: parts.length - 1 };
 }
 
-/** Same shape as redactVcsCredentialToken, under the username's own marker. */
+/** Same shape as redactVcsCredentialToken, under the same plain marker. */
 function redactVcsCredentialUsername(output, secret) {
     if (!secret) return { text: output, count: 0 };
     const parts = output.split(secret);
@@ -481,6 +484,13 @@ function vcsCredentialExecResult(text, fields) {
             stderr: fields.stderr ?? '',
             tokenRedactions: fields.tokenRedactions ?? 0,
             credentialLabel: fields.credentialLabel ?? null,
+            credentialScopeUrl: fields.credentialScopeUrl ?? null,
+            credentialProvider: fields.credentialProvider ?? null,
+            credentialMemberScoped: fields.credentialMemberScoped ?? null,
+            credentialExpiresAt: fields.credentialExpiresAt ?? null,
+            credentialResolvedBy: fields.credentialResolvedBy ?? 'default',
+            requestedUrl: fields.requestedUrl ?? null,
+            credentialFix: fields.credentialFix ?? null,
             memberId: fields.memberId ?? null,
             memberName: fields.memberName ?? null,
         },
@@ -495,11 +505,22 @@ const VCS_TOKEN_INLINE_PLACEHOLDER = '{{vcs_token_inline}}';
 const VCS_USERNAME_PLACEHOLDER = '{{vcs_username}}';
 const VCS_USERNAME_INLINE_PLACEHOLDER = '{{vcs_username_inline}}';
 
+// A url-selected call (the server resolves the member credential git uses for
+// that URL) resolves here as a member holding only provider-named credentials
+// would: the provider of the URL's host names the label.
+function mockLabelForUrl(url) {
+    const host = (/^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)/i.exec(String(url)) || /^(?:[^@/]+@)?([^:/]+):/.exec(String(url)) || [])[1] || '';
+    if (/(^|\.)github\.com$/i.test(host)) return 'github';
+    if (/(^|\.)bitbucket\.org$/i.test(host)) return 'bitbucket';
+    if (/^(?:ssh\.)?dev\.azure\.com$|\.visualstudio\.com$/i.test(host)) return 'azure-devops';
+    return undefined;
+}
+
 async function mockVcsCredentialExec(toolArgs, executeCommand) {
-    const label = toolArgs && toolArgs.label;
+    const label = toolArgs && (toolArgs.label ?? (toolArgs.url ? mockLabelForUrl(toolArgs.url) : undefined));
     const memberId = (toolArgs && toolArgs.member_id) ?? null;
     const memberName = (toolArgs && toolArgs.member_name) ?? null;
-    const who = { credentialLabel: label ?? null, memberId, memberName };
+    const who = { credentialLabel: label ?? null, memberId, memberName, credentialResolvedBy: toolArgs && toolArgs.url ? 'url' : (toolArgs && toolArgs.label ? 'label' : 'default') };
     const command = (toolArgs && toolArgs.command) || '';
 
     const hasBare = command.includes(VCS_TOKEN_PLACEHOLDER);
@@ -574,6 +595,21 @@ async function mockVcsCredentialExec(toolArgs, executeCommand) {
     );
 }
 
+/**
+ * A callToolFactory (runDevelopLoopScenario option) whose member_detail also
+ * reports an OS and shell, for a scenario that needs the member's shell
+ * settled (deploy.md Teardown runs only for a known shell). Everything else is
+ * defaultMockCallTool's.
+ */
+export function settledShellCallTool({ os: memberOs = 'linux', shell = 'bash' } = {}) {
+    return (executeCommand) => {
+        const base = defaultMockCallTool({ executeCommand });
+        return async (name, toolArgs, opts) => (name === 'member_detail'
+            ? { content: [{ text: JSON.stringify({ vcsProvider: 'github', folder: memberOs === 'windows' ? MOCK_WINDOWS_MEMBER_WORK_FOLDER : MOCK_MEMBER_WORK_FOLDER, os: memberOs, shell }) }] }
+            : base(name, toolArgs, opts));
+    };
+}
+
 export function defaultMockCallTool({ executeCommand } = {}) {
     return async (name, toolArgs) => {
         // apra-fleet-647.1.2.1: provisionVcsAuthForMember now resolves the
@@ -586,6 +622,12 @@ export function defaultMockCallTool({ executeCommand } = {}) {
         // relies on this default rather than its own callTool override.
         if (name === 'member_detail') {
             return { content: [{ text: JSON.stringify({ vcsProvider: 'github', folder: MOCK_MEMBER_WORK_FOLDER }) }] };
+        }
+        // The launch-time tier eligibility read (tier-eligibility.mjs): no
+        // member declares model_tiers, so every member serves every tier and
+        // a mock sprint runs exactly as without tier routing.
+        if (name === 'list_members') {
+            return { content: [{ text: JSON.stringify({ members: [] }) }] };
         }
         if (name === 'send_files') {
             recordMockSendFiles(toolArgs);
@@ -1036,7 +1078,61 @@ export function answerBeadsIdentityProbe(overrides, member, command) {
     return null;
 }
 
+/** The temp data dir this process made for itself, if any (removed at exit). */
+let ownTestDataDir = null;
+
+/**
+ * Makes sure APRA_FLEET_DATA_DIR names a data dir of the tests' own, never the
+ * real ~/.apra-fleet/data. The engine reads the orchestrator's KB config there,
+ * so a mock sprint that saw the real one would switch the KB auth keeper on.
+ * - Unset (any lane that does not set it, e.g. the slow lane's plain
+ *   `node --test`): a temp data dir is created, set for this process and
+ *   removed at exit.
+ * - The real ~/.apra-fleet/data (of this home or, inside the test sandbox, of
+ *   the real home): refused.
+ * Every mock sprint calls it, in buildMockFleetApi. Returns the data dir.
+ */
+export function ensureTestDataDir(env = process.env) {
+    if (!env.APRA_FLEET_DATA_DIR) {
+        if (!ownTestDataDir) {
+            const made = mkdtempSync(path.join(os.tmpdir(), 'apra-fleet-mock-data-'));
+            ownTestDataDir = made;
+            process.on('exit', () => { try { rmSync(made, { recursive: true, force: true }); } catch { /* best effort */ } });
+        }
+        env.APRA_FLEET_DATA_DIR = ownTestDataDir;
+    }
+    const dir = path.resolve(env.APRA_FLEET_DATA_DIR);
+    const real = [os.homedir(), env.APRA_TEST_REAL_HOME].filter(Boolean).map((h) => path.resolve(h, '.apra-fleet', 'data'));
+    if (real.includes(dir)) {
+        throw new Error(`mock-sprint-harness: APRA_FLEET_DATA_DIR is the real ${dir}; tests must never use it. Unset it (a temp data dir is made) or point it at a test dir.`);
+    }
+    return dir;
+}
+
+/**
+ * A fresh, empty instance-record directory (fleet-sprint/teardown.mjs) for
+ * the next mock sprint of this process, set as APRA_FLEET_SPRINT_INSTANCE_DIR.
+ * The data dir is shared by every test process of a run, so the records must
+ * not live there: a record one scenario leaves would be torn down -- or block
+ * a deploy -- in another. Every buildMockFleetApi call makes a new one; a
+ * test that seeds a record reads the returned dir. Removed at exit.
+ */
+const madeInstanceDirs = [];
+export function freshInstanceRecordDir(env = process.env) {
+    const made = mkdtempSync(path.join(os.tmpdir(), 'apra-fleet-mock-instances-'));
+    if (madeInstanceDirs.length === 0) {
+        process.on('exit', () => {
+            for (const d of madeInstanceDirs) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
+        });
+    }
+    madeInstanceDirs.push(made);
+    env.APRA_FLEET_SPRINT_INSTANCE_DIR = made;
+    return made;
+}
+
 export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, options = {}) {
+    ensureTestDataDir();
+    freshInstanceRecordDir();
     const {
         planReviewerMode = 'reject-then-approve',
         doerHandler = null,
@@ -1532,6 +1628,12 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
             if (/^if excl=\$\(git rev-parse --git-path info\/exclude /.test(opts.command)) {
                 return mockCmdResult(0, '', '');
             }
+            // The one-time is_blocked repair's marker probe and marker write
+            // (ensureBlockedRecomputed) are POSIX shell too: answered
+            // hermetically (marker absent, write succeeds) for the same reason.
+            if (opts.command.includes(BEADS_RECOMPUTE_BLOCKED_MARKER)) {
+                return mockCmdResult(0, /^if \[ -e /.test(opts.command) ? `${FILE_PROBE_ABSENT}\n` : '', '');
+            }
 
             // git/gh commands (apra-fleet-unw.14's branch-ensure/push
             // steps) are intercepted rather than run for real: tempDir is a
@@ -1594,6 +1696,10 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
                     const base = MOCK_BRANCH_TIPS.get(key) || '0'.repeat(40);
                     return mockCmdResult(0, drift ? `${String(drift).padStart(8, 'd')}${base.slice(8)}` : base, '');
                 }
+                // The Teardown read at sprint start: the base branch has a
+                // commit and, by default, no deploy.md in it.
+                if (/^git rev-parse --verify origin\/\S+\s*$/.test(opts.command)) return mockCmdResult(0, '0'.repeat(40), '');
+                if (/^git ls-tree --name-only \S+ -- deploy\.md\s*$/.test(opts.command)) return mockCmdResult(0, '', '');
                 if (/^git status --porcelain\s*$/.test(opts.command)) {
                     return mockCmdResult(0, '', '');
                 }
@@ -1677,7 +1783,9 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
             const isFinalReview = opts.agent === 'reviewer' && (
                 isResumedDispatch(opts.resume)
                     ? lastFreshReviewerWasFinalReview
-                    : opts.prompt.startsWith('Final review for sprint scope issue id(s):')
+                    // A KB-off sprint opens every prompt with the KB-off notice.
+                    : [opts.prompt, opts.prompt.replace(withKbOffNotice(true, ''), '')]
+                        .some((p) => p.startsWith('Final review for sprint scope issue id(s):'))
             );
             if (opts.agent === 'reviewer' && !isResumedDispatch(opts.resume)) {
                 lastFreshReviewerWasFinalReview = isFinalReview;
@@ -1712,7 +1820,10 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
             // (e.g. a standard streak resumed after a cheap streak dispatches
             // with model=standard). Purely additive, same rationale as the
             // `resume` key above.
-            dispatched.push({ agent: opts.agent, label: isFinalReview ? 'Final Review' : null, prompt: opts.prompt, member: opts.member_name, sprintId: opts.sprint_id, resume: opts.resume, model: opts.model });
+            // `kbOff`: the execute_prompt kb_off flag (a KB-off sprint's
+            // dispatches carry it); recorded only when the payload set it, so
+            // every other dispatch record keeps its exact shape.
+            dispatched.push({ agent: opts.agent, label: isFinalReview ? 'Final Review' : null, prompt: opts.prompt, member: opts.member_name, sprintId: opts.sprint_id, resume: opts.resume, model: opts.model, ...(opts.kb_off !== undefined ? { kbOff: opts.kb_off } : {}) });
             await sleep(DELAY_MS);
 
             // --- plan phase: planner ---
@@ -1741,7 +1852,7 @@ export function buildMockFleetApi(tempDir, epicBead, dispatched, commandLog, opt
                 }
                 return {
                     content: [{
-                        text: 'Analyzed the Fleet Member API epic. Ensured tasks exist for implementation and for e2e tests covering registerMember and listMembers.'
+                        text: JSON.stringify({ status: 'OK', notes: 'Analyzed the Fleet Member API epic. Ensured tasks exist for implementation and for e2e tests covering registerMember and listMembers.' })
                     }]
                 };
             }
@@ -2322,6 +2433,10 @@ export async function runDevelopLoopScenario(tag, {
     // `mockFleetApi.executeCommand` once it exists. Takes priority over a
     // plain `callTool` when both are supplied.
     callToolFactory,
+    // Optional: model the real fleet server's one-execute_prompt-per-member
+    // lock. An overlapping dispatch on a busy member is recorded in
+    // `memberOverlaps` (returned) and fails loudly, as the real server would.
+    memberBusyLock = false,
     // Optional `args.decision_notify` (decision-notify.mjs): where the operator
     // is told about a pending decision.
     decisionNotify,
@@ -2335,6 +2450,8 @@ export async function runDevelopLoopScenario(tag, {
     kbInjection,
     // Optional `args.kb_demotion_loop` passthrough ('on' | 'off').
     kbDemotionLoop,
+    // Optional `args.kb` passthrough ('on' | 'off'): the sprint KB switch.
+    kb,
     // apra-fleet-eft.79: optional passthroughs for the multi-streak worklist
     // args (validateArgs: doer_worklist_mode 'resume'|'batch',
     // resume_model_switch boolean, worklist_effort_budget positive number) --
@@ -2398,6 +2515,7 @@ export async function runDevelopLoopScenario(tag, {
     const memberGitState = new Map();
     const logs = [];
     const states = [];
+    const memberOverlaps = [];
     const forgottenMemories = [];
     const memoriesSink = {};
     // apra-fleet-eft.60.3: opt this hermetic run into the runner's zero-wait
@@ -2457,6 +2575,26 @@ export async function runDevelopLoopScenario(tag, {
             ...(beadsMemories !== undefined ? { beadsMemories, forgottenMemories, memoriesSink } : {}),
             ...(onCommand !== undefined ? { onCommand } : {}),
         });
+        if (memberBusyLock) {
+            const inner = mockFleetApi.executePrompt;
+            const busy = new Set();
+            mockFleetApi.executePrompt = async (opts) => {
+                const member = opts && opts.member_name;
+                if (busy.has(member)) {
+                    const msg = `[mock fleet] execute_prompt is already running on member '${member}' (overlapping dispatch)`;
+                    memberOverlaps.push(msg);
+                    throw new Error(msg);
+                }
+                busy.add(member);
+                try {
+                    // A real dispatch takes time: give any overlap a window.
+                    await new Promise((r) => setTimeout(r, 10));
+                    return await inner(opts);
+                } finally {
+                    busy.delete(member);
+                }
+            };
+        }
         // apra-fleet-20i.1.2: see runOnce() above -- same tag-as-logPrefix
         // threading, real single-sprint CLI path unaffected.
         const workflow = new FleetWorkflow(mockFleetApi, { targetRepo: tempDir }, `[${tag}] `);
@@ -2499,6 +2637,7 @@ export async function runDevelopLoopScenario(tag, {
                 ...(roleMapWarnings !== undefined ? { roleMapWarnings } : {}),
                 ...(expectBeads !== undefined ? { expect_beads: expectBeads } : {}),
                 ...(kbDemotionLoop !== undefined ? { kb_demotion_loop: kbDemotionLoop } : {}),
+                ...(kb !== undefined ? { kb } : {}),
                 ...(skipRegression !== undefined ? { skip_regression: skipRegression } : {}),
                 ...(decisionNotify !== undefined ? { decision_notify: decisionNotify } : {}),
                 ...(tierPolicy !== undefined ? { tier_policy: tierPolicy } : {}),
@@ -2550,7 +2689,7 @@ export async function runDevelopLoopScenario(tag, {
         // as intended by callers that deliberately induce one (e.g. a doer
         // throw or a typed sprint-abort) to verify error handling.
         passed = (error === null);
-        return { dispatched, commandLog, commandLogDetailed, memberGitState, logs, states, error, result, tasks, epicBeadId: epicBead.id, finalBeadsById, branch, tempDir, dbPrefix, forgottenMemories,
+        return { dispatched, commandLog, commandLogDetailed, memberGitState, logs, states, error, result, tasks, epicBeadId: epicBead.id, finalBeadsById, branch, tempDir, dbPrefix, forgottenMemories, memberOverlaps,
             remainingMemories: memoriesSink.live ? Object.fromEntries(memoriesSink.live) : undefined };
     } finally {
         // apra-fleet-20i.1.2: see runOnce() above.

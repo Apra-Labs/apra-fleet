@@ -20,7 +20,7 @@
 // recovered at launch, its first plain pull still fails with "no common
 // ancestor" -- checked locally once by reverting the impl change.
 //
-// Hermetic: HOME, USERPROFILE, GIT_CONFIG_GLOBAL and TMPDIR point into one temp
+// Hermetic: HOME, USERPROFILE and GIT_CONFIG_GLOBAL point into one temp
 // sandbox (asserted), removed afterwards; no real credentials, no network.
 // Skips when no bd binary is on PATH. ASCII only.
 
@@ -29,7 +29,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { exec, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 
 import { verifyBeadsIdentity } from '../fleet-sprint/beads-identity-check.mjs';
 import { invalidateSyncRemoteCache, clearLastSyncedTip, clearTipProbeFailures, clearDegradedSyncRecords } from '../fleet-sprint/dolt-sync.mjs';
@@ -37,6 +37,7 @@ import { getSeCommands } from '../fleet-sprint/se-os-commands.mjs';
 import { BeadsFlattenRecoveryRefusedError } from '../fleet-sprint/errors.mjs';
 import { FLATTEN_BACKUP_PREFIX, FLATTEN_RECOVERY_WARNING_PREFIX } from '../fleet-sprint/beads-flatten-recovery.mjs';
 import { bdChildEnv } from './helpers/bd-replay.mjs';
+import { envRef, run, runOrThrow } from './helpers/real-bd-run.mjs';
 import { scaledTimeout } from './helpers/scaled-timeout.mjs';
 import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 
@@ -63,37 +64,20 @@ const SHELL = process.platform === 'win32'
 function createSandbox() {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lp-')));
     const home = path.join(root, 'home');
-    const tmp = path.join(root, 'tmp');
     fs.mkdirSync(home);
-    fs.mkdirSync(tmp);
     const env = {
         ...bdChildEnv(),
         HOME: home,
         USERPROFILE: home,
         GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
         GIT_CONFIG_NOSYSTEM: '1',
-        TMPDIR: tmp,
-        TEMP: tmp,
-        TMP: tmp,
         BD_NON_INTERACTIVE: '1',
         GIT_TERMINAL_PROMPT: '0',
     };
     delete env.BEADS_ACTOR;
+    // TMP/TEMP/TMPDIR stay the run's temp dir (scripts/test-sandbox.mjs): bd -> git can
+    // start Git Bash, which must never get a temp dir this test deletes.
     return { root, env, dirs: { A: path.join(root, 'A'), A2: path.join(root, 'A2'), B: path.join(root, 'B') }, remote: path.join(root, 'remote.git') };
-}
-
-function run(cmd, cwd, env) {
-    return new Promise((resolve) => {
-        exec(cmd, { cwd, env, windowsHide: true, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
-            resolve({ ok: !err, stdout: stdout || '', stderr: stderr || '', err });
-        });
-    });
-}
-
-async function runOrThrow(sb, cmd, cwd) {
-    const r = await run(cmd, cwd, sb.env);
-    if (!r.ok) throw new Error(`sandbox setup: '${cmd}' failed in ${cwd}:\n${r.stdout}${r.stderr}`);
-    return r.stdout.trim();
 }
 
 const createBead = async (sb, title, dir) => (await runOrThrow(sb, `bd create "${title}" -t task --silent`, dir)).split(/\s+/).pop();
@@ -114,34 +98,34 @@ async function buildScenario({ unpushedOnB = false } = {}) {
     // dolt's git remote cache inside .beads passes MAX_PATH on Windows; this
     // is the member-side fix the product names on that failure (longPathHint).
     if (process.platform === 'win32') await runOrThrow(sb, 'git config --global core.longpaths true', sb.root);
-    await runOrThrow(sb, `git init -q --bare -b main "${sb.remote}"`, sb.root);
+    await runOrThrow(sb, `git init -q --bare -b main ${envRef('SB_REMOTE')}`, sb.root, { SB_REMOTE: sb.remote });
     const url = `file://${sb.remote.split(path.sep).join('/')}`;
     fs.mkdirSync(A);
     await runOrThrow(sb, 'git init -q -b main', A);
-    await runOrThrow(sb, `git remote add origin "${url}"`, A);
+    await runOrThrow(sb, `git remote add origin ${envRef('SB_URL')}`, A, { SB_URL: url });
     await runOrThrow(sb, 'git commit -q --allow-empty -m init', A);
     await runOrThrow(sb, 'git push -q origin main', A);
     await runOrThrow(sb, 'bd init --prefix lp', A);
-    await runOrThrow(sb, `bd config set sync.remote ${url}`, A);
+    await runOrThrow(sb, `bd config set sync.remote ${envRef('SB_URL')}`, A, { SB_URL: url });
     await createBead(sb, 'from A one', A);
     await createBead(sb, 'from A two', A);
     await runOrThrow(sb, 'bd dolt push', A);
 
     fs.mkdirSync(B);
-    await runOrThrow(sb, `git clone -q "${url}" .`, B);
+    await runOrThrow(sb, `git clone -q ${envRef('SB_URL')} .`, B, { SB_URL: url });
     await runOrThrow(sb, 'bd bootstrap --yes', B);
-    await runOrThrow(sb, `bd config set sync.remote ${url}`, B);
+    await runOrThrow(sb, `bd config set sync.remote ${envRef('SB_URL')}`, B, { SB_URL: url });
     await createBead(sb, 'from B', B);
     await runOrThrow(sb, 'bd dolt push', B);
     await runOrThrow(sb, 'bd dolt pull', A);
 
     const exportFile = path.join(sb.root, 'a-export.jsonl');
-    await runOrThrow(sb, `bd export --all -o "${exportFile}"`, A);
+    await runOrThrow(sb, `bd export --all -o ${envRef('SB_FILE')}`, A, { SB_FILE: exportFile });
     fs.mkdirSync(A2);
     await runOrThrow(sb, 'git init -q -b main', A2);
     await runOrThrow(sb, 'bd init --prefix lp', A2);
-    await runOrThrow(sb, `bd import "${exportFile}"`, A2);
-    await runOrThrow(sb, `bd dolt remote add origin "${url}"`, A2);
+    await runOrThrow(sb, `bd import ${envRef('SB_FILE')}`, A2, { SB_FILE: exportFile });
+    await runOrThrow(sb, `bd dolt remote add origin ${envRef('SB_URL')}`, A2, { SB_URL: url });
     await runOrThrow(sb, 'bd dolt remote reset-data origin --yes', A2);
 
     const unpushedId = unpushedOnB ? await createBead(sb, 'unpushed on B', B) : null;
@@ -191,7 +175,7 @@ describe('launch pull of a member with an existing beads database, real bd', { s
         const sb = createSandbox();
         sandboxes.push(sb.root);
         const tmpRoot = fs.realpathSync(os.tmpdir());
-        for (const key of ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL', 'TMPDIR']) {
+        for (const key of ['HOME', 'USERPROFILE', 'GIT_CONFIG_GLOBAL']) {
             assert.ok(sb.env[key].startsWith(sb.root + path.sep), `${key}=${sb.env[key]} is inside the sandbox`);
             assert.ok(sb.env[key].startsWith(tmpRoot), `${key} is a temp path`);
         }

@@ -325,6 +325,7 @@ describe('KB token savings -- scale validation', () => {
     expect(savingsPct).toBeGreaterThan(90);
   });
 
+  // Explicit timeout: 1.8 s serially and over 5 s in parallel on the 4-core macOS Intel CI runner (CPU-bound).
   it('10 large files (20000 chars each): warm prime saves >95% vs cold', async () => {
     const LARGE_CONTENT = 'y'.repeat(20000);
     const totalColdTokens = 10 * Math.ceil(LARGE_CONTENT.length / 4);
@@ -362,7 +363,7 @@ describe('KB token savings -- scale validation', () => {
 
     expect(warmResult.stale_files.length).toBe(0);
     expect(savingsPct).toBeGreaterThan(95);
-  });
+  }, 20_000);
 
   it('mixed session (50% cached, 50% new): savings proportional to cached ratio', async () => {
     const CONTENT = 'z'.repeat(10000);

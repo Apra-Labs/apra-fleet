@@ -3,7 +3,7 @@
   "$id": "apra-pm/doer-output@1",
   "version": 1,
   "title": "doer output",
-  "description": "Canonical machine-readable output contract for the doer role. See agents/doer.md Step 3 (VERIFY checkpoint) and Branch and secrets rules (BLOCKED) for the prose contract this mirrors.",
+  "description": "Canonical machine-readable output contract for the doer role. See agents/doer.md Step 3 (VERIFY checkpoint) and Branch and secrets rules (a missing secret is BLOCKED) for how the role works.",
   "type": "object",
   "required": [
     "status",
@@ -17,20 +17,23 @@
         "VERIFY",
         "BLOCKED",
         "NEEDS-DECISION"
-      ]
+      ],
+      "description": "How the run ended. VERIFY: you are finished -- every assigned bead is closed, or left open for a reason you give in notes; it is not a request for someone to check something. BLOCKED: something with one fix that you cannot make, such as a missing secret, token or credential, missing access or an unmet prerequisite, stops a bead; leave it open and name it in blockedIds. NEEDS-DECISION: an operator must choose between real alternatives; fill decision."
     },
     "closedIds": {
       "type": "array",
+      "description": "The assigned beads you closed with bd close in this run, and no others. Each one is checked against beads. Send [] when you closed none.",
       "items": {
         "type": "string"
       }
     },
     "notes": {
-      "type": "string"
+      "type": "string",
+      "description": "What you did, the checks you ran with their results, and why any assigned bead is still open. With status BLOCKED, say exactly what is missing: an operator reads this to unblock the bead. For a missing secret, start with \"missing secret <NAME>\" and say what it is for and where it must be available. This text is stored and reported and can become public: never put a secret's value in it, only its name."
     },
     "decision": {
       "type": "object",
-      "description": "REQUIRED when status is \"NEEDS-DECISION\", otherwise omit. The decision only a human operator can make before the named bead can go on. The orchestrator files it for an operator verbatim (never truncated), sets the bead aside for the rest of the run without re-dispatching it, and keeps working other ready beads. Use it only for a real choice between alternatives you cannot settle from the bead, its parent or the code -- not for a missing secret or an unmet prerequisite (BLOCKED), and not for an ordinary failure.",
+      "description": "REQUIRED when status is \"NEEDS-DECISION\", otherwise omit. The decision only a human operator can make before the named bead can go on. The orchestrator files it for an operator verbatim (never truncated), sets the bead aside for the rest of the run without re-dispatching it, and keeps working other ready beads. Use it only for a real choice between alternatives you cannot settle from the bead, its parent or the code -- not for a missing secret, missing access or an unmet prerequisite (BLOCKED), and not for an ordinary failure. The question and the answer are stored in bead notes that can become public: never put a secret's value in them, only its name. Only for product, scope, environment or policy questions a human must own -- never engine routing, phase order, exclusion lists or how work is scheduled -- and every option must be one the agents can carry out.",
       "required": [
         "beadId",
         "question",
@@ -74,12 +77,33 @@
           "type": "string",
           "minLength": 1,
           "description": "The option id you recommend, followed by why."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "product",
+            "scope",
+            "environment",
+            "policy",
+            "engine"
+          ],
+          "description": "Optional. What kind of question this is: product, scope, environment or policy (a choice a human operator must own). \"engine\" marks a question about how the orchestrator should route, order, schedule or exclude work: the orchestrator never files such a request -- it returns it to you -- so resolve engine matters yourself or report them in your notes as an engine issue."
+        },
+        "sameAs": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional. The decision id (or decision bead id) of a PENDING operator decision your dispatch prompt lists that asks the same subject. When it is pending on the same bead lineage (the same bead, its parent/epic or children, or a sibling under the same parent), the orchestrator attaches this request to it instead of asking the operator twice; one answer then settles both."
+        },
+        "newInformation": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional; required to re-raise a subject the operator already answered. When your dispatch prompt lists an OPERATOR DECISION (binding) on this bead, its parent/epic or its children, a request without this field is returned to you unfiled with the binding answer. Fill it only when the question is genuinely different or you found facts that make the earlier answer not apply, and say exactly what is new; the operator then sees both the earlier answer and this text."
         }
       }
     },
     "blockedIds": {
       "type": "array",
-      "description": "With status BLOCKED: the assigned bead ids you left open BECAUSE of the block -- not ids you merely did not reach (e.g. same-lane stop rule). The engine sets these beads, and every open bead depending on them, aside for the rest of the run. Optional -- omitted on a single-bead assignment it means that bead; omit or send [] with status VERIFY.",
+      "description": "With status BLOCKED: the assigned bead ids you left open BECAUSE of the block, not ids you merely did not reach (e.g. same-lane stop rule). These beads, and every open bead depending on them, are set aside for the rest of the run; other work goes on. A bead that lacks a secret, token or credential belongs here. Always send it when you were assigned more than one bead: without it nothing is set aside and the blocked work is sent out again. Omit or send [] with status VERIFY.",
       "items": {
         "type": "string"
       }
@@ -91,11 +115,38 @@
         "type": "string"
       }
     },
-    "kb_captures": {
+    "kb_used": {
       "type": "array",
-      "description": "Durable knowledge this role verified during its run. The engine makes the kb_capture calls; the role only decides. Optional -- omit or send [] to capture nothing.",
+      "description": "Optional telemetry: ids of knowledge bank entries that actually shaped your work (copy each id verbatim from the entry you read). Omit or send [] when none did. The engine only counts them.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kb_wrong": {
+      "type": "array",
+      "description": "Optional telemetry: knowledge bank entries you found WRONG or STALE in practice, each as {id, reason} (id copied verbatim; reason says what is false and how you know). Omit or send [] when none. Each item needs both id and reason.",
       "items": {
         "type": "object",
+        "required": [
+          "id",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "kb_captures": {
+      "type": "array",
+      "description": "Durable, non-obvious knowledge you verified during this run, one concern per entry. The engine records them for later sessions. Omit or send [] when there is nothing to capture.",
+      "items": {
+        "type": "object",
+        "description": "Capture quality rules. The engine refuses a capture that breaks any of them and records nothing for it; the rest of the output is unaffected. No control characters, bidi controls or invisible operators (U+2060-2064); other invisible formatting characters are removed. Lengths in characters, a character of a script written without spaces (Chinese, Japanese, Thai) counting twice toward the minimums: title 8-160, summary 20-500, content 40-2000; longer text is cut. No first-person narrative words (me, my, we, our, us, I) outside quoted or backticked text. A file:line or 'line N' (or 'line N of <file>') reference needs at least one name in symbols. No double-brace placeholder tokens outside code and no credentials or token-shaped secrets. Content must add detail beyond the summary, not repeat it.",
         "required": [
           "type",
           "title",
@@ -114,20 +165,20 @@
           },
           "title": {
             "type": "string",
-            "minLength": 8
+            "minLength": 4
           },
           "summary": {
             "type": "string",
-            "minLength": 20
+            "minLength": 10
           },
           "content": {
             "type": "string",
-            "description": "Full detail of the entry. REQUIRED -- kbCaptureSchema declares content as z.string().min(1), so a capture without it is rejected at the MCP boundary and persists nothing.",
-            "minLength": 40
+            "description": "Full detail of the entry. REQUIRED -- a capture without it is rejected and persists nothing.",
+            "minLength": 20
           },
           "source_files": {
             "type": "array",
-            "description": "Files that make this claim checkable. At least one is REQUIRED -- SqliteProvider.capture() rejects an entry with no basis, because the freshness sweep can never stale it.",
+            "description": "Files that make this claim checkable. At least one is REQUIRED -- an entry with no basis is rejected, because nothing could later show it to be out of date.",
             "items": {
               "type": "string"
             },
@@ -144,7 +195,7 @@
     },
     "toolUse": {
       "type": "object",
-      "description": "How this run used the kb_* and code_* tools its role prompt expects (Step 0). Optional for backward compatibility, but expected: report \"unavailable\" or \"not_needed\" with a note rather than skipping the calls silently.",
+      "description": "How this run used the kb_* and code_* tools your role instructions expect. Always send it: when a tool was missing or no lookup was called for, report \"unavailable\" or \"not_needed\" with a note.",
       "required": [
         "kb",
         "code"

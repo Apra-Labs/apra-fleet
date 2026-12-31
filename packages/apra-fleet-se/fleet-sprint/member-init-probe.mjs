@@ -334,6 +334,9 @@ export function createMemberInitProbe(opts = {}) {
         listTools,
         fleetApi,
         kbMaintainerCapability,
+        // KB switched off for the sprint: no kb_* call (count, maintainer build)
+        // and no kb_* tool requirement; the code-index checks are unchanged.
+        kbOff = false,
         log = () => {},
         codeIndexBoundMs = CODE_INDEX_FIRST_TICK_BOUND_MS,
         pollMs = CODE_STATUS_POLL_MS,
@@ -407,8 +410,8 @@ export function createMemberInitProbe(opts = {}) {
             const names = toolNamesOf(toolsOfAnswer(await listTools(record)) || []);
             rec.kbTools = names.some((n) => n.startsWith('kb_'));
             rec.codeTools = names.some((n) => n.startsWith('code_'));
-            if (!rec.kbTools || !rec.codeTools) {
-                const missing = [!rec.kbTools && 'kb_*', !rec.codeTools && 'code_*'].filter(Boolean).join(' and ');
+            if ((!kbOff && !rec.kbTools) || !rec.codeTools) {
+                const missing = [!kbOff && !rec.kbTools && 'kb_*', !rec.codeTools && 'code_*'].filter(Boolean).join(' and ');
                 problem('tools', 'member-tools-missing', `member session tools/list lacks ${missing} (got ${names.length} tools)`);
             }
         } catch (err) {
@@ -468,6 +471,7 @@ export function createMemberInitProbe(opts = {}) {
 
     async function readCount(record, rec, problem) {
         rec.steps.push('count');
+        if (kbOff) return;
         try {
             if (typeof memberCall !== 'function') throw new Error('no member session channel');
             rec.confirmedCount = confirmedCountOf(parseToolJson(await memberCall(record, 'kb_stats', {})));
@@ -537,7 +541,7 @@ export function createMemberInitProbe(opts = {}) {
      * build as maintainerBuild. Never throws, never gates.
      */
     async function logMaintainerBuilds(records) {
-        if (typeof memberCall !== 'function') return;
+        if (kbOff || typeof memberCall !== 'function') return;
         const seen = new Map();
         for (const rec of records) {
             const m = selections.get(rec.member);

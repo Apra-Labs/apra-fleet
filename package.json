@@ -1,6 +1,6 @@
 {
   "name": "@apralabs/apra-fleet",
-  "version": "0.4.7",
+  "version": "0.5.0",
   "description": "MCP server for orchestrating multiple agentic AI instances (Claude, Gemini, Codex, Copilot, AGY) across machines via SSH",
   "author": "Apra Labs",
   "homepage": "https://github.com/Apra-Labs/apra-fleet",
@@ -16,6 +16,7 @@
     "packages/apra-fleet-client",
     "packages/apra-fleet-workflow",
     "packages/apra-fleet-se",
+    "packages/apra-fleet-gateway",
     "packages/fleet-api-contract"
   ],
   "main": "dist/index.js",
@@ -39,6 +40,8 @@
     "packages/apra-fleet-se/fleet-sprint/",
     "!packages/apra-fleet-se/fleet-sprint/docs/",
     "packages/apra-fleet-se/fleet-sprint/docs/dolt-manual-recovery-verified.md",
+    "packages/apra-fleet-se/pr-reviewer/",
+    "packages/apra-fleet-se/workflows/",
     "packages/apra-fleet-se/bin/",
     "packages/apra-fleet-se/docs/beads-maintenance-playbook.md",
     "packages/apra-fleet-se/src/",
@@ -48,9 +51,30 @@
     "packages/apra-fleet-workflow/package.json",
     "packages/apra-fleet-client/src/",
     "packages/apra-fleet-client/package.json",
+    "packages/apra-fleet-gateway/package.json",
+    "packages/apra-fleet-gateway/README.md",
+    "packages/apra-fleet-gateway/bin/",
+    "packages/apra-fleet-gateway/src/",
+    "packages/apra-fleet-gateway/web/",
+    "packages/apra-fleet-gateway/deploy/azure/*.sh",
+    "packages/apra-fleet-gateway/deploy/azure/*.mjs",
+    "packages/apra-fleet-gateway/deploy/azure/infra/",
+    "packages/apra-fleet-gateway/deploy/azure/config.example.env",
+    "packages/apra-fleet-gateway/deploy/azure/README.md",
+    "packages/apra-fleet-gateway/examples/*.json",
+    "packages/apra-fleet-gateway/docs/setup-azure.md",
+    "packages/apra-fleet-gateway/docs/identity-providers.md",
+    "packages/apra-fleet-gateway/docs/transports.md",
+    "packages/apra-fleet-gateway/docs/security.md",
+    "packages/apra-fleet-gateway/skills/",
     "plugins/claude-code/fleet-status/.claude-plugin/plugin.json",
     "plugins/claude-code/fleet-status/hooks/",
-    "plugins/claude-code/fleet-status/types/"
+    "plugins/claude-code/fleet-status/types/",
+    "plugins/claude-code/fleet-kb/.claude-plugin/plugin.json",
+    "plugins/claude-code/fleet-kb/hooks/",
+    "plugins/claude-code/fleet-kb/skills/",
+    "plugins/claude-code/fleet-kb/README.md",
+    "plugins/claude-code/fleet-kb/LICENSE"
   ],
   "publishConfig": {
     "access": "public"
@@ -101,15 +125,18 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@apralabs/apra-fleet-client": "file:packages/apra-fleet-client",
+    "@huggingface/tokenizers": "0.2.0",
     "@inquirer/password": "^5.0.11",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "ajv": "^8.12.0",
+    "onnxruntime-web": "1.31.1",
     "pg": "^8.22.0",
     "smol-toml": "^1.7.1",
     "ssh2": "^1.17.0",
     "undici": "^7.30.1",
     "uuid": "^14.0.0",
-    "zod": "^3.25.0"
+    "ws": "^8.18.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@apralabs/fleet-api-contract": "^0.1.0",
@@ -117,13 +144,13 @@
     "@types/pg": "^8.20.0",
     "@types/ssh2": "^1.15.0",
     "@types/uuid": "^10.0.0",
+    "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
     "pg-mem": "^3.0.14",
     "postject": "^1.0.0-alpha.6",
     "typescript": "^5.5.0",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "^4.1.12",
-    "yaml": "^2.9.0",
-    "zod-to-json-schema": "^3.25.1"
+    "yaml": "^2.9.0"
   }
 }

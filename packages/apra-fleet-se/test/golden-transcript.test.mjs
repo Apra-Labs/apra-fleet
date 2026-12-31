@@ -57,6 +57,11 @@ const __dirname = path.dirname(__filename);
 const GOLDEN_DIR = path.join(__dirname, 'fixtures', 'golden-transcript');
 const GOLDEN_PATH = path.join(GOLDEN_DIR, 'mock-sprint-happy-path.jsonl');
 const UPDATE_GOLDEN = process.env.UPDATE_GOLDEN === '1';
+// CI only compares: a golden run that rewrites its fixture compares nothing,
+// so UPDATE_GOLDEN set under CI is a configuration error, not an update.
+if (UPDATE_GOLDEN && process.env.CI) {
+    throw new Error('UPDATE_GOLDEN=1 is set under CI: the golden suites would rewrite their fixtures instead of comparing. Unset it.');
+}
 
 // apra-fleet-j918.13.3: the fixed branch literal the committed golden
 // fixture was recorded against, before runGoldenScenario() started minting a
@@ -266,6 +271,9 @@ function buildTranscriptFleetApi(tempDir, epicBead, dispatchLog) {
             // non-hosted remote and this golden scenario silently diverts
             // onto the skip-PR/direct-close path instead of the `gh pr
             // create` path this fixture was recorded against.
+            // The Teardown read at sprint start: no deploy.md on the base branch.
+            if (/^git rev-parse --verify origin\/\S+\s*$/.test(opts.command)) return mockCmdResult(0, '0'.repeat(40), '');
+            if (/^git ls-tree --name-only \S+ -- deploy\.md\s*$/.test(opts.command)) return mockCmdResult(0, '', '');
             if (/^git remote get-url origin\b/.test(opts.command)) {
                 return mockCmdResult(0, 'https://github.com/mock-org/mock-repo.git', '');
             }
@@ -320,7 +328,7 @@ function buildTranscriptFleetApi(tempDir, epicBead, dispatchLog) {
             if (opts.agent === 'planner' && !isStreakAssignment) {
                 return {
                     content: [{
-                        text: 'Analyzed the Fleet Member API epic. Confirmed the implementation task for registerMember is well-formed and ready to develop.'
+                        text: JSON.stringify({ status: 'OK', notes: 'Analyzed the Fleet Member API epic. Confirmed the implementation task for registerMember is well-formed and ready to develop.' })
                     }]
                 };
             }

@@ -39,6 +39,7 @@ import {
 } from './vcs-auth.mjs';
 import { resolveMemberTarget } from './member-target.mjs';
 import { resultText } from './mcp-result.mjs';
+import { describeCredentialUse, credentialFixSuffix, credentialUrlForLog, vcsCredentialExecSelected } from './vcs-credential-use.mjs';
 
 /** Gate outcomes. Only PASS is a pass; everything else is a recorded non-pass. */
 export const CI_GATE_OUTCOME = Object.freeze({
@@ -325,8 +326,13 @@ export function createCiGateContextResolver({ fleetApi, command, backlogMember, 
         if (!fleetApi || typeof fleetApi.vcsCredentialExec !== 'function') {
             return { providerLabel, error: `no fleet MCP client with vcs_credential_exec is available to run the CI gate for provider '${provider.name}'.` };
         }
+        // The credential is selected by the origin URL: the server resolves
+        // the member credential git uses for it (most specific matching
+        // scope), not a label derived from the provider name.
         const label = vcsCredentialLabelForProvider(provider.name);
-        const credential = `the '${label}' push+pr VCS credential on member '${backlogMember}'`;
+        const maskedOrigin = credentialUrlForLog(null, originUrl);
+        let credential = `the push+pr VCS credential for ${maskedOrigin} on member '${backlogMember}'`;
+        let credentialLogged = false;
         let repo;
         try {
             ({ repo } = await provisionPrCapableAuthForMember({
@@ -338,10 +344,15 @@ export function createCiGateContextResolver({ fleetApi, command, backlogMember, 
         repo = repo || parseOwnerRepoFromRemoteUrl(originUrl);
         const { os, shell } = await resolveMemberTarget({ fleetApi, member: backlogMember, log });
         const transport = async (built) => {
-            const execRes = await fleetApi.vcsCredentialExec({ member_name: backlogMember, label, command: built.command });
+            const execRes = await vcsCredentialExecSelected(fleetApi, { member_name: backlogMember, url: originUrl, label, command: built.command });
             const handoff = (execRes && execRes.structuredContent) || {};
+            if (handoff.ok && !credentialLogged) {
+                credentialLogged = true;
+                credential = `VCS credential ${describeCredentialUse(handoff, label)} for ${credentialUrlForLog(handoff, originUrl)} on member '${backlogMember}'`;
+                log(`${LOG_PREFIX}: using ${credential}.`);
+            }
             if (!handoff.ok && handoff.reason !== 'dispatch_failed') {
-                throw new Error(`vcs_credential_exec could not use ${credential} (reason: ${handoff.reason || '(none)'}): ${resultText(execRes) || '(no detail)'}`);
+                throw new Error(`vcs_credential_exec could not use ${credential} (reason: ${handoff.reason || '(none)'}): ${resultText(execRes) || '(no detail)'}${handoff.reason === 'no_matching_credential' ? '' : credentialFixSuffix(handoff)}`);
             }
             if (!handoff.ok || (typeof handoff.exitCode === 'number' && handoff.exitCode !== 0)) {
                 throw new Error(`CI request failed to run (${built.logSafeCommand}): ${handoff.stderr || resultText(execRes) || '(no detail)'}`);

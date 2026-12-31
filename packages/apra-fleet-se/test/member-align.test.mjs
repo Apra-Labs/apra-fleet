@@ -197,6 +197,81 @@ describe('real git: two clones on different branches/commits', { skip: gitSuppor
     });
 });
 
+describe('real git: a leftover index lock on a member', { skip: gitSupport.ok ? false : gitSupport.reason }, () => {
+    const align = async (fx, dir, { onSleep = () => {} } = {}) => {
+        const issued = [];
+        const logs = [];
+        const waits = [];
+        const res = await alignMembersToBase({
+            members: ['mA'], baseBranch: BASE, branch: SPRINT, runGit: realRunner(fx.root, { mA: dir }, issued),
+            log: (m) => logs.push(m), sleep: async (ms) => { waits.push(ms); onSleep(); },
+        });
+        return { res, issued, logs, waits };
+    };
+    const lockOf = (fx, dir) => {
+        const lock = path.resolve(dir, gitIn(fx.root, dir, ['rev-parse', '--git-path', 'index.lock']).stdout);
+        fs.writeFileSync(lock, '');
+        return lock;
+    };
+    const fixture = (fn) => async () => {
+        const fx = createGitRepoFixture({ branch: BASE, prefix: 'member-align-lock-' });
+        try { await fn(fx, fx.clonePath); } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
+    };
+    const dirtyUp = (dir) => fs.writeFileSync(path.join(dir, 'README.md'), 'wip\n', 'utf-8');
+    const samePath = (message, lock) => {
+        const named = /locked by the file '([^']+)'/.exec(message);
+        assert.ok(named, message);
+        assert.ok(path.isAbsolute(named[1]), named[1]);
+        assert.equal(fs.realpathSync.native(named[1]), fs.realpathSync.native(lock));
+        return message.replace(named[1], '<lock>');
+    };
+
+    test('refused after one 10 s wait and one retry, with the same text with and without uncommitted changes; nothing is deleted', async () => {
+        const texts = [];
+        for (const dirty of [false, true]) {
+            await fixture(async (fx, dir) => {
+                if (dirty) dirtyUp(dir);
+                const lock = lockOf(fx, dir);
+                const { res, waits, logs } = await align(fx, dir);
+                assert.equal(res.ok, false);
+                assert.deepEqual(waits, [10_000]);
+                assert.ok(logs.some((l) => /member 'mA'.*trying again in 10s/.test(l)), logs.join('\n'));
+                texts.push(samePath(res.message, lock));
+                assert.ok(fs.existsSync(lock), 'the lock is not touched');
+                if (dirty) assert.equal(fs.readFileSync(path.join(dir, 'README.md'), 'utf-8'), 'wip\n');
+            })();
+        }
+        assert.equal(texts[0], texts[1]);
+        assert.match(texts[0], /member 'mA'.*make sure that no git process works in that folder on the member, then delete the file and relaunch/);
+    });
+
+    test('a linked worktree: the refusal names the lock in its own git directory', fixture(async (fx, dir) => {
+        const wt = path.join(fx.root, 'linked');
+        assert.ok(gitIn(fx.root, dir, ['worktree', 'add', wt, '-b', 'wt']).ok);
+        dirtyUp(wt);
+        const lock = lockOf(fx, wt);
+        assert.match(lock.replace(/\\/g, '/'), /\.git\/worktrees\//);
+        samePath((await align(fx, wt)).res.message, lock);
+    }));
+
+    test('a git process that finishes during the wait does not stop the launch, and the work is stashed', fixture(async (fx, dir) => {
+        dirtyUp(dir);
+        const lock = lockOf(fx, dir);
+        const { res, waits } = await align(fx, dir, { onSleep: () => fs.rmSync(lock) });
+        assert.equal(res.ok, true, res.message);
+        assert.equal(waits.length, 1);
+        assert.ok(gitIn(fx.root, dir, ['stash', 'list']).stdout.includes(launchAlignStashMessage(SPRINT)));
+    }));
+
+    test('without a lock: no wait and no extra command', fixture(async (fx, dir) => {
+        dirtyUp(dir);
+        const { res, waits, issued } = await align(fx, dir);
+        assert.equal(res.ok, true, res.message);
+        assert.deepEqual(waits, []);
+        assert.ok(!issued.some((c) => /update-index|--git-path/.test(c.cmd)));
+    }));
+});
+
 // ---------------------------------------------------------------------------
 // Fake-runner cases
 // ---------------------------------------------------------------------------
@@ -316,7 +391,7 @@ test('differing origin URLs: refusal names every member and its origin; nothing 
         overrides: (cmd, member) => (cmd === 'git remote get-url origin' && member === 'm2' ? { ok: true, output: 'git@elsewhere.test:fork/widgets.git\n' } : undefined),
     });
     const res = await prepareLaunchTopology({ members: ['m1', 'm2'], mode: 'legacy', baseBranch: BASE, branch: SPRINT, runGit });
-    assertRefusal(res, 'm2', /differs from the other members/, /same repository/);
+    assertRefusal(res, 'm2', /differs from the other members/, /same repository.*clone of another repository, do not change its address/);
     assert.ok(res.message.includes(`m1=${ORIGIN}`) && res.message.includes('m2=git@elsewhere.test:fork/widgets.git'));
     assertNoMemberMoved(issued);
     assert.ok(!issued.some((c) => c.cmd.startsWith('git fetch')), 'no fetch once origins disagree');
@@ -379,4 +454,152 @@ test('toAlignCommandResult: exit code decides ok; stdout preferred; thrown call 
     assert.match(failed.error, /fatal: x/);
     const thrown = toAlignCommandResult(undefined, new Error('socket hang up'));
     assert.deepEqual(thrown, { ok: false, output: '', error: 'socket hang up', unreachable: true });
+});
+
+// ---------------------------------------------------------------------------
+// Unmerged (conflicted) index at launch alignment
+// ---------------------------------------------------------------------------
+//
+// A plain `git stash push` fails on an unmerged index ("needs merge"), so a
+// multi-member launch used to refuse before Ensure Sprint Branch could heal
+// it. Alignment now runs the same heal (healUnmergedIndex). FALSIFICATION:
+// reverting the heal call in member-align.mjs makes the real-git test below
+// refuse with "could not preserve its uncommitted work".
+
+const UNMERGED_STASH = `fleet-sprint[${SPRINT}] auto-stash of unmerged (conflicted) files before launch alignment`;
+
+describe('real git: a member with an unmerged index', { skip: gitSupport.ok ? false : gitSupport.reason }, () => {
+    test('2-member launch heals the conflicted member (WARN, named stash with markers) and is not refused', async () => {
+        const fx = createGitRepoFixture({ branch: BASE, prefix: 'member-align-unmerged-' });
+        const { root, clonePath: dirA, peerPath: dirB } = fx;
+        const dirs = { mA: dirA, mB: dirB };
+        try {
+            const baseTip = fx.peerPublishFile('README.md', 'peer side\n', 'peer readme');
+            fx.memberCommitFile('README.md', 'member side\n', 'member readme');
+            assert.ok(gitIn(root, dirA, ['fetch', 'origin']).ok);
+            assert.equal(gitIn(root, dirA, ['merge', `origin/${BASE}`]).ok, false, 'the seeded merge must conflict');
+            assert.ok(gitIn(root, dirA, ['ls-files', '-u']).stdout.includes('README.md'), 'mA must start unmerged');
+
+            const issued = [];
+            const logs = [];
+            const res = await prepareLaunchTopology({
+                members: ['mA', 'mB'], mode: 'legacy', baseBranch: BASE, branch: SPRINT,
+                runGit: realRunner(root, dirs, issued), log: (m) => logs.push(m),
+            });
+            assert.equal(res.ok, true, `launch must not be refused, got: ${res.message}`);
+
+            for (const m of ['mA', 'mB']) {
+                assert.equal(gitIn(root, dirs[m], ['rev-parse', 'HEAD']).stdout, baseTip, `${m} must be at origin/${BASE}'s tip`);
+                assert.equal(gitIn(root, dirs[m], ['rev-parse', '--abbrev-ref', 'HEAD']).stdout, SPRINT);
+            }
+            const warn = logs.find((l) => l.startsWith(`WARN ${ALIGN_LOG_PREFIX}`));
+            assert.ok(warn && warn.includes("member 'mA'") && warn.includes('README.md'), `WARN expected, got: ${JSON.stringify(logs)}`);
+            assert.equal(gitIn(root, dirA, ['ls-files', '-u']).stdout, '', 'index must be clean');
+            assert.equal(gitIn(root, dirA, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).ok, false, 'MERGE_HEAD must be cleared');
+            assert.ok(gitIn(root, dirA, ['stash', 'list']).stdout.includes(UNMERGED_STASH));
+            assert.match(gitIn(root, dirA, ['show', 'stash@{0}:README.md']).stdout, /<<<<<<<[\s\S]*member side[\s\S]*peer side[\s\S]*>>>>>>>|<<<<<<<[\s\S]*peer side[\s\S]*member side[\s\S]*>>>>>>>/);
+            assert.ok(res.alignment.aligned.find((a) => a.member === 'mA').stash === UNMERGED_STASH);
+            for (const { cmd } of issued) {
+                assert.ok(!cmd.includes('&&') && !cmd.includes('$') && !cmd.includes('~/'), `shell-neutral command expected: ${cmd}`);
+            }
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true });
+        }
+    });
+});
+
+test('fake runner: unmerged member gets add -A, the unmerged stash and no second stash, then checkout', async () => {
+    const UNMERGED = '100644 aaa 1\tREADME.md\n100644 bbb 2\tREADME.md\n100644 ccc 3\tREADME.md\n';
+    let lsCalls = 0;
+    const { runGit, issued } = fakeRunner({
+        os: { conf: 'windows' },
+        overrides: (cmd, member) => {
+            if (member !== 'conf') return undefined;
+            if (cmd === 'git status --porcelain') return { ok: true, output: 'UU README.md\n' };
+            if (cmd === 'git ls-files -u') return { ok: true, output: lsCalls++ === 0 ? UNMERGED : '' };
+            if (cmd === 'git rev-parse -q --verify MERGE_HEAD') return { ok: true, output: 'abc\n' };
+            if (cmd.startsWith('git rev-parse -q --verify ')) return { ok: false, output: '', error: 'Exit code: 1' };
+            return undefined;
+        },
+    });
+    const logs = [];
+    const res = await prepareLaunchTopology({ members: ['ok1', 'conf'], mode: 'legacy', baseBranch: BASE, branch: SPRINT, runGit, log: (m) => logs.push(m) });
+    assert.equal(res.ok, true, res.message);
+    const cmds = issued.filter((c) => c.member === 'conf').map((c) => c.cmd);
+    const add = cmds.indexOf('git add -A');
+    const stash = cmds.indexOf(`git stash push -u -m "${UNMERGED_STASH}"`);
+    const quit = cmds.indexOf('git merge --quit');
+    const checkout = cmds.indexOf(`git checkout -B ${SPRINT} origin/${BASE}`);
+    assert.ok(add >= 0 && stash > add && quit > stash && checkout > quit, JSON.stringify(cmds));
+    assert.equal(cmds.filter((c) => c.startsWith('git stash push')).length, 1, 'a healed member gets no second stash');
+    assert.ok(logs.some((l) => l.startsWith(`WARN ${ALIGN_LOG_PREFIX} member 'conf'`)), JSON.stringify(logs));
+    assert.ok(logs.some((l) => l.includes("member 'conf'") && l.includes(UNMERGED_STASH)));
+    for (const { cmd } of issued) assert.ok(!cmd.includes('&&') && !/\$/.test(cmd), cmd);
+});
+
+test('fake runner: a clean member issues no unmerged probe; a dirty, merged member probes once then stashes', async () => {
+    const { runGit, issued } = fakeRunner();
+    const res = await prepareLaunchTopology({ members: ['win', 'lin'], mode: 'legacy', baseBranch: BASE, branch: SPRINT, runGit });
+    assert.equal(res.ok, true, res.message);
+    assert.equal(issued.filter((c) => c.member === 'lin' && c.cmd === 'git ls-files -u').length, 0);
+    assert.equal(issued.filter((c) => c.member === 'win' && c.cmd === 'git ls-files -u').length, 1);
+    assert.ok(issued.some((c) => c.member === 'win' && c.cmd === `git stash push -u -m "${launchAlignStashMessage(SPRINT)}"`));
+});
+
+test('fake runner: a stash failing for another reason reports git stderr and no unworkable fix', async () => {
+    const { runGit } = fakeRunner({
+        overrides: (cmd, member) => (member === 'win' && cmd.startsWith('git stash push')
+            ? { ok: false, output: '', error: 'Exit code: 1\n[stderr]\nfatal: Unable to create index.lock: File exists' }
+            : undefined),
+    });
+    const res = await prepareLaunchTopology({ members: ['win', 'lin'], mode: 'legacy', baseBranch: BASE, branch: SPRINT, runGit });
+    assert.equal(res.ok, false);
+    assert.ok(res.message.includes("member 'win'"), res.message);
+    assert.ok(res.message.includes('Unable to create index.lock: File exists'), res.message);
+    assert.ok(!/stash the work on the member by hand/.test(res.message), res.message);
+    assert.ok(!res.message.includes('[stderr]'), res.message);
+});
+
+test('fake runner: an index that cannot be locked for another reason is no leftover lock: no wait, the error as before', async () => {
+    const { runGit } = fakeRunner({
+        overrides: (cmd) => (/^git (checkout|update-index)/.test(cmd)
+            ? { ok: false, output: '', error: "fatal: Unable to create '/w/.git/index.lock': Permission denied", unreachable: false } : undefined),
+    });
+    const res = await alignMembersToBase({ members: ['m1'], baseBranch: BASE, branch: SPRINT, runGit, sleep: () => assert.fail('must not wait') });
+    assert.equal(res.ok, false);
+    assert.match(res.message, /Permission denied/);
+    assert.ok(!res.message.includes('delete the file'), res.message);
+});
+
+test('fake runner: conflicted files plus a lock: the same refusal; a path that the shell wrapped is asked from git', async () => {
+    const { runGit } = fakeRunner({
+        overrides: (cmd) => {
+            if (cmd === 'git status --porcelain') return { ok: true, output: 'UU a.txt', error: null };
+            if (cmd === 'git ls-files -u') return { ok: true, output: '100644 abc 1\ta.txt', error: null };
+            if (cmd === 'git add -A') return { ok: false, output: '', error: "git : fatal: Unable to create 'C:/w/a very long folder\n/.git/index.lock': File \nexists.", unreachable: false };
+            if (cmd.includes('--git-path index.lock')) return { ok: true, output: 'C:/w/a very long folder/.git/index.lock\n', error: null };
+            return undefined;
+        },
+    });
+    let waits = 0;
+    const res = await alignMembersToBase({ members: ['m1'], baseBranch: BASE, branch: SPRINT, runGit, sleep: async () => { waits += 1; } });
+    assert.equal(waits, 1);
+    assert.match(res.message, /member 'm1': its git index is locked by the file 'C:\/w\/a very long folder\/\.git\/index\.lock'.*delete the file and relaunch/);
+});
+
+test('fake runner: a failing heal refuses with git stderr, the paths and a workable manual fix', async () => {
+    const { runGit } = fakeRunner({
+        overrides: (cmd, member) => {
+            if (member !== 'win') return undefined;
+            if (cmd === 'git ls-files -u') return { ok: true, output: '100644 aaa 2\tREADME.md\n' };
+            if (cmd.startsWith('git stash push')) return { ok: false, output: '', error: 'Exit code: 1\n[stderr]\nerror: disk full' };
+            return undefined;
+        },
+    });
+    const res = await prepareLaunchTopology({ members: ['lin', 'win'], mode: 'legacy', baseBranch: BASE, branch: SPRINT, runGit });
+    assert.equal(res.ok, false);
+    assert.ok(res.message.startsWith(`${ALIGN_LOG_PREFIX} could not heal the unmerged index on member 'win'`), res.message);
+    assert.ok(res.message.includes('error: disk full') && res.message.includes('README.md'), res.message);
+    assert.ok(!res.message.includes('[stderr]'), res.message);
+    assert.ok(res.message.includes("'git add' the conflicted files") && res.message.includes('Members already aligned: lin'), res.message);
 });

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import {
   escapeShellArg,
   escapeShellArgInner,
@@ -155,10 +156,16 @@ describe('escapeShellArgInner / escapePowerShellArgInner anti-drift invariant', 
 });
 
 describe('escapeDoubleQuoted', () => {
+  it.skipIf(process.platform === 'win32')('preserves a literal ! through non-interactive bash', () => {
+    const folder = '/work/release!';
+    const command = `printf '%s' "${escapeDoubleQuoted(folder)}"`;
+    expect(execFileSync('/bin/bash', ['-c', command], { encoding: 'utf8' })).toBe(folder);
+  });
+
   it('escapes all double-quote-special characters', () => {
-    const input = 'a\\b"c$d`e!f';
+    const input = 'a\\b"c$d`e';
     const escaped = escapeDoubleQuoted(input);
-    expect(escaped).toBe('a\\\\b\\"c\\$d\\`e\\!f');
+    expect(escaped).toBe('a\\\\b\\"c\\$d\\`e');
   });
 
   it('neutralizes injection attempts', () => {

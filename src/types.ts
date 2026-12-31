@@ -15,6 +15,60 @@ export interface VcsCredentialRecord {
    *  an entry deployed by a release that wrote the shared per-OS-user file and
    *  the global git config key (a "legacy" entry). */
   memberScoped?: boolean;
+  /** Names of the credential-store secrets the token came from ({{secret.NAME}}
+   *  in token/api_token/pat). Names only, never a value. Absent when the token
+   *  was literal or collected out of band, and on entries from older releases.
+   *  Local secrets only (a cloud secret: cloudSecret); the cloud device
+   *  upload keeps them local. */
+  secretNames?: string[];
+  /** Set when the token came from a cloud secret (cloud device sync): the
+   *  sign-in is renewed and removed with it (cloud-secret-signins.ts). */
+  cloudSecret?: CloudSignIn;
+  /** A deploy from a cloud secret over this sign-in began and its end is not
+   *  known: the file may hold the cloud value. Settled by the digest. */
+  unsettled?: UnsettledCloudDeploy;
+}
+
+export interface UnsettledCloudDeploy {
+  provider: 'github' | 'bitbucket' | 'azure-devops';
+  scopeUrl: string;
+  cloudSecret: CloudSignIn;
+  /** SHA-256 of the value, encrypted. */
+  digest: string;
+  since: string;
+}
+
+/** The cloud secret a git sign-in was made from. Names, ids and times only, never a value. */
+export interface CloudSignIn {
+  id: string;
+  name: string;
+  /** The version of the value on the member. */
+  valueVersion: number;
+  /** The join it belongs to. */
+  workspaceId: string;
+  deviceId: string;
+  /** Epoch ms: when the secret expires. */
+  expiresAt?: number;
+  /** The file on the member must go: it is no longer used, and removing it is tried until it worked. */
+  removal?: { why: CloudSignInEnd; since: string };
+}
+
+export type CloudSignInEnd = 'withdrawn' | 'detached' | 'not-for-member' | 'expired' | 'refused' | 'left' | 'off' | 'incomplete';
+
+/**
+ * What is left on a member of a sign-in the fleet's GitHub App made, after the
+ * server removed it because it expired (Agent.expiredAppSignIns). NOT a
+ * credential: nothing is on the member and nothing can be read from it. It
+ * tells the fleet-sprint engine that a new App token replaces no sign-in a
+ * person set up.
+ */
+export interface ExpiredAppSignIn {
+  provider: 'github';
+  label: string;
+  scopeUrl: string;
+  /** ISO 8601 */
+  expiredAt: string;
+  madeBy: 'github-app';
 }
 
 export interface Agent {
@@ -27,6 +81,15 @@ export interface Agent {
    *  getAgentForMember (the reverse direction) and RelayStrategy (this
    *  direction) both key on. */
   relayMemberId?: string;
+  /** This member's id in the cloud workspace and the joined device it was
+   *  linked on. Written only with cloud.deviceSync on, by the device sync and
+   *  by `apra-fleet join`, from the cloud's own answer (POST device/members,
+   *  this device's members in bootstrap matched by work folder, or the join
+   *  reply's default member). Cloud scope is keyed on
+   *  it, never on the name, so a local rename keeps the member's cloud
+   *  secrets. Absent on records from before it existed: those link at the
+   *  next sync pass. Ignored when deviceId is not the joined device's. */
+  cloudMember?: { id: string; deviceId: string };
   cloud?: CloudConfig;
   host?: string;
   port?: number;
@@ -50,7 +113,7 @@ export interface Agent {
   createdAt: string;
   lastUsed?: string;
   icon?: string;
-  gitAccess?: 'read' | 'push' | 'push+pr' | 'admin' | 'issues' | 'full';
+  gitAccess?: 'read' | 'push' | 'push+pr' | 'admin' | 'issues' | 'security' | 'full';
   gitRepos?: string[];
   vcsProvider?: 'github' | 'bitbucket' | 'azure-devops';
   vcsTokenExpiresAt?: string;  // ISO 8601
@@ -69,6 +132,10 @@ export interface Agent {
    *  The legacy single fields are still written, mirroring the most recently
    *  provisioned label, for readers that predate this map. */
   vcsCredentials?: Record<string, VcsCredentialRecord>;
+  /** Marks of expired and removed GitHub App sign-ins. Kept apart from
+   *  vcsCredentials so that no reader of credentials can count one. Written
+   *  only by src/services/vcs-credential-record.ts. */
+  expiredAppSignIns?: ExpiredAppSignIn[];
   llmProvider?: LlmProvider;  // default: 'claude' for backwards compat
   /** AGY only: id of the member's own agy project (~/.gemini/config/projects/<id>.json),
    *  created by `agy --new-project` and passed as `--project <id>` on every dispatch.
@@ -87,6 +154,11 @@ export interface Agent {
    *  provisioned by the fleet) means nothing is removed -- the files and vars
    *  may be the machine owner's own CLI login. */
   llmAuthDelivered?: { files: string[]; envVars: string[] };
+  /** The order of the cloud console that made this member on this device
+   *  (src/services/cloud-member-orders.ts), written in the same write as the
+   *  member itself. Only a member with the mark of the present join can be
+   *  removed from the console; cloudMember alone never says that an order made it. */
+  cloudOrder?: { memberId: string; workspaceId: string; deviceId: string; joinedAt: number; folder: string };
   lastBranch?: string;
   tokenUsage?: { input: number; output: number };
   unattended?: false | 'auto' | 'dangerous';

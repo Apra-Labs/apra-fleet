@@ -39,9 +39,16 @@
 //     bead above it (presets: premium). It does not lower a tier the planner
 //     declared.
 //   - premiumCapPct: an integer 0..100, or null for no cap.
+//   - tierFallback: up | down | fail (default up) -- what a dispatch does when
+//     no member assigned to its role serves the requested tier (members serve
+//     the tiers in their model_tiers; tier-eligibility.mjs).
 // =============================================================================
 
 export const TIERS = Object.freeze(['cheap', 'standard', 'premium']);
+
+/** tierOverrides.tierFallback values; DEFAULT_TIER_FALLBACK applies when unset. */
+export const TIER_FALLBACKS = Object.freeze(['up', 'down', 'fail']);
+export const DEFAULT_TIER_FALLBACK = 'up';
 
 /** The preset a sprint runs under when its launch names none. */
 export const DEFAULT_TIER_POLICY = 'balanced';
@@ -78,7 +85,7 @@ const SHARED_ROLE_TIERS = {
 function freezePreset(p) {
     // The re-planner runs at the planner's tier unless overridden.
     const roleTiers = { 're-planner': p.roleTiers.planner, ...p.roleTiers };
-    return Object.freeze({ doerDefault: null, doerCeiling: 'premium', ...p, roleTiers: Object.freeze(roleTiers) });
+    return Object.freeze({ doerDefault: null, doerCeiling: 'premium', tierFallback: DEFAULT_TIER_FALLBACK, ...p, roleTiers: Object.freeze(roleTiers) });
 }
 
 /**
@@ -111,7 +118,7 @@ export const PRESETS = Object.freeze({
 });
 
 /** The override keys resolveTierPolicy() accepts. */
-export const OVERRIDE_KEYS = Object.freeze([...FIXED_ROLES, 'doerDefault', 'doerCeiling', 'premiumCapPct']);
+export const OVERRIDE_KEYS = Object.freeze([...FIXED_ROLES, 'doerDefault', 'doerCeiling', 'premiumCapPct', 'tierFallback']);
 
 function argContract(field, allowed, got) {
     let shown;
@@ -127,7 +134,7 @@ function argContract(field, allowed, got) {
  * @param {Record<string, string|number|null>} [overrides] keys from OVERRIDE_KEYS
  * @returns {Readonly<{name: string, premiumCapPct: number|null, escalation: boolean,
  *   reviewerRound: 'fixed'|'by-round', roleTiers: Readonly<Record<string,string>>,
- *   doerDefault: string|null, doerCeiling: string}>}
+ *   doerDefault: string|null, doerCeiling: string, tierFallback: 'up'|'down'|'fail'}>}
  */
 export function resolveTierPolicy(preset, overrides) {
     const name = preset === undefined || preset === null ? DEFAULT_TIER_POLICY : preset;
@@ -160,6 +167,11 @@ export function resolveTierPolicy(preset, overrides) {
         const v = overrides[key];
         if (!TIERS.includes(v)) throw argContract(`tierOverrides.${key}`, TIERS.join(' | '), v);
         resolved[key] = v;
+    }
+    if (Object.prototype.hasOwnProperty.call(overrides, 'tierFallback')) {
+        const v = overrides.tierFallback;
+        if (!TIER_FALLBACKS.includes(v)) throw argContract('tierOverrides.tierFallback', TIER_FALLBACKS.join(' | '), v);
+        resolved.tierFallback = v;
     }
     if (Object.prototype.hasOwnProperty.call(overrides, 'premiumCapPct')) {
         const v = overrides.premiumCapPct;

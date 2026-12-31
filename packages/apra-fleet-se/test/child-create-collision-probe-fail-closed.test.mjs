@@ -87,7 +87,7 @@ describe('createChildBeadWithAllocatedId -- collision probe fails closed on an u
                 await fs.writeFile(filePath, content, 'utf-8');
                 return filePath;
             }
-            if (new RegExp(`^bd show ${targetId} --json$`).test(cmd)) {
+            if (new RegExp(`^bd list --all --limit 0 --json --id ${targetId}$`).test(cmd)) {
                 throw bdShowMissingIdError(targetId);
             }
             const createMatch = cmd.match(/^bd create "([^"]*)" --body-file "([^"]*)" -p "([^"]*)" --id (\S+) --silent$/);
@@ -130,7 +130,7 @@ describe('createChildBeadWithAllocatedId -- collision probe fails closed on an u
         const calls = [];
         const command = async (cmd) => {
             calls.push(cmd);
-            if (new RegExp(`^bd show ${targetId} --json$`).test(cmd)) {
+            if (new RegExp(`^bd list --all --limit 0 --json --id ${targetId}$`).test(cmd)) {
                 const err = new Error('[Workflow Error] Transport failure while executing command: ECONNRESET');
                 err.code = 'TRANSPORT_ERROR';
                 throw err;

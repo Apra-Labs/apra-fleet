@@ -286,7 +286,7 @@ describe('budget-awareness: estimateDispatchCost pricing', () => {
   for (const provider of ['agy', 'opencode', 'codex', 'copilot'] as const) {
     it(`non-Claude (${provider}) usage without cache fields prices input+output only, no NaN`, () => {
       const m = makeTestAgent({ id: `m-${provider}`, llmProvider: provider });
-      const tiers = { agy: 'gemini-3.8-flash-low', opencode: 'opencode/north-mini-code-free', codex: 'gpt-5.4', copilot: 'claude-sonnet-4-5' };
+      const tiers = { agy: 'gemini-4-hydrogen-medium', opencode: 'opencode/north-mini-code-free', codex: 'gpt-5.4', copilot: 'claude-sonnet-4-5' };
       const p = { modelTiers: () => ({ cheap: tiers[provider], standard: tiers[provider], premium: tiers[provider] }) } as unknown as ProviderAdapter;
       const usage = { input_tokens: 1_000_000, output_tokens: 1_000_000 };
       const cost = estimateDispatchCost(m, p, 'standard', usage, 'dollars');
@@ -298,6 +298,14 @@ describe('budget-awareness: estimateDispatchCost pricing', () => {
       expect(estimateDispatchCost(m, p, 'standard', usage, 'tokens')).toBe(2_000_000);
     });
   }
+
+  it('prices the model that actually ran when one is given, not the tier model', () => {
+    const m = makeTestAgent({ id: 'm-agy-fallback', llmProvider: 'agy', modelTiers: { standard: 'stale-model' } });
+    const p = { modelTiers: () => ({ cheap: 'x', standard: 'x', premium: 'x' }) } as unknown as ProviderAdapter;
+    const usage = { input_tokens: 1_000_000, output_tokens: 1_000_000 };
+    expect(estimateDispatchCost(m, p, 'standard', usage, 'dollars')).toBe(0);
+    expect(estimateDispatchCost(m, p, 'standard', usage, 'dollars', 'gemini-4-neon-high')).toBeCloseTo(0.35 + 1.05, 10);
+  });
 
   it('an unpriceable tier contributes 0 rather than a fabricated cost', () => {
     const noneAgent = makeTestAgent({ id: 'm-none', llmProvider: 'none' });

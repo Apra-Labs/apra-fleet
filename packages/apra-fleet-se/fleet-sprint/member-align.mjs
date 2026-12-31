@@ -20,7 +20,9 @@
 // precondition fails anywhere: unreachable member, differing origin URLs, base
 // missing on origin, fetch auth failure, a diverged sprint branch. Pass 2
 // (alignment) then stashes uncommitted work under a named stash and checks out
-// the sprint branch per member, logging one line per member.
+// the sprint branch per member, logging one line per member. A dirty member
+// with an unmerged (conflicted) index is healed first by the Ensure Sprint
+// Branch phase's own healUnmergedIndex(), since a plain stash fails on it.
 //
 // The checkout decision is the engine's own decideEnsureBranchAction()
 // (./branch-ensure.mjs), so a relaunch keeps pushed sprint history and a
@@ -36,8 +38,9 @@
 // bin/cli.mjs wires it to the fleet's execute_command.
 // =============================================================================
 
-import { checkMemberTopology, runGitStep, commandResultToSoftGit } from './git-topology.mjs';
+import { checkMemberTopology, runGitStep, createSignInRetry, commandResultToSoftGit } from './git-topology.mjs';
 import { decideEnsureBranchAction } from './branch-ensure.mjs';
+import { healUnmergedIndex, gitErrorDetail } from './phases/ensure-sprint-branch.mjs';
 
 /** Prefix of every line this module logs, and of its refusal messages. */
 export const ALIGN_LOG_PREFIX = '[Align]';
@@ -105,6 +108,31 @@ function refusal(failures) {
     );
 }
 
+/** How long a git process that still holds the index lock gets to finish. */
+export const INDEX_LOCK_WAIT_MS = 10_000;
+
+/**
+ * The full path of the index lock file that made a git command fail, or null
+ * when the failure has another cause. `git stash push` does not name the lock,
+ * so git is then asked to rewrite its index unchanged, which does name it. The
+ * path always comes from git: a linked worktree has its own.
+ * @param {string|null} error - the failed command's error text
+ * @param {(cmd: string) => Promise<{ ok: boolean, output: string, error: string|null }>} runOnMember
+ */
+async function heldIndexLock(error, runOnMember) {
+    const isLock = (text) => /index\.lock/.test(text || '') && /File\s+exists/i.test(text);
+    let text = error;
+    if (!isLock(text)) {
+        const probe = await runOnMember('git update-index --force-write-index');
+        if (probe.ok || !isLock(probe.error)) return null;
+        text = probe.error;
+    }
+    const named = /'(.*index\.lock)'/.exec(text);
+    if (named) return named[1];
+    const asked = await runOnMember('git rev-parse --path-format=absolute --git-path index.lock');
+    return asked.ok ? firstLine(asked.output) : 'index.lock in its git directory';
+}
+
 /**
  * Describe a failed fetch of `ref` as a cause + fix pair.
  * @param {{ member: string, ref: string, originUrl: string|null, res: any, unreachable: boolean, isBase: boolean }} p
@@ -159,10 +187,15 @@ function describeFetchFailure({ ref, originUrl, res, unreachable, isBase }) {
  *   runGit: (cmd: string, member: string) => Promise<{ ok: boolean, output?: string, error?: string|null, unreachable?: boolean }>,
  *   log?: (msg: string) => void,
  *   maxTransientRetries?: number,
+ *   sleep?: (ms: number) => Promise<void>,
+ *   onAuthFailure?: Function,
  * }} opts
+ *   `onAuthFailure` renews a member's VCS credential. The fetches run before
+ *   the engine renews any, so an expired one is renewed here, once per member,
+ *   and only after a fetch was refused for it (createSignInRetry).
  * @returns {Promise<{ ok: boolean, message: string, aligned: Array<{ member: string, from: string, to: string, startPoint: string|null, reused: boolean, stash: string|null }>, failures?: Array<{ member: string, cause: string, fix: string }> }>}
  */
-export async function alignMembersToBase({ members, baseBranch, branch, runGit, log = () => {}, maxTransientRetries = 1 }) {
+export async function alignMembersToBase({ members, baseBranch, branch, runGit, log = () => {}, maxTransientRetries = 1, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }), onAuthFailure }) {
     if (!Array.isArray(members) || members.length === 0) {
         return { ok: true, message: `${ALIGN_LOG_PREFIX} No members to align.`, aligned: [] };
     }
@@ -189,9 +222,9 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
         return out;
     };
     const stepCommand = (cmd, opts) => run(cmd, opts.member_name);
-    const step = (member, cmd, label) => runGitStep({
+    const step = (withRenewal, member, cmd, label) => withRenewal(label, () => runGitStep({
         command: stepCommand, member, cmd, label, log, maxTransientRetries,
-    });
+    }));
 
     // -----------------------------------------------------------------------
     // Pass 1: preconditions on EVERY member. Read-only commands only.
@@ -217,7 +250,7 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
                 failures.push({
                     member,
                     cause: `no 'origin' remote could be read (${firstLine(originRes.error)})`,
-                    fix: "add an 'origin' remote pointing at the sprint's repository on the member",
+                    fix: "if the work folder belongs to the sprint's repository, add its address as the 'origin' remote; otherwise use another member, or make a new clone in a new folder",
                 });
             }
             continue;
@@ -235,7 +268,7 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
             failures.push({
                 member: p.member,
                 cause: `origin URL '${p.originUrl}' differs from the other members (${perMember})`,
-                fix: "point every member's 'origin' remote at the same repository, then relaunch",
+                fix: "for clones of the same repository, write the address of 'origin' the same way on every member; for a clone of another repository, do not change its address: use another member, or make a new clone in a new folder; then relaunch",
             });
         }
     }
@@ -246,13 +279,14 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
     for (const plan of plans) {
         const { member, originUrl } = plan;
 
-        const baseFetch = await step(member, `git fetch origin ${baseBranch} --quiet`, `Launch alignment: fetch '${baseBranch}' on member '${member}'`);
+        const withRenewal = createSignInRetry({ member, onAuthFailure, log });
+        const baseFetch = await step(withRenewal, member, `git fetch origin ${baseBranch} --quiet`, `Launch alignment: fetch '${baseBranch}' on member '${member}'`);
         if (!baseFetch.ok) {
             failures.push({ member, ...describeFetchFailure({ ref: baseBranch, originUrl, res: baseFetch, unreachable: unreachableSeen.has(member), isBase: true }) });
             continue;
         }
 
-        const branchFetch = await step(member, `git fetch origin ${branch} --quiet`, `Launch alignment: fetch existing '${branch}' (if any) on member '${member}'`);
+        const branchFetch = await step(withRenewal, member, `git fetch origin ${branch} --quiet`, `Launch alignment: fetch existing '${branch}' (if any) on member '${member}'`);
         if (!branchFetch.ok && !branchFetch.missingRemoteRef) {
             failures.push({ member, ...describeFetchFailure({ ref: branch, originUrl, res: branchFetch, unreachable: unreachableSeen.has(member), isBase: false }) });
             continue;
@@ -324,19 +358,70 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
     const aligned = [];
     for (const { member, decision, dirty, from } of plans) {
         let stash = null;
+        const alreadyAligned = () => aligned.map((a) => a.member).join(', ') || 'none';
+        // A git process that was killed while it wrote the index leaves its lock
+        // file behind. A live one gets a moment to finish; the file is never
+        // deleted here.
+        let indexLock = null;
+        const runWrite = async (cmd) => {
+            const res = await run(cmd, member);
+            if (res.ok || unreachableSeen.has(member)) return res;
+            const lock = await heldIndexLock(res.error, (c) => run(c, member));
+            if (!lock) return res;
+            log(`${ALIGN_LOG_PREFIX} member '${member}': the git index is locked by '${lock}'; trying again in ${INDEX_LOCK_WAIT_MS / 1000}s.`);
+            await sleep(INDEX_LOCK_WAIT_MS);
+            const again = await run(cmd, member);
+            if (!again.ok && !unreachableSeen.has(member)) indexLock = await heldIndexLock(again.error, (c) => run(c, member));
+            return again;
+        };
+        const lockRefusal = () => ({
+            ok: false,
+            aligned,
+            message:
+                `${ALIGN_LOG_PREFIX} Alignment failed on member '${member}': its git index is locked by the file '${indexLock}', which is ` +
+                `still there after ${INDEX_LOCK_WAIT_MS / 1000}s; a git process that was ended early can leave it behind` +
+                (stash ? '; its uncommitted work is preserved in stash "' + stash + '"' : '') +
+                ' -- fix: make sure that no git process works in that folder on the member, then delete the file and relaunch. ' +
+                `Members already aligned: ${alreadyAligned()}.`,
+        });
         if (dirty) {
-            stash = launchAlignStashMessage(branch);
-            const stashRes = await run(`git stash push -u -m "${stash}"`, member);
-            if (!stashRes.ok) {
-                const message =
-                    `${ALIGN_LOG_PREFIX} Alignment failed on member '${member}': could not preserve its uncommitted work in a ` +
-                    `named stash (${firstLine(stashRes.error)}); its working tree was left untouched -- fix: commit or stash the ` +
-                    `work on the member by hand and relaunch. Members already aligned: ${aligned.map((a) => a.member).join(', ') || 'none'}.`;
-                return { ok: false, message, aligned };
+            // An unmerged (conflicted) index makes a plain `git stash push`
+            // fail ("needs merge"), so heal it first, exactly as Ensure Sprint
+            // Branch does. The heal stashes everything, so a healed member
+            // needs no second stash.
+            let heal;
+            try {
+                heal = await healUnmergedIndex({
+                    command: async (cmd, opts) => {
+                        const r = opts.failSoft ? await run(cmd, opts.member_name) : await runWrite(cmd);
+                        if (!r.ok && !opts.failSoft) throw new Error(r.error || 'command failed');
+                        return r;
+                    },
+                    log, member, branch, prefix: ALIGN_LOG_PREFIX, when: 'before launch alignment',
+                });
+            } catch (err) {
+                if (indexLock) return lockRefusal();
+                const why = err && err.message ? err.message : String(err);
+                return { ok: false, message: `${why} Members already aligned: ${alreadyAligned()}.`, aligned };
+            }
+            if (heal.healed) {
+                stash = heal.stash;
+            } else {
+                stash = launchAlignStashMessage(branch);
+                const stashRes = await runWrite(`git stash push -u -m "${stash}"`);
+                if (!stashRes.ok) {
+                    if (indexLock) { stash = null; return lockRefusal(); }
+                    const message =
+                        `${ALIGN_LOG_PREFIX} Alignment failed on member '${member}': could not preserve its uncommitted work in a ` +
+                        `named stash (git: ${gitErrorDetail(stashRes.error)}); its working tree was left untouched -- fix: resolve ` +
+                        `the error git reported on the member, then relaunch. Members already aligned: ${alreadyAligned()}.`;
+                    return { ok: false, message, aligned };
+                }
             }
         }
-        const checkout = await run(decision.command, member);
+        const checkout = await runWrite(decision.command);
         if (!checkout.ok) {
+            if (indexLock) return lockRefusal();
             const stashNote = stash ? '; its uncommitted work is preserved in stash "' + stash + '"' : '';
             const message =
                 `${ALIGN_LOG_PREFIX} Alignment failed on member '${member}': '${decision.command}' failed (${firstLine(checkout.error)})` +
@@ -377,13 +462,14 @@ export async function alignMembersToBase({ members, baseBranch, branch, runGit, 
  *   getIdentity?: (member: string) => Promise<string>,
  *   getOriginUrl?: (member: string) => Promise<string>,
  *   doltProbe?: (member: string) => Promise<unknown>,
+ *   onAuthFailure?: Function,
  * }} opts
  * @returns {Promise<{ ok: boolean, message: string, singleMember?: boolean, alignment?: object }>}
  */
-export async function prepareLaunchTopology({ members, mode, baseBranch, branch, runGit, log = () => {}, getIdentity, getOriginUrl, doltProbe }) {
+export async function prepareLaunchTopology({ members, mode, baseBranch, branch, runGit, log = () => {}, getIdentity, getOriginUrl, doltProbe, onAuthFailure }) {
     let alignment;
     if (mode === 'legacy' && Array.isArray(members) && members.length > 1) {
-        alignment = await alignMembersToBase({ members, baseBranch, branch, runGit, log });
+        alignment = await alignMembersToBase({ members, baseBranch, branch, runGit, log, onAuthFailure });
         if (!alignment.ok) {
             return { ok: false, singleMember: false, mode, message: alignment.message, alignment };
         }

@@ -15,6 +15,7 @@ import { createReconciler, isPidAlive } from '../src/supervisor/reconcile.mjs';
 import { createSpawner } from '../src/supervisor/spawner.mjs';
 import { createReadopter } from '../src/supervisor/readopt.mjs';
 import { createBeadsFixture, envWithoutBeadsDir } from './helpers/beads-fixture.mjs';
+import { createProcessTracker, killOwned } from './helpers/owned-pids.mjs';
 
 // =============================================================================
 // apra-fleet-eft.4.6 -- supervisor lifecycle end-to-end test.
@@ -44,33 +45,36 @@ const SERVE_BIN = path.join(__dirname, '../bin/serve.mjs');
 const SE_PKG_ROOT = path.join(__dirname, '..');
 
 // -- global PID cleanup: every spawned pid is tracked and force-killed --------
-/** @type {Set<number>} */
-const spawnedPids = new Set();
+// Killed through owned-pids.mjs: a pid whose process already exited may belong
+// to an unrelated process by cleanup time (Windows reuses pids within seconds).
+const spawned = createProcessTracker();
 /** @type {Set<string>} */
 const tmpDirs = new Set();
 // Beads fixtures, removed via their own cleanup() (with retries) after the
 // processes using them are killed.
 const fixtureCleanups = [];
 
-function track(pid) {
-    if (Number.isInteger(pid) && pid > 0) spawnedPids.add(pid);
-    return pid;
+/** Track a ChildProcess (preferred: killed via its handle) or a bare pid. */
+function track(procOrPid) {
+    return spawned.track(procOrPid);
 }
 
-function forceKill(pid) {
-    try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+function forceKill(child) {
+    killOwned(child);
 }
 
+const stores = [];
 after(async () => {
-    for (const pid of spawnedPids) forceKill(pid);
-    spawnedPids.clear();
+    spawned.killAll();
+    // Drain ledger/history write chains before their dirs are deleted.
+    await Promise.all(stores.splice(0).map((s) => s.stop()));
     for (const cleanup of fixtureCleanups.splice(0)) {
         // eslint-disable-next-line no-await-in-loop
         await cleanup();
     }
     for (const dir of tmpDirs) {
         // eslint-disable-next-line no-await-in-loop
-        await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+        await fsp.rm(dir, { recursive: true, force: true });
     }
     tmpDirs.clear();
 });
@@ -141,7 +145,7 @@ function spawnChild({ mode, viewerPort = 0, sprintId, dataDir }) {
         env: { ...process.env, APRA_FLEET_DATA_DIR: dataDir },
         stdio: ['ignore', 'pipe', 'ignore'],
     });
-    track(child.pid);
+    track(child);
     return child;
 }
 
@@ -254,8 +258,8 @@ describe('supervisor lifecycle -- watchdog four statuses over real children', ()
         assert.equal(hungResult.httpOk, false, 'a hung child is not answering HTTP');
 
         // Cleanup the still-live children.
-        forceKill(healthy.pid);
-        forceKill(hung.pid);
+        forceKill(healthy);
+        forceKill(hung);
     });
 });
 
@@ -276,7 +280,7 @@ describe('supervisor lifecycle -- detached child survives supervisor SIGKILL', (
             stdio: ['ignore', 'pipe', 'ignore'],
             env: { ...process.env, SPAWNER_TEST_BASE_PORT: String(basePort), SPAWNER_TEST_SPRINT_COUNT: '1', FLEET_SE_DATA_DIR: dataDir },
         });
-        track(harness.pid);
+        track(harness);
 
         const line = await firstLine(harness);
         const [{ pid: childPid }] = JSON.parse(line);
@@ -297,6 +301,7 @@ describe('supervisor lifecycle -- detached child survives supervisor SIGKILL', (
         process.kill(childPid, 'SIGKILL');
         await waitDead(childPid);
         assert.equal(isPidAlive(childPid), false);
+        spawned.forget(childPid);
     });
 });
 
@@ -316,6 +321,7 @@ describe('supervisor lifecycle -- restart re-adopts a live child by PID', () => 
         // A prior supervisor persisted this child's reservation + pid to disk.
         const ledgerA = createLedger({ filePath: path.join(dir, LEDGER_FILENAME), now: () => '2026-07-18T00:00:00.000Z' });
         await ledgerA.start();
+        stores.push(ledgerA);
         await ledgerA.claim('live', { members: ['alice'], issueRoots: ['root-live'], childPid: child.pid });
 
         // Simulate a restart: a brand-new ledger reloads purely from disk.
@@ -323,6 +329,7 @@ describe('supervisor lifecycle -- restart re-adopts a live child by PID', () => 
         await ledgerB.start();
         const history = createHistory({ filePath: path.join(dir, HISTORY_FILENAME) });
         await history.start();
+        stores.push(ledgerB, history);
 
         const reconciler = createReconciler({ ledger: ledgerB, history, logger: { log() {} } });
         const spawner = createSpawner({ logger: { log() {}, error() {} } });
@@ -358,7 +365,7 @@ describe('supervisor lifecycle -- restart re-adopts a live child by PID', () => 
         assert.deepEqual(stillLive.members, ['alice']);
         assert.deepEqual(stillLive.issueRoots, ['root-live']);
 
-        forceKill(child.pid);
+        forceKill(child);
     });
 });
 
@@ -380,7 +387,7 @@ describe('supervisor lifecycle -- real `fleet-se serve` stays up, exits only on 
             env: envWithoutBeadsDir({ APRA_FLEET_DATA_DIR: dataDir, FLEET_SE_DATA_DIR: seDataDir }),
             windowsHide: true,
         });
-        track(serve.pid);
+        track(serve);
         const serveExited = onExit(serve);
 
         // Wait for the supervisor to come up.

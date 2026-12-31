@@ -168,7 +168,15 @@ export function launchAuthWeb(
       return;
     }
 
-    const pathname = new URL(req.url ?? '/', `http://127.0.0.1:${port}`).pathname;
+    let pathname: string;
+    try {
+      pathname = new URL(req.url ?? '/', `http://127.0.0.1:${port}`).pathname;
+    } catch {
+      // A throw here is outside any promise and would end the fleet server.
+      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.end('Bad request');
+      return;
+    }
     if (pathname !== tokenPath) {
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Not found');
@@ -196,7 +204,15 @@ export function launchAuthWeb(
           res.end(formPage(prompt, isApiKey, token, 'Value must not be empty.'));
           return;
         }
-        const result = onSubmit(value);
+        // onSubmit stores the value (it may encrypt or write a file). Its
+        // failure must not end the server: answer with the form again.
+        let result: { ok: boolean; error?: string };
+        try {
+          result = onSubmit(value);
+        } catch (err) {
+          logError('auth_web', `storing the value for ${memberName} failed: ${err instanceof Error ? err.message : String(err)}`);
+          result = { ok: false, error: 'The value could not be stored. Try again.' };
+        }
         res.writeHead(result.ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(result.ok ? donePage() : formPage(prompt, isApiKey, token, result.error ?? 'Submission failed.'));
         if (result.ok) close(); // single-use

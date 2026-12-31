@@ -58,6 +58,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
  */
 export const GUARDED_MODULES = [
     'runner.js',
+    // deploy.md Teardown (the engine runs it), the per-cycle record of the
+    // Final Review and the Plan skip test. teardown.mjs holds the exec
+    // adapter's one command() call site.
+    'teardown.mjs',
+    'cycle-ledger.mjs',
+    'plan-skip.mjs',
     'vcs-auth.mjs',
     'mcp-result.mjs',
     'member-target.mjs',
@@ -67,6 +73,10 @@ export const GUARDED_MODULES = [
     // File-based VCS request-body transport: stages bodies with send_files
     // and dispatches the git-exclude / delete commands for them.
     'vcs-payload.mjs',
+    // vcs_credential_exec selected by repository URL (older-server fallback
+    // to the label) and the log-safe "credential used" line.
+    'vcs-credential-use.mjs',
+    'app-sign-in-renewal.mjs',
     'abort.mjs',
     'branch-ensure.mjs',
     'prompts.mjs',
@@ -75,6 +85,9 @@ export const GUARDED_MODULES = [
     'backlog-role.mjs',
     'git-sync.mjs',
     'coordination.mjs',
+    // Ends a stopped sprint's prompts through the fleet's stop_prompt tool; no
+    // command() or agent() site.
+    'sprint-stop.mjs',
     'kb.mjs',
     // Per-repository kb_maintainer selection. Issues no fleet call itself
     // (every member access is injected by runner.js), registered so a future
@@ -84,6 +97,10 @@ export const GUARDED_MODULES = [
     // (the diff-file listing is a runner.js-supplied callback), no direct command().
     'kb-hints.mjs',
     'kb-injection.mjs',
+    // KB token keeping around a dispatch: fleet tool calls through an injected
+    // callTool and the runner's agent primitive passed in as `run`; no
+    // command() or agent() site of its own.
+    'kb-auth-keeper.mjs',
     // Pure lower-quality banner derivation; no command() site.
     'lower-quality.mjs',
     // Pure engine-stated wait limit for long-running commands (derived from
@@ -445,6 +462,11 @@ export const GUARDED_MODULES = [
     // command() sites (the memory list and the per-key forget), no agent(),
     // and its push goes through an injected bracketed callback.
     'beads-memory-hygiene.mjs',
+    // The sprint-start issue-prefix check: ONE member_name-bearing command()
+    // site (its runner: the prefix read and the config-only rename-prefix
+    // repair), no agent(), and its push goes through an injected bracketed
+    // callback.
+    'beads-prefix.mjs',
     // The engine CI gate: ONE member_name-bearing command() site (the
     // origin-remote read on the git-capable member), no agent(), no push.
     'ci-gate.mjs',
@@ -453,6 +475,11 @@ export const GUARDED_MODULES = [
     // Per-dispatch kb_* and code_* accounting: reads session_stats through the
     // injected memberCall around each dispatch. No command() or agent() site.
     'dispatch-accounting.mjs',
+    // KB usage telemetry (kb_used / kb_wrong vetting, [kb-usage] line, per-entry
+    // counts): pure and in-memory, no command() or agent() site.
+    'kb-usage.mjs',
+    // KB-off switch helpers (stub injection, schema kb_* stripping): pure, no command() or agent() site.
+    'kb-off.mjs',
     // NEEDS-DECISION recording: member_name-bearing command() sites (the
     // decision bead create and the work-bead note, each staged through
     // stageCommandBodyMemberSide), no agent(), no push of its own (callers
@@ -462,12 +489,22 @@ export const GUARDED_MODULES = [
     // decision-bead poll reads, bd human respond, the work-bead note), no
     // agent(); its beads pull/push go through injected gitSync callbacks.
     'decision-wait.mjs',
+    // Operator decision binding/screening: one member_name-bearing command()
+    // site (reopening a closed decision subject, inside the caller's sync
+    // bracket), no agent(), no push of its own.
+    'decision-binding.mjs',
     // Operator notification for a pending decision: no command() or agent()
     // site (sends through the injected fleet client), zero baseline.
     'decision-notify.mjs',
     // Tier policy presets and resolution (pure): no command() or agent()
     // site, no I/O; runner.js reads the resolved tiers.
     'tier-policy.mjs',
+    // Tier eligibility and tierFallback (pure): no command() or agent() site;
+    // runner.js does the one list_members read and passes the result in.
+    'tier-eligibility.mjs',
+    // Role -> member resolution (pure), shared by runner.js and the
+    // supervisor launch preflight: no command() or agent() site.
+    'role-members.mjs',
     // The premium-cap gate: counting is pure, every bd read, dispatch and
     // decision write is an injected runner.js seam -- no command() or agent()
     // site of its own.

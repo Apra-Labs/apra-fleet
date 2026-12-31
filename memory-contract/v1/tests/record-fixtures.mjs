@@ -428,6 +428,8 @@ console.log('== PASS 1: happy-path corpus ==');
 // No member session is served kb_setup (it writes the machine-wide provider
 // config), so it is recorded in the FULL session over repo A.
 await withSession('FULL_A', () => recordHappy('kb_setup', 'happy', { provider: 'sqlite' }));
+// embedding_model alone is a pure machine-wide config edit (no repo, no hook).
+await withSession('FULL_A', () => recordHappy('kb_setup', 'embedding-model', { embedding_model: 'none' }));
 
 // --- kb_capture (two ordinary entries to build on) -----------------------
 const captureFoo = await recordHappy('kb_capture', 'happy', {
@@ -666,10 +668,13 @@ function withoutFleetBuild(caps) {
   return rest;
 }
 // The local implementation's answer: every route, withdraw and demote
-// included -- the same value the sample kb-server answers.
+// included -- the same value the sample kb-server answers. This recorder is
+// not a server process, so no embedder is attached and both answer semantic
+// false.
+const RECORDED_KB_CAPABILITIES = { ...KB_SERVER_CAPABILITIES, semantic: false };
 {
   const caps = parseEnvelopeText(await recordHappy('kb_capabilities', 'happy', {}));
-  if (JSON.stringify(withoutFleetBuild(caps)) !== JSON.stringify(KB_SERVER_CAPABILITIES) || !caps?.routes?.includes('withdraw')) {
+  if (JSON.stringify(withoutFleetBuild(caps)) !== JSON.stringify(RECORDED_KB_CAPABILITIES) || !caps?.routes?.includes('withdraw')) {
     failures++;
     console.log(`  [FAIL] kb_capabilities/happy is not the sample kb-server's capabilities answer: ${JSON.stringify(caps)}`);
   }
@@ -815,6 +820,14 @@ await recordRefusal('kb_query', 'refusal-scope-key-removed', {
   query: 'exampleFn',
   repo_path: '/elsewhere/other-repo',
 }, 'E-SCOPE-KEY-REMOVED');
+// E-REPO-FOLDER-UNSUPPORTED: repo_folder from a member session. The matching
+// E-REPO-FOLDER-INVALID fixture (kb_query/refusal-repo-folder-invalid) needs a
+// client that offers MCP roots, which this harness does not, so it is kept by hand
+// and tests/knowledge/kb-repo-folder-http.test.ts compares it with the real error.
+await withSession('PLAIN_B', () => recordRefusal('kb_query', 'refusal-repo-folder-unsupported', {
+  query: 'exampleFn',
+  repo_folder: 'widgets',
+}, 'E-REPO-FOLDER-UNSUPPORTED'));
 await recordRefusal('kb_capture', 'refusal-scope-key-removed', {
   type: 'knowledge',
   title: 'Never stored: carries a removed scope key',
@@ -1253,7 +1266,7 @@ await recordNonErrorOutcome('kb_capture', 'non-error-confidence-clamped', {
 }
 
 // Over an http project KB (HTTP_A): kb_bible_commit skips with bible_skipped
-// and kb_invalidate {ids} is refused, both before any request to the server.
+// before any request to the server.
 {
   const httpId = '4b0c2b5e-7d3a-4c1e-9a55-0f6d2e8a1c77';
   await withSession('HTTP_A', () => recordHappy('kb_bible_commit', 'http-skip', {
@@ -1261,16 +1274,13 @@ await recordNonErrorOutcome('kb_capture', 'non-error-confidence-clamped', {
     baseBranch: 'main',
     baseCommit: '0123456789abcdef0123456789abcdef01234567',
   }));
-  await withSession('HTTP_A', () => recordRefusal('kb_invalidate', 'refusal-kb-http-unsupported', {
-    ids: [httpId],
-  }, 'E-KB-HTTP-UNSUPPORTED'));
 }
 
 // kb_capabilities over an http project KB: the sample kb-server's
 // GET /api/kb/capabilities body, passed through unchanged.
 {
   const caps = parseEnvelopeText(await withSession('HTTP_A', () => recordHappy('kb_capabilities', 'http-happy', {})));
-  if (JSON.stringify(withoutFleetBuild(caps)) !== JSON.stringify(KB_SERVER_CAPABILITIES)) {
+  if (JSON.stringify(withoutFleetBuild(caps)) !== JSON.stringify(RECORDED_KB_CAPABILITIES)) {
     failures++;
     console.log(`  [FAIL] kb_capabilities/http-happy is not the sample kb-server's capabilities answer: ${JSON.stringify(caps)}`);
   }
@@ -1367,6 +1377,32 @@ await withSession('HTTP_A', () => recordHappy('kb_query', 'http-own-scope', {
   } else {
     failures++;
     console.log('  [FAIL] kb_capture/setup-for-http-withdrawal returned no id');
+  }
+}
+// Id-level discard over an http project KB, against the sample kb-server's
+// POST /api/kb/invalidate {ids}: the session's own entry is discarded, and
+// discarding it again reports it as already discarded.
+{
+  const captureHttpDiscard = await withSession('HTTP_A', () => recordHappy('kb_capture', 'setup-for-http-discard', {
+    type: 'knowledge',
+    title: 'Widget is exported for the discard fixture',
+    summary: 'src/widget.ts exports widget; set up for the http discard fixtures.',
+    content: 'widget in src/widget.ts is exported. Captured as a synthetic fixture for discards over http.',
+    source_files: ['src/widget.ts'],
+    symbols: ['widgetDiscardFixture'],
+    role: 'doer',
+  }));
+  const idHttpDiscard = parseEnvelopeText(captureHttpDiscard)?.id;
+  if (idHttpDiscard) {
+    const discarded = await withSession('HTTP_A', () => recordHappy('kb_invalidate', 'http-happy', { ids: [idHttpDiscard] }));
+    if (JSON.stringify(parseEnvelopeText(discarded)?.discarded) !== JSON.stringify([idHttpDiscard])) {
+      failures++;
+      console.log(`  [FAIL] kb_invalidate/http-happy did not report ${idHttpDiscard} discarded`);
+    }
+    await withSession('HTTP_A', () => recordHappy('kb_invalidate', 'http-already-discarded', { ids: [idHttpDiscard] }));
+  } else {
+    failures++;
+    console.log('  [FAIL] kb_capture/setup-for-http-discard returned no id');
   }
 }
 // A server for a different project: a read and a promote by id are both

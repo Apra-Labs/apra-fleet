@@ -40,6 +40,7 @@ describe('registry atomic write', () => {
     expect(leftovers()).toEqual([]);
   });
 
+  // Explicit timeout: 4.1 s serially (bounded retry budget), 3.0 s in parallel on the 4-core macOS Intel CI runner.
   it('a rename that keeps failing throws, leaves registry.json intact and no temp file', () => {
     const spy = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('EBUSY'); });
     expect(() => updateAgent(a.id, { friendlyName: 'renamed' })).toThrow(/could not replace .*registry\.json/);
@@ -47,7 +48,7 @@ describe('registry atomic write', () => {
     vi.restoreAllMocks();
     expect(fs.readFileSync(REGISTRY_PATH).equals(seed)).toBe(true);
     expect(leftovers()).toEqual([]);
-  });
+  }, 20_000);
 
   it('a normal save writes a temp file in the same dir and renames it over registry.json', () => {
     const write = vi.spyOn(fs, 'writeFileSync');

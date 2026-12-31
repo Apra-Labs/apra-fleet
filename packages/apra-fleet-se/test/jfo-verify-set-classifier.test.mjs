@@ -313,6 +313,29 @@ describe('classifyVerifySet -- live-evidence verification leaves', () => {
         assert.match(ineligible[0].reason, /unmet prerequisite\(s\): root\.1/);
     });
 
+    test('a marked leaf waits for an open blocker on an ancestor above the sprint target', () => {
+        const prerequisite = bead('prerequisite');
+        const beads = [
+            prerequisite,
+            bead('epic', { dependencies: [{ depends_on_id: prerequisite.id, type: 'blocks' }] }),
+            bead('feature', { parent: 'epic' }),
+            bead('check', { parent: 'feature', labels: [LIVE_EVIDENCE_LABEL] }),
+        ];
+
+        assert.deepStrictEqual(classifyVerifySet(beads, ['feature']), {
+            verifyIds: [],
+            leafVerifyIds: [],
+            ineligible: [{ id: 'check', reason: 'unmet prerequisite(s): prerequisite' }],
+        });
+
+        prerequisite.status = 'closed';
+        assert.deepStrictEqual(classifyVerifySet(beads, ['feature']), {
+            verifyIds: ['check'],
+            leafVerifyIds: ['check'],
+            ineligible: [],
+        });
+    });
+
     test('an open out-of-scope blocker and an open lower-order lane-mate also make it ineligible', () => {
         const outside = [
             bead('root', { issue_type: 'epic' }),

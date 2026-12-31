@@ -36,10 +36,10 @@ describe('launch-form -- GOAL_OPTIONS', () => {
 });
 
 describe('launch-form -- FORM_ROLE_OPTIONS', () => {
-    test('includes the canonical sprint roles plus the backlog pseudo-role (not the deprecated orchestrator alias)', () => {
+    test('offers the canonical sprint roles only: not the backlog role (the supervisor pins and injects it) nor the deprecated orchestrator alias', () => {
         assert.ok(FORM_ROLE_OPTIONS.includes('doer'));
         assert.ok(FORM_ROLE_OPTIONS.includes('planner'));
-        assert.ok(FORM_ROLE_OPTIONS.includes('backlog'));
+        assert.ok(!FORM_ROLE_OPTIONS.includes('backlog'));
         assert.ok(!FORM_ROLE_OPTIONS.includes('orchestrator'));
     });
 });
@@ -76,13 +76,32 @@ describe('launch-form -- buildLaunchRequestBody', () => {
     test('zero selected issues -> client-side error, not a server round-trip', () => {
         const result = buildLaunchRequestBody({ ...base, selectedRoots: [] });
         assert.equal(result.ok, false);
-        assert.ok(/select an issue/i.test(result.error));
+        assert.ok(/select at least one issue/i.test(result.error));
     });
 
-    test('more than one selected issue -> client-side error naming the single-root constraint', () => {
-        const result = buildLaunchRequestBody({ ...base, selectedRoots: ['a', 'b'] });
+    test('only blank selections -> the same client-side error', () => {
+        const result = buildLaunchRequestBody({ ...base, selectedRoots: ['', '   '] });
         assert.equal(result.ok, false);
-        assert.ok(/exactly one issue/i.test(result.error));
+        assert.ok(/select at least one issue/i.test(result.error));
+    });
+
+    test('several selected issues -> one comma-joined issue, in selection order', () => {
+        const result = buildLaunchRequestBody({ ...base, selectedRoots: ['proj-b', 'proj-a', 'proj-c.1'] });
+        assert.equal(result.ok, true, result.error);
+        assert.equal(result.body.issue, 'proj-b,proj-a,proj-c.1');
+    });
+
+    test('duplicate and padded selections are sent once, trimmed', () => {
+        const result = buildLaunchRequestBody({ ...base, selectedRoots: [' proj-a', 'proj-b', 'proj-a ', 'proj-b'] });
+        assert.equal(result.ok, true, result.error);
+        assert.equal(result.body.issue, 'proj-a,proj-b');
+    });
+
+    test('a large selection (40 beads) is accepted', () => {
+        const ids = Array.from({ length: 40 }, (_, i) => `proj-e.${i + 1}`);
+        const result = buildLaunchRequestBody({ ...base, selectedRoots: ids });
+        assert.equal(result.ok, true, result.error);
+        assert.equal(result.body.issue.split(',').length, 40);
     });
 
     test('no members selected -> client-side error', () => {
@@ -156,13 +175,14 @@ describe('launch-form -- formatLaunchError', () => {
 });
 
 describe('launch-form -- renderLaunchFormHtml', () => {
-    test('renders a goal <select> with exactly the three GOAL_OPTIONS', () => {
+    test('renders a goal radio group with exactly the three GOAL_OPTIONS, P1/P2 (the engine default) checked', () => {
         const html = renderLaunchFormHtml();
         for (const g of GOAL_OPTIONS) {
-            assert.ok(html.includes('<option value="' + g + '">' + g + '</option>'), `missing goal option: ${g}`);
+            assert.ok(html.includes('name="launch-goal"') && html.includes('value="' + g + '"'), `missing goal option: ${g}`);
         }
-        const optionCount = (html.match(/<option value="P/g) || []).length;
+        const optionCount = (html.match(/type="radio" name="launch-goal"/g) || []).length;
         assert.equal(optionCount, GOAL_OPTIONS.length);
+        assert.match(html, /value="P1\/P2" checked/);
     });
 
     test('renders branch and base-branch inputs, a submit form, and a result area', () => {

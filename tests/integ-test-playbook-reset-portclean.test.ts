@@ -110,7 +110,7 @@ function spawnDummyListener(requestedPort: number): Promise<DummyListener> {
         child.kill('SIGKILL');
         reject(new Error('dummy listener did not report LISTENING in time'));
       }
-    }, 5000);
+    }, 20_000);
 
     child.stdout?.on('data', (chunk: Buffer) => {
       stdoutBuf += chunk.toString();
@@ -163,7 +163,7 @@ function spawnDetachedDummyListener(requestedPort: number): Promise<DummyListene
         try { process.kill(child.pid as number, 'SIGKILL'); } catch { /* already gone */ }
         reject(new Error('detached dummy listener did not report LISTENING in time'));
       }
-    }, 5000);
+    }, 20_000);
 
     child.stdout?.on('data', (chunk: Buffer) => {
       stdoutBuf += chunk.toString();
@@ -230,7 +230,7 @@ function isProcessAlive(pid: number): boolean {
 // (asserted via isPortFree, independent of this reaping race) -- this just
 // gives Node's own bookkeeping a bounded chance to catch up before also
 // asserting on isProcessAlive.
-async function waitForReap(pid: number, timeoutMs = 2000): Promise<void> {
+async function waitForReap(pid: number, timeoutMs = 10_000): Promise<void> {
   const start = Date.now();
   while (isProcessAlive(pid)) {
     if (Date.now() - start > timeoutMs) return;

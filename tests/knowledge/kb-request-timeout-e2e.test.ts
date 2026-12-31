@@ -108,21 +108,27 @@ afterEach(async () => {
 });
 
 describe('request_timeout_ms end to end', () => {
+  // The server answers far later than the timeout (8 s), so a loaded runner
+  // that fires the timeout late still sees the timeout, never the answer. The
+  // upper bound stays under DEFAULT_REQUEST_TIMEOUT_MS: a client that ignored
+  // request_timeout_ms and timed out at the default would fail it.
   it('a request slower than request_timeout_ms fails with E-KB-HTTP-UNREACHABLE naming the timeout', async () => {
-    responseDelayMs = 3000;
+    responseDelayMs = 8000;
     const provider = await providerFor(1500);
     const elapsed = await expectTimeout(provider, 1500);
     expect(elapsed).toBeGreaterThanOrEqual(1400);
-    expect(elapsed).toBeLessThan(2900);
+    expect(elapsed).toBeLessThan(DEFAULT_REQUEST_TIMEOUT_MS - 500);
   }, 20000);
 
-  it('request_timeout_ms=1500 fails the capture typed against a 3 s server; 5000 gets the answer', async () => {
-    responseDelayMs = 3000;
-
+  it('request_timeout_ms=1500 fails the capture typed against a 4 s server; 15000 gets the answer from a 3 s one', async () => {
+    // 4 s: under DEFAULT_REQUEST_TIMEOUT_MS, so a client that ignored the
+    // setting would get the answer instead of the timeout.
+    responseDelayMs = 4000;
     const short = await providerFor(1500);
     await expect(short.capture(makeEntry())).rejects.toMatchObject({ code: 'E-KB-HTTP-UNREACHABLE' });
 
-    const long = await providerFor(5000);
+    responseDelayMs = 3000;
+    const long = await providerFor(15_000);
     const answered = await long.capture(makeEntry());
     expect(answered.id).toBe('server-id');
   }, 20000);
@@ -137,12 +143,12 @@ describe('request_timeout_ms end to end', () => {
   }, 20000);
 
   it('the constructor takes the timeout in an options object', async () => {
-    responseDelayMs = 3000;
+    responseDelayMs = 8000;
     const provider = new HttpKbProvider(`http://127.0.0.1:${port}`, 'static-token', { requestTimeoutMs: 1200 });
     try {
       const elapsed = await expectTimeout(provider, 1200);
       expect(elapsed).toBeGreaterThanOrEqual(1100);
-      expect(elapsed).toBeLessThan(2900);
+      expect(elapsed).toBeLessThan(DEFAULT_REQUEST_TIMEOUT_MS - 500);
     } finally {
       provider.dispose();
     }

@@ -27,7 +27,8 @@ import { detachSupervisor as realDetachSupervisor, resolveLaunchMode } from '../
 import { createHeartbeat, resolveHeartbeatIntervalMs } from '../src/supervisor/heartbeat.mjs';
 import { createHistory, HISTORY_EVENTS } from '../src/supervisor/history.mjs';
 import { createSpawner } from '../src/supervisor/spawner.mjs';
-import { createReconciler, registerReservationRoutes, killPid } from '../src/supervisor/reconcile.mjs';
+import { createReconciler, registerReservationRoutes, killPid, isPidAlive } from '../src/supervisor/reconcile.mjs';
+import { createChildStopper } from '../src/supervisor/stop-child.mjs';
 import { createReadopter } from '../src/supervisor/readopt.mjs';
 import { createLiveProxy, registerLiveRoutes } from '../src/supervisor/proxy.mjs';
 import { createChildPortResolver } from '../src/supervisor/child-port.mjs';
@@ -42,7 +43,8 @@ import { AuthConfigError, resolveAuthConfig, validateAuthConfig } from '../src/s
 // dashboard/backlog/launch-form (eft.6.*), and the six sprint/member/backlog
 // operator endpoints (eft.4.4). These were fully implemented and unit-tested
 // but never imported/registered here -- this is that wiring.
-import { createWatchdog } from '../src/supervisor/watchdog.mjs';
+import { createWatchdog, defaultHasTerminalState, defaultRecordFinished, defaultRecordTerminalError } from '../src/supervisor/watchdog.mjs';
+import { createBacklogExport, registerBacklogExportRoutes } from '../src/supervisor/backlog-export.mjs';
 import { createBacklog, registerBacklogRoutes } from '../src/supervisor/backlog.mjs';
 // launch-form.mjs (renderLaunchFormHtml/buildLaunchRequestBody) has no
 // register*Routes()/create*() seam of its own -- dashboard.mjs's
@@ -52,13 +54,20 @@ import { createBacklog, registerBacklogRoutes } from '../src/supervisor/backlog.
 // actually wires the Launch Sprint form onto the page.
 import { createDashboard, registerDashboardRoutes } from '../src/supervisor/dashboard.mjs';
 import { createBeadsPushedProbe } from '../src/supervisor/beads-pushed-check.mjs';
-import { createSprintController, registerSprintRoutes, defaultMemberOverlapGuard, ApiError } from '../src/supervisor/api.mjs';
+import { createSprintController, registerSprintRoutes, defaultMemberOverlapGuard, proxyChildStop, ApiError } from '../src/supervisor/api.mjs';
+import { createCloudOrders, registerCloudOrderRoutes } from '../src/supervisor/cloud-orders.mjs';
 import { createScopeGuard, formatScopeConflict, formatMissingRoots } from '../src/supervisor/scope-overlap.mjs';
-import { listFleetMembers, executeFleetCommand, registerFleetMember, updateFleetMember, releaseFleetMemberReservation } from '../src/supervisor/fleet-members.mjs';
+import { listFleetMembers, executeFleetCommand, executeFleetPrompt, registerFleetMember, updateFleetMember, releaseFleetMemberReservation, endFleetSprintPrompts } from '../src/supervisor/fleet-members.mjs';
+import { createCommandRegistry } from '../src/supervisor/commands/index.mjs';
+import { createGenerateSprintNameCommand } from '../src/supervisor/commands/generate-sprint-name.mjs';
+import { createFleetPromptRunner, resolveNamingMemberConfig, NAMING_MEMBER_ENV } from '../src/supervisor/commands/fleet-prompt.mjs';
+import { registerCommandRoutes } from '../src/supervisor/command-routes.mjs';
 import { ensureBacklogMember, BacklogMemberRefusedError } from '../src/supervisor/backlog-member.mjs';
 import { BeadsViewUnavailableError, createBeadsView, createBeadsViewCommand, createLaunchRowsFetcher, createSnapshotRowsReader } from '../src/supervisor/beads-view.mjs';
 import { createDoltOrphanSweep, normalizeMsysPathForPlatform } from '../src/supervisor/dolt-orphan-sweep.mjs';
 import { resolveFleetServerConnection } from './cli.mjs';
+import { createMemberCheck } from '../src/supervisor/sprint-check.mjs';
+import { openFleetSession } from '../src/supervisor/fleet-members.mjs';
 import {
     discoverBeadsDir, resolveBeadsDirArg, probeBeadsIdentity, createBeadsIdentityState,
     formatNoBeadsWarning, formatProbeFailedWarning,
@@ -112,6 +121,20 @@ Options:
                             logs a WARNING and reports beads as unknown until
                             GET /api/health?refresh=1 finds one. A path that
                             does not exist is an error.
+      --naming-member <name|auto>
+                            Fleet member whose LLM names new sprints (the
+                            generateSprintName command, one short prompt per
+                            launch without a name). Recommended: a DEDICATED,
+                            idle member with no permission grants -- the
+                            prompt runs with that member's permissions in its
+                            work folder, and each naming call replaces the
+                            member's stored resume session. 'auto' picks the
+                            first idle, unreserved member with an LLM (local
+                            first), which may be one you use for other work.
+                            Also read from ${NAMING_MEMBER_ENV}. Unset: sprint
+                            names come from the bead titles, as before. Any
+                            LLM failure or timeout (30s) also falls back to
+                            the bead titles.
       --detach              Respawn the supervisor as a detached background process
                             (survives this terminal closing), wait until its
                             /api/health answers with the child's pid, print the
@@ -155,6 +178,25 @@ Environment:
  *
  * @param {{ ledger: object, watchdog: object, beadsIdentity?: object, beadsView: object, resolvePort?: Function }} deps
  */
+/**
+ * `(ids) => { [id]: title }` over a beads rows reader (the cached beads view),
+ * for the launch API's default sprint name. Ids missing from the rows are
+ * simply absent from the result.
+ * @param {() => object[]|Promise<object[]>} readRows
+ * @returns {(ids: string[]) => Promise<Record<string, string>>}
+ */
+export function createBeadTitleLookup(readRows) {
+    return async function beadTitles(ids) {
+        const wanted = new Set(Array.isArray(ids) ? ids : []);
+        const out = {};
+        const rows = await readRows();
+        for (const row of Array.isArray(rows) ? rows : []) {
+            if (row && wanted.has(row.id) && typeof row.title === 'string') out[row.id] = row.title;
+        }
+        return out;
+    };
+}
+
 export function createBeadsBackedViews({ ledger, watchdog, beadsIdentity, beadsView, resolvePort, ...extra }) {
     const dashboardRows = createSnapshotRowsReader(beadsView);
     const backlogRows = createSnapshotRowsReader(beadsView, { openOnly: true, emptyWhenNoRows: true });
@@ -249,6 +291,7 @@ export function parseServeArgs(argv) {
                 host: { type: 'string' },
                 'allowed-host': { type: 'string', multiple: true },
                 'beads-dir': { type: 'string' },
+                'naming-member': { type: 'string' },
                 auth: { type: 'string' },
                 'front-jwks': { type: 'string' },
                 'front-issuer': { type: 'string' },
@@ -497,6 +540,11 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         repoRoot,
         command: createBeadsViewCommand({ executeFleetCommand, resolveConnection: resolveFleetServerConnection }),
     });
+    // The backlog export for the cloud device sync (src/supervisor/backlog-export.mjs):
+    // written to <dataDir>/cloud-outbox/backlog/ only while the fleet server of
+    // this computer keeps its switch file <dataDir>/cloud-outbox.on (cloud
+    // device sync on); without it no trigger below runs a command or writes a file.
+    const backlogExport = createBacklogExport({ dataDir: defaultSupervisorDataDir(), beadsView, repoRoot, backlogMember });
     // Dashboard and backlog read the view's cached rows (never spawn bd) and
     // kick a non-blocking background refresh when the cache is stale. The
     // dashboard keeps every row (--all); the backlog keeps today's default
@@ -552,6 +600,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         },
         onChildExit: async ({ runId, exitCode, signal, at, logPath }) => {
             if (!runId) return;
+            backlogExport.sprintEnded(runId);
             try {
                 await history.record({ sprintId: runId, event: HISTORY_EVENTS.CHILD_EXITED, exitCode, signal, at, logPath });
             } catch (err) {
@@ -575,6 +624,15 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         ledger, history, killPid,
         listMembers: () => listFleetMembers({ resolveConnection: resolveFleetServerConnection }),
         releaseMemberReservation,
+        // Stop and Restart: the sprint process stops itself; only when it does
+        // not is it killed, and its prompts are then ended from here.
+        stopChild: createChildStopper({
+            resolvePort: (sprintId) => resolveSprintPort(sprintId),
+            proxyStop: proxyChildStop,
+            readTerminalState: (entry) => defaultHasTerminalState(entry.sprintId, entry.branch ?? null, undefined, entry.reservedAt),
+            isPidAlive,
+        }),
+        endPrompts: ({ members, sprintId }) => endFleetSprintPrompts({ members, sprintId, resolveConnection: resolveFleetServerConnection }),
     });
     // eft.4.5: re-adopts still-live children by PID at startup (see below),
     // registering their recovered --viewer-port with the spawner seam so
@@ -595,7 +653,8 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // its HTTP routes let independent detached sprint children acquire/release
     // over the supervisor port. Without this wiring a child's acquire() would
     // POST to an unregistered route (404) and wedge the D-push bracket.
-    const doltMutex = createDoltMutex();
+    // Each release (and reclaim) follows a sprint's push: the backlog export refreshes.
+    const doltMutex = createDoltMutex({ onRelease: () => backlogExport.kick() });
 
     // eft.4.3: PID-liveness watchdog + four-status classifier. Its
     // resolvePort collaborator maps a sprintId -> the live --viewer-port the
@@ -614,7 +673,13 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // FINISHED event (terminalReason/verdict) to sprint-history.json the
     // first time it observes a PID-gone sprint's persisted terminal state,
     // the same collaborator the spawner's CHILD_EXITED wiring above uses.
-    const watchdog = createWatchdog({ ledger, resolvePort: resolveSprintPort, history });
+    // A re-adopted sprint is no child of this process: its end is seen here.
+    const watchdog = createWatchdog({
+        ledger, resolvePort: resolveSprintPort, history,
+        recordFinished: (info) => { defaultRecordFinished(info); backlogExport.sprintEnded(info.sprintId); },
+        // A re-adopted sprint that crashed ended too.
+        recordTerminalError: (info) => { defaultRecordTerminalError(info); backlogExport.sprintEnded(info.sprintId); },
+    });
 
     // eft.6.2: the Backlog-last tree (full tracker minus every active
     // sprint's live-expanded scope). Reused both as the dashboard page's
@@ -688,7 +753,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         // CLI names add to (not replace) the env var's list.
         allowedHosts: [...(values['allowed-host'] ?? []), ...String(process.env[SUPERVISOR_ALLOWED_HOSTS_ENV] ?? '').split(/[\s,]+/).filter(Boolean)],
         auth: authConfig,
-        ledger, spawner, watchdog: hangable.watchdog, dashboard: hangable.dashboard, idAllocator, doltMutex,
+        ledger, history, spawner, watchdog: hangable.watchdog, dashboard: hangable.dashboard, idAllocator, doltMutex,
         doltOrphanSweep: hangable.doltOrphanSweep, beadsIdentity, backlogMember, beadsSize,
         seamStopTimeoutMs: envMs('FLEET_SE_SHUTDOWN_SEAM_TIMEOUT_MS', 3000),
         forcedExitMs: envMs('FLEET_SE_SHUTDOWN_FORCE_EXIT_MS', 10_000),
@@ -696,6 +761,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     });
     registerIdAllocatorRoutes(supervisor, idAllocator, { readJsonBody, sendJson });
     registerDoltMutexRoutes(supervisor, doltMutex, { readJsonBody, sendJson });
+    registerBacklogExportRoutes(supervisor, backlogExport, { sendJson });
 
     // eft.6.1: GET / -- the Sprint Stack + Backlog + Launch Sprint page.
     registerDashboardRoutes(supervisor, dashboard);
@@ -730,8 +796,27 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // error shape) -- extracted as its own export so the composition is
     // directly unit-testable without booting this whole process.
     const memberOverlapGuard = defaultMemberOverlapGuard(ledger, listMembersForLaunch);
-    const scopeGuard = createLaunchScopeGuard({ ledger, beadsView });
+    // A backlog export holding the beads lock ends before the launch check's own time limit starts.
+    const scopeGuard = createLaunchScopeGuard({ ledger, beadsView, launchFetchOpts: { before: () => backlogExport.exportIdle() } });
     const beforeLaunch = composeBeforeLaunch({ memberOverlapGuard, scopeGuard });
+
+    // Supervisor commands (src/supervisor/commands/): one registry behind
+    // POST /api/commands/:cmd, the launch form and the launch API's default
+    // sprint name. generateSprintName's LLM runs through execute_prompt on
+    // the configured naming member; with none configured it uses the bead
+    // titles.
+    const namingMember = resolveNamingMemberConfig({ flag: values['naming-member'] });
+    const generateSprintNameCommand = createGenerateSprintNameCommand({
+        runPrompt: createFleetPromptRunner({
+            config: namingMember,
+            listMembers: listMembersForLaunch,
+            executePrompt: (opts) => executeFleetPrompt({ ...opts, resolveConnection: resolveFleetServerConnection }),
+        }),
+    });
+    const commandRegistry = createCommandRegistry([generateSprintNameCommand]);
+    console.log(namingMember
+        ? `[supervisor] sprint naming: LLM via naming member '${namingMember}' (falls back to bead titles on failure)`
+        : `[supervisor] sprint naming: bead titles (no naming member; set --naming-member or ${NAMING_MEMBER_ENV} to name sprints with an LLM)`);
 
     const sprintController = createSprintController({
         ledger,
@@ -744,9 +829,27 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         beadsSize,
         backlogMember,
         checkBeadsPushed: createBeadsPushedProbe({ cwd: repoRoot }),
+        // A running backlog export ends before the member check's budget starts.
+        beforeMemberChecks: () => backlogExport.exportIdle(),
         releaseMemberReservation,
+        checkMembers: createMemberCheck({
+            openSession: () => openFleetSession({ resolveConnection: resolveFleetServerConnection }),
+            expectedBeads: () => beadsIdentity.get(),
+        }),
+        // snapshot() alone: createSnapshotRowsReader() would start a pull.
+        beadsSnapshot: () => beadsView.snapshot(),
+        // The default sprint name's bead titles: read from the cached beads
+        // view (never a bd spawn on the launch path). No rows yet -> the
+        // controller falls back to the bead ids.
+        beadTitles: createBeadTitleLookup(createSnapshotRowsReader(beadsView)),
+        generateSprintName: (beads, opts) => generateSprintNameCommand.run({ beads }, opts),
+        isOrderSprint: (sprintId) => cloudOrders.isOrderSprint(sprintId),
     });
     registerSprintRoutes(supervisor, sprintController);
+    // Sprint orders of the cloud, brought by the fleet server of this computer.
+    const cloudOrders = createCloudOrders({ controller: sprintController, ledger, history, reconciler, backlogMember, repoRoot });
+    registerCloudOrderRoutes(supervisor, cloudOrders);
+    registerCommandRoutes(supervisor, commandRegistry);
 
     // eft.5.4: operator force-release of a wedged reservation.
     registerReservationRoutes(supervisor, reconciler);
@@ -813,6 +916,9 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // watchdog-monitored, and HTTP-reachable exactly like a freshly-spawned
     // child.
     await history.start();
+    // Before the re-adoption, which then finds the sprint of an order whose start
+    // was cut off. Never rejects; without such a start it only reads one file.
+    await cloudOrders.start();
     await readopter.readopt();
 
     // One non-blocking startup refresh of the cached beads view (never
@@ -830,6 +936,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // Awaited: stops an in-flight size check (walk aborted, git tree killed
     // and reaped) so nothing it holds in the project dir outlives the exit.
     try { await beadsSize.stop(); } catch (err) { console.error('[supervisor] beadsSize stop failed:', err); }
+    try { await backlogExport.stop(); } catch (err) { console.error('[supervisor] backlogExport stop failed:', err); }
     try { beadsView.stop(); } catch (err) { console.error('[supervisor] beadsView stop failed:', err); }
     try { if (typeof backlogMember.stop === 'function') backlogMember.stop(); } catch (err) { console.error('[supervisor] backlogMember stop failed:', err); }
     const hung = supervisor.hungSeams;

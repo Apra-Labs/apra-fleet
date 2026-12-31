@@ -49,7 +49,7 @@ vi.mock('node:child_process');
 // ---------------------------------------------------------------------------
 // Imports of subjects under test (after mocks so mocks apply)
 // ---------------------------------------------------------------------------
-import { runStart } from '../src/cli/start.js';
+import { runStart, START_WAIT_MS } from '../src/cli/start.js';
 import { runStop } from '../src/cli/stop.js';
 import { runRestart } from '../src/cli/restart.js';
 import { runStatus } from '../src/cli/status.js';
@@ -200,6 +200,47 @@ describe('runStart', () => {
     }
   });
 
+  it('service-manager launch: keeps checking past 2 s, bounded by START_WAIT_MS', async () => {
+    const savedDataDir = process.env.APRA_FLEET_DATA_DIR;
+    delete process.env.APRA_FLEET_DATA_DIR;
+    try {
+      mockSvcMgr.isInstalled.mockResolvedValue(true);
+      mockCheckRunning.mockResolvedValueOnce(STOPPED).mockResolvedValueOnce(STOPPED).mockResolvedValueOnce(STOPPED)
+        .mockResolvedValueOnce(RUNNING);
+      vi.useFakeTimers();
+      const p = runStart([]);
+      await vi.advanceTimersByTimeAsync(4001);
+      await p;
+      expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Server started'));
+      expect(exitSpy).not.toHaveBeenCalledWith(1);
+
+      vi.clearAllMocks();
+      mockSvcMgr.isInstalled.mockResolvedValue(true);
+      mockCheckRunning.mockResolvedValue(STOPPED);
+      const q = runStart([]);
+      await vi.advanceTimersByTimeAsync(START_WAIT_MS - 1001);
+      expect(exitSpy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2000);
+      await q;
+      expect(exitSpy).toHaveBeenCalledWith(1);
+    } finally {
+      if (savedDataDir !== undefined) process.env.APRA_FLEET_DATA_DIR = savedDataDir;
+    }
+  });
+
+  it('direct launch (no service, as with npm): keeps checking past 2 s too', async () => {
+    mockSvcMgr.isInstalled.mockResolvedValue(false);
+    mockCheckRunning.mockResolvedValueOnce(STOPPED).mockResolvedValueOnce(STOPPED).mockResolvedValueOnce(STOPPED)
+      .mockResolvedValueOnce(RUNNING);
+    vi.useFakeTimers();
+    const p = runStart([]);
+    await vi.advanceTimersByTimeAsync(4001);
+    await p;
+    expect(vi.mocked(spawn)).toHaveBeenCalled();
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Server started'));
+    expect(exitSpy).not.toHaveBeenCalledWith(1);
+  });
+
   it('falls back to direct spawn when service manager reports installed but start() throws (e.g. no D-Bus session)', async () => {
     // isInstalled() can report true from a leftover unit file alone even when
     // registration never fully completed (daemon-reload failed for lack of a
@@ -289,7 +330,7 @@ describe('runStart', () => {
     mockCheckRunning.mockResolvedValue(STOPPED);
     vi.useFakeTimers();
     const p = runStart([]);
-    await vi.advanceTimersByTimeAsync(2001);
+    await vi.advanceTimersByTimeAsync(START_WAIT_MS + 1);
     await p;
     expect(exitSpy).toHaveBeenCalledWith(1);
   });
@@ -663,9 +704,9 @@ describe('runStatus', () => {
   it('omits live fields when server is stopped', async () => {
     await runStatus([]);
     const out = output();
-    expect(out).not.toContain('PID');
-    expect(out).not.toContain('Port');
-    expect(out).not.toContain('URL');
+    // Labels, not words: a temp folder in a path can be called aft-NURLPj.
+    expect(out).toMatch(/^ *State: +stopped/m);
+    expect(out).not.toMatch(/^ *(PID|Port|URL):/m);
   });
 
   // GitHub #585: an unclean previous exit is reported before anything else.

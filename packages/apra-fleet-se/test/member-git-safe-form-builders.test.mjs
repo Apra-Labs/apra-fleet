@@ -134,6 +134,7 @@ const EXPECTED_ENGINE_COMMANDS = [
     `git fetch origin ${BASE} --quiet`,
     `git fetch origin ${BRANCH} --quiet`,
     `git rev-parse --verify --quiet refs/heads/${BRANCH}`,
+    'git ls-files -u',
     `git checkout -B ${BRANCH} origin/${BASE}`,
 ];
 

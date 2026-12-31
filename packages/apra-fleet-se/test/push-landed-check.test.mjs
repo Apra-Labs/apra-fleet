@@ -244,3 +244,14 @@ test('checkGitPushLanded refuses names outside the safe charset instead of build
     assert.equal(v.status, 'unverified');
     assert.deepEqual(calls, []);
 });
+
+test('D-push: the bd reads of the landed check outlast a backlog export holding the beads lock (60 s); the git probes stay short', async () => {
+    const opts = [];
+    const world = makeDoltWorld({ initialTip: SHA_A, onPush: () => OK, diff: DIFF_NONE });
+    const command = (cmd, o) => { opts.push({ cmd, timeout: o && o.timeout_s }); return world.command(cmd); };
+    await doltPushAfter('m1', { command, log: () => {}, sleep: async () => {} });
+    const bdReads = opts.filter((o) => o.cmd.includes('bd vc status --json') || o.cmd.startsWith('bd diff '));
+    assert.equal(bdReads.length, 2, JSON.stringify(opts));
+    for (const r of bdReads) assert.ok(r.timeout >= 120, `${r.cmd}: ${r.timeout}`);
+    for (const r of opts.filter((o) => o.cmd.includes(' ls-remote '))) assert.equal(r.timeout, 30);
+});

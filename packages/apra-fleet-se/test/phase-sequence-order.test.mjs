@@ -16,6 +16,8 @@ import {
     withScenarioMarkers,
 } from './helpers/mock-sprint-harness.mjs';
 import { GUARDED_MODULES } from '../fleet-sprint/guarded-modules.mjs';
+import { scaledTimeout } from './helpers/scaled-timeout.mjs';
+import { TEST_CONCURRENCY } from './helpers/test-concurrency.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -130,7 +132,13 @@ async function recordPhaseSequence(tag) {
     }
 }
 
-test('a full simulated cycle emits the pre-slice phase() sequence, in order', async () => {
+// Bounded (apra-fleet-81w2.1): this file once ran for 25h at 100% CPU, so a
+// future hang must fail the test instead of running indefinitely. The run
+// itself takes about a second standalone; the budget is a generous upper bound,
+// scaled for sibling-file contention under the package's --test-concurrency.
+const SPRINT_TEST_TIMEOUT_MS = scaledTimeout(120_000, { concurrency: TEST_CONCURRENCY });
+
+test('a full simulated cycle emits the pre-slice phase() sequence, in order', { timeout: SPRINT_TEST_TIMEOUT_MS }, async () => {
     await withScenarioMarkers('phase-sequence-order', async () => {
         const phases = await recordPhaseSequence('phase-sequence-order');
 

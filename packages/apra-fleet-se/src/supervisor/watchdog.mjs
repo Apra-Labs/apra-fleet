@@ -63,6 +63,7 @@ import { writeJsonFileAtomic } from '@apralabs/apra-fleet-workflow/viewer/deboun
 import { withTimestamps } from './log-timestamp.mjs';
 import { HISTORY_EVENTS } from './history.mjs';
 import { terminalTotals } from './sprint-summary.mjs';
+import { stopResultFromState } from './stop-child.mjs';
 
 /** The six statuses the classifier may return. */
 export const WATCHDOG_STATUS = Object.freeze({
@@ -400,14 +401,17 @@ function readTerminalRunState(path) {
  * match the run-id the engine itself used to write its terminal state; a
  * reservation's OWN recorded `branch` (ledger.mjs's Reservation.branch) is
  * the only other identity available to look that pre-fix terminal state up
- * by. A reservation claimed AFTER k7b.1 always resolves by run-id alone
- * (branch is never consulted once the run-id lookup succeeds).
+ * by. A run-id hit takes precedence over any branch-keyed file.
+ * When the claim time is available, a branch-keyed file must have been
+ * modified at or after the claim. The viewer flushes the final state before
+ * moving it to the terminal directory, which preserves the file's mtime.
  * @param {string} sprintId
  * @param {string|null|undefined} branch
  * @param {NodeJS.ProcessEnv} env
+ * @param {string} [reservedAt] ISO-8601 timestamp of the reservation claim.
  * @returns {object|null}
  */
-export function defaultHasTerminalState(sprintId, branch, env = process.env) {
+export function defaultHasTerminalState(sprintId, branch, env = process.env, reservedAt) {
     try {
         const byRunId = getTerminalRunStatePath(sprintId, env);
         if (fs.existsSync(byRunId)) {
@@ -419,7 +423,7 @@ export function defaultHasTerminalState(sprintId, branch, env = process.env) {
     if (typeof branch === 'string' && branch.length > 0 && branch !== sprintId) {
         try {
             const byBranch = getTerminalRunStatePath(branch, env);
-            if (fs.existsSync(byBranch)) {
+            if (reservedAt === undefined || fs.statSync(byBranch).mtimeMs >= Date.parse(reservedAt)) {
                 return readTerminalRunState(byBranch);
             }
         } catch {
@@ -450,6 +454,8 @@ export function formatFinishedDetail(state) {
     const rs = state.result && typeof state.result === 'object' ? state.result : null;
     if (rs && rs.status === 'success-with-warnings') parts.push('status=success-with-warnings');
     if (rs && Array.isArray(rs.warnings) && rs.warnings.length > 0) parts.push(`warnings=${rs.warnings.join('; ')}`);
+    const notEnded = stopResultFromState(state)?.notEnded ?? [];
+    if (notEnded.length > 0) parts.push(`WARNING: after the stop a prompt may still be running on: ${notEnded.join(', ')}`);
     return parts.length > 0 ? parts.join(' ') : 'finished';
 }
 
@@ -476,8 +482,11 @@ export function defaultRecordFinished({ sprintId, state, logger, history }) {
         const rs = state && typeof state === 'object' && state.result && typeof state.result === 'object' ? state.result : null;
         const resultStatus = rs && typeof rs.status === 'string' ? rs.status : null;
         const warnings = rs && Array.isArray(rs.warnings) ? rs.warnings : [];
+        // The run's human-readable name (state.args.name, from --sprint-name).
+        const name = state && typeof state === 'object' && state.args && typeof state.args.name === 'string' && state.args.name ? state.args.name : null;
+        // The run's cost/tokens, so they survive the terminal state file.
         const totals = terminalTotals(state);
-        const result = history.record({ sprintId, event: HISTORY_EVENTS.FINISHED, terminalReason, verdict, resultStatus, warnings, ...(totals ? { cost: totals.cost, tokens: totals.tokens } : {}) });
+        const result = history.record({ sprintId, event: HISTORY_EVENTS.FINISHED, terminalReason, verdict, resultStatus, warnings, ...(name ? { name } : {}), ...(totals ? { cost: totals.cost, tokens: totals.tokens } : {}) });
         // history.record() is async; a rejection must never take the
         // classifier down with it (same discipline as recordTerminalError
         // below), so it is observed but not awaited by the caller.
@@ -565,7 +574,7 @@ export function defaultRecordTerminalError({ sprintId, childPid, env, logger, de
  *   isChildAlive?: (pid: number, marker?: string|number|null) => boolean|Promise<boolean>,
  *   probeHttp?: (port: number) => Promise<boolean>|boolean,
  *   probePauseState?: (port: number) => Promise<string|null>|string|null,
- *   hasTerminalState?: (sprintId: string, branch?: string|null) => object|boolean|null,
+ *   hasTerminalState?: (sprintId: string, branch?: string|null, reservedAt?: string) => object|boolean|null,
  *   recordTerminalError?: (info: { sprintId: string, childPid: number|null, env: NodeJS.ProcessEnv, logger: object }) => void,
  *   recordFinished?: (info: { sprintId: string, state: object|null, env: NodeJS.ProcessEnv, logger: object, history: object|null }) => void,
  *   history?: { record: (entry: object) => Promise<object> },
@@ -608,7 +617,7 @@ export function createWatchdog(deps = {}) {
     // plain boolean keep working since only truthiness is checked before
     // this value is passed on for (best-effort) field reads.
     const hasTerminalState = deps.hasTerminalState
-        ?? ((sprintId, branch) => defaultHasTerminalState(sprintId, branch, env));
+        ?? ((sprintId, branch, reservedAt) => defaultHasTerminalState(sprintId, branch, env, reservedAt));
     // apra-fleet-eft.20.3: the CRASHED-transition recorder (log line + a
     // persisted failed/lastError in the sprint's running/ state file, see
     // defaultRecordTerminalError above). Injectable so a test can assert on a
@@ -656,6 +665,9 @@ export function createWatchdog(deps = {}) {
     // start()'s initial prime, or a test/consumer calling it explicitly)
     // is never blocked by it.
     let intervalClassifyInFlight = false;
+    // Every classifyAll() pass still running; stop() awaits them so no ledger
+    // release or history record starts after shutdown has drained the stores.
+    const activePasses = new Set();
     // Sprint ids the CRASHED recorder has already fired for, so a wedged
     // ledger entry that stays CRASHED across many interval ticks gets
     // exactly ONE terminal-error log line + state write, not one per tick.
@@ -756,6 +768,7 @@ export function createWatchdog(deps = {}) {
                 // docs/supervisor-auth.md audit, carried over when recorded.
                 ...(entry?.launchedBy ? { launchedBy: entry.launchedBy } : {}),
                 ...(entry?.stoppedBy ? { stoppedBy: entry.stoppedBy } : {}),
+                ...(entry?.name ? { name: entry.name } : {}),
             });
             // history.record() is async; a rejection must never take the
             // classifier down with it, same discipline as recordFinished's
@@ -846,7 +859,7 @@ export function createWatchdog(deps = {}) {
         // (see defaultHasTerminalState()'s doc comment). Returns the parsed
         // terminal state object (or `null`/falsy for an injected boolean
         // test double), never just a boolean.
-        const terminalState = hasTerminalState(sprintId, entry.branch ?? null);
+        const terminalState = hasTerminalState(sprintId, entry.branch ?? null, entry.reservedAt);
         const finished = Boolean(terminalState);
 
         // apra-fleet-gey.1: determine if this is a launch-failed sprint
@@ -865,6 +878,7 @@ export function createWatchdog(deps = {}) {
                                 sprintId,
                                 event: HISTORY_EVENTS.LAUNCH_FAILED,
                                 reason: `watchdog: child exited within launch window (${detail})`,
+                                ...(entry && entry.name ? { name: entry.name } : {}),
                             });
                             // history.record() is async; rejection must never take
                             // classification down with it, same discipline as other
@@ -945,11 +959,17 @@ export function createWatchdog(deps = {}) {
      * concurrent ledger mutation cannot disturb this pass.
      * @returns {Promise<Array<object>>}
      */
-    async function classifyAll() {
-        const entries = ledger.list();
-        const results = await Promise.all(entries.map((e) => classifySprint(e)));
-        snapshot = results;
-        return results;
+    function classifyAll() {
+        const pass = (async () => {
+            const entries = ledger.list();
+            const results = await Promise.all(entries.map((e) => classifySprint(e)));
+            snapshot = results;
+            return results;
+        })();
+        activePasses.add(pass);
+        const forget = () => { activePasses.delete(pass); };
+        pass.then(forget, forget);
+        return pass;
     }
 
     return {
@@ -988,6 +1008,9 @@ export function createWatchdog(deps = {}) {
                 clearIntervalFn(timer);
                 timer = null;
             }
+            // Wait out a pass already in progress (its release/record calls
+            // included) so the caller can then drain ledger and history.
+            await Promise.allSettled([...activePasses]);
         },
 
         classifySprint,

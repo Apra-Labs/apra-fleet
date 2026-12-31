@@ -1,0 +1,110 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Subscription-scope deployment for the fleet gateway: resource group, Azure Relay namespace (Standard) with one hybrid connection per run (one per supervisor; client authorization off: the gateway validates every request), and the Azure Relay Listener role on it. No storage, no website. Incremental: running it again with another hybridConnectionName adds that hybrid connection and its role assignment and leaves existing ones untouched. No secrets are created or output."
+  },
+  "parameters": {
+    "resourceGroupName": { "type": "string" },
+    "location": { "type": "string" },
+    "relayNamespaceName": { "type": "string", "minLength": 6, "maxLength": 50 },
+    "hybridConnectionName": { "type": "string" },
+    "listenerPrincipalId": {
+      "type": "string",
+      "metadata": { "description": "Object id of the identity that runs the gateway. Gets 'Azure Relay Listener' on the hybrid connection." }
+    },
+    "listenerPrincipalType": { "type": "string", "defaultValue": "User", "allowedValues": [ "User", "ServicePrincipal" ] },
+    "tags": { "type": "object", "defaultValue": { "app": "fleet-gateway" } }
+  },
+  "variables": {
+    "nestedName": "[format('fleet-gateway-resources-{0}', uniqueString(subscription().subscriptionId, parameters('resourceGroupName'), parameters('hybridConnectionName')))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2022-09-01",
+      "name": "[parameters('resourceGroupName')]",
+      "location": "[parameters('location')]",
+      "tags": "[parameters('tags')]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2022-09-01",
+      "name": "[variables('nestedName')]",
+      "resourceGroup": "[parameters('resourceGroupName')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/resourceGroups', parameters('resourceGroupName'))]"
+      ],
+      "properties": {
+        "mode": "Incremental",
+        "expressionEvaluationOptions": { "scope": "Inner" },
+        "parameters": {
+          "location": { "value": "[parameters('location')]" },
+          "relayNamespaceName": { "value": "[parameters('relayNamespaceName')]" },
+          "hybridConnectionName": { "value": "[parameters('hybridConnectionName')]" },
+          "listenerPrincipalId": { "value": "[parameters('listenerPrincipalId')]" },
+          "listenerPrincipalType": { "value": "[parameters('listenerPrincipalType')]" },
+          "tags": { "value": "[parameters('tags')]" }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "location": { "type": "string" },
+            "relayNamespaceName": { "type": "string" },
+            "hybridConnectionName": { "type": "string" },
+            "listenerPrincipalId": { "type": "string" },
+            "listenerPrincipalType": { "type": "string" },
+            "tags": { "type": "object" }
+          },
+          "variables": {
+            "relayListenerRoleId": "26e0b698-aa6d-4085-9386-aadae190014d"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Relay/namespaces",
+              "apiVersion": "2021-11-01",
+              "name": "[parameters('relayNamespaceName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "sku": { "name": "Standard", "tier": "Standard" }
+            },
+            {
+              "type": "Microsoft.Relay/namespaces/hybridConnections",
+              "apiVersion": "2021-11-01",
+              "name": "[format('{0}/{1}', parameters('relayNamespaceName'), parameters('hybridConnectionName'))]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Relay/namespaces', parameters('relayNamespaceName'))]"
+              ],
+              "properties": {
+                "requiresClientAuthorization": false
+              }
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[format('Microsoft.Relay/namespaces/{0}/hybridConnections/{1}', parameters('relayNamespaceName'), parameters('hybridConnectionName'))]",
+              "name": "[guid(resourceId('Microsoft.Relay/namespaces/hybridConnections', parameters('relayNamespaceName'), parameters('hybridConnectionName')), parameters('listenerPrincipalId'), variables('relayListenerRoleId'))]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Relay/namespaces/hybridConnections', parameters('relayNamespaceName'), parameters('hybridConnectionName'))]"
+              ],
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('relayListenerRoleId'))]",
+                "principalId": "[parameters('listenerPrincipalId')]",
+                "principalType": "[parameters('listenerPrincipalType')]"
+              }
+            }
+          ],
+          "outputs": {
+            "relayHost": { "type": "string", "value": "[format('{0}.servicebus.windows.net', parameters('relayNamespaceName'))]" },
+            "hybridConnectionName": { "type": "string", "value": "[parameters('hybridConnectionName')]" }
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "relayHost": { "type": "string", "value": "[reference(variables('nestedName'), '2022-09-01').outputs.relayHost.value]" },
+    "hybridConnectionName": { "type": "string", "value": "[reference(variables('nestedName'), '2022-09-01').outputs.hybridConnectionName.value]" }
+  }
+}

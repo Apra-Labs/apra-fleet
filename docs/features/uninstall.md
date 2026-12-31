@@ -71,6 +71,18 @@ Invariants:
 - The cleanup runs before, and independently of, workflows cleanup. A re-run after the tree is already gone still removes a leftover registration.
 - A failed removal is named in the output and the command exits 1. It never reports success while a service is left behind.
 
+### PATH cleanup
+
+Install records what it added to the user's PATH under `path` in `install-config.json`: the Windows entry, the link, and the start-up files that hold its block. A full uninstall reads that record before the file is deleted and takes off only what is recorded and still ours:
+
+| Added | Taken off when |
+|-------|----------------|
+| Entry in the Windows user Path | an entry is exactly the recorded text; every other entry and the type of the value are kept |
+| `~/.local/bin/apra-fleet` | it is a link to the installed binary |
+| Block in a start-up file | both marks are there; only the text between them goes |
+
+The folder `~/.local/bin` and the start-up file itself stay, also when the file is empty afterwards; only the fish file, which holds nothing else, is deleted. A change that fails is named with what to take off by hand and does not change the exit code. `--dry-run` lists the same items. A narrower scope (`--llm`, `--skill`) leaves PATH alone.
+
 ### Kept (intentionally) section
 
 A full uninstall ends by listing what it deliberately did not remove, so the user can tell "left on purpose" from "missed":
@@ -82,6 +94,28 @@ A full uninstall ends by listing what it deliberately did not remove, so the use
 - supervisor registrations that are not ours (see ownership rule above)
 
 The section is printed on real and `--dry-run` runs alike. It is printed only for a full uninstall (`--llm all` and `--skill all`, the defaults). Any narrower scope (`--llm <provider>` or `--skill <name>`) omits it, since most of the install is intentionally still present.
+
+### Windows: deleting the running binary directory (deferred delete)
+
+On Windows the `bin/` directory holds the running executable, so it cannot be deleted in-process. Uninstall hands the delete to a deferred PowerShell process that waits for the uninstaller's pid to exit, then removes `bin/`.
+
+Safe with a chained reinstall (`uninstall && install --force`, the rollback path):
+
+- Before the launch, the running exe is renamed to a unique `apra-fleet.exe.<pid>-<ms>.uninstalling` inside `bin/` (a running exe can be renamed, not deleted), and its size and last-write time are captured.
+- The deferred script deletes only that renamed file, and only while its size and last-write time still match. A reinstall's own `apra-fleet.exe` never shares its path (a same-version reinstall copies the exe with its size and last-write time intact, so those alone could not tell the two apart).
+- `bin/` is then removed non-recursively, and only while it is empty. A refilled `bin/` is left alone.
+- If the rename fails, nothing is launched: `bin/` is reported as `NOT removed` with the manual command and exit 1.
+
+Launch design:
+
+- The deferred process is started through WMI (`Invoke-CimMethod Win32_Process.Create`), not a detached `spawn`. A WMI-created process lives outside the caller's job object, so it survives the caller (and any job-kill of an agent or CI session) exiting. A non-zero `ReturnValue` is treated as a launch failure.
+- Fallback: WMI is Access denied for a non-admin user reached over key-auth SSH. When WMI fails (or its process never confirms), the delete is started as a detached child through `cmd /c start` (a `powershell.exe` spawned with `detached: true` gets no console and exits without running its script). That child outlives the uninstaller, but a session that kills its processes on exit may end it early; then only the moved-aside exe is left, and the success message says WMI was not available and why. `install` deletes any `apra-fleet.exe.<pid>-<ms>.uninstalling` leftovers in `bin/`.
+- Never left without its exe: if neither launch starts, the moved-aside exe is renamed back before `NOT removed` is reported. Launcher failures report the launcher's stderr, not its encoded command line.
+- Start-marker handshake: the deferred script writes a start marker file before it begins waiting, and removes that marker when it finishes. The launcher waits up to 10 seconds for the marker. Only a seen marker counts as "started".
+- Honest reporting: the "background process will delete that file" message, exit 0 and "Uninstall complete." are printed only when the process verifiably started. Its "if that file is still there later" hint is `Remove-Item -LiteralPath <bin>\apra-fleet.exe.<pid>-<ms>.uninstalling -Force`, never a recursive remove of `bin/`, which a chained reinstall may have refilled. If the launch throws or the marker never appears, `bin/` is reported as `NOT removed: <reason>`, the exact manual `Remove-Item` command is printed, and the exit code is 1. `bin/` is reported in that one place only, not repeated under Kept.
+- Known limitation: a deferred process that starts later than the 10 second budget is reported as NOT removed (exit 1) even though it may delete `bin/` afterwards. This fails safe: it never claims success it has not verified.
+
+Tests: the launcher has mocked failure-mode cases and script-shape checks (no recursive remove, identity check present). Real-spawn tests (Windows) launch the actual delete and check that: `bin/` survives while the waited-on pid is alive and disappears after it exits; a `bin/` refilled with an identical-copy exe plus a sibling survives; a changed exe is not deleted; the launcher run inside a kill-on-close job object still completes after the job is closed; and with WMI forced to fail, the real detached fallback removes the exe and `bin/`.
 
 ### anythingRemoved tracking
 

@@ -118,7 +118,7 @@ describe('apra-fleet-k7b.2: watchdog classifies FINISHED with engine terminalRea
         fs.writeFileSync(statePath, JSON.stringify({ terminalReason: 'SPRINT_STALLED' }));
 
         const wd = createWatchdog({
-            ledger: fakeLedger([{ sprintId, childPid: 555, branch }]),
+            ledger: fakeLedger([{ sprintId, childPid: 555, branch, reservedAt: '2025-01-01T00:00:00.000Z' }]),
             isChildAlive: () => false,
             env,
             logger: { log() {}, error() {} },
@@ -126,6 +126,26 @@ describe('apra-fleet-k7b.2: watchdog classifies FINISHED with engine terminalRea
         const [r] = await wd.classifyAll();
         assert.equal(r.status, WATCHDOG_STATUS.FINISHED);
         assert.equal(r.terminalState.terminalReason, 'SPRINT_STALLED');
+    });
+
+    test('PID gone + stale branch-keyed terminal state => CRASHED', async () => {
+        const sprintId = 'new-run';
+        const branch = 'feat/reused-branch';
+        const statePath = getTerminalRunStatePath(branch, env);
+        fs.mkdirSync(path.dirname(statePath), { recursive: true });
+        fs.writeFileSync(statePath, JSON.stringify({ terminalReason: 'DONE' }));
+        const terminalAt = new Date('2025-01-01T00:00:00.000Z');
+        fs.utimesSync(statePath, terminalAt, terminalAt);
+
+        const wd = createWatchdog({
+            ledger: fakeLedger([{ sprintId, childPid: 555, branch, reservedAt: '2025-01-02T00:00:00.000Z' }]),
+            isChildAlive: () => false,
+            env,
+            recordTerminalError: () => {},
+            logger: { log() {}, error() {} },
+        });
+        const [r] = await wd.classifyAll();
+        assert.equal(r.status, WATCHDOG_STATUS.CRASHED);
     });
 
     test('recordFinished fires exactly once for a sprint that stays FINISHED across repeated ticks', async () => {

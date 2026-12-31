@@ -74,3 +74,25 @@ test('doer.md Step 3 names the failure mode this rule prevents (burning turns pa
     'Step 3 must state that this failure mode converts a real success into a falsely-reported FAILURE'
   );
 });
+
+test('a missing secret is BLOCKED, never an operator decision: the bead stays open, is named in blockedIds, and only the NAME is ever written', () => {
+  // A decision for a missing secret parked an unattended run with no time limit;
+  // BLOCKED goes through the bounded set-aside path instead.
+  assert.doesNotMatch(doerMd, /bd close[^\n]*blocked/i, 'doer.md must not tell the doer to close a blocked bead');
+  const rule = doerMd.slice(doerMd.indexOf('## Branch and secrets rules'), doerMd.indexOf('## Output schema'));
+  assert.match(rule, /secret, token or credential[\s\S]*never close[\s\S]*leave it open[\s\S]*"BLOCKED"[\s\S]*blockedIds/);
+  assert.match(rule, /missing secret <NAME>/);
+  assert.match(rule, /never put a secret's\s+value in them, only its name/);
+  assert.doesNotMatch(rule, /NEEDS-DECISION|environment/);
+  assert.doesNotMatch(doerMd, /secret[^.]*(is an operator decision|returned as NEEDS-DECISION)/i);
+  assert.doesNotMatch(doerMd, /\blogin\b/i, 'a sign-in problem is not turned into a missing-secret case');
+  const schema = JSON.parse(readFileSync(join(__dir, '../agents/schemas/doer-output.json'), 'utf-8'));
+  assert.match(schema.properties.status.description, /BLOCKED: [^.]*missing secret/);
+  assert.doesNotMatch(schema.properties.status.description, /NEEDS-DECISION: [^.]*secret/);
+  assert.match(schema.properties.decision.description, /not for a missing secret/);
+  assert.match(schema.properties.blockedIds.description, /lacks a secret/);
+  assert.match(schema.properties.notes.description, /missing secret <NAME>[\s\S]*never put a secret's value in it/);
+  assert.doesNotMatch(JSON.stringify(schema), /\blogin\b/i);
+  const planner = JSON.parse(readFileSync(join(__dir, '../agents/schemas/planner-output.json'), 'utf-8'));
+  for (const field of ['notes', 'decision']) assert.match(planner.properties[field].description, /secret[\s\S]*only its name/, `planner ${field}`);
+});

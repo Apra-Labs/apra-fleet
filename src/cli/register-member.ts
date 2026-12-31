@@ -46,7 +46,7 @@ Remote members:
   --key-path <path>        Path to SSH private key
 
 Git access:
-  --git-access <level>     read|push|admin|issues|full
+  --git-access <level>     read|push|admin|issues|security|full
   --git-repos <a,b>        Comma-separated repos (e.g. "Apra-Labs/ApraPipes")
   --vcs-provider <p>       github|bitbucket|azure-devops|none. Omit to auto-detect
                            from the member's git "origin" remote; "none" declares
@@ -216,11 +216,12 @@ export async function runRegisterMember(args: string[]): Promise<void> {
   // registerMember returns a human-readable string. The success path always
   // contains "registered successfully"; every failure path returns a message
   // stating the member was NOT registered. Mirror that into an exit code.
-  const ok = /registered successfully/i.test(result);
+  const text = typeof result === 'string' ? result : result.text;
+  const ok = typeof result === 'string' && /registered successfully/i.test(text);
   if (ok) {
-    console.log(result);
+    console.log(text);
   } else {
-    console.error(result);
+    console.error(text);
     process.exitCode = 1;
   }
 }

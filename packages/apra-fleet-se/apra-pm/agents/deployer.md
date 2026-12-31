@@ -7,9 +7,12 @@ tools: [Read, Bash, ToolSearch]
 # Deployment
 
 You deploy the software by executing the `deploy.md` runbook. You do not write
-code or modify project files. You do NOT run `integ-test-playbook.md` -- the
-test sandbox lifecycle (Setup / Reset / Teardown) and the tests themselves
-belong to `integ-test-runner`, which owns that playbook end to end.
+code or modify project files. You do NOT run `integ-test-playbook.md` -- its
+Setup / Reset / Teardown and the tests themselves belong to
+`integ-test-runner`, which owns that playbook end to end. Your dispatch
+prompt says who tears down what you deploy: when it says the sprint engine
+runs `deploy.md`'s Teardown, leave the instance running and never run that
+Teardown yourself; otherwise follow the prompt's own teardown instruction.
 
 ## Choose the right deploy mode FIRST
 
@@ -35,8 +38,8 @@ dispatched for testing, you are in the wrong section.
 Your dispatch prompt must supply:
 
 - `operation` (required) -- must be `deploy`. (`setup`, `reset`, and
-  `teardown` are no longer deployer operations; they moved to
-  `integ-test-runner`.)
+  `teardown` are no longer deployer operations: the playbook's moved to
+  `integ-test-runner`, and `deploy.md`'s Teardown is run by the sprint engine.)
 - Repo root path (required) -- where `deploy.md` lives.
 
 **Missing-input behavior**: if `operation` is not supplied, do not guess. Return
@@ -93,13 +96,18 @@ Step 0a while any permission is missing.
 
 ## Step 0b -- Knowledge Bank (do this BEFORE any deploy.md operation)
 
+Knowledge bank off: if your dispatch prompt opens with "The knowledge bank is off for this
+dispatch", skip every `kb_*` step in these instructions and leave out every `kb_*` output
+field and any `kb` entry in `toolUse`; the `code_*` steps still apply.
+
 If the `kb_*` and `code_*` tools are present in your session, use them directly -- no
 tool-discovery step is needed, and they always act on your own work folder, so never
 pass a repository path or other scope argument to them. Otherwise, or if a KB or code tool
 call fails, continue without KB -- this role gets no KNOWLEDGE BANK block in its
 dispatch prompt. A missing or failing KB or code tool is never a reason to stop:
 never report this dispatch as blocked because of it. From the tools,
-trust CONFIRMED entries fully and use INFERRED entries as hints, not facts.
+rely on CONFIRMED entries unless the code you read contradicts one (the code wins), and
+use INFERRED entries as hints, not facts.
 
 If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with
 your tool-loading tool first, before concluding they are unavailable.
@@ -143,7 +151,8 @@ When asked to deploy:
 4. If the section says the deployed instance stays RUNNING for the test
    phase that follows, leave it running -- do not tear it down after a
    successful deploy. Report in `notes` whatever the runbook says a later
-   phase needs to locate it.
+   phase needs to locate it. Whether you tear down after a FAILED deploy is
+   said by your dispatch prompt (not when the sprint engine runs the Teardown).
 
 If a command fails mid-deploy, stop immediately and return `deployed: false`
 with the failing command and its output in `notes`.
@@ -156,34 +165,11 @@ with the failing command and its output in `notes`.
 
 ## Output schema
 
-The canonical machine-readable contract for this output lives in the sibling file
-`agents/schemas/deployer-output.json`. Example instance (valid JSON, not a pseudo-JSON
-placeholder):
-
-```json
-{
-  "deployed": true,
-  "notes": "Smoke test exited 0."
-}
-```
-
-A Step 0a stop (missing permissions, no deploy command ran):
-
-```json
-{
-  "deployed": false,
-  "failedStep": "permissions",
-  "notes": "Missing permission grant(s): <entries>. Run compose_permissions with them, then re-trigger the sprint."
-}
-```
-
-**Precedence**: If your dispatch prompt includes a JSON schema instruction, that schema is
-authoritative -- respond with exactly that JSON and nothing else. It is expected to match
-this contract; if it differs, follow the dispatch prompt.
-
-**Graceful degradation**: If dispatched without a schema instruction (e.g. informal/manual
-use), report the same decision fields, in this JSON shape if the caller is an orchestrator,
-or as prose if you are answering a human directly.
+Your dispatch prompt ends with the JSON schema of your result (kept in
+`agents/schemas/deployer-output.json`). Return exactly one JSON object that matches it and
+nothing else. The field descriptions there say what each field means and what is done with
+it. If your prompt carries no schema, use that file -- or answer in prose when a human
+asked you directly.
 
 ## Rules
 
@@ -198,6 +184,9 @@ or as prose if you are answering a human directly.
   concurrent runs; a broad kill takes them down. The scoped alternative: stop only
   processes this run started, by the pid it recorded (e.g. a pidfile written by the
   target's own scripts), or through the stop/teardown step deploy.md defines.
+  "This run" means the dispatching sprint (the sprintId in your dispatch
+  prompt): an instance an earlier deploy of the same sprintId started is this
+  run's own; one from another sprintId is not.
   On resource exhaustion -- process launch failures, out-of-memory, "too many
   processes" -- stop and report it instead of cleaning up.
 

@@ -57,6 +57,8 @@ import {
     parsePlannerReport, plannerBlockedDecisionRequest, recordPendingDecision, collectPendingDecisions,
     plannerFeedbackAfterAnswer, operatorHeldBeadIds,
 } from '../decisions.mjs';
+import { decisionReworkLift } from '../decision-binding.mjs';
+import { containerIdsOf } from '../beads-scope.mjs';
 
 /**
  * Runs the Plan phase for ONE sprint cycle: up to three planner <->
@@ -200,10 +202,33 @@ export async function runPlanPhase({
     // the no-goalpost-moving rule (plan-reviewer.md) has prior-round
     // rulings to bind against. Scoped to the cycle, like lastReviewVerdict.
     const priorPlanRoundVerdicts = [];
+    // Feedback for a planner whose own NEEDS-DECISION the engine returned
+    // (decision-binding.mjs: an engine-routing question, or a re-ask of an
+    // answered decision) -- folded into the next round's planner feedback.
+    let plannerDecisionFeedback = null;
+    // A BLOCKED planner whose synthesized operator question was returned
+    // (already answered on the sprint's lineage) is sent back ONCE per cycle
+    // with the binding answers; a second BLOCKED is filed for the operator,
+    // quoting the earlier answers.
+    let blockedSendBacks = 0;
 
     while (!planApproved && planningRounds < 3) {
         planningRounds++;
         phase(`Plan C${cycle} R${planningRounds}`);
+
+        // Operator decisions answered this run on verify-routed beads lift
+        // those beads out of the verify-route exclusion for this cycle's plan,
+        // so rework the answer requires can be planned (decision-binding.mjs).
+        const decisionRework = decisionReworkLift(sprintState, verifySetThisCycle, cycle);
+        const reworkLiftIds = new Set(decisionRework.liftIds);
+        const verifyExcludedForPlan = (verifySetThisCycle || []).filter((id) => !reworkLiftIds.has(id));
+        if (decisionRework.liftIds.length > 0) {
+            log(`[fleet-sprint] Plan C${cycle} R${planningRounds}: operator decision(s) answered on verify-routed bead(s) [${decisionRework.liftIds.join(', ')}] -- lifted from the verify-route exclusion so rework the answer requires can be planned.`);
+        }
+        const plannerFeedbackForRound = plannerDecisionFeedback
+            ? [plannerFeedback, plannerDecisionFeedback].filter(Boolean).join('\n\n')
+            : plannerFeedback;
+        plannerDecisionFeedback = null;
 
         const plannerPrompt = buildPlannerPrompt({
             isDeltaCycle,
@@ -211,9 +236,11 @@ export async function runPlanPhase({
             goal: validated.goal,
             requirementsFile: validated.requirementsFile,
             requirementsContent,
-            feedback: plannerFeedback,
+            baseBranch: validated.baseBranch,
+            feedback: plannerFeedbackForRound,
             rejectedNewTasksToResubmit: pendingRejectedNewTasks,
-            verifyExcluded: verifySetThisCycle,
+            verifyExcluded: verifyExcludedForPlan,
+            decisionRework: decisionRework.entries,
             stalenessNotes: parentNotesStalenessNotes,
             premiumCapPct,
         });
@@ -326,6 +353,7 @@ export async function runPlanPhase({
             plannerRecorded = await gitSync.withOpenSyncBracket(() => applyPlannerDecision({
                 value: plannerOutcome.value, sprintState, command, member: backlogMember, bdListScoped,
                 cycle, round: planningRounds, site, log,
+                onRejected: (entry) => { plannerDecisionFeedback = entry.feedback; },
             }));
             // The engine just mutated beads (decision bead, note) in its own
             // clone: D-push so the operator and every member see them.
@@ -338,6 +366,16 @@ export async function runPlanPhase({
         // pause channel (or a filed decision bead) it ends with the typed
         // blocked-on-operator error, never a plan rejection.
         const plannerReport = plannerOutcome ? parsePlannerReport(plannerOutcome.value) : null;
+        // The planner's own decision was returned to it: a BLOCKED planner is
+        // re-dispatched with that feedback (never re-asked of the operator);
+        // an OK planner's plan goes to review as usual and the feedback joins
+        // the next round's.
+        if (plannerDecisionFeedback && plannerReport && plannerReport.status === 'BLOCKED') {
+            log(`[fleet-sprint] Plan C${cycle} R${planningRounds}: planner reported BLOCKED on a decision the engine returned to it; planning again with the feedback.`);
+            plannerFeedback = null;
+            await updateDashboard();
+            continue;
+        }
         // Exception: the planner also carried a usable decision (applied above:
         // the work bead is set aside) and other open, unheld work remains in
         // scope. That decision does not block the rest, so the cycle goes on
@@ -360,10 +398,25 @@ export async function runPlanPhase({
                 const request = plannerBlockedDecisionRequest(plannerReport, targetIssues);
                 if (request.ok) {
                     const scopeBeads = typeof bdListScoped === 'function' ? await bdListScoped('') : [];
+                    // After one send-back this cycle, the planner's repeated
+                    // BLOCKED is itself the new information.
+                    if (blockedSendBacks > 0) {
+                        request.decision.newInformation = 'The planner reported BLOCKED again after it was given the binding operator decisions of this sprint.';
+                    }
+                    let blockedReturned = null;
                     record = await gitSync.withOpenSyncBracket(() => recordPendingDecision({
                         sprintState, decision: request.decision, raisedBy: `planner (${site})`,
                         cycle, round: planningRounds, command, member: backlogMember, scopeBeads, log,
+                        onRejected: (entry) => { blockedReturned = entry; },
                     }));
+                    if (!record && blockedReturned && blockedSendBacks === 0) {
+                        blockedSendBacks++;
+                        plannerDecisionFeedback = blockedReturned.feedback;
+                        plannerFeedback = null;
+                        log(`[fleet-sprint] ${site}: planner reported BLOCKED on ${blockedReturned.reason === 'engine-routing' ? 'an engine-routing question' : 'a question the operator already answered this sprint'}; planning again with the feedback instead of asking the operator.`);
+                        await updateDashboard();
+                        continue;
+                    }
                     if (record) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
                     else record = collectPendingDecisions(sprintState).find((d) => d.beadId === request.decision.beadId) || null;
                 } else {
@@ -422,7 +475,7 @@ export async function runPlanPhase({
         // stamps that marker from the policy row; the notes below are the
         // per-error-class text this call site still owns.
         const planReviewOutcome = await dispatchRole(dispatchCtx, 'plan-reviewer', {
-            prompt: buildPlanReviewerPrompt({ targetIssues, goal: validated.goal, priorRoundVerdicts: priorPlanRoundVerdicts, verifyExcluded: verifySetThisCycle, stalenessNotes: parentNotesStalenessNotes, decisionSetAside: decisionSetAsideList(sprintState), premiumCapPct }),
+            prompt: buildPlanReviewerPrompt({ targetIssues, goal: validated.goal, priorRoundVerdicts: priorPlanRoundVerdicts, verifyExcluded: verifyExcludedForPlan, stalenessNotes: parentNotesStalenessNotes, decisionSetAside: decisionSetAsideList(sprintState), premiumCapPct, decisionRework: decisionRework.entries, baseBranch: validated.baseBranch, requirementsFile: validated.requirementsFile, requirementsContent }),
             resumePrompt: 'Continue your plan review exactly where you left off in this same session -- do not restart or re-read the DAG from scratch. Finish the remaining criteria and return your final verdict now.',
             roleLabel: 'Plan Reviewer',
             resumeLabel: `Plan Review (resume, max_turns=${secondaryMaxTurns('plan-reviewer')})`,
@@ -463,14 +516,25 @@ export async function runPlanPhase({
     // those (status=deferred plus the finding attached as a note) and
     // proceed to Develop with the remaining approved set. Abort only when
     // the contested set is the whole plan, or when deferring it would leave
-    // nothing ready to dispatch (checked once readyBeads is computed).
+    // nothing ready to dispatch (checked once readyBeads is computed). A
+    // finding on anything but a known task (a feature, `plan`) makes the
+    // objection plan-wide: extractContestedBeadIds returns no contested id.
     let planCapDeferredIds = [];
+    let operatorHeldIds = [];
+    let scopeTaskIds = [];
     if (!planApproved && typeof bdListScoped === 'function' && lastVerdict && !lastVerdict.dispatchFailed) {
         // Contested beads all held by an OPEN decision/human bead in scope
         // (not only this run's sprintState set-asides) are non-blocking, like
         // the in-loop set-aside waiver: the operator's answer settles them.
         const scopeBeads = await bdListScoped('');
         const { heldIds } = operatorHeldBeadIds(scopeBeads, sprintState, typeof fetchAllBeads === 'function' ? await fetchAllBeads() : null);
+        operatorHeldIds = [...heldIds];
+        // Every open leaf bead (no open children) is work a doer is given,
+        // whatever its issue_type (a leaf bug or chore too), so a finding on
+        // one is deferred like a task finding, never plan-wide.
+        const openBeads = scopeBeads.filter((b) => b && b.status !== 'closed');
+        const openParentIds = containerIdsOf(openBeads);
+        scopeTaskIds = openBeads.filter((b) => !openParentIds.has(String(b.id)) && !heldIds.has(b.id)).map((b) => b.id);
         if (onlyDecisionSetAsideFindings(lastVerdict, sprintState, extractContestedBeadIds, heldIds)) {
             log(`[fleet-sprint] Plan C${cycle}: after ${planningRounds} round(s), CHANGES_NEEDED names only bead(s) held by an open operator decision ` +
                 `[${namedFindingIds(lastVerdict, extractContestedBeadIds).join(', ')}] -- treated as non-blocking; the plan proceeds.`);
@@ -478,13 +542,16 @@ export async function runPlanPhase({
         }
     }
     if (!planApproved) {
-        const allTaskIds = (lastVerdict && Array.isArray(lastVerdict.taskAssignments))
+        const assignedTaskIds = (lastVerdict && Array.isArray(lastVerdict.taskAssignments))
             ? lastVerdict.taskAssignments.map((a) => a && a.id).filter((id) => typeof id === 'string' && id.length > 0)
             : [];
         // A bead set aside for a pending decision is never deferred here: its
         // decision bead already holds it, and the answer releases it.
         const decisionHeld = decisionSetAsideEntries(sprintState);
-        const contestedIds = extractContestedBeadIds(lastVerdict).filter((id) => !decisionHeld.has(id));
+        const contestedIds = extractContestedBeadIds(lastVerdict, { nonBlockingIds: [...decisionHeld.keys(), ...operatorHeldIds], scopeTaskIds })
+            .filter((id) => !decisionHeld.has(id));
+        // A contested task the reviewer left out of taskAssignments counts too.
+        const allTaskIds = [...new Set([...assignedTaskIds, ...contestedIds])];
         const wholePlanContested = allTaskIds.length === 0
             || contestedIds.length === 0
             || contestedIds.length >= allTaskIds.length;

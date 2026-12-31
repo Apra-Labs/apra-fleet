@@ -456,6 +456,10 @@ start rather than silently degrading:
   branch (`origin/<branch>` when it exists, else cut from `origin/<base>`,
   via the same `decideEnsureBranchAction()` the Ensure Sprint Branch phase
   uses), logging one `[Align] member '<m>': <from> -> <to>` line per member.
+  If a member's git index is locked (`index.lock`), pass 2 waits 10 s and tries
+  once more, then refuses and names the member and the full path of the file.
+  It never deletes the file: make sure that no git process works in that
+  folder, delete it, and relaunch.
   Members that were merely on other commits therefore no longer block the
   launch, and nobody aligns members by hand. It then compares an identity
   signal (`git rev-parse HEAD`) across every configured member and refuses to
@@ -1069,9 +1073,15 @@ After the cycle loop exits (goal met, or `max_cycles` reached):
 The run's return value reflects the **final verdict**, not blanket success:
 `status: 'success'` only when `finalVerdictResult.verdict === 'PASS'`,
 otherwise `status: 'failed'`. A PASS whose branch was pushed but whose PR was
-skipped for a VCS auth failure returns `status: 'success-with-warnings'` with
-`prSkipped` and a `warnings` array (`PR not opened: VCS auth failure (reason:
-auth-failure)`); the verdict stays PASS. The supervisor's `GET /api/sprints/:id`
+skipped (a VCS auth failure, an answer that names no PR, or, on a member's own
+credential without a GitHub App, any failed call) returns `status: 'success-with-warnings'` with
+`prSkipped` and a `warnings` array (e.g. `PR not opened: VCS auth failure (reason:
+auth-failure)`); the verdict stays PASS. The same status, with `teardownWarnings`
+(also in `warnings` and the PR body), comes back when a `deploy.md` Teardown run
+by the engine failed, when the engine did not run the Teardown although
+`deploy.md` has a `Check:` line or could not be read,
+or when an instance an earlier sprint left may still be up (also after a
+teardown that passed, when only the current Teardown did). The supervisor's `GET /api/sprints/:id`
 for a finished sprint lifts `resultStatus` and `warnings` from `state.result`,
 the watchdog FINISHED detail repeats them, and the viewer/History result strip
 shows an amber WARNING badge. Consumers must treat `success-with-warnings` as
@@ -1238,6 +1248,10 @@ POST /api/reservations/:sprintId/force-release
 Body (optional): { "by": "<operator/reason tag>", "reason": "<free text>" }
 ```
 
+- Stops a child that is still alive first: it is asked to stop itself (it ends
+  its prompts and releases its members), and killed only if it does not.
+  After a kill the supervisor ends the sprint's prompts. See
+  `docs/supervisor-api.md`.
 - Releases **both ledger axes** (member set + issue-scope root) for that
   sprint id in one call, unconditionally -- no live child or reachable port
   required, unlike `POST /api/sprints/:id/stop` (which proxies to the
@@ -1328,10 +1342,15 @@ mid-sprint under an already-claimed root is claimed the instant it exists and
 never leaks into the Backlog. A parent bead with only some children claimed
 stays visible in the Backlog showing just its free children, annotated with
 which sprint(s) hold the claimed ones, rather than disappearing or
-duplicating. A Launch Sprint form (issue picker fed from Backlog rows, member/
-role assignment, goal selector, branch naming) submits through the exact same
-validated launch endpoint the CLI path uses, so it can never diverge from
-server-side validation.
+duplicating. Launching starts from the Backlog too (`launch-form.mjs`): ticked
+rows (multi-select; a parent ticks its visible children) feed a selection tray
+whose "Launch sprint (N)" button opens a four-step wizard (review scope,
+members and roles, details -- name, branch, base, goal, budget, max cycles,
+skip regression -- and confirm). It validates with the server's own embedded
+validators and submits through the exact same validated launch endpoint the
+CLI path uses, so it can never diverge from server-side validation; the
+server's 400/409 answers are shown verbatim with a way back to the step that
+fixes them.
 
 The Backlog's flat task list (`GET /api/backlog/tasks`, distinct from the
 tree endpoint above) accepts an optional `sort`/`dir` query-param pair,
@@ -1659,7 +1678,9 @@ The approach was a strangler-fig extraction, not a rewrite:
   array on `CHANGES_NEEDED` is the explicit "the objection is plan-wide,
   names no individual bead" signal, distinct from a verdict that predates
   the field entirely (no `findings` key at all), which callers still fall
-  back to reading `notes` for. This replaced `extractContestedBeadIds`'s
+  back to reading `notes` for. A finding on anything but a known task (a
+  feature, `plan`, an unknown id) is plan-wide too, whatever other findings
+  sit next to it: the plan is rejected, never partly deferred. This replaced `extractContestedBeadIds`'s
   prose-scraping of `notes` to find contested bead ids -- contested-bead
   routing now reads `findings` directly instead of pattern-matching
   free text, and `newtask-text.mjs` carries the translation from a

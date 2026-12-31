@@ -13,6 +13,64 @@ the GitHub publish date (UTC). Versions before 0.2.0 used 4-part tags.
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-29
+
+Major release and a stepping stone towards 0.5.0. Full notes, upgrade guide and
+known issues: [release page](https://github.com/Apra-Labs/apra-fleet/releases/tag/v0.4.7).
+
+### Upgrade notes
+
+- Let sprints finish and stop the supervisor first; upgrade the fleet server and fleet-sprint together, then remote members. With npm: `apra-fleet stop`, `npm i -g @apralabs/apra-fleet@0.4.7`, `apra-fleet install`, `apra-fleet start`; install does not restart the server. With several AI clients, run `apra-fleet install --force --llm <name>` for each: the update from 0.4.6 refreshes only the first.
+- Secrets: `credential_store_set` without options now stores a persistent secret with policy `allow`. The `confirm` policy (the old default) is gone and refused; stored confirm secrets act as `allow` (see `apra-fleet secret --list`; to block: `apra-fleet secret --update NAME --deny`). `deny` also blocks `gh`, `iwr`, `irm`, `git submodule update` and `git lfs`, and every KB call with that token. Delete live secrets before going back to 0.4.6.
+- beads: run `bd recompute-blocked` once in clones that fleet-sprint does not use. bd stays at 1.3.x.
+- `git_access: full` also requests Dependabot and code scanning alerts: grant both, read and write, on the GitHub App first.
+- If a stored secret was used in a `long_running` command on a Windows member with Git Bash, replace that secret. On Linux and macOS, re-run `apra-fleet auth --api-key` once to move an older key out of shell profiles.
+- Git sign-ins are chosen by repository address; an Azure DevOps member with a legacy `ORG.visualstudio.com` origin and the default scope must be provisioned again with that `scope_url`.
+- Output: `credential_store_set` answers with `[OK]` instead of a check mark, `[REDACTED]` no longer names the secret, and sprint pull request titles hold the sprint name.
+- A `model_tiers` map with only some tiers limits the member to sprint work of those tiers.
+- fleet-sprint: sections `Security`, `Quality bar` and `Constraints` of a `requirements.md` in the root of the repository now bind every sprint.
+- KB: existing entries are embedded once in the background after the upgrade (off: `apra-fleet kb embedding none`); the harvester corrects knowledge entries by default (off: `--kb-demotion-loop off`); interactive sessions get KB usage rules when a KB is set up (off: empty file `~/.apra-fleet/data/knowledge/usage-rules-off`); install replaces the marketplace plugin `fleet-kb@apra` with its own.
+
+### Added
+
+- Live secrets: `apra-fleet secret --live` runs a helper script when a token is needed and keeps the token in memory.
+- fleet-gateway: signed-in access to the supervisor dashboard over Azure Relay, with Microsoft Entra ID or Google.
+- Supervisor: backlog launch wizard, sprint names, `POST /api/sprints/check`, `dispatchTimeoutS`.
+- fleet-sprint: `## Teardown` in deploy.md, a second try of a failed deploy, project requirements for every judging role, dispatch by the tiers a member serves, pull requests without a GitHub App.
+- KB: semantic search with a local model, harvest review, capture quality checks, usage report, usage rules for interactive sessions, `repo_folder` per call, `provision_kb_auth`.
+- `apra-fleet workflow apra-pr-reviewer`: writes a review of a GitHub pull request.
+- `execute_prompt` returns a session id however the run ended, and the errors of the member's tools; `execute_command` has `max_total_s`.
+- Installer: `apra-fleet` on PATH (`--no-path` to skip); several `--llm` providers in one install; PM role agents for Codex.
+- CLI: help on one screen, `help --all`, `help <command>`, suggestions for mistyped commands; `git_access: security`.
+
+### Changed
+
+- `start`, `stop`, `restart` and `status` refuse unknown arguments; the installed standalone `apra-fleet` run with nothing after it shows the help (npm: still starts the server).
+- Prompts and commands keep running when the client disconnects; `stop_prompt` no longer ends an `execute_command`.
+- Recomposing a member's permissions for the same role keeps its existing rules (`reset: true` replaces them).
+- agy members use current Gemini 4 models and fall back once when a model is refused.
+- An answered operator decision is binding for the rest of the sprint.
+
+### Fixed
+
+- Sprints: stopping ends running prompts before members are freed; an expired GitHub App sign-in is renewed; stale locks, broken beads clones and prefix mismatches are repaired.
+- Stop, cancel and timeout act on the right process, and end every process of a command on Windows Git Bash members.
+- Credential store survives simultaneous writers on Windows; secrets with `$$` or `$&` arrive unchanged; expired secrets keep their restrictions.
+- Uninstall removes only what fleet installed and refuses mistyped options.
+- Windows: the server starts on members reached only over SSH.
+- `apra-fleet start` waits up to 20 seconds for a server without a service, as with npm, instead of reporting a failure after 2 seconds.
+
+### Security
+
+- `long_running` task logs redact stored secrets.
+- API keys stay out of shared shell profiles.
+- Tokens of the shutdown route and kb-server are compared in constant time.
+- Dependencies: zod 4.6.7, hono 4.13.28, cross-spawn 7.1.2.
+
+### Removed
+
+- The `/auto-sprint` workflow, the `apra-fleet spoke` command and the `confirm` secret policy.
+
 ## [0.4.6] - 2026-11-30
 
 Patch release on top of 0.4.5. Full notes, upgrade guide and known issues:

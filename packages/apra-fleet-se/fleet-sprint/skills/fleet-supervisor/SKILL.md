@@ -9,6 +9,11 @@ Sprints are started, checked, and killed through the supervisor's HTTP API.
 Default port: **8787**. Never invoke `apra-fleet workflow fleet-sprint` or
 `bin/cli.mjs` directly -- always go through this API.
 
+Remote access to the dashboard, with sign-in and roles, is fleet-gateway
+(the `fleet-gateway-setup` skill). A supervisor behind it runs in
+`trusted-front` mode: start it with the settings the gateway prints, never in
+the default mode, or the gateway's roles are not enforced.
+
 ## 0. Start the supervisor (if not already running)
 
 Check first: `curl -s -m 5 http://localhost:8787/api/sprints`. Connection
@@ -69,9 +74,6 @@ from `<dataDir>/supervisor.json`, which the supervisor rewrites on an interval
 while running. On macOS / Linux a SIGHUP is logged and ignored when the
 supervisor has no terminal on stdin/stdout (a detached launch), and only an
 attached terminal's hangup stops it. Check `GET /api/health` afterwards.
-
-(From a source checkout of apra-fleet the same file is
-`packages/apra-fleet-se/bin/serve.mjs`.)
 
 Start it from INSIDE the target project (any folder under it): the
 supervisor resolves the project's `.beads` by walking up from its cwd,
@@ -338,6 +340,7 @@ Description=Apra Fleet supervisor
 [Service]
 ExecStart=/usr/bin/node /home/<user>/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs --beads-dir /path/to/project
 Restart=no
+KillMode=process
 WorkingDirectory=/path/to/project
 
 [Install]
@@ -348,6 +351,11 @@ supervisor is already self-persistent (section 0), and an explicit `POST
 /api/shutdown` should stay stopped rather than being auto-respawned by the
 unit. Use the real path to `node` on the target member (`which node`) if it
 differs from `/usr/bin/node`.
+`KillMode=process` makes systemd end only the supervisor on a stop or restart;
+without it systemd ends every process of the unit, running sprints included.
+A unit without that line: add it, then run `systemctl --user daemon-reload`
+before the next stop or restart. With the line, a stop leaves running sprints
+going: stop them first when everything should end.
 
 Register and start:
 ```bash
@@ -373,8 +381,8 @@ start with no login (`loginctl enable-linger <username>`).
    automatically at launch (WIP preserved in a named stash, one `[Align]`
    line per member) -- do not align members by hand. The launch refuses only
    for an unreachable member, differing origin URLs, a base missing on
-   origin, a fetch auth failure or a diverged sprint branch, naming the
-   member, cause and fix. Don't guess a member list -- ask, or default to
+   origin, a fetch auth failure, a diverged sprint branch or a leftover git
+   index lock, naming the member, cause and fix. Don't guess a member list -- ask, or default to
    one.
 
 ## 2. Start a sprint
@@ -401,15 +409,22 @@ Field names, exactly as the API expects them:
 | `members` | yes | array of registered member names. One member = safest default. |
 | `goal` | no | `P1`, `P1/P2` (default), or `P1/P2/P3`. |
 | `maxCycles` | no | default 5. |
-| `allowMissingMembers` | no | bool. |
+| `allowMissingMembers` | no | bool. Unregistered members leave the member list and the role map. A `backlog`, `deployer`, `integ-test-runner` or `regression-test-runner` entry left without a member stops the launch. |
 | `requirementsFile` | no | path on the supervisor's machine; a relative path resolves against the supervisor's project folder. Not found = a run-log warning only, so prefer an absolute path. |
 | `roleMap` | no | `{"doer":["m1","m2"], "reviewer":["m3"]}`. Leave out `backlog`: the supervisor injects its own backlog member; naming any other member there is a 400. `orchestrator` is the deprecated alias of `backlog` (removed in v0.5). |
 | `budget` | no | USD cap. |
+| `dispatchTimeoutS` | no | per-dispatch time budget in seconds; integer >= 60 (else 400), default 9000. Forwarded as `--dispatch-timeout-s`. Integ-test dispatches get 2x and regression-test dispatches 3x this value. |
 | `phases` | no | `{"regression": "skip"}` skips the regression pass (`"run"` is the default). Any other key or value is a 400. |
-| `kbDemotionLoop` | no | `"on"` (default) or `"off"`: the reviewer KB demotion loop switch, forwarded as `--kb-demotion-loop`. Any other value is a 400. |
+| `kb` | no | `"on"` (default) or `"off"`: the KB switch for this sprint, forwarded as `--kb`. Off: no KNOWLEDGE BANK block, priming, KB reads/writes or bible commits, and no KB fields in role prompts. While a dispatch runs, the member's other sessions (an interactive one too) also get no `kb_*` tools. Any other value is a 400. |
+| `kbDemotionLoop` | no | `"on"` (default) or `"off"`: the KB review switch, forwarded as `--kb-demotion-loop`. Off: the final reviewer is offered no confirmed entries to demote and the harvester no entries at all; round reviews still promote and discard. Any other value is a 400. |
 | `tierPolicy` | no | `"balanced"` (default), `"economy"` or `"quality"`: the model-tier policy preset; `quality` restores the previous engine tiers (the planner and plan-reviewer tier rules apply under every preset). Any other value is a 400. See docs/fleet-sprint-tier-policy.md. |
-| `tierOverrides` | no | Object. A fixed-role key (`planner`, `re-planner`, `plan-reviewer`, `reviewer-round`, `final-review`, `deployer`, `integ-test-runner`, `regression-test-runner`, `harvester`, `streakAssignment`) pins that role's tier; `doerDefault` (tier of an untiered doer dispatch) and `doerCeiling` (escalation stops there) take a tier; `premiumCapPct` (integer 0..100 or null) replaces the premium cap. Any other key or value is a 400. See docs/fleet-sprint-tier-policy.md. |
+| `tierOverrides` | no | Object. A fixed-role key (`planner`, `re-planner`, `plan-reviewer`, `reviewer-round`, `final-review`, `deployer`, `integ-test-runner`, `regression-test-runner`, `harvester`, `streakAssignment`) pins that role's tier; `doerDefault` (tier of an untiered doer dispatch) and `doerCeiling` (escalation stops there) take a tier; `premiumCapPct` (integer 0..100 or null) replaces the premium cap; `tierFallback` (`up` default, `down`, `fail`) decides where a tier no member of a role serves (per its `model_tiers`) runs; `fail` stops on a tier in play (fixed roles at launch -- the supervisor returns 400 naming the role and tier -- and doer bead tiers after planning). Any other key or value is a 400. See docs/fleet-sprint-tier-policy.md. |
 | `overrideRelaunchGate` | no | bool. See below. |
+
+To see every set-up problem at once without launching, send the same body to
+`POST /api/sprints/check`: `{ok, findings, notes}`, each finding with `code`,
+`level` (`error` stops a launch, `warning` does not) and a `sentence` that says
+what to do. A refused launch carries the same `findings` next to `error`.
 
 Response has `sprintId`, `pid`, `port` (its own dashboard), `logPath`, and
 `warnings` (e.g. the deprecation notice when `roleMap.orchestrator` was
@@ -433,7 +448,7 @@ One sprint (live state, or its terminal record if it finished/crashed):
 ```bash
 curl -s http://localhost:8787/api/sprints/<sprintId>
 ```
-The top level carries `status`, `phase`, `cycle`, `maxCycles`, `round`,
+The top level carries `status`, `phase`, `cycle`, `maxCycles`, `dispatchTimeoutS`, `round`,
 `startedAt`, `elapsedMs`, `cost`, `tokens`, `pause`, `prSourceBranch` and
 `prTargetBranch`; the full run state tree is under `state`.
 
@@ -450,6 +465,11 @@ PowerShell equivalent:
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://localhost:8787/api/sprints/<sprintId>/stop -ContentType application/json -Body '{}'
 ```
+
+The sprint ends its running prompts, releases its members and exits, within
+about a minute. Then check `stop.notEnded` in `GET /api/sprints/<sprintId>`: a
+member named there may still be working on the old prompt. Tell the user, and
+check that member before using it again.
 
 ## Relaunch gate
 
@@ -478,8 +498,17 @@ only use it once you know why the prior run died.
   such sprint): a sprint died uncleanly (crash, or an upgrade with
   `--ignore-running-sprints`) and left its members reserved on the fleet
   server. Clear each listed member with the fleet MCP tool
-  `member_reservation {member_name: "<member>", action: "force_release"}`
-  (no supervisor HTTP route does this), then relaunch.
+  `member_reservation {member_name: "<member>", action: "force_release"}`,
+  then relaunch.
+- **Supervisor-held reservation** (`409 member overlap rejects launch:
+  sprint '<id>' already claims [...]` and `GET /api/sprints` DOES list that
+  sprint, or its child is dead and the ledger still holds it): the hold is
+  in this supervisor's own ledger, which the fleet `member_reservation`
+  tool cannot clear (it answers "not reserved"). Use the supervisor route
+  `POST /api/reservations/<sprintId>/force-release` (admin role; send
+  `Content-Type: application/json`), with the sprint id URL-encoded, then
+  relaunch. A sprint that failed during init exits at once and the watchdog
+  releases it within one poll, so this is only needed for a wedged child.
 
 ## Member layout: isolate deploy/test roles from dev roles
 

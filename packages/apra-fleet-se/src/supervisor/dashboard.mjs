@@ -248,14 +248,15 @@ function renderSprintProgressHtml(progress, nowMs) {
 }
 
 /**
- * "PR not opened: <reason>" marker (reason HTML-escaped); empty string when the
- * PR opened. Self-contained so SPRINT_STACK_LIVE_SCRIPT can embed it verbatim.
+ * "PR not opened: <reason>" marker (reason HTML-escaped; "or not confirmed" when
+ * the PR may be there all the same); empty string when the PR opened. Self-contained so SPRINT_STACK_LIVE_SCRIPT can embed it verbatim.
  * @param {{ reason: string }|null|undefined} prNotOpened
  * @returns {string}
  */
 export function renderPrNotOpenedHtml(prNotOpened) {
     if (!prNotOpened || typeof prNotOpened.reason !== 'string') return '';
-    return '<span class="pr-not-opened" style="color: #f59e0b; font-size: 12px;">PR not opened: ' + escapeHtml(prNotOpened.reason) + '</span>';
+    const unsure = prNotOpened.reason === 'pr-response-unmapped' || prNotOpened.reason === 'create-failed';
+    return '<span class="pr-not-opened" style="color: #f59e0b; font-size: 12px;">PR not opened' + (unsure ? ', or not confirmed' : '') + ': ' + escapeHtml(prNotOpened.reason) + '</span>';
 }
 
 /**
@@ -266,6 +267,13 @@ export function renderPrNotOpenedHtml(prNotOpened) {
  */
 export function renderSprintSection(view, nowMs) {
     const sprintId = escapeHtml(view.sprintId);
+    // The human-readable sprint name leads the row when there is one; the
+    // sprint id stays visible beside it (it is what the API, the log file
+    // and the live-view URL use). A sprint without a name shows its id alone.
+    const nameHtml = view.name
+        ? '<strong class="sprint-name" style="font-size: 14px;">' + escapeHtml(view.name) + '</strong>' +
+          '<span class="sprint-id" style="font-size: 12px; color: #a1a1aa; font-family: monospace;">' + sprintId + '</span>'
+        : '<strong style="font-size: 14px;">' + sprintId + '</strong>';
     const branch = view.branch ? escapeHtml(view.branch) : 'unknown';
     const base = view.base ? escapeHtml(view.base) : '';
     const goal = view.goal ? escapeHtml(view.goal) : 'unknown';
@@ -316,7 +324,7 @@ export function renderSprintSection(view, nowMs) {
         '<section data-sprint-id="' + sprintId + '" style="border: 1px solid rgba(255,255,255,0.1); ' +
         'border-radius: 6px; padding: 12px 14px; margin-bottom: 12px;">' +
         '<div style="display:flex; align-items:center; gap: 10px; flex-wrap: wrap;">' +
-        '<strong style="font-size: 14px;">' + sprintId + '</strong>' +
+        nameHtml +
         statusBadge(view.status) +
         (view.verdict ? '<span class="sprint-verdict" style="font-size: 12px; color: #d4d4d8;">' + escapeHtml(view.verdict) + '</span>' : '') +
         renderPrNotOpenedHtml(view.prNotOpened) +
@@ -492,6 +500,83 @@ export function formatStopError(status, errJson) {
 }
 
 /**
+ * The operator-facing notice for a stop whose `audit.stop` lists members on
+ * which the prompt could not be shown to have ended; '' when there is none.
+ * Embedded in the page like formatStopError().
+ * @param {string} sprintId
+ * @param {{ stop?: { notEnded?: string[], members?: Array<{ member: string, detail?: string|null }> } }|null|undefined} audit
+ * @returns {string}
+ */
+export function formatNotEndedNotice(sprintId, audit) {
+    const stop = audit && audit.stop;
+    const names = stop && Array.isArray(stop.notEnded) ? stop.notEnded : [];
+    if (names.length === 0) return '';
+    const list = (unknown) => (stop.members || []).filter((m) => names.indexOf(m.member) !== -1 && (m.outcome === 'unknown') === unknown)
+        .map((m) => m.member + (m.detail ? ' (' + m.detail + ')' : '')).join('; ');
+    const running = list(false);
+    const unknown = list(true);
+    return 'Sprint ' + sprintId + ' was stopped, but '
+        + (running ? 'these members may still be working on its prompt: ' + running : '')
+        + (running && unknown ? '. Also, ' : '')
+        + (unknown ? 'it could not be checked whether its prompt has ended on: ' + unknown : '');
+}
+
+/**
+ * The members on which the fleet server found a prompt of the stopped sprint
+ * and could not end it (outcome 'not_confirmed'), as against those it could
+ * tell nothing about. Embedded in the page like formatStopError().
+ */
+export function membersStillWorking(audit) {
+    const members = (audit && audit.stop && audit.stop.members) || [];
+    return members.filter((m) => m.outcome === 'not_confirmed').map((m) => m.member);
+}
+
+/**
+ * Force-release a sprint and resolve `{ status, json }`. The answer can take
+ * over a minute, so it can get lost on the way (a gateway that gives up first)
+ * while the stop goes on: then the outcome is read from the sprint's history
+ * instead, for up to two minutes. Embedded in the page like formatStopError().
+ */
+export function forceReleaseSprint(sprintId, reason) {
+    const id = encodeURIComponent(sprintId);
+    const read = (res) => res.json().catch(() => ({})).then((json) => ({ status: res.status, json }));
+    const outcomeFromHistory = (triesLeft, giveUp) => new Promise((resolve) => setTimeout(resolve, 3000))
+        .then(() => fetch('/api/sprints/' + id)).then(read).catch(() => ({}))
+        .then((r) => {
+            const latest = r.status === 200 && r.json && r.json.latest;
+            if (latest && latest.event === 'force-released') {
+                return { status: 200, json: { audit: Object.assign({}, latest, latest.launch) } };
+            }
+            return triesLeft > 1 ? outcomeFromHistory(triesLeft - 1, giveUp) : giveUp();
+        });
+    return fetch('/api/reservations/' + id + '/force-release', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reason }),
+    }).then(read).then(
+        (r) => (r.status >= 500 ? outcomeFromHistory(40, () => r) : r),
+        (err) => outcomeFromHistory(40, () => { throw err; }),
+    );
+}
+
+// Shows a notice above the Sprint Stack, where the live refresh, which redraws
+// and removes the rows, does not reach it. It stays until the page is reloaded.
+const STOP_NOTICE_SCRIPT = `
+    function showStopNotice(text) {
+        var stack = document.getElementById('sprint-stack');
+        if (!stack || !stack.parentNode) { alert(text); return; }
+        var box = document.createElement('div');
+        box.className = 'stop-notice';
+        box.setAttribute('role', 'alert');
+        box.style.color = '#ef4444';
+        box.style.padding = '8px 16px';
+        box.textContent = text;
+        stack.parentNode.insertBefore(box, stack);
+        return box;
+    }
+`;
+
+/**
  * The Sprint Stack's per-row Stop button behavior, as a source string ready
  * to inline into a `<script>` tag (same `.toString()`-embedding pattern as
  * launch-form.mjs's clientScriptSource(), so the exact code under test is the
@@ -510,14 +595,17 @@ export function formatStopError(status, errJson) {
  * browser rejection). On success the whole `<section>` is removed from the
  * DOM so the stopped sprint no longer visually claims to still be running.
  */
-const SPRINT_STOP_SCRIPT = `
+export const SPRINT_STOP_SCRIPT = `
     ${formatStopError.toString()}
+    ${formatNotEndedNotice.toString()}
+    ${forceReleaseSprint.toString()}
+    ${STOP_NOTICE_SCRIPT}
     document.addEventListener('click', function (ev) {
         var btn = ev.target.closest('.btn-stop-sprint');
         if (!btn) return;
         var sprintId = btn.getAttribute('data-sprint-id');
         if (!sprintId) return;
-        if (!confirm('Stop sprint ' + sprintId + '? This kills its process and releases its reservation.')) return;
+        if (!confirm('Stop sprint ' + sprintId + '? This ends its running prompts and its process, then releases its members.')) return;
         var resultEl = document.querySelector('.stop-result[data-sprint-id="' + sprintId + '"]');
         var section = btn.closest('section[data-sprint-id]');
         // apra-fleet-3i3.3: also disable Restart while a Stop is in flight on
@@ -527,16 +615,17 @@ const SPRINT_STOP_SCRIPT = `
         btn.disabled = true;
         if (restartBtn) restartBtn.disabled = true;
         if (resultEl) { resultEl.style.color = '#a1a1aa'; resultEl.textContent = 'Stopping...'; }
-        fetch('/api/reservations/' + encodeURIComponent(sprintId) + '/force-release', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ reason: 'stopped via Sprint Stack Stop button' }),
-        }).then(function (res) {
-            return res.json().catch(function () { return {}; }).then(function (json) {
-                return { status: res.status, json: json };
-            });
-        }).then(function (r) {
-            if (r.status === 200) {
+        forceReleaseSprint(sprintId, 'stopped via Sprint Stack Stop button').then(function (r) {
+            // The row may have been redrawn meanwhile.
+            resultEl = document.querySelector('.stop-result[data-sprint-id="' + sprintId + '"]') || resultEl;
+            var notice = r.status === 200 ? formatNotEndedNotice(sprintId, r.json && r.json.audit) : '';
+            if (notice) showStopNotice(notice);
+            var refused = r.status === 200 && r.json && r.json.audit && r.json.audit.killRefused;
+            if (refused) {
+                // Released, but the process was not confirmed as this sprint's
+                // and so was not killed: say so instead of 'Stopped.'.
+                if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Reservation released, but the process was NOT killed: ' + refused; }
+            } else if (r.status === 200) {
                 if (resultEl) { resultEl.style.color = '#22c55e'; resultEl.textContent = 'Stopped.'; }
                 if (section) section.remove();
             } else {
@@ -589,30 +678,28 @@ const SPRINT_STOP_SCRIPT = `
  * old reservation is gone either way and a further click on either would only
  * ever 404.
  */
-const SPRINT_RESTART_SCRIPT = `
+export const SPRINT_RESTART_SCRIPT = `
     ${formatStopError.toString()}
+    ${formatNotEndedNotice.toString()}
+    ${membersStillWorking.toString()}
+    ${forceReleaseSprint.toString()}
+    ${STOP_NOTICE_SCRIPT}
     ${formatLaunchError.toString()}
     document.addEventListener('click', function (ev) {
         var btn = ev.target.closest('.btn-restart-sprint');
         if (!btn) return;
         var sprintId = btn.getAttribute('data-sprint-id');
         if (!sprintId) return;
-        if (!confirm('Restart sprint ' + sprintId + '? This releases its current reservation and relaunches the same scope as a NEW sprint.')) return;
+        if (!confirm('Restart sprint ' + sprintId + '? This ends its running prompts and its process, releases its members and relaunches the same scope as a NEW sprint.')) return;
         var resultEl = document.querySelector('.restart-result[data-sprint-id="' + sprintId + '"]');
         var section = btn.closest('section[data-sprint-id]');
         var stopBtn = section ? section.querySelector('.btn-stop-sprint') : null;
         btn.disabled = true;
         if (stopBtn) stopBtn.disabled = true;
-        if (resultEl) { resultEl.style.color = '#a1a1aa'; resultEl.textContent = 'Releasing old reservation...'; }
-        fetch('/api/reservations/' + encodeURIComponent(sprintId) + '/force-release', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ reason: 'restarted via Sprint Stack Restart button' }),
-        }).then(function (res) {
-            return res.json().catch(function () { return {}; }).then(function (json) {
-                return { status: res.status, json: json };
-            });
-        }).then(function (r) {
+        if (resultEl) { resultEl.style.color = '#a1a1aa'; resultEl.textContent = 'Stopping the old sprint...'; }
+        forceReleaseSprint(sprintId, 'restarted via Sprint Stack Restart button').then(function (r) {
+            // The row may have been redrawn meanwhile.
+            resultEl = document.querySelector('.restart-result[data-sprint-id="' + sprintId + '"]') || resultEl;
             if (r.status !== 200) {
                 btn.disabled = false;
                 if (stopBtn) stopBtn.disabled = false;
@@ -620,12 +707,56 @@ const SPRINT_RESTART_SCRIPT = `
                 return;
             }
             var audit = (r.json && r.json.audit) || {};
+            if (audit.killRefused) {
+                // The old process may still be running: never relaunch beside it.
+                if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Restart stopped: the old reservation is released, but its process was NOT killed: ' + audit.killRefused; }
+                return;
+            }
+            var notice = formatNotEndedNotice(sprintId, audit);
+            var box = notice ? showStopNotice(notice) : null;
+            var working = membersStillWorking(audit);
+            if (working.length > 0 && !confirm('The old prompt may still be running on ' + working.join(', ') + '. Start the new sprint anyway?')) {
+                if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Stopped, not restarted.'; }
+                if (box) {
+                    // The row goes away with the old sprint: keep its launch
+                    // values here, one click from being used.
+                    var later = document.createElement('button');
+                    later.type = 'button';
+                    later.className = 'btn btn-secondary';
+                    later.textContent = 'Start it again now';
+                    var laterResult = document.createElement('span');
+                    later.addEventListener('click', function () {
+                        later.disabled = true;
+                        relaunch(audit, laterResult, function () { later.disabled = false; });
+                    });
+                    box.appendChild(document.createElement('br'));
+                    box.appendChild(later);
+                    box.appendChild(laterResult);
+                }
+                return;
+            }
+            relaunch(audit, resultEl, function () {
+                btn.disabled = false;
+                if (stopBtn) stopBtn.disabled = false;
+            });
+        }).catch(function (err) {
+            btn.disabled = false;
+            if (stopBtn) stopBtn.disabled = false;
+            if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Restart request failed: ' + err.message; }
+        });
+    });
+
+    // Launch the scope of the released sprint again, with the values in audit.
+    function relaunch(audit, resultEl, failed) {
             var issueRoots = Array.isArray(audit.issueRoots) ? audit.issueRoots : [];
             var members = Array.isArray(audit.members) ? audit.members : [];
-            var issue = issueRoots.length > 0 ? issueRoots[0] : null;
+            // Every root, comma-joined: a sprint launched on several Backlog
+            // beads restarts on all of them, not just the first.
+            var issue = issueRoots.length > 0 ? issueRoots.join(',') : null;
             var branch = (typeof audit.branch === 'string' && audit.branch) ? audit.branch : null;
             var base = (typeof audit.base === 'string' && audit.base) ? audit.base : null;
             var goal = (typeof audit.goal === 'string' && audit.goal) ? audit.goal : null;
+            var sprintName = (typeof audit.name === 'string' && audit.name) ? audit.name : null;
 
             if (!issue || members.length === 0) {
                 if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Reservation released, but the original issue/members could not be recovered -- use the Launch Sprint form to relaunch manually.'; }
@@ -652,6 +783,13 @@ const SPRINT_RESTART_SCRIPT = `
             if (resultEl) { resultEl.style.color = '#a1a1aa'; resultEl.textContent = 'Relaunching...'; }
             var body = { issue: issue, members: members, branch: branch, base: base };
             if (goal) body.goal = goal;
+            if (sprintName) body.name = sprintName;
+            // The original launch's budgets, so the restart does not fall
+            // back to the engine defaults.
+            if (Number.isInteger(audit.maxCycles)) body.maxCycles = audit.maxCycles;
+            if (Number.isInteger(audit.dispatchTimeoutS)) body.dispatchTimeoutS = audit.dispatchTimeoutS;
+            if (typeof audit.tierPolicy === 'string' && audit.tierPolicy) body.tierPolicy = audit.tierPolicy;
+            if (audit.tierOverrides && typeof audit.tierOverrides === 'object' && !Array.isArray(audit.tierOverrides)) body.tierOverrides = audit.tierOverrides;
             fetch('/api/sprints', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
@@ -673,21 +811,14 @@ const SPRINT_RESTART_SCRIPT = `
                         resultEl.appendChild(link);
                     }
                 } else {
-                    btn.disabled = false;
-                    if (stopBtn) stopBtn.disabled = false;
+                    failed();
                     if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Reservation released, but relaunch failed: ' + formatLaunchError(r2.status, r2.json); }
                 }
             }).catch(function (err2) {
-                btn.disabled = false;
-                if (stopBtn) stopBtn.disabled = false;
+                failed();
                 if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Reservation released, but the relaunch request failed: ' + err2.message; }
             });
-        }).catch(function (err) {
-            btn.disabled = false;
-            if (stopBtn) stopBtn.disabled = false;
-            if (resultEl) { resultEl.style.color = '#ef4444'; resultEl.textContent = 'Restart request failed: ' + err.message; }
-        });
-    });
+    }
 `;
 
 /**
@@ -999,6 +1130,7 @@ const VIEWER_ROLE_CSS = `
     body[data-fleet-can-operate="0"] .btn-pause-sprint,
     body[data-fleet-can-operate="0"] .btn-resume-sprint,
     body[data-fleet-can-operate="0"] #launch-sprint-form button[type="submit"],
+    body[data-fleet-can-operate="0"] #launch-open-wizard,
     body[data-fleet-can-admin="0"] .btn-stop-sprint,
     body[data-fleet-can-admin="0"] .btn-restart-sprint { display: none; }
     .fleet-identity { font-size: 12px; color: var(--text-muted); margin-right: 10px; }
@@ -1087,8 +1219,9 @@ export function renderIndexPageHtml(views, backlogHtml, launchFormHtml, opts = {
         '<div id="tab-backlog" class="tab-content panel">' +
         '<div class="panel-header">Backlog</div>' +
         '<div id="backlog" class="panel-body">\n' + backlogSection +
-        '\n<div class="panel-header" style="border-top: 1px solid var(--border); margin: 12px -14px -14px; border-radius: 0 0 6px 6px;">Launch Sprint</div>' +
-        '<div id="launch-form" style="padding-top: 12px;">\n' + launchFormSection + '\n</div>' +
+        // The Launch Sprint section (launch-form.mjs): a selection tray kept
+        // sticky at the bottom of this panel, plus the launch wizard dialog.
+        '\n<div id="launch-form">\n' + launchFormSection + '\n</div>' +
         '\n</div>' +
         '</div>\n' +
         '</div></div>\n' +
@@ -1110,6 +1243,7 @@ export function renderIndexPageHtml(views, backlogHtml, launchFormHtml, opts = {
 /**
  * @typedef {object} SprintView
  * @property {string} sprintId
+ * @property {string|null} [name] - the sprint's human-readable name (ledger entry `name`); absent or null for a sprint launched without one
  * @property {string|null} branch
  * @property {string|null} goal
  * @property {string} status - one of WATCHDOG_STATUS's six values
@@ -1146,6 +1280,7 @@ export function buildStatePayload(views, opts = {}) {
         beadsFreshness: (opts && opts.beadsFreshness) ?? null,
         sprints: list.map((v) => ({
             sprintId: v.sprintId,
+            name: v.name ?? null,
             branch: v.branch ?? null,
             goal: v.goal ?? null,
             status: v.status,
@@ -1374,7 +1509,8 @@ export function createDashboard(deps = {}) {
     const listAllBeads = deps.listAllBeads ?? bdListAllBeadsWithClosed;
     // Persisted terminal run-state lookup (verdict + PR-not-opened marker for a
     // sprint that already finished); injectable for tests.
-    const hasTerminalState = deps.hasTerminalState ?? defaultHasTerminalState;
+    const hasTerminalState = deps.hasTerminalState
+        ?? ((sprintId, branch, reservedAt) => defaultHasTerminalState(sprintId, branch, undefined, reservedAt));
     // apra-fleet-3i3.2: best-effort per-sprint metadata (branch/goal/member
     // roles). Defaults to reading branch/goal straight off the ledger entry
     // (which now persists them -- see ledger.mjs) when the caller injects
@@ -1579,7 +1715,7 @@ export function createDashboard(deps = {}) {
 
             let terminal = null;
             try {
-                const st = hasTerminalState(entry.sprintId, entry.branch ?? null);
+                const st = hasTerminalState(entry.sprintId, entry.branch ?? null, entry.reservedAt);
                 if (st && typeof st === 'object') terminal = terminalInfoFromState(st);
             } catch (err) {
                 logError(`[dashboard] terminal-state lookup failed for sprint '${entry.sprintId}':`, err);
@@ -1587,6 +1723,7 @@ export function createDashboard(deps = {}) {
 
             return {
                 sprintId: entry.sprintId,
+                name: typeof entry.name === 'string' && entry.name ? entry.name : null,
                 branch,
                 goal: meta.goal ?? null,
                 status: classification.status,

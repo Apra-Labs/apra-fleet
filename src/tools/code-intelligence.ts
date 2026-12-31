@@ -2,6 +2,7 @@ import { readFile } from 'fs/promises';
 import { homedir } from 'os';
 import { join } from 'path';
 import { z } from 'zod';
+import { REPO_FOLDER_SHAPE } from '../services/knowledge/kb-repo-folder-input.js';
 import { GitNexusProvider } from './code-intelligence-gitnexus.js';
 import { CodebaseMemoryProvider } from './code-intelligence-codebase-memory.js';
 import { getAgent } from '../services/registry.js';
@@ -43,34 +44,41 @@ export const PROVIDERS: Record<string, CodeIntelligenceProvider> = {
 
 export const codeGraphSchema = z.object({
   symbol: z.string().describe('Function, class, or method name to trace in the call graph'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 export const codeImpactSchema = z.object({
   target: z.string().describe('Symbol name to analyze, e.g. "handleIPChange"'),
   direction: z.enum(['upstream', 'downstream']).describe('"upstream" to find callers, "downstream" to find callees'),
   file_path: z.string().optional().describe('File path hint for disambiguation'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 export const codeQuerySchema = z.object({
   query: z.string().describe('Code search query (symbol, pattern, or concept)'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 export const codeContextSchema = z.object({
   name: z.string().describe('Symbol name to retrieve callers, callees, and execution flows for, e.g. "validateUser"'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 export const codeMapSchema = z.object({
   top: z.number().int().positive().optional().describe('Maximum number of communities to return (default 20).'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 export const codeFlowSchema = z.object({
   from: z.string().optional().describe('Entry-point symbol or label fragment the flow must start from'),
   to: z.string().optional().describe('Terminal symbol or label fragment the flow must end at'),
   name: z.string().optional().describe('Process name or label fragment to match, e.g. "RemoveMember"'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 export const codeTestsSchema = z.object({
   symbol: z.string().describe('Function, class, or method name to find transitive test callers for'),
+  ...REPO_FOLDER_SHAPE,
 });
 
 // ---------------------------------------------------------------------------
@@ -118,9 +126,9 @@ export function resolveCodeSelf(): CodeSelf {
   return { repo: self.folder, memberId: self.memberId };
 }
 
-/** Appended to every code_* tool description so callers know there is no repo argument. */
+/** Appended to every code_* tool description so callers know its scope. */
 export const CODE_SELF_NOTE =
-  ' Scope: always the calling session\'s own repo -- a member session uses its registered work folder; any other session uses the first MCP client root (roots/list) inside a git repository with an origin remote, as that repository\'s top level -- the same repository its kb_* tools use -- or the fleet server\'s working folder when the client offers no roots. Extension for code tools only: when roots are offered and none has an origin remote, the first offered git repository is used (kb_* tools then fail with E-SELF-NO-REMOTE). There is no repo/path scope argument. Fails with E-SELF-NO-WORKFOLDER or E-SELF-NOT-A-REPO when that folder is missing or is not a git repository, E-CODE-INDEX-NOT-READY when it has no usable code index yet (a missing or interrupted index gets a build requested automatically -- retry shortly) or the index is still building (that error\'s text and structuredContent carry retry_after_ms -- wait that long once, retry once, then fall back; never poll code_status in a loop -- plus retry_will_help and, while an analyze runs, its progress), and E-CODE-INTEL-DISABLED when code intelligence is off (each with a one-line remediation).';
+  ' Scope: always the calling session\'s own repo -- a member session uses its registered work folder; any other session uses the first MCP client root (roots/list) inside a git repository with an origin remote, as that repository\'s top level -- the same repository its kb_* tools use -- or the fleet server\'s working folder when the client offers no roots. Extension for code tools only: when roots are offered and none has an origin remote, the first offered git repository is used (kb_* tools then fail with E-SELF-NO-REMOTE). Exception: the call passes repo_folder; there is no other repo/path scope argument. Fails with E-SELF-NO-WORKFOLDER or E-SELF-NOT-A-REPO when that folder is missing or is not a git repository, E-CODE-INDEX-NOT-READY when it has no usable code index yet (a missing or interrupted index gets a build requested automatically -- retry shortly) or the index is still building (that error\'s text and structuredContent carry retry_after_ms -- wait that long once, retry once, then fall back; never poll code_status in a loop -- plus retry_will_help and, while an analyze runs, its progress), and E-CODE-INTEL-DISABLED when code intelligence is off (each with a one-line remediation).';
 
 // ---------------------------------------------------------------------------
 // Handler functions -- resolve (self) (unless the caller already resolved it),
@@ -215,8 +223,8 @@ async function gateOnProvider(tool: 'code_reindex' | 'code_status', self: CodeSe
   };
 }
 
-export const codeReindexSchema = z.object({});
-export const codeStatusSchema = z.object({});
+export const codeReindexSchema = z.object({ ...REPO_FOLDER_SHAPE });
+export const codeStatusSchema = z.object({ ...REPO_FOLDER_SHAPE });
 
 /**
  * code_reindex: (re)build the calling session's own code index. Starts
@@ -252,7 +260,7 @@ export async function handleCodeStatus(_input: Record<string, unknown>, self: Co
 
 /**
  * The provider key code tools resolve to for a member: the member's own
- * override, else the global config, else 'codebase-memory'. Throws when the
+ * override, else the global config, else 'gitnexus'. Throws when the
  * resolved key names no provider.
  */
 export async function resolveProviderKey(memberId?: string): Promise<string> {
@@ -269,14 +277,15 @@ export async function resolveProviderKey(memberId?: string): Promise<string> {
     }
   }
 
-  // Fall back to the global config.
-  let providerKey = 'codebase-memory';
+  // Fall back to the global config. Without one, use gitnexus: install writes
+  // it, and the index build, reindex and "no index" remediation all use it.
+  let providerKey = 'gitnexus';
   try {
     const raw = await readFile(CONFIG_PATH, 'utf8');
     const config = JSON.parse(raw) as { provider?: string };
     if (config.provider) providerKey = config.provider;
   } catch {
-    // Config absent -- default to codebase-memory
+    // Config absent -- default to gitnexus
   }
 
   if (!PROVIDERS[providerKey]) {
@@ -285,6 +294,28 @@ export async function resolveProviderKey(memberId?: string): Promise<string> {
     );
   }
   return providerKey;
+}
+
+/**
+ * Provider and repo for an optional graph lookup made on behalf of another
+ * tool (kb_session_prime's neighbour expansion): the calling session's own
+ * repo and per-member provider, resolved as the code_* tools resolve them.
+ * Null when an answer cannot come back promptly: provider 'none', a remote
+ * member's folder, or no ready index. This check itself only reads config and
+ * index state: unlike the code_* tools it never schedules a build for a
+ * missing or interrupted index (the caller only enriches a result). A call the
+ * caller then makes with the returned repo runs that provider's normal
+ * per-call checks, the same as code_context: for gitnexus, a freshness check
+ * after each answer that can start a background reindex when the index lags
+ * HEAD, and an index-integrity query on each "not found" answer that can
+ * request a rebuild of a corrupt index.
+ */
+export async function readyGraphFor(self: CodeSelf = resolveCodeSelf()): Promise<{ provider: CodeIntelligenceProvider; repo: string } | null> {
+  if (self.remote) return null;
+  const key = await resolveProviderKey(self.memberId);
+  if (key !== 'gitnexus' && key !== 'codebase-memory') return null;
+  if (!codeIndexReadiness(key, self.repo).ready) return null;
+  return { provider: PROVIDERS[key], repo: self.repo };
 }
 
 export async function getProvider(memberId?: string): Promise<CodeIntelligenceProvider> {

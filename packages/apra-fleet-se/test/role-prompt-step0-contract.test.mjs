@@ -25,12 +25,17 @@ import { fileURLToPath } from 'node:url';
 
 import { kbKnowledgeBlock, KB_BLOCK_ROLES } from '../fleet-sprint/kb.mjs';
 import { allDispatchPolicies } from '../fleet-sprint/role-policies.mjs';
+import { KB_OFF_DISPATCH_NOTICE } from '../fleet-sprint/kb-off.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const AGENTS_DIR = path.join(__dirname, '..', 'apra-pm', 'agents');
 const SCHEMAS_DIR = path.join(AGENTS_DIR, 'schemas');
 const PRE_REWRITE_FIXTURE = path.join(__dirname, 'fixtures', 'role-prompt-step0', 'doer.pre-rewrite.md');
-const EXCLUDED = new Set(['kb-reconciler.md']);
+// The apra-pr-* roles belong to the apra-pr-reviewer workflow: they get no injected block, and that
+// workflow refuses to start them unless every KB and code tool has just been proven to work.
+// What no role may say is checked for them below.
+const PR_ROLES = ['apra-pr-reviewer.md', 'apra-pr-part-reviewer.md', 'apra-pr-file-grouper.md', 'apra-pr-merge-checker.md', 'apra-pr-checker.md'];
+const EXCLUDED = new Set(['kb-reconciler.md', ...PR_ROLES]);
 const MIN_ROLE_FILES = 10;
 
 const { MEMBER_ALLOWED_TOOLS } = await import('../../../dist/services/member-tool-allowlist.js');
@@ -207,6 +212,16 @@ for (const file of coveredRoleFiles(AGENTS_DIR)) {
     });
 }
 
+for (const file of PR_ROLES) {
+    test(`${file}: says nothing that the Step 0 contract forbids`, () => {
+        const content = fs.readFileSync(path.join(AGENTS_DIR, file), 'utf8');
+        const required = /KNOWLEDGE BANK|^missing (?!deferred)/; // the sprint engine's block and wording
+        const violations = step0Violations(content, { ...contractContext(), noBlock: true }).filter((v) => !required.test(v))
+            .filter((v) => file !== 'apra-pr-file-grouper.md' || v !== 'missing deferred-tool loading rule'); // it uses no KB or code tool
+        assert.deepEqual(violations, []);
+    });
+}
+
 test('no-block role prompts are exactly the dispatched personas outside KB_BLOCK_ROLES', () => {
     const dispatched = new Set(allDispatchPolicies().map((p) => p.agentType).filter(Boolean));
     const expected = [...dispatched].filter((r) => !KB_BLOCK_ROLES.has(r)).map((r) => `${r}.md`).sort();
@@ -365,3 +380,26 @@ test('toolUse is an optional field of the doer and reviewer output schemas', () 
         for (const k of ['kb', 'code']) assert.deepEqual(tu.properties[k].enum, ['used', 'unavailable', 'not_needed']);
     }
 });
+
+// ---------------------------------------------------------------------------
+// KB-off gate: a KB-off sprint opens every dispatch prompt with
+// KB_OFF_DISPATCH_NOTICE, but the installed role prompt keeps its KB steps, so
+// each role prompt must say to skip them when its dispatch prompt opens with
+// that notice (quoted from the engine constant, so the two cannot drift).
+// ---------------------------------------------------------------------------
+
+const KB_OFF_NOTICE_OPENING = /^(The knowledge bank is off for this dispatch)/.exec(KB_OFF_DISPATCH_NOTICE)?.[1];
+const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const KB_OFF_GATE_RE = new RegExp(escapeRe(`Knowledge bank off: if your dispatch prompt opens with "${KB_OFF_NOTICE_OPENING}", skip every \`kb_*\` step in these instructions and leave out every \`kb_*\` output field`));
+
+test('the KB-off notice opens with the phrase the role prompts gate on', () => {
+    assert.ok(KB_OFF_NOTICE_OPENING, `KB_OFF_DISPATCH_NOTICE changed its opening: ${JSON.stringify(KB_OFF_DISPATCH_NOTICE)}`);
+    assert.doesNotMatch(KB_OFF_DISPATCH_NOTICE, /kb_[a-z]|KNOWLEDGE BANK/);
+});
+
+for (const file of coveredRoleFiles(AGENTS_DIR)) {
+    test(`${file}: gates its KB steps on the KB-off dispatch notice`, () => {
+        const flat = collapse(stripFrontmatter(fs.readFileSync(path.join(AGENTS_DIR, file), 'utf8')));
+        assert.match(flat, KB_OFF_GATE_RE, `${file} has no KB-off gate`);
+    });
+}

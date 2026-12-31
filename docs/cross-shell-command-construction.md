@@ -47,9 +47,7 @@ on Windows, and the two interpret the same-looking tokens differently:
    reads, remote log/status/pid inspection, remote tail, authorized_keys
    cleanup) took this branching approach.
 
-A POSIX-only feature that has no Windows equivalent (e.g. the long-running
-task wrapper, which is a bash script using `nohup`/`chmod +x`/backgrounding)
-must hard-fail with a surfaced error on Windows members rather than silently
+A POSIX-only feature that has no Windows equivalent must hard-fail with a surfaced error on Windows members rather than silently
 warn-and-attempt. An advisory warning that the caller can ignore is a false
 success: the caller has no reliable signal that the operation didn't happen.
 Hard-failing before any registration/bookkeeping side effect occurs (e.g.

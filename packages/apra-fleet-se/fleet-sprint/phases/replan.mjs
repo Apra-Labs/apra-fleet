@@ -56,7 +56,11 @@
 
 import { dispatchRole } from '../dispatch-role.mjs';
 import { buildPlannerPrompt, buildPlanReviewerPrompt } from '../prompts.mjs';
-import { applyPlannerDecision, decisionSetAsideList, namedFindingIds, onlyDecisionSetAsideFindings } from '../decisions.mjs';
+import {
+    applyPlannerDecision, decisionSetAsideList, namedFindingIds, onlyDecisionSetAsideFindings,
+    parsePlannerReport, plannerBlockedDecisionRequest, recordPendingDecision,
+} from '../decisions.mjs';
+import { decisionReworkLift } from '../decision-binding.mjs';
 
 /**
  * Runs the in-cycle scoped Replan phase for ONE develop round.
@@ -184,6 +188,12 @@ export async function runReplanPhase({
     // resumed develop round) must see those mutations, not the
     // pre-replan snapshot taken when this phase() started. The
     // engine runs it only on success, exactly as this ladder did.
+    // The same operator-decision rework lift as this cycle's Plan phase
+    // (idempotent within a cycle), so a scoped replan does not tell the
+    // planner a lifted bead is excluded.
+    const decisionRework = decisionReworkLift(sprintState, verifySetThisCycle, cycle);
+    const reworkLiftIds = new Set(decisionRework.liftIds);
+    const verifyExcludedForReplan = (verifySetThisCycle || []).filter((id) => !reworkLiftIds.has(id));
     const scopedPlannerOutcome = await dispatchRole(dispatchCtx, 'scoped-replan-planner', {
         prompt: buildPlannerPrompt({
             isDeltaCycle: true,
@@ -191,6 +201,7 @@ export async function runReplanPhase({
             goal: validated.goal,
             requirementsFile: validated.requirementsFile,
             requirementsContent,
+            baseBranch: validated.baseBranch,
             feedback: null,
             replanScope: replanScopeIds,
             replanFindings,
@@ -198,7 +209,8 @@ export async function runReplanPhase({
             // main Plan phase, so a pending rejected newTask must
             // resurface here too.
             rejectedNewTasksToResubmit: pendingRejectedNewTasks,
-            verifyExcluded: verifySetThisCycle,
+            verifyExcluded: verifyExcludedForReplan,
+            decisionRework: decisionRework.entries,
             premiumCapPct,
             premiumCapReplan: capReplan,
         }),
@@ -206,24 +218,49 @@ export async function runReplanPhase({
         roleLabel: 'Scoped Replan Plan',
     });
     const scopedPlannerOk = scopedPlannerOutcome.ok;
+    let blockedOnOperator = false;
     if (scopedPlannerOk) {
-        log(`Scoped Replan Planner: ${scopedPlannerOutcome.value}`);
+        const { value } = scopedPlannerOutcome;
+        log(`Scoped Replan Planner: ${typeof value === 'string' ? value : JSON.stringify(value)}`);
         // A planner finding only an operator can settle is routed exactly as
         // in phases/plan.mjs: a separate decision bead, the work bead set
         // aside (never labelled human). No decision: no bd call runs here.
         if (scopedPlannerOutcome.value !== undefined && sprintState) {
+            let returned = false;
             const recorded = await gitSync.withOpenSyncBracket(() => applyPlannerDecision({
                 value: scopedPlannerOutcome.value, sprintState, command, member: backlogMember, bdListScoped,
                 cycle, round: devRounds, site: `Replan C${cycle} R${devRounds}`, log,
+                onRejected: () => { returned = true; },
             }));
-            if (recorded) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
+            // BLOCKED: there is no plan to review. Without a decision of its
+            // own (filed, or returned to it as already answered) its notes are
+            // the question, as in phases/plan.mjs; the first flagged bead is
+            // set aside and the sprint goes on. Not for a premium-cap re-plan:
+            // that gate raises its own operator decision.
+            const report = parsePlannerReport(value);
+            blockedOnOperator = !capReplan && Boolean(report) && report.status === 'BLOCKED';
+            const request = blockedOnOperator && !recorded && !returned
+                ? plannerBlockedDecisionRequest(report, replanScopeIds) : null;
+            let blockedRecord = null;
+            if (request && request.ok) {
+                log(`[fleet-sprint] in-cycle scoped replan: planner reported BLOCKED on an operator -- filing its question on ${request.decision.beadId}; no plan-review.`);
+                const scopeBeads = typeof bdListScoped === 'function' ? await bdListScoped('') : [];
+                blockedRecord = await gitSync.withOpenSyncBracket(() => recordPendingDecision({
+                    sprintState, decision: request.decision, raisedBy: `planner (Replan C${cycle} R${devRounds})`,
+                    cycle, round: devRounds, command, member: backlogMember, scopeBeads, log,
+                    // Bounded: the run never waits on this question; the
+                    // bead stays set aside and the end text names it.
+                    holdsRun: false,
+                }));
+            }
+            if (recorded || blockedRecord) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
         }
     } else {
         log(`[fleet-sprint] in-cycle scoped replan: planner dispatch failed (${scopedPlannerOutcome.error.message}) -- leaving bead(s) ${replanScopeIds.join(', ')} flagged for the next cycle's planner.`);
     }
     // --- Scoped plan-review pass ---
     let scopedReplanApproved = false;
-    if (scopedPlannerOk) {
+    if (scopedPlannerOk && !blockedOnOperator) {
         // The 'scoped-replan-plan-reviewer' row of
         // role-policies.mjs, executed by dispatchRole. That row
         // owns the turn budget, the read-side bracket, the single
@@ -235,7 +272,7 @@ export async function runReplanPhase({
         // approval, and never an abort, the same discipline as the
         // main plan loop.
         const scopedReviewOutcome = await dispatchRole(dispatchCtx, 'scoped-replan-plan-reviewer', {
-            prompt: buildPlanReviewerPrompt({ targetIssues, goal: validated.goal, replanScope: replanScopeIds, verifyExcluded: verifySetThisCycle, decisionSetAside: decisionSetAsideList(sprintState), premiumCapPct, premiumCapReplan: capReplan }),
+            prompt: buildPlanReviewerPrompt({ targetIssues, goal: validated.goal, replanScope: replanScopeIds, verifyExcluded: verifyExcludedForReplan, decisionSetAside: decisionSetAsideList(sprintState), premiumCapPct, premiumCapReplan: capReplan, decisionRework: decisionRework.entries, baseBranch: validated.baseBranch, requirementsFile: validated.requirementsFile, requirementsContent }),
             label: 'Scoped Replan Review',
             roleLabel: 'Scoped Replan Review',
         });

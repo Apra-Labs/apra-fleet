@@ -32,7 +32,8 @@ import {
   AGY_NODE_SELF,
   AgyProjectError,
 } from '../src/services/agy-project.js';
-import { buildAgyNodeCommand, AgyProvider } from '../src/providers/agy.js';
+import { buildAgyNodeCommand, AgyProvider, AGY_DISPATCH_ENV } from '../src/providers/agy.js';
+import { DISPATCH_ENV } from '../plugins/claude-code/fleet-kb/hooks/session-start.mjs';
 import { getOsCommands } from '../src/os/index.js';
 import { getProvider } from '../src/providers/index.js';
 import type { Agent } from '../src/types.js';
@@ -40,9 +41,10 @@ import type { Agent } from '../src/types.js';
 const HOST_OS: 'windows' | 'macos' | 'linux' =
   process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux';
 const FAKE_AGY = path.resolve(__dirname, 'fixtures', 'fake-agy.cjs');
-function fakeAgy(opts: { mode?: string; argsFile?: string } = {}): { file: string; args: string[] } {
+function fakeAgy(opts: { mode?: string; argsFile?: string; accept?: string[] } = {}): { file: string; args: string[] } {
   const args = [FAKE_AGY, '--fake-home', fakeHome];
   if (opts.mode) args.push('--fake-mode', opts.mode);
+  if (opts.accept) args.push('--fake-accept-models', opts.accept.join(','));
   if (opts.argsFile) args.push('--fake-args-file', opts.argsFile);
   return { file: AGY_NODE_SELF, args };
 }
@@ -183,7 +185,7 @@ describe('member-side scripts use no shell-variable expansion', () => {
   });
 
   it('passes --new-project, --log-file and a no-tools prompt to agy', () => {
-    const script = buildAgyNewProjectScript({ workFolder: 'C:\\w', model: 'gemini-3.8-flash-low' });
+    const script = buildAgyNewProjectScript({ workFolder: 'C:\\w', model: 'gemini-4-hydrogen-medium' });
     expect(script).toContain('"--new-project"');
     expect(script).toContain('"--log-file"');
     expect(script).toContain('"--output-format","json"');
@@ -206,6 +208,13 @@ describe('provisionAgyProject -- real script runs', { timeout: 60000 }, () => {
     expect(argv[argv.indexOf('--add-dir') + 1]).toBe(agent.workFolder);
     // the log file is removed after the id is read from it
     expect(fs.existsSync(argv[argv.indexOf('--log-file') + 1])).toBe(false);
+  });
+
+  it('marks the --new-project agy process as dispatched', async () => {
+    const out = path.join(makeScratch('fleet-agy-env-'), 'marker.txt');
+    const print = `require('fs').writeFileSync(${JSON.stringify(out)}, String(process.env.APRA_FLEET_DISPATCHED)); process.exit(3)`;
+    await expect(provisionAgyProject(localAgyAgent(), undefined, { file: AGY_NODE_SELF, args: ['-e', print, '--'] })).rejects.toThrow();
+    expect(fs.readFileSync(out, 'utf-8')).toBe('1');
   });
 
   it('runs through LocalStrategy for Windows gitbash and PowerShell members', async () => {
@@ -239,6 +248,37 @@ describe('provisionAgyProject -- real script runs', { timeout: 60000 }, () => {
     await expect(provisionAgyProject(agent, undefined, fakeAgy({ mode: 'two' }))).rejects.toThrow(/found 2/);
     await expect(provisionAgyProject(agent, undefined, fakeAgy({ mode: 'mismatch' }))).rejects.toThrow(/unconfirmed/);
     await expect(provisionAgyProject(agent, undefined, fakeAgy({ mode: 'fail' }))).rejects.toThrow(/agy exited 3/);
+  });
+
+  it('runs on the model_tiers the member was given (the resulting member), not the default', async () => {
+    const agent = localAgyAgent({ modelTiers: { cheap: 'gemini-4-neon-low', standard: 'gemini-4-neon-high' } });
+    const argsFile = path.join(makeScratch('fleet-agy-args-'), 'args.jsonl');
+    await provisionAgyProject(agent, undefined, fakeAgy({ argsFile, accept: ['gemini-4-neon-low'] }));
+    const argv = JSON.parse(fs.readFileSync(argsFile, 'utf-8').trim().split('\n')[0]);
+    expect(argv[argv.indexOf('--model') + 1]).toBe('gemini-4-neon-low');
+  });
+
+  it('retries once on the first model `agy models` lists when agy refuses the model, leaving one project and a warning', async () => {
+    const agent = localAgyAgent({ modelTiers: { cheap: 'gemini-3.8-flash-low' } });
+    const argsFile = path.join(makeScratch('fleet-agy-args-'), 'args.jsonl');
+    const ensured = await ensureAgyProject(agent, { persist: false, agyCommand: fakeAgy({ argsFile, accept: ['gemini-4-neon-high'] }) });
+    expect(isValidAgyProjectId(ensured.projectId)).toBe(true);
+    // the refused run's project file is removed; only the retry's remains
+    expect(listProjects(fakeHome)).toEqual([`${ensured.projectId}.json`]);
+    const runs = fs.readFileSync(argsFile, 'utf-8').trim().split('\n').map(l => JSON.parse(l))
+      .filter((a: string[]) => a.includes('--new-project'))
+      .map((a: string[]) => a[a.indexOf('--model') + 1]);
+    expect(runs).toEqual(['gemini-3.8-flash-low', 'gemini-4-neon-high']);
+    expect(ensured.modelWarning).toContain('"gemini-3.8-flash-low"');
+    expect(ensured.modelWarning).toContain('"gemini-4-neon-high"');
+    expect(ensured.modelWarning).toContain('model_tiers');
+  });
+
+  it('fails naming the models agy lists when the fallback is refused too, leaving no project', async () => {
+    const agent = localAgyAgent({ modelTiers: { cheap: 'gemini-3.8-flash-low' } });
+    await expect(provisionAgyProject(agent, undefined, fakeAgy({ accept: ['nothing-listed'] })))
+      .rejects.toThrow(/does not accept model "gemini-3\.8-flash-low", nor the fallback "gemini-4-neon-high".*gemini-4-neon-xhigh/);
+    expect(listProjects(fakeHome)).toEqual([]);
   });
 
   it('never spawns the real agy under the test suite when no stand-in is set', async () => {
@@ -367,6 +407,29 @@ describe('AgyProvider -- dispatch always binds --project', () => {
       const cmd = getOsCommands(os_, shell).buildAgentPromptCommand(agy, opts as any);
       expect(cmd).toContain('--project "1afd6dbb-498f-4918-a9d9-6da64b75a204"');
       expect(() => getOsCommands(os_, shell).buildAgentPromptCommand(agy, { ...opts, projectId: undefined } as any)).toThrow();
+    }
+  });
+
+  it('marks the agy process as dispatched on every OS command path, as a literal in that shell\'s own form', () => {
+    expect(AGY_DISPATCH_ENV).toBe(DISPATCH_ENV); // the name the fleet-kb hook reads
+    for (const extra of [{}, { sessionId: 's-1', resuming: true, inv: 'inv1', agentName: 'doer' }]) {
+      const opts = { folder: '/w', promptFile: 'p.md', projectId: '1afd6dbb-498f-4918-a9d9-6da64b75a204', ...extra } as any;
+      for (const [os_, shell] of [['linux', undefined], ['macos', undefined], ['windows', 'gitbash']] as const) {
+        expect(getOsCommands(os_, shell).buildAgentPromptCommand(agy, opts)).toContain(' && APRA_FLEET_DISPATCHED=1 agy --add-dir ');
+      }
+      for (const shell of [undefined, 'pwsh7', 'powershell5'] as const) {
+        const cmd = getOsCommands('windows', shell).buildAgentPromptCommand(agy, opts);
+        expect(cmd).toContain(`; $env:APRA_FLEET_DISPATCHED = '1'; Write-Output "FLEET_PID:$pid"; agy --model `);
+      }
+    }
+  });
+
+  it('sets the dispatch marker for no other provider', () => {
+    for (const name of ['claude', 'codex', 'copilot', 'opencode'] as const) {
+      for (const [os_, shell] of [['windows', undefined], ['windows', 'gitbash'], ['linux', undefined]] as const) {
+        expect(getOsCommands(os_, shell).buildAgentPromptCommand(getProvider(name), { folder: '/w', promptFile: 'p.md' } as any))
+          .not.toContain(AGY_DISPATCH_ENV);
+      }
     }
   });
 

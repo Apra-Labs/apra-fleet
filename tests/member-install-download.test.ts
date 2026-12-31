@@ -9,6 +9,7 @@ import { describe, it, expect } from 'vitest';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { makeTestAgent, decodePowerShellEncodedCommand } from './test-helpers.js';
 import {
   parseSha256Sums,
@@ -52,14 +53,25 @@ describe('release asset download integrity', () => {
   });
 
   it('a checksum mismatch throws checksum-mismatch and writes nothing', async () => {
-    const before = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('apra-fleet-member-install-')).length;
-    await expect(downloadVerifiedAsset(BASE + ASSET, ASSET, {
-      fetchImpl: fetchFor({
-        [BASE + 'SHA256SUMS']: () => new Response(`${'0'.repeat(64)}  ${ASSET}\n`),
-        [BASE + ASSET]: () => new Response(BODY),
-      }),
-    })).rejects.toMatchObject({ name: 'ReleaseDownloadError', reason: 'checksum-mismatch' });
-    expect(fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('apra-fleet-member-install-')).length).toBe(before);
+    // A private temp dir: other test files download into the run's shared one
+    // at the same time (files run in parallel), so only an empty private dir
+    // proves nothing was written.
+    const saved = { TMP: process.env.TMP, TEMP: process.env.TEMP, TMPDIR: process.env.TMPDIR };
+    const priv = fs.mkdtempSync(path.join(os.tmpdir(), 'mi-dl-'));
+    process.env.TMP = process.env.TEMP = process.env.TMPDIR = priv;
+    try {
+      expect(os.tmpdir()).toBe(priv);
+      await expect(downloadVerifiedAsset(BASE + ASSET, ASSET, {
+        fetchImpl: fetchFor({
+          [BASE + 'SHA256SUMS']: () => new Response(`${'0'.repeat(64)}  ${ASSET}\n`),
+          [BASE + ASSET]: () => new Response(BODY),
+        }),
+      })).rejects.toMatchObject({ name: 'ReleaseDownloadError', reason: 'checksum-mismatch' });
+      expect(fs.readdirSync(priv)).toEqual([]);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+      fs.rmSync(priv, { recursive: true, force: true });
+    }
   });
 
   it('a missing published checksum fails closed as checksum-unavailable', async () => {

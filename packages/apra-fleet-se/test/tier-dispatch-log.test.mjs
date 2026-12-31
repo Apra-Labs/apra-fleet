@@ -189,7 +189,8 @@ test('runner.js strips tier_context and wires onResolvedTier into the accounting
     const src = readFileSync(join(REPO_ROOT, 'packages/apra-fleet-se/fleet-sprint/runner.js'), 'utf8');
     assert.match(src, /tier_context: tierContext, \.\.\.opts/);
     assert.match(src, /opts\.onResolvedTier = /);
-    assert.match(src, /requestedTier: opts\.model/);
+    assert.match(src, /const requestedTier = opts\.model;/);
+    assert.match(src, /requestedTier,\s*effectiveTier,/);
 });
 
 test('tier-policy doc names balanced as default and tierPolicy quality as rollback; CHANGELOG.md untouched', () => {

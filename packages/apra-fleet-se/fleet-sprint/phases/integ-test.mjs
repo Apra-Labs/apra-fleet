@@ -111,7 +111,7 @@ export function buildIntegVerifyClause({ verifyIds, leafVerifyIds = [], fallback
         `defect no longer reproduces, or the feature behaves as specified), close it (bd close) ` +
         `with a note citing the commands run and the observed output. If it does NOT hold, leave ` +
         `it open and file a bug describing the gap with evidence, parented under THAT bead ` +
-        `specifically (--parent <that bead's own id>, NOT ${fallbackParentId}) -- filing it under ` +
+        `specifically (--parent <that bead's own id>${fallbackParentId ? `, NOT ${fallbackParentId}` : ''}) -- filing it under ` +
         `the right parent is required so the gap is correctly attributed and that parent is ` +
         `re-routed to development next cycle instead of staying stuck in verify.`;
     if (leaves.length === 0) return opening + body;
@@ -135,7 +135,7 @@ export function buildIntegVerifyClause({ verifyIds, leafVerifyIds = [], fallback
  *   verifySetForIntegTest: string[],
  *   integTestRunnerDispatchCount: number,
  *   integTestRunnerSpend: number,
- *   integVerifyOutcome: { dispatchedIds: string[], gapParentIds: string[], bugsFiled: string[], leftOpenReasons: Map<string, string>, summary: string, inconclusive: boolean },
+ *   integVerifyOutcome: { dispatchedIds: string[], gapParentIds: string[], bugsFiled: string[], namedGaps: Map<string, string>, leftOpenReasons: Map<string, string>, summary: string, inconclusive: boolean },
  * }>} The three REASSIGNED values described in the header, plus this
  *   dispatch's per-verify-bead outcome for the needs-external-evidence count
  *   (its gapParentIds stay empty until the caller runs
@@ -160,6 +160,9 @@ export async function runIntegTestPhase({
     // Verify-routed ids carried over as needs-external-evidence
     // (../verify-carry-over.mjs): never dispatched to verify again this run.
     excludedVerifyIds = null,
+    // True when the engine runs deploy.md's Teardown itself after this phase
+    // (../teardown.mjs): the runner is then not asked to tear the instance down.
+    engineTeardown = false,
     // Reassigned, so passed in and returned (see header).
     verifySetForIntegTest,
     integTestRunnerDispatchCount,
@@ -255,29 +258,39 @@ export async function runIntegTestPhase({
     // verify clause below (real evidence, gap filed under itself), not
     // also the generic "run tests for this feature" line.
     const openFeaturesNotInVerifySet = openFeatures.filter((f) => !verifySetIdSet.has(f.id));
+    // Ordinary bugs go under a sprint target, but never under one that is itself
+    // awaiting verification: an open child would send it back to development.
+    const bugParentId = targetIssues.find((id) => !verifySetIdSet.has(id)) ?? null;
     const verifyClause = buildIntegVerifyClause({
         verifyIds: verifySetForIntegTest,
         leafVerifyIds: verifyLeafIdsForIntegTest,
-        fallbackParentId: targetIssues[0],
+        fallbackParentId: bugParentId,
     });
+    const bugClause = bugParentId
+        ? `Add bug beads if needed, filed under --parent ${bugParentId}.`
+        : 'Add bug beads if needed, filed without a parent unless it is a gap in a bead named below.';
     // The per-cycle Integ Test phase is FEATURE CLOSURE ONLY:
     // whole-product regression checks belong to the target's
     // regression-test-playbook.md, dispatched once per sprint in
     // Finalization below.
     const featurePrompt = (openFeaturesNotInVerifySet.length > 0
         ? `Run tests using integ-test-playbook.md, for these open feature id(s) only: ` +
-          `${openFeaturesNotInVerifySet.map((f) => f.id).join(', ')}. Add bug beads if needed, filed under ` +
-          `--parent ${targetIssues[0]}.`
+          `${openFeaturesNotInVerifySet.map((f) => f.id).join(', ')}. ${bugClause}`
         : `Run tests using integ-test-playbook.md. No open type=feature beads are in scope ` +
-          `this cycle -- report nothing to test. Add bug beads if needed, filed under ` +
-          `--parent ${targetIssues[0]}.`) + verifyClause +
+          `this cycle -- report nothing to test. ${bugClause}`) + verifyClause +
         // Generic hand-off to a target that deploys an isolated test
         // instance per sprint (see sprintSelfIdLine above): the
         // playbook, not this engine, says how to locate it from the
-        // id and what tearing it down means.
+        // id. When deploy.md's Teardown is runnable the engine tears the
+        // instance down after this phase, so the runner must leave it up.
         `\n${sprintSelfIdLine}\n` +
-        `If this cycle's deploy stood up an isolated test instance for this sprint, the playbook ` +
-        `says how to locate it from that id; tear it down before you return, pass or fail.`;
+        (engineTeardown
+            ? `If this cycle's deploy stood up an isolated test instance for this sprint, the playbook ` +
+              `says how to locate it from that id. Leave it running when you return: after this test the ` +
+              `sprint engine itself runs deploy.md's Teardown.`
+            : `If this cycle's deploy stood up an isolated test instance for this sprint, the playbook ` +
+              `says how to locate it from that id; tear it down before you return, pass or fail.`) +
+        `\n"This run" in your rules means this sprint (the sprintId above).`;
     // integ-test-runner does NOT touch code (pushCode: false, no git
     // push) but it DOES mutate beads -- it closes passing features
     // and files bug beads -- so it must D-push those mutations
@@ -419,12 +432,28 @@ export async function runIntegTestPhase({
             if (e && typeof e.id === 'string' && typeof e.reason === 'string') leftOpenReasons.set(e.id, e.reason);
         }
     }
+    // Gap bugs the runner filed for this dispatch (bugsFiled) AND names in a
+    // verifySetLeftOpen reason, bug id -> bead: stated as that bead's gap, they
+    // count for it wherever they were parented. Any other bug counts only by
+    // its parent (applyVerifyGapAccounting). A bead only mentioned in
+    // observedFailures never counts, so an out-of-scope bug named as the reason
+    // a bead could not be tested never bounces or defers it.
+    const bugsFiled = Array.isArray(integResult.bugsFiled) ? integResult.bugsFiled.filter((id) => typeof id === 'string' && id) : [];
+    const reportedBugs = new Set(bugsFiled);
+    const namedGaps = new Map();
+    for (const [beadId, reason] of leftOpenReasons) {
+        for (const token of reason.match(/[A-Za-z0-9][A-Za-z0-9._-]*/g) || []) {
+            const id = token.replace(/[._-]+$/, '');
+            if (reportedBugs.has(id)) namedGaps.set(id, beadId);
+        }
+    }
     const integVerifyOutcome = {
         dispatchedIds: [...verifySetForIntegTest],
         // Filled in by runner.js from applyVerifyGapAccounting() after Cycle
         // Evaluation's backlog D-pull; empty until then.
         gapParentIds: [],
-        bugsFiled: Array.isArray(integResult.bugsFiled) ? integResult.bugsFiled.filter((id) => typeof id === 'string' && id) : [],
+        bugsFiled: [...new Set([...bugsFiled, ...namedGaps.keys()])],
+        namedGaps,
         leftOpenReasons,
         summary: typeof integResult.summary === 'string' ? integResult.summary : '',
         inconclusive: Boolean(integInfraInconclusive),
@@ -469,6 +498,9 @@ export async function applyVerifyGapAccounting({
     backlogMember,
     // The gap bugs the integ dispatch reported (integVerifyOutcome.bugsFiled).
     bugsFiled,
+    // Bug id -> verify-set bead, for the gaps the runner named in a
+    // verifySetLeftOpen reason (integVerifyOutcome.namedGaps).
+    namedGaps = new Map(),
     // The verify-set ids that dispatch was handed (integVerifyOutcome.dispatchedIds).
     verifySetIds,
     // Mutated in place.
@@ -502,7 +534,9 @@ export async function applyVerifyGapAccounting({
             lookupMisses.push(bugId);
             continue;
         }
-        if (!parentId || !verifySetIdSet.has(parentId)) continue;
+        if (!verifySetIdSet.has(parentId)) parentId = namedGaps.get(bugId);
+        // One dispatch can file several gaps, but its parent only bounced once.
+        if (!parentId || !verifySetIdSet.has(parentId) || gapParentIds.has(parentId)) continue;
         gapParentIds.add(parentId);
         const gapCount = (verifyGapCounts.get(parentId) ?? 0) + 1;
         verifyGapCounts.set(parentId, gapCount);

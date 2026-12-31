@@ -32,7 +32,7 @@ import {
 
 describe('defaultRegistryPath / defaultCredentialsPath', () => {
   it('registry.json lives under <fleetHome>/.apra-fleet/data/registry.json by default', () => {
-    // The test harness's global-setup.ts sets APRA_FLEET_DATA_DIR so the
+    // The test harness (tests/setup.ts) sets APRA_FLEET_DATA_DIR so the
     // suite never touches a real ~/.apra-fleet -- unset it here to exercise
     // the actual default-derivation-from-fleetHome path this function falls
     // back to when no override is present (matches src/paths.ts#FLEET_DIR).

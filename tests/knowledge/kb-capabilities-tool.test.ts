@@ -136,8 +136,11 @@ describe('kb_capabilities against the sample kb-server and a SQLite KB', () => {
       expect(caps.routes).toEqual(expect.arrayContaining(['withdraw', 'demote']));
       expect(caps.branch_aware).toBe(false);
       expect(caps.query_filters).toEqual(['files', 'symbols']);
-      // Single source: the same value the sample kb-server answers.
-      expect(caps).toEqual(JSON.parse(JSON.stringify(KB_SERVER_CAPABILITIES)));
+      // Embedding is off in this process (APRA_FLEET_KB_EMBED=off), so the
+      // SQLite answer and the sample kb-server both say semantic: false.
+      expect(caps.semantic).toBe(false);
+      expect(caps).toEqual({ ...JSON.parse(JSON.stringify(KB_SERVER_CAPABILITIES)), semantic: false });
+      // Single source: exactly what the sample kb-server answers.
       expect(caps).toEqual(await directGet());
     } finally {
       provider.close();
@@ -155,14 +158,29 @@ describe('kb_capabilities over HTTP against a server whose capabilities answer t
   let port = 0;
   let answer: { status: number; body: unknown };
   let provider: HttpKbProvider;
+  // Every GET /api/kb/query the stub received: its query-string keys.
+  let queryRequests: string[][];
+  const NOT_FOUND = { status: 404, body: { error: 'Not found', code: 'NOT_FOUND' } };
+  const QUERY_ANSWER = {
+    status: 200,
+    body: { l1_results: [{ id: 'k1', type: 'knowledge', title: 'keyword hit', summary: 's', confidence: 'CONFIRMED' }], l2_expanded: [], total: 1, l1_only: false },
+  };
+
+  // The query request fleet sends today: only the search text. Semantic search adds no field.
+  function expectPlainQueryRequest(): void {
+    expect(queryRequests).toEqual([['query']]);
+  }
 
   beforeEach(async () => {
-    answer = { status: 404, body: { error: 'Not found', code: 'NOT_FOUND' } };
+    answer = NOT_FOUND;
+    queryRequests = [];
     server = http.createServer((req, res) => {
       req.resume();
       req.on('end', () => {
-        const route = new URL(req.url ?? '/', 'http://stand-in').pathname;
-        const a = route === '/api/kb/capabilities' ? answer : { status: 404, body: { error: 'Not found', code: 'NOT_FOUND' } };
+        const url = new URL(req.url ?? '/', 'http://stand-in');
+        const route = url.pathname;
+        if (route === '/api/kb/query') queryRequests.push([...url.searchParams.keys()]);
+        const a = route === '/api/kb/capabilities' ? answer : route === '/api/kb/query' ? QUERY_ANSWER : NOT_FOUND;
         res.writeHead(a.status, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(a.body));
       });
@@ -203,6 +221,40 @@ describe('kb_capabilities over HTTP against a server whose capabilities answer t
     expect(caps.routes).not.toContain('withdraw');
     expect(caps.branch_aware).toBe(false);
     expect(caps).not.toHaveProperty('query_filters');
+    // The default set (a server with no capabilities route) is keyword-only.
+    expect(caps.semantic).toBe(false);
+  });
+
+  it.each([404, 501])('a server without the capabilities route (HTTP %i) reads semantic false and kb_query returns its results', async (status) => {
+    answer = { status, body: { error: 'no such route' } };
+    expect(await provider.capabilities()).toMatchObject({ semantic: false });
+    expect(await provider.query({ query: 'anything' })).toMatchObject({ total: 1 });
+    expectPlainQueryRequest();
+  });
+
+  it('a server whose capabilities omit semantic reads semantic false; kb_query is unchanged and sends no new field', async () => {
+    answer = { status: 200, body: { contract: 'v1', routes: ['capture', 'query', 'promote'], branch_aware: false } };
+    expect((await provider.capabilities()).semantic).toBe(false);
+    expect(stripBuild(await kbCapabilities({}, ANCHOR))).not.toHaveProperty('semantic');
+    const result = await provider.query({ query: 'anything' });
+    expect(result.l1_results.map(e => e.title)).toEqual(['keyword hit']);
+    expectPlainQueryRequest();
+  });
+
+  it('a server that lists semantic true is read as semantic and passed through', async () => {
+    const body = { contract: 'v1', routes: ['capture', 'query', 'promote'], branch_aware: false, semantic: true };
+    answer = { status: 200, body };
+    expect((await provider.capabilities()).semantic).toBe(true);
+    expect(stripBuild(await kbCapabilities({}, ANCHOR))).toEqual(body);
+  });
+
+  it('a semantic that is not a boolean is dropped by kb_capabilities and read as false', async () => {
+    const body = { contract: 'v1', routes: ['capture', 'query', 'promote'], branch_aware: false, semantic: 'yes', server_build: 'b2' };
+    answer = { status: 200, body };
+    const caps = stripBuild(await kbCapabilities({}, ANCHOR));
+    expect(caps).toEqual({ contract: 'v1', routes: ['capture', 'query', 'promote'], branch_aware: false, server_build: 'b2' });
+    expect(caps).not.toHaveProperty('semantic');
+    expect((await provider.capabilities()).semantic).toBe(false);
   });
 
   it.each([

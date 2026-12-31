@@ -191,3 +191,12 @@ test('the rendered header HTML actually contains the built sentence for a full f
     assert.equal(runTitleEl.innerHTML, 'win-dev1 working apra-fleet-x8r, apra-fleet-dm5 (P1/P2/P3)');
     assert.ok(runTitleEl.innerHTML.length > 0, 'rendered header HTML must contain the title sentence');
 });
+
+// apra-fleet-hatw: an optional args.name (fleet-sprint's --sprint-name) leads
+// the sentence, stands alone when the rest is unknown, and is escaped.
+test('args.name leads the sentence and stands alone when the other fields are missing', () => {
+    const args = { members: ['m1'], targetIssues: ['p-1'], goal: 'P1/P2' };
+    assert.equal(buildRunTitle({ args: { ...args, name: 'Login polish' } }), 'Login polish - m1 working p-1 (P1/P2)');
+    assert.equal(buildRunTitle({ workflowName: 'fleet-sprint', args: { name: 'Login <polish>' } }), 'Login &lt;polish&gt;');
+    assert.equal(buildRunTitle({ workflowName: 'fleet-sprint', args: { ...args, name: '  ' } }), 'm1 working p-1 (P1/P2)');
+});

@@ -1,0 +1,17 @@
+{
+  "tool": "kb_setup",
+  "case": "embedding-model",
+  "kind": "happy",
+  "request": {
+    "embedding_model": "none"
+  },
+  "response": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"success\":true,\"steps\":[\"Set KB embedding model to none (semantic search off; keyword and anchor search serve); takes effect on the next KB search, no restart needed\",\"Wrote KB config to <SCRATCH_ROOT>/fleet-data/knowledge/config.json\"],\"warnings\":[]}"
+      }
+    ]
+  },
+  "session": "FULL_A"
+}

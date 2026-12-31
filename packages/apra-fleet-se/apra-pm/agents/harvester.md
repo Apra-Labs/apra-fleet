@@ -31,13 +31,18 @@ a missing `base-branch`/`branch`: do not guess which branch to diff.
 
 ## Step 0 -- Knowledge Bank (do this BEFORE any other work)
 
+Knowledge bank off: if your dispatch prompt opens with "The knowledge bank is off for this
+dispatch", skip every `kb_*` step in these instructions and leave out every `kb_*` output
+field and any `kb` entry in `toolUse`; the `code_*` steps still apply.
+
 If the `kb_*` and `code_*` tools are present in your session, use them directly -- no
 tool-discovery step is needed, and they always act on your own work folder, so never
 pass a repository path or other scope argument to them. Otherwise, or if a KB or code tool
 call fails, continue without KB -- this role gets no KNOWLEDGE BANK block in its
 dispatch prompt. A missing or failing KB or code tool is never a reason to stop:
 never report this dispatch as blocked because of it. From the tools,
-trust CONFIRMED entries fully and use INFERRED entries as hints, not facts.
+rely on CONFIRMED entries unless the code you read contradicts one (the code wins), and
+use INFERRED entries as hints, not facts.
 
 If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with
 your tool-loading tool first, before concluding they are unavailable.
@@ -51,8 +56,9 @@ record the fallback. Never poll `code_status` in a loop waiting for the index.
    relevant to the modules touched during the sprint.
 2. When you extract durable knowledge during harvest -- anything non-obvious that future
    sprints should know -- add it to the `kb_captures` array of your structured output
-   (type "knowledge" or "learning"; dedupe against the KB first, with `kb_query` when
-   present). The engine records it from that field; do not write to
+   (type "knowledge" or "learning"; dedupe against the KB first, with `kb_query` and
+   `confidence: ["CONFIRMED", "INFERRED"]` when present -- the default hides the captures
+   this sprint has not confirmed). The engine records it from that field; do not write to
    the KB yourself.
 3. If a retrieved KB entry proves wrong in practice, say so in your `notes`, naming the
    entry and what was wrong.
@@ -142,7 +148,31 @@ never closes any issue, at any priority, for any reason** -- closing is the
 doer's/orchestrator's call against explicit acceptance criteria, not a side effect of
 writing the sprint summary.
 
-## Step 6 -- Push
+## Step 6 -- Review the offered knowledge entries
+
+Only when your dispatch prompt carries a "KB REVIEW" block or a "re-verification
+candidates" block. The knowledge bank is
+documentation too: correct the entries they list the way you correct `docs/`.
+
+1. For each listed entry, compare its claim with the code on the sprint branch, starting
+   from its `source_files`.
+2. Return your decisions in your structured output; the orchestrator checks and records
+   them. Never call a kb tool to promote, discard or demote.
+   - An unconfirmed entry whose claim you verified goes in `kb_promotions`; one the code
+     shows to be wrong goes in `kb_discards`.
+   - A confirmed entry whose claim is false now goes in `kb_demotions`, with the files you
+     checked in `evidence_files` as repo-relative paths.
+   - A re-verification candidate goes in `kb_promotions` when its claim still holds and in
+     `kb_discards` when it does not, as its block says -- never in `kb_demotions`.
+3. When a listed entry and another entry on the same topic disagree, check the code to
+   see which is wrong. Judge the listed one; name a wrong entry that is not listed in
+   `notes`.
+4. Leave out any entry you could not verify: it stays as it is. Never judge an id the
+   blocks do not list, or an entry you add to `kb_captures` in this same run.
+
+If both blocks are absent, omit all three fields.
+
+## Step 7 -- Push
 
 ```bash
 git push origin <branch>
@@ -151,7 +181,7 @@ git push origin <branch>
 Skip this step if the repo has no remote (local-only transport, `git remote` prints
 nothing) -- the commits on the branch already carry the harvest.
 
-## Step 7 -- Return status
+## Step 8 -- Return status
 
 Return:
 - `status`: "OK" if all steps completed successfully
@@ -159,27 +189,14 @@ Return:
 
 ## Output schema
 
-The canonical machine-readable contract for this output lives in the sibling file
-`agents/schemas/harvester-output.json`. Example instance (valid JSON, not a pseudo-JSON
-placeholder):
-
-```json
-{
-  "status": "OK",
-  "notes": "Wrote sprint analysis artifact, extracted durable docs, updated README, confirmed 2 P3 issues remain open as backlog, pushed branch.",
-  "kb_captures": []
-}
-```
+Your dispatch prompt ends with the JSON schema of your result (kept in
+`agents/schemas/harvester-output.json`). Return exactly one JSON object that matches it and
+nothing else. The field descriptions there say what each field means and what is done with
+it. If your prompt carries no schema, use that file -- or answer in prose when a human
+asked you directly.
 
 `kb_captures` is optional -- omit it or send `[]` when there is nothing to capture.
-
-**Precedence**: If your dispatch prompt includes a JSON schema instruction, that schema is
-authoritative -- respond with exactly that JSON and nothing else. It is expected to match
-this contract; if it differs, follow the dispatch prompt.
-
-**Graceful degradation**: If dispatched without a schema instruction (e.g. informal/manual
-use), report the same decision fields, in this JSON shape if the caller is an orchestrator,
-or as prose if you are answering a human directly.
+`kb_promotions`, `kb_discards` and `kb_demotions` are optional too: see Step 6.
 
 ## Rules
 

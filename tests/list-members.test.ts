@@ -97,6 +97,16 @@ describe('list_members -- tags filter', () => {
     expect(parsed.members[0].name).toBe('both-worker');
     expect(parsed.members[0].tags).toEqual(expect.arrayContaining(['gpu', 'doer']));
   });
+
+  it('json format reports each member model_tiers as declared (null when none)', async () => {
+    addAgent(makeTestAgent({ id: 'member-tiered', friendlyName: 'tiered', modelTiers: { premium: 'model-p' } }));
+    addAgent(makeTestAgent({ id: 'member-plain', friendlyName: 'plain' }));
+
+    const parsed = JSON.parse(await listMembers({ format: 'json' }));
+    const byName = Object.fromEntries(parsed.members.map((m: { name: string }) => [m.name, m]));
+    expect(byName.tiered.modelTiers).toEqual({ premium: 'model-p' });
+    expect(byName.plain.modelTiers).toBeNull();
+  });
 });
 
 describe('list_members -- cloud workspace section (apra-fleet-aho)', () => {

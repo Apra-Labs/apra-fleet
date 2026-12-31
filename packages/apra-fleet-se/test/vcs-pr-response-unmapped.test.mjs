@@ -63,7 +63,7 @@ function respond(status, bodyText) {
     };
 }
 
-function makeFleetApi(provider, answer) {
+function makeFleetApi(provider, answer, secrets = [{ name: 'azdevops_pat', scope: 'persistent' }]) {
     const staged = createStagedFileRecorder();
     const calls = { provision: [], exec: [] };
     return {
@@ -76,7 +76,7 @@ function makeFleetApi(provider, answer) {
             return { content: [{ text: 'ok' }], structuredContent: { ok: true, expiresAt: null } };
         },
         async credentialStoreList() {
-            return { content: [{ text: JSON.stringify([{ name: 'azdevops_pat', scope: 'persistent' }]) }] };
+            return { content: [{ text: JSON.stringify(secrets) }] };
         },
         sendFiles: staged.record,
         async vcsCredentialExec(args) {
@@ -86,9 +86,9 @@ function makeFleetApi(provider, answer) {
     };
 }
 
-async function raise(provider, answer) {
+async function raise(provider, answer, secrets) {
     const cfg = PROVIDERS[provider];
-    const fleetApi = makeFleetApi(provider, answer);
+    const fleetApi = makeFleetApi(provider, answer, secrets);
     const logs = [];
     const command = async (cmd) => (cmd === 'git remote get-url origin'
         ? { ok: true, output: cfg.remote, error: null }
@@ -169,16 +169,36 @@ describe('update path: a 2xx HTML page on find is a failure, not an empty list',
 });
 
 describe('classifyPrResponseBody is not exponential on hostile bodies', () => {
+    // A backtracking pattern takes 2^n steps on the first body. n = 31 is well above the
+    // limit and still ends, so such a pattern fails here instead of hanging the run; the
+    // limit is far above a pause of a loaded machine.
+    const LIMIT_MS = 5000;
     test('pathological comment run classifies fast', () => {
-        const body = '<!--' + '--><!--'.repeat(40);
+        const body = '<!--' + '--><!--'.repeat(31);
         const t0 = Date.now();
         const r = classifyPrResponseBody(body);
-        assert.ok(Date.now() - t0 < 50, 'took ' + (Date.now() - t0) + 'ms');
+        assert.ok(Date.now() - t0 < LIMIT_MS, 'took ' + (Date.now() - t0) + 'ms');
         assert.equal(r.html, false);
         const big = '<!--' + '--><!--'.repeat(100000);
         const t1 = Date.now();
         classifyPrResponseBody(big);
-        assert.ok(Date.now() - t1 < 50);
+        assert.ok(Date.now() - t1 < LIMIT_MS, 'took ' + (Date.now() - t1) + 'ms');
         assert.equal(classifyPrResponseBody('<!-- c --><!DOCTYPE html><html>').html, true);
     });
+});
+
+test('a secret counts as a remedy when it is the one of its name that is used, local or cloud, and usable', async () => {
+    const said = async (list) => (await raise('bitbucket', () => respond(401, '{}'), list)).res.error;
+    const none = await said([]);
+    assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'persistent' }]), none);
+    assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'cloud' }]), none);
+    const unusable = await said([{ name: 'bitbucket_api_token', scope: 'cloud', unavailable: 'its value was not fetched' }]);
+    assert.match(unusable, /bitbucket_api_token cannot be used now: its value was not fetched\. Once it can, run provision_vcs_auth/);
+    assert.doesNotMatch(unusable, /has no bitbucket_api_token|credential_store_set/);
+    assert.match(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'cloud' }, { name: 'bitbucket_api_token', scope: 'cloud', wins: 'cloud', unavailable: 'x' }]), /cannot be used now: x\./);
+    assert.match(await said([{ name: 'bitbucket_api_token', scope: 'persistent', unavailable: 'the sync could not start' }]), /cannot be used now: the sync could not start\./);
+    const local = [{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'local' }];
+    assert.equal(await said([...local, { name: 'bitbucket_api_token', scope: 'cloud', wins: 'local', unavailable: 'x' }]), await said(local));
+    assert.equal(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'cloud' }]), none);
+    assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'local' }]), none);
 });

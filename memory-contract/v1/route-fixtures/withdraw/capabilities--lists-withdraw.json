@@ -26,7 +26,8 @@
       "query_filters": [
         "files",
         "symbols"
-      ]
+      ],
+      "semantic": false
     }
   }
 }

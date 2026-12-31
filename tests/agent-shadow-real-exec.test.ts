@@ -63,6 +63,30 @@ describe.skipIf(!hasGit())('agent-shadow real exec on host OS', () => {
     expect(status).not.toContain('agents-shadowed-by-fleet');
   }, 60_000);
 
+  it('checks Codex role TOML by top-level filename', async () => {
+    const wf = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-shadow-codex-'));
+    try {
+      const agents = path.join(wf, '.codex', 'agents');
+      fs.mkdirSync(path.join(agents, 'sub'), { recursive: true });
+      const toml = 'name = "custom"\ndescription = "Test role"\ndeveloper_instructions = "Project prompt"\n';
+      fs.writeFileSync(path.join(agents, 'doer.toml'), toml);
+      fs.writeFileSync(path.join(agents, 'custom.toml'), toml.replace('"custom"', '"planner"'));
+      fs.writeFileSync(path.join(agents, 'sub', 'planner.toml'), toml);
+      fs.writeFileSync(path.join(agents, 'planner.md'), '---\nname: planner\n---\nunused\n');
+      const agent = makeTestLocalAgent({ friendlyName: 'real-codex', workFolder: wf, llmProvider: 'codex' });
+      const r = await checkProjectAgentShadows(agent, new Date('2026-09-30T10:00:00.000Z'));
+
+      expect(r.status).toBe('shadowed');
+      expect(r.quarantined, r.warning).toEqual(['doer.toml']);
+      expect(fs.readdirSync(agents).sort()).toEqual(['custom.toml', 'planner.md', 'sub']);
+      expect(fs.existsSync(path.join(agents, 'sub', 'planner.toml'))).toBe(true);
+      const qdir = path.join(wf, '.codex', 'agents-shadowed-by-fleet', '2026-09-30T10-00-00-000Z');
+      expect(fs.readFileSync(path.join(qdir, 'doer.toml'), 'utf-8')).toBe(toml);
+    } finally {
+      fs.rmSync(wf, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it('does not descend into a junction/symlinked subdir inside the agents dir', async () => {
     const wf = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-shadow-nested-'));
     const target = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-shadow-nested-target-'));

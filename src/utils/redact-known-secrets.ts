@@ -19,6 +19,7 @@ import {
   escapeDoubleQuoted,
   escapeForDoubleQuotes,
   escapePowerShellArgInner,
+  escapePrintfBArgInner,
   escapeShellArgInner,
   escapeWindowsArg,
 } from './shell-escape.js';
@@ -38,7 +39,9 @@ function forms(secret: string, usernames: string[]): string[] {
   add(encodeURIComponent(secret));
   // POSIX single quotes (escapeShellArg: httpGetStatusWithBearer, git-bash helper).
   add(escapeShellArgInner(secret));
-  // POSIX double quotes (linux/macos gitCredentialHelperWrite, ghAuthLogin).
+  // The same twice: a line of the helper script (linux/macos gitCredentialHelperWrite).
+  add(escapeShellArgInner(escapeShellArgInner(secret)));
+  // POSIX double quotes (ghAuthLogin).
   add(escapeDoubleQuoted(secret));
   add(escapeForDoubleQuotes(secret, false));
   // PowerShell single quotes (windows httpGetStatusWithBearer) and double quotes.
@@ -48,7 +51,7 @@ function forms(secret: string, usernames: string[]): string[] {
   // PowerShell / POSIX single-quoted carriers.
   add(escapeBatchMetachars(secret));
   add(escapePowerShellArgInner(escapeBatchMetachars(secret)));
-  add(escapeShellArgInner(escapeBatchMetachars(secret)));
+  add(escapePrintfBArgInner(escapeBatchMetachars(secret)));
   // cmd.exe double quotes (windows ghAuthLogin) inside PowerShell single quotes.
   add(escapeWindowsArg(secret));
   add(escapePowerShellArgInner(escapeWindowsArg(secret)));
@@ -79,4 +82,73 @@ export function redactKnownSecrets(
   out = out.replace(/\b(Bearer|Basic)(\s+)[A-Za-z0-9._~+/=-]{8,}/g, `$1$2${MASK}`);
   out = out.replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, MASK);
   return out;
+}
+
+/**
+ * Every text form of the given secret values that redactKnownSecrets masks
+ * (raw, URL-encoded, base64 and each shell-escaped form), longest first. The
+ * raw value is included at any non-zero length. Used where the forms must be
+ * matched somewhere this module cannot run (a member-side task wrapper).
+ */
+export function knownSecretForms(secrets: Array<string | undefined | null>): string[] {
+  const all = new Set<string>();
+  for (const s of secrets) {
+    if (typeof s !== 'string' || s.length === 0) continue;
+    all.add(s);
+    if (s.length >= MIN_SECRET_LENGTH) for (const f of forms(s, [])) all.add(f);
+  }
+  return [...all].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Replace every known form of the given secret values (knownSecretForms) with
+ * `mask`. Values only: no header or token-shape rules.
+ */
+export function redactSecretValues(text: string, secrets: Array<string | undefined | null>, mask = MASK): string {
+  let out = text;
+  for (const f of knownSecretForms(secrets)) out = out.split(f).join(mask);
+  return out;
+}
+
+/** Text shapes of well-known token formats; deliberately specific, so ordinary script text does not match. */
+const KNOWN_TOKEN_FORMATS: ReadonlyArray<{ label: string; re: RegExp }> = [
+  { label: 'GitHub token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/ },
+  { label: 'GitLab token', re: /\bglpat-[A-Za-z0-9_-]{16,}/ },
+  { label: 'API key (sk-)', re: /\bsk-[A-Za-z0-9_-]{20,}/ },
+  { label: 'AWS access key', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
+  { label: 'Slack token', re: /\bxox[abeoprs]-[A-Za-z0-9-]{10,}/ },
+  { label: 'Atlassian token', re: /\bATATT[A-Za-z0-9_=-]{20,}/ },
+  { label: 'JWT', re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/ },
+  { label: 'private key', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+  { label: 'bearer token', re: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/ },
+];
+
+/**
+ * Replaces every match of the known token formats with `mask`, plus a
+ * password in a URL and live/test API keys; a PEM private key loses its
+ * whole block, not just the header. Best effort: a value of no known shape
+ * is caught only by value. Shapes only: no value is
+ * needed. Used where text leaves the device (the cloud beads snapshot).
+ */
+export function redactTokenShapes(text: string, mask = MASK): string {
+  let out = text.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, mask);
+  for (const { label, re } of KNOWN_TOKEN_FORMATS) {
+    // A JWT start without the rest is taken whole: trying again from each `eyJ` in it takes the square of its length.
+    if (label === 'JWT') out = out.replace(/\beyJ(?:[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)?|[A-Za-z0-9_-]{0,7})/g, (m, rest) => (rest ? mask : m));
+    else out = out.replace(new RegExp(re.source, 'g'), mask);
+  }
+  // A password in a URL (scheme://user:password@host) and live/test API keys.
+  // Only the last letter of the scheme: a longer look back takes the square of a run of letters.
+  out = out.replace(/([a-z0-9+.-]:\/\/)[^\s/:@]+:[^\s/@]+@/gi, `$1${mask}@`);
+  out = out.replace(/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}/g, mask);
+  return out;
+}
+
+/**
+ * The label of the first known token format found in `text`, or null. Best
+ * effort only: a value of no recognisable shape is not caught. Returns the
+ * label, never the match, so a caller can report it without echoing the value.
+ */
+export function knownTokenFormat(text: string): string | null {
+  return KNOWN_TOKEN_FORMATS.find(({ re }) => re.test(text))?.label ?? null;
 }

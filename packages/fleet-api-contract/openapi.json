@@ -228,6 +228,13 @@
           "agentVer": {
             "type": "string",
             "minLength": 1
+          },
+          "reservedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Sprint/session id holding this member's reservation, or null if unreserved"
           }
         },
         "required": [
@@ -243,7 +250,8 @@
           "lastPromptAt",
           "tags",
           "jwtExp",
-          "agentVer"
+          "agentVer",
+          "reservedBy"
         ]
       },
       "MemberTokenResponse": {
@@ -336,6 +344,13 @@
               "agentVer": {
                 "type": "string",
                 "minLength": 1
+              },
+              "reservedBy": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Sprint/session id holding this member's reservation, or null if unreserved"
               }
             },
             "required": [
@@ -351,7 +366,8 @@
               "lastPromptAt",
               "tags",
               "jwtExp",
-              "agentVer"
+              "agentVer",
+              "reservedBy"
             ]
           },
           "jwt": {
@@ -1182,15 +1198,13 @@
                         "minLength": 1
                       },
                       "desc": {
-                        "type": "string",
-                        "default": ""
+                        "type": "string"
                       },
                       "members": {
                         "type": "array",
                         "items": {
                           "type": "string"
-                        },
-                        "default": []
+                        }
                       }
                     }
                   }
@@ -1627,6 +1641,13 @@
                       "agentVer": {
                         "type": "string",
                         "minLength": 1
+                      },
+                      "reservedBy": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Sprint/session id holding this member's reservation, or null if unreserved"
                       }
                     },
                     "required": [
@@ -1642,7 +1663,8 @@
                       "lastPromptAt",
                       "tags",
                       "jwtExp",
-                      "agentVer"
+                      "agentVer",
+                      "reservedBy"
                     ]
                   }
                 }
@@ -1843,6 +1865,13 @@
                         "agentVer": {
                           "type": "string",
                           "minLength": 1
+                        },
+                        "reservedBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Sprint/session id holding this member's reservation, or null if unreserved"
                         }
                       },
                       "required": [
@@ -1858,7 +1887,8 @@
                         "lastPromptAt",
                         "tags",
                         "jwtExp",
-                        "agentVer"
+                        "agentVer",
+                        "reservedBy"
                       ]
                     },
                     "jwt": {
@@ -2035,6 +2065,13 @@
                         "agentVer": {
                           "type": "string",
                           "minLength": 1
+                        },
+                        "reservedBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Sprint/session id holding this member's reservation, or null if unreserved"
                         }
                       },
                       "required": [
@@ -2050,7 +2087,8 @@
                         "lastPromptAt",
                         "tags",
                         "jwtExp",
-                        "agentVer"
+                        "agentVer",
+                        "reservedBy"
                       ]
                     },
                     "jwt": {

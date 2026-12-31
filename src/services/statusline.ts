@@ -104,6 +104,26 @@ export function reconcileStaleBusy(): string[] {
   }
 }
 
+/**
+ * The last-known status of every agent, read once, without writing anything.
+ * A busy whose server process is gone is 'unknown'. null when the state can
+ * not be read; an agent that is not named has had no status yet.
+ */
+export function readLiveStatuses(): Record<string, string> | null {
+  let state: Record<string, unknown>;
+  try {
+    state = fs.existsSync(STATE_PATH) ? JSON.parse(fs.readFileSync(STATE_PATH, 'utf-8')) : {};
+  } catch {
+    return null;
+  }
+  if (!state || typeof state !== 'object') return null;
+  const owners = loadOwners();
+  return Object.fromEntries(Object.entries(state).map(([id, status]) => {
+    const s = typeof status === 'string' ? status : 'unknown';
+    return [id, isBusyStatus(s) && owners[id] !== undefined && !isPidAlive(owners[id]) ? 'unknown' : s];
+  }));
+}
+
 /** Return the last-known status for an agent (defaults to 'idle'). */
 export function readMemberStatus(agentId: string): string {
   return loadState()[agentId] ?? 'idle';

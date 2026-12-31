@@ -27,17 +27,43 @@ provider is selected via a config file rather than being hardcoded, so a
 second implementation can be added and switched to without touching the tool
 handlers.
 
-Rationale for the abstraction: the fleet's code intelligence today depends on
-a single third-party tool (GitNexus). GitNexus is not Apache 2.0 / MIT / BSD
-licensed, which is a constraint for downstream distribution. The provider
-interface exists so an alternative, permissively-licensed backend can be
-swapped in as the default without changing any call site -- every consumer
-goes through `PROVIDERS[name]`, never through a concrete class directly.
+Every consumer goes through `PROVIDERS[name]`, never through a concrete
+class directly, so a provider can be swapped without changing any call site.
+
+## How GitNexus is used, and turning it off
+
+`apra-fleet install` selects the `gitnexus` provider. GitNexus is a separate
+third-party project (https://github.com/abhigyanpatwari/GitNexus) under the
+PolyForm Noncommercial License 1.0.0
+(https://github.com/abhigyanpatwari/GitNexus/blob/main/LICENSE); apra-fleet
+does not bundle it. The license covers non-commercial use, so check its terms
+before using code intelligence commercially, or turn it off as below.
+apra-fleet fetches the `gitnexus` npm package with `npx` on first use and
+runs it two ways: `gitnexus analyze --index-only --force` builds a repo's index
+(`code_reindex`, and the automatic build or heal a `code_*` call requests),
+and `gitnexus mcp` is the stdio MCP child that answers `code_*` queries.
+
+To turn code intelligence off, set `"provider": "none"` in
+`~/.apra-fleet/data/code-intelligence/config.json`. The file is per host:
+each apra-fleet server reads its own, so set it on every machine that runs
+apra-fleet, including each remote member host (a remote member's sessions
+call the `code_*` tools on that host's server). `update_member` with
+`code_intel_provider: "none"` overrides the config.json of the server that
+answers that member's sessions; it does not reach a remote member host.
+
+Install (including `install --member`) and update keep an existing valid
+provider value and the file's other keys; they write `gitnexus` only when the
+file is missing or its provider is missing or unknown. A config.json that is
+not valid JSON is left unchanged, and install prints a warning naming the
+file. With `none`, every `code_*` tool, `code_reindex` and `code_status` fails
+with `E-CODE-INTEL-DISABLED` and its remediation, and that apra-fleet server
+does not start GitNexus. A GitNexus child that is already running stops when
+that server restarts.
 
 ## Evaluating a second provider: codebase-memory-mcp selected over Joern
 
-Two Apache 2.0 / MIT candidates were evaluated as the permissively-licensed
-replacement for GitNexus, across five dimensions: ease of integration,
+Two Apache 2.0 / MIT candidates were evaluated as a second provider beside
+GitNexus, across five dimensions: ease of integration,
 dependency weight, language breadth, analysis depth, and MCP tool coverage
 against the seven provider methods.
 
@@ -68,11 +94,120 @@ The comparison is recorded here rather than in source: the rejected Joern
 provider was never registered in `PROVIDERS`, so keeping a second, unused
 implementation in the tree only invited the question of why it was there.
 
+## Code-scoped repository selection with `repo_folder`
+
+A FULL session opened in a folder holding several git repositories cannot use
+the `code_*` tools without specifying which repository to index. All nine code
+tools accept an optional `repo_folder` input (the same input kb tools accept)
+to choose the repository per call.
+
+**When to use:** when the client is opened in a folder that is not itself a git
+repository, or when multiple repositories exist under opened folders. The input
+names a folder (absolute or relative to an opened folder); fleet resolves it and
+scopes the call to that repository's top level.
+
+**Supported tools** (9 total): `code_graph`, `code_impact`, `code_query`,
+`code_context`, `code_map`, `code_flow`, `code_tests`, `code_reindex`,
+`code_status`.
+
+**What it accepts:** a folder path, absolute or relative to a folder the client
+opened (via `roots/list`). Relative paths are resolved against each opened root
+in turn; a path that exists under exactly one root is accepted; ambiguity
+(found under two roots) or resolution failure returns `E-REPO-FOLDER-INVALID`.
+Links that lead outside the root are refused.
+
+**Result table:**
+
+| Case | Result |
+|---|---|
+| Omitted | Exactly today's behaviour |
+| A folder in a repository under an opened folder (the folder itself or any subfolder of it), with an origin | The call is scoped to that repository's top level, spelled as its real path |
+| The opened folder itself, in a repository with an origin | Allowed; the same repository as omitting it when only that folder is open |
+| Missing, not a folder, outside every opened folder (including through `..`, another drive, a network path, a symlink or a junction), or a relative path that exists under two opened folders | `E-REPO-FOLDER-INVALID` |
+| A folder below the opened one that only belongs to the repository around the opened folder (a plain subfolder, an empty submodule, a broken `.git`) | `E-REPO-FOLDER-INVALID`, naming both folders |
+| In no git repository | `E-SELF-NOT-A-REPO` |
+| Repository without an origin | kb tools: `E-SELF-NO-REMOTE`. code tools: allowed |
+| Member session, or any other kb tool | `E-REPO-FOLDER-UNSUPPORTED` |
+| The client offers no usable roots (none, or none on this host) | `E-REPO-FOLDER-UNSUPPORTED`; the server's working folder is never used instead |
+
+Code tools allow repositories without an origin remote; `code_reindex` and
+`code_status` work there. Only `kb_*` tools require an origin.
+
+**How paths are resolved:** all file paths in the same call (`files`, `source_files`,
+`source_file`, `session_files`, `file_path`) are resolved relative to the chosen repository's top level, not
+the opened folder.
+
+**Reply line:** a successful call that passed `repo_folder` gains one extra text
+item: `Repository: <host/path> (<folder>)`, showing the repository's remote URL
+(if present) and the resolved folder.
+
+**What is not forwarded:** fleet removes `repo_folder` before the handler runs, so
+it never reaches the code index provider. The provider only sees the repository
+resolved from it and the other call fields.
+
+**Background:** The old `repo_path` and `repo_remote_url` keys were removed
+for two reasons. (1) Scope should come from who is calling, not from
+untrusted input, so a sprint member cannot read another repository's code index.
+(2) An MCP server built from a schema drops undeclared keys silently, so an old
+caller using removed keys would switch repositories without knowing. The new
+`repo_folder` key works differently: it is scoped (only inside folders the
+session opened, never for member sessions), validated out loud, and optional
+(the base rule applies when omitted). The old keys stay refused with
+`E-SCOPE-KEY-REMOVED`.
+
+**Remaining risk:** if Claude Code offers folders added with `--add-dir` as roots,
+a session in a plain parent folder that forgets `repo_folder` indexes the added
+repository, because code tools take the first root with an origin remote, else the first
+root in a git repository. The
+`Repository` line does not appear then (the input was left out), so a wrong pick
+is silent. This is today's behaviour and stays, since nothing changes without the
+input. Fleet cannot detect it, so a session in a parent folder should pass
+`repo_folder` on every call.
+
+**Multiple repositories from one parent folder:** when several repositories exist
+under opened folders, code calls in each repository can start index builds in
+parallel. Each worktree has its own index, but worktrees of one origin build one
+at a time (next paragraph).
+
+**Builds across worktrees of one origin.** Linked worktrees of one origin share
+one status folder (run log and status record). A `repo_folder` call for one of
+them answers `already-running`, names the other checkout, and starts nothing
+while another checkout sharing that folder has a live analyze, so the shared log
+and record are never overwritten. Until that build ends, `code_status` for the
+waiting checkout shows `analyze` and `logPath` as null: the record is not its own.
+Two rules decide "live":
+
+1. When this server runs an analyze for another folder with the same status
+   folder, that run is live until its process has ended, whatever the other
+   checkout's index metadata, status record or log say. The check and the start
+   happen without a pause in between, so two calls arriving together never both
+   start.
+2. Otherwise (the server restarted, or another server started the run) the
+   shared status record decides: the run is live when it is not done, younger
+   than six hours, its process is alive, and the index metadata does not show it
+   finished. The metadata shows a finished run only when it names a commit AND
+   was stamped after the run started, because gitnexus writes its metadata early
+   in a build with an empty commit.
+
+The second worktree can build as soon as the first process has ended. After a
+server restart, a dead process whose id another program has since taken can still
+count as running, for at most six hours after the run started. The same stricter metadata reading applies to a
+`repo_folder` call's own recorded run. Calls without `repo_folder` keep the
+earlier behaviour.
+
 ## Current status
 
+`GitNexusProvider` is the default. `apra-fleet install` writes
+`{ "provider": "gitnexus" }` to
+`~/.apra-fleet/data/code-intelligence/config.json`, and `getProvider()` also
+falls back to gitnexus when that file is missing, so the provider in use
+matches the indexer that `/pm index`, `code_reindex` and every "no index"
+remediation message point at.
+
 `CodebaseMemoryProvider` (`src/tools/code-intelligence-codebase-memory.ts`)
-is registered in the `PROVIDERS` map and is the default provider returned by
-`getProvider()` when no config file selects another one. It follows the same
+is registered in the `PROVIDERS` map and is selected by
+`{ "provider": "codebase-memory" }` in that config file or per member with
+`code_intel_provider: 'codebase-memory'`. It follows the same
 MCP client lifecycle as `GitNexusProvider`: a shared singleton client, a
 `StdioClientTransport` over stdio, identity-guarded `onclose`/`onerror`
 handlers that reset the cached client/connection-promise so the next call
@@ -88,8 +223,8 @@ Two guards run before the child process is ever touched:
   than an unhandled throw, and the shared connection state is reset so the
   next call attempts a fresh connect.
 
-`GitNexusProvider` remains registered and selectable via the `gitnexus` key
-in the provider config, but is no longer the default. Joern was evaluated and
+`GitNexusProvider` is registered under the `gitnexus` key, which
+`apra-fleet install` writes to the provider config. Joern was evaluated and
 rejected (see above); no `JoernProvider` ships.
 
 ## Per-member provider selection

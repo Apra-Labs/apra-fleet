@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { BEADS_RECOMPUTE_BLOCKED_COMMAND, BEADS_RECOMPUTE_BLOCKED_MARKER, BEADS_TREE_COMMANDS } from '../fleet-sprint/beads-identity-check.mjs';
 import { checkHarvesterContract, runOnce, runDevelopLoopScenario, withScenarioMarkers, REQUIRED_AGENT_TYPES, uniqueMockBranch, mockCmdResult, isSpawnFailure, isVcsPayloadStagingCommand, withStagedBody } from './helpers/mock-sprint-harness.mjs';
 
 const check = (cond, msg) => assert.ok(cond, msg);
@@ -105,10 +106,13 @@ test('mock sprint: happy path is deterministic across two independent runs', asy
         // recovery backup an interrupted flattened-remote recovery left
         // behind (beads-flatten-recovery.mjs).
         const LEFTOVER_PROBE = "ls -1A -- '.'";
-        const firstGitIdx = run1.commandLog.findIndex((c, i) => i >= identityEnd && /^git /.test(c) && c !== PREFLIGHT_PROBE);
+        // The one-time is_blocked repair after the gate (ensureBlockedRecomputed):
+        // marker probe, bd recompute-blocked, root-prefix probe, exclude, marker write.
+        const isRecompute = (c) => c === BEADS_RECOMPUTE_BLOCKED_COMMAND || c === BEADS_TREE_COMMANDS.prefix || c.includes(BEADS_RECOMPUTE_BLOCKED_MARKER);
+        const firstGitIdx = run1.commandLog.findIndex((c, i) => i >= identityEnd && /^git /.test(c) && c !== PREFLIGHT_PROBE && !isRecompute(c));
         check(firstGitIdx > identityEnd, `Expected at least one pre-flight beads-health-gate command before the first git command, got commandLog: ${JSON.stringify(run1.commandLog)}`);
         check(
-            run1.commandLog.slice(identityEnd, firstGitIdx).every((c) => c === 'bd config get sync.remote --json' || c === 'bd dolt pull' || c === PREFLIGHT_PROBE || c === LEFTOVER_PROBE),
+            run1.commandLog.slice(identityEnd, firstGitIdx).every((c) => c === 'bd config get sync.remote --json' || c === 'bd dolt pull' || c === PREFLIGHT_PROBE || c === LEFTOVER_PROBE || isRecompute(c)),
             `Expected only the pre-flight beads-health gate's own bd command(s) before the first git command, got: ${JSON.stringify(run1.commandLog.slice(identityEnd, firstGitIdx))}`
         );
         // apra-fleet-co4: the branch-fetch succeeded (this mock's git/gh
@@ -137,8 +141,9 @@ test('mock sprint: happy path is deterministic across two independent runs', asy
             `Expected third git commandLog entry to be the local-branch probe, got: ${JSON.stringify(run1.commandLog[firstGitIdx + 2])}`
         );
         check(
-            run1.commandLog[firstGitIdx + 3] && run1.commandLog[firstGitIdx + 3].includes(`git checkout -B ${RUN1_BRANCH}`),
-            `Expected fourth git commandLog entry to be the sprint-branch checkout (no local branch existed yet, so no tip-comparison probes), got: ${JSON.stringify(run1.commandLog[firstGitIdx + 3])}`
+            run1.commandLog[firstGitIdx + 3] && run1.commandLog[firstGitIdx + 3].includes('git ls-files -u') &&
+            run1.commandLog[firstGitIdx + 4] && run1.commandLog[firstGitIdx + 4].includes(`git checkout -B ${RUN1_BRANCH}`),
+            `Expected the unmerged-index probe then the sprint-branch checkout (no local branch existed yet, so no tip-comparison probes), got: ${JSON.stringify(run1.commandLog.slice(firstGitIdx + 3, firstGitIdx + 5))}`
         );
         // apra-fleet-eft.64.1: the Publish PR step now resolves+classifies
         // `git remote get-url origin` (isHostedGithubRemote()) BEFORE

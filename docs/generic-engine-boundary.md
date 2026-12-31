@@ -35,9 +35,10 @@ in the script):
 
 | Path | Kind | What is scanned |
 |------|------|-----------------|
-| `fleet-sprint/**/*.{js,mjs,cjs}` | engine code | string literals only, comments stripped (own-line comments inside template literals too) |
+| `fleet-sprint/**/*.{js,mjs,cjs}` | engine code | string literals only, comments stripped (own-line comments inside template literals too; a shell glob there is text) |
 | `apra-pm/agents/**/*.md` | role prompts | the whole file minus HTML comments |
 | `apra-pm/agents/schemas/*.json` | role output schemas | string values (descriptions), scanned like js string literals |
+| `fleet-sprint/skills/**/*.md` | operator skills | the whole file minus HTML comments, except the product's own installer, settings and supervisor address (`productIds`): these skills are the manual for running the product and no sprint role reads them |
 
 Everything there ships to every target. Only LLM-facing text is scanned, on
 purpose: `process.env.APRA_FLEET_DATA_DIR` as an identifier is the product
@@ -76,7 +77,7 @@ to `docs/fleet-sprint-getting-started.md` sections 2.2/2.3):
 
 | File | Required | Optional (conditional phrasing only) |
 |------|----------|--------------------------------------|
-| `deploy.md` | `## Deploy`, `## Smoke test` | `## Permissions` |
+| `deploy.md` | `## Deploy`, `## Smoke test` | `## Permissions`, `## Teardown` |
 | `integ-test-playbook.md` | (none) | `## Permissions`, `## Setup`, `## Reset`, `## Teardown` |
 | `regression-test-playbook.md` | (none) | `## Permissions`, `## Setup`, `## Teardown` |
 

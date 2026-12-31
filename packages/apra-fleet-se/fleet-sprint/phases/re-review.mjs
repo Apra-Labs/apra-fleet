@@ -70,11 +70,12 @@
 // red instead of landing on an unguarded site.
 // =============================================================================
 
-import { applyGuardedReopens, fileReopenFixTasks, ensureRedBranchFixTask, isInGoalPriority, belowGoalOnlyReopenIds } from '../beads-transitions.mjs';
+import { applyGuardedReopens, buildReasonedReopenCommand, recordReopenApplied, fileReopenFixTasks, ensureRedBranchFixTask, isInGoalPriority, belowGoalOnlyReopenIds } from '../beads-transitions.mjs';
+import { recordReview } from '../cycle-ledger.mjs';
 import {
     validateNewTask, appendRejectedFindingToParentNotes, persistNewTaskBestEffort,
 } from '../abort.mjs';
-import { applyReviewerDecision, reviewerReopenEntries } from '../decisions.mjs';
+import { applyReviewerDecision, reviewerReopenEntries, reviewerReopenReason } from '../decisions.mjs';
 import { nextLastBuildFailing } from '../red-build-integ-gate.mjs';
 
 /**
@@ -171,6 +172,7 @@ export async function runReReviewPhase({
     // The last Review/Re-Review verdict and notes of the run (kept across
     // cycles, unlike lastReviewVerdict): a stall abort names it.
     if (sprintState) sprintState.lastReview = { verdict: reReviewVerdict.verdict, notes: typeof reReviewVerdict.notes === 'string' ? reReviewVerdict.notes : '', site: 'Re-Review', cycle };
+    recordReview(sprintState, cycle, 'Re-Review', reReviewVerdict);
     lastBuildFailing = nextLastBuildFailing(lastBuildFailing, reReviewVerdict);
     reviewedThisCycle = true;
     belowGoalOnlySkippedIds = null;
@@ -189,20 +191,26 @@ export async function runReReviewPhase({
     // "deferred scope, not reopened" outcome instead of being pulled
     // back into a sprint that no longer targets it.
     const skippedBelowGoalIds = [];
+    // The per-bead reason, normalized at the verdict boundary (dispatchReview).
+    const reasonOf = (id) => reviewerReopenReason(reReviewVerdict, id);
     const reopenedIds = new Set(await applyGuardedReopens({
         // reopenIds, plus a NEEDS-DECISION bead (../decisions.mjs).
-        entries: reviewerReopenEntries(reReviewVerdict, reReviewScopeIds),
+        entries: reviewerReopenEntries(reReviewVerdict, reReviewScopeIds, sprintState),
         bdListScoped, goalMax, goal: validated.goal, log, command,
         member: backlogMember,
         workedOnIds,
         logPrefix: 'Re-review reopenIds',
-        buildReopenCommand: ({ id }) => ({
-            cmd: `bd update ${id} --status=open`,
-            label: `Reopen ${id} per re-review verdict`,
-        }),
-        // Track per-bead reopen counts for reopen-thrash detection, and the
-        // reviewer finding for the verify-close reopen guard.
-        onReopened: ({ id }) => recordReopen(id, { reason: reReviewVerdict && reReviewVerdict.notes, site: `Re-Review C${cycle}`, cycle }),
+        buildReopenCommand: ({ id }) => buildReasonedReopenCommand(
+            { id, reason: reasonOf(id) },
+            { noteLabel: `Re-Review C${cycle}`, label: 'per re-review verdict' },
+        ),
+        onReopened: ({ id }) => {
+            // Track per-bead reopen counts for reopen-thrash detection, and
+            // the reviewer finding for the verify-close reopen guard.
+            recordReopen(id, { reason: reasonOf(id) || (reReviewVerdict && reReviewVerdict.notes), site: `Re-Review C${cycle}`, cycle });
+            recordReopenApplied(sprintState, { id, reason: reasonOf(id) },
+                { site: 'Re-Review', cycle, logPrefix: 'Re-review reopened', log });
+        },
         onSkippedBelowGoal: ({ id }) => skippedBelowGoalIds.push(id),
     }));
     // A reopened CONTAINER whose children are all closed would be routed

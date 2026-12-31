@@ -6,7 +6,7 @@ import {
 } from '../fleet-sprint/dolt-sync.mjs';
 import {
     planEscalations, isVerifyFailureOutcome, holdTierEscalations, effectiveBeadTier,
-    roundHasPremiumOrEscalated, escalatedTier, ESCALATION_REASONS,
+    roundHasPremiumOrEscalated, escalatedTier, ESCALATION_REASONS, escalationCommand,
 } from '../fleet-sprint/tier-escalation.mjs';
 import { resolveTierPolicy, roleTier, roleTierTable, fixedRoleTierTable } from '../fleet-sprint/tier-policy.mjs';
 import { FIXED_ROLE_TIER } from '../fleet-sprint/runner.js';
@@ -155,6 +155,28 @@ test('unit: quality never escalates; role tiers follow the policy', () => {
     assert.equal(tierFor(balanced, [bead('s1', 'standard'), bead('p1', 'premium')]), 'premium');
     assert.equal(tierFor(balanced, [bead('e1', 'cheap', { tierEscalatedFrom: 'cheap' })]), 'premium');
     assert.equal(tierFor(quality, [bead('s1', 'standard')]), 'premium');
+});
+
+test('unit: servedTiers -- escalation only reaches a tier some doer serves, capped by doerCeiling', () => {
+    const policy = resolveTierPolicy('balanced');
+    const plan = (beads, servedTiers, p = policy) => planEscalations({ beads, policy: p, escalations: new Map(), reason: ESCALATION_REASONS.REOPEN, servedTiers });
+    // Contiguous {cheap,standard}: cheap -> standard; standard has nowhere to go.
+    const out = plan([bead('s', 'standard'), bead('c', 'cheap')], ['cheap', 'standard']);
+    assert.deepEqual(out.escalate, [{ id: 'c', from: 'cheap', to: 'standard', reason: ESCALATION_REASONS.REOPEN }]);
+    assert.deepEqual(out.skipped, [{ id: 's', why: 'no doer serves a tier above standard up to the doer ceiling premium (the doers serve cheap, standard) -- not raised (tier.escalation_at_ceiling)' }]);
+    // Gap {cheap} + {premium}: cheap jumps the gap to premium, recorded on the bead.
+    const gap = plan([bead('c', 'cheap')], ['cheap', 'premium']);
+    assert.deepEqual(gap.escalate, [{ id: 'c', from: 'cheap', to: 'premium', reason: ESCALATION_REASONS.REOPEN }]);
+    assert.equal(escalationCommand(gap.escalate[0]), 'bd update c --set-metadata tierEscalatedFrom=cheap --set-metadata tierEscalatedTo=premium');
+    assert.equal(effectiveBeadTier(bead('c', 'cheap', { tierEscalatedFrom: 'cheap', tierEscalatedTo: 'premium' }), new Map()), 'premium', 'a later run reads the recorded tier');
+    // The gap jump still respects doerCeiling.
+    const capped = plan([bead('c', 'cheap')], ['cheap', 'premium'], resolveTierPolicy('balanced', { doerCeiling: 'standard' }));
+    assert.deepEqual(capped.escalate, []);
+    assert.match(capped.skipped[0].why, /no doer serves a tier above cheap up to the doer ceiling standard .*tier\.escalation_at_ceiling/);
+    // No served set (routing inactive): one step up, command unchanged.
+    const plain = plan([bead('s', 'standard')], null);
+    assert.deepEqual(plain.escalate, [{ id: 's', from: 'standard', to: 'premium', reason: ESCALATION_REASONS.REOPEN }]);
+    assert.equal(escalationCommand(plain.escalate[0]), 'bd update s --set-metadata tierEscalatedFrom=standard');
 });
 
 // --- mock sprints ------------------------------------------------------------

@@ -322,9 +322,13 @@ export function createBeadsView(deps = {}) {
         return p;
     }
 
-    /** Refresh now (or join the refresh in flight). Resolves the snapshot; never rejects. */
-    async function refresh() {
-        if (!inFlight && !stopped) occupy(() => runCheck({ forceList: false }));
+    /**
+     * Refresh now (or join the refresh in flight). `forceList` re-lists the
+     * rows even when the remote tip is unchanged (local edits not yet pushed);
+     * a joined check may not have listed. Resolves the snapshot; never rejects.
+     */
+    async function refresh(opts = {}) {
+        if (!inFlight && !stopped) occupy(() => runCheck({ forceList: !!(opts && opts.forceList) }));
         if (inFlight) await inFlight;
         return snapshot();
     }
@@ -400,7 +404,10 @@ export const DEFAULT_LAUNCH_BUSY_RETRY_DELAY_MS = 500;
  *
  * @param {{ freshForLaunch: Function }} view
  * @param {{ timeoutMs?: number, busyRetries?: number, retryDelayMs?: number,
- *           now?: () => number, sleep?: (ms: number) => Promise<void> }} [opts]
+ *           now?: () => number, sleep?: (ms: number) => Promise<void>,
+ *           before?: () => Promise<void> }} [opts]
+ *   `before`: awaited before the wall-clock bound starts (a backlog export
+ *   holding the beads lock ends first, so it does not eat the launch's time).
  * @returns {() => Promise<object[]>}
  */
 export function createLaunchRowsFetcher(view, opts = {}) {
@@ -411,6 +418,7 @@ export function createLaunchRowsFetcher(view, opts = {}) {
     const now = opts.now ?? Date.now;
     const sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     return async function listAllBeadsFresh() {
+        if (typeof opts.before === 'function') { try { await opts.before(); } catch { /* the check runs anyway */ } }
         const deadline = now() + timeoutMs;
         let retriesLeft = busyRetries;
         for (;;) {

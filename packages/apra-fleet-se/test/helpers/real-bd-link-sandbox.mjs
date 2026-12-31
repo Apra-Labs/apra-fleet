@@ -3,18 +3,20 @@
 // remote and real bd clones A and B, the conflict scenario, and the engine's
 // command seam wired to a beads scope the way runner.js wires it.
 //
-// Hermetic: HOME, USERPROFILE, GIT_CONFIG_GLOBAL and TMPDIR point into the
+// Hermetic: HOME, USERPROFILE and GIT_CONFIG_GLOBAL point into the
 // sandbox root (the caller removes it). ASCII only.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { exec } from 'node:child_process';
 
 import { createBeadsScope } from '../../fleet-sprint/beads-scope.mjs';
 import { parseBdJson } from '../../fleet-sprint/runner.js';
 import { bdChildEnv } from './bd-replay.mjs';
+import { envRef, run, runOrThrow } from './real-bd-run.mjs';
+
+export { envRef, run, runOrThrow };
 
 export function bdAvailable() {
     // A PATH lookup, not `bd version`: any bd invocation records an event
@@ -32,26 +34,23 @@ export function bdAvailable() {
     return false;
 }
 
-/** One sandbox: HOME/USERPROFILE/GIT_CONFIG_GLOBAL/TMPDIR inside it, a bare git remote, clones A and B. */
+/** One sandbox: HOME/USERPROFILE/GIT_CONFIG_GLOBAL inside it, a bare git remote, clones A and B. */
 export function createSandbox() {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lg-')));
     const home = path.join(root, 'home');
-    const tmp = path.join(root, 'tmp');
     fs.mkdirSync(home);
-    fs.mkdirSync(tmp);
     const env = {
         ...bdChildEnv(),
         HOME: home,
         USERPROFILE: home,
         GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
         GIT_CONFIG_NOSYSTEM: '1',
-        TMPDIR: tmp,
-        TEMP: tmp,
-        TMP: tmp,
         BD_NON_INTERACTIVE: '1',
         GIT_TERMINAL_PROMPT: '0',
     };
     delete env.BEADS_ACTOR;
+    // TMP/TEMP/TMPDIR stay the run's temp dir (scripts/test-sandbox.mjs): bd -> git can
+    // start Git Bash, which must never get a temp dir this test deletes.
     const dirs = { A: path.join(root, 'A'), B: path.join(root, 'B') };
     return { root, env, dirs, remote: path.join(root, 'remote.git') };
 }
@@ -68,21 +67,6 @@ export function fileUrl(p) {
  */
 export async function enableWindowsLongPaths(sb) {
     if (process.platform === 'win32') await runOrThrow(sb, 'git config --global core.longpaths true', sb.root);
-}
-
-/** Run `cmd` for real in `cwd`; resolves { ok, stdout, stderr } (never rejects). */
-export function run(cmd, cwd, env) {
-    return new Promise((resolve) => {
-        exec(cmd, { cwd, env, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-            resolve({ ok: !err, stdout: stdout || '', stderr: stderr || '', err });
-        });
-    });
-}
-
-export async function runOrThrow(sb, cmd, cwd) {
-    const r = await run(cmd, cwd, sb.env);
-    if (!r.ok) throw new Error(`sandbox setup: '${cmd}' failed in ${cwd}:\n${r.stdout}${r.stderr}`);
-    return r.stdout.trim();
 }
 
 /** The links of one clone, read with bd: { parentOf: Map, blocks: Set<'X>Y'> }. */
@@ -110,13 +94,13 @@ export async function buildScenario() {
     await runOrThrow(sb, 'git config --global user.email link-guard@test.local', sb.root);
     await runOrThrow(sb, 'git config --global commit.gpgsign false', sb.root);
     await enableWindowsLongPaths(sb);
-    await runOrThrow(sb, `git init -q --bare -b main "${sb.remote}"`, sb.root);
+    await runOrThrow(sb, `git init -q --bare -b main ${envRef('SB_REMOTE')}`, sb.root, { SB_REMOTE: sb.remote });
     // A real file URL (file:///C:/... on Windows): `bd init` only adopts
     // git origin as its dolt remote when the URL parses.
     const url = fileUrl(sb.remote);
     fs.mkdirSync(A);
     await runOrThrow(sb, 'git init -q -b main', A);
-    await runOrThrow(sb, `git remote add origin "${url}"`, A);
+    await runOrThrow(sb, `git remote add origin ${envRef('SB_URL')}`, A, { SB_URL: url });
     await runOrThrow(sb, 'git commit -q --allow-empty -m init', A);
     await runOrThrow(sb, 'git push -q origin main', A);
     await runOrThrow(sb, 'bd init --prefix lg', A);
@@ -132,7 +116,7 @@ export async function buildScenario() {
     await runOrThrow(sb, `bd dep add ${ids.Z} ${ids.X}`, A);
     await runOrThrow(sb, 'bd dolt push', A);
     fs.mkdirSync(B);
-    await runOrThrow(sb, `git clone -q "${url}" .`, B);
+    await runOrThrow(sb, `git clone -q ${envRef('SB_URL')} .`, B, { SB_URL: url });
     await runOrThrow(sb, 'bd bootstrap --yes', B);
 
     await runOrThrow(sb, `bd update ${ids.C} --parent ${ids.P}`, A);
@@ -197,7 +181,7 @@ export const pushOptsFor = (eng) => ({
 export async function remoteLinks(sb, name) {
     const dir = path.join(sb.root, name);
     fs.mkdirSync(dir);
-    await runOrThrow(sb, `git clone -q "${fileUrl(sb.remote)}" .`, dir);
+    await runOrThrow(sb, `git clone -q ${envRef('SB_URL')} .`, dir, { SB_URL: fileUrl(sb.remote) });
     await runOrThrow(sb, 'bd bootstrap --yes', dir);
     return linksOf(sb, dir);
 }

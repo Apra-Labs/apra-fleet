@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // Single source of truth for `npm test`: runs vitest plus every workspace
 // package's own test suite (apra-fleet-client, apra-fleet-workflow,
-// apra-fleet-se) and apra-pm (not an npm workspace) unconditionally, each
+// apra-fleet-se, apra-fleet-gateway) and apra-pm (not an npm workspace) unconditionally, each
 // exactly once -- unlike `vitest run && npm test --workspace=...`, a failure
 // (including a flaky, unrelated one) in one suite no longer silently skips
 // the rest. CI's "Run tests" step is just `npm test`; do not add separate
 // workflow steps that re-run any of these suites. Exits non-zero if any
 // suite failed.
+//
+// Which files run is decided by the test lane (APRA_TEST_LANE=core|full,
+// default core) and optional shard (APRA_TEST_SHARD=i/n), both defined in
+// scripts/test-lanes.mjs.
 //
 // apra-fleet-qe83.3: bounded by a wall-clock timeout per suite (default 20
 // minutes on POSIX, 25 minutes on Windows, override with APRA_TEST_TIMEOUT_MS) so a hung suite (e.g. a
@@ -29,14 +33,31 @@
 // already exited, so it can never intervene mid-wait. Async spawn() plus a
 // manual timer (below) is watched concurrently instead.
 
+import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { ensureTestSandbox } from './test-sandbox.mjs';
+import { reapLeakedMsys, reapLeftoverChildren, reapAndCleanup } from './msys-leak-guard.mjs';
+import { resolveLane, resolveShard, fullLaneExtraSuites, suitesForShard, vitestLaneExcludes } from './test-lanes.mjs';
 
 // Every suite (and every process it spawns) runs against a per-run temp
-// HOME/USERPROFILE/APRA_FLEET_DATA_DIR and refuses the real profile -- see
-// scripts/test-sandbox.mjs. Removed on exit.
+// HOME/USERPROFILE/APRA_FLEET_DATA_DIR/TMP and refuses the real profile -- see
+// scripts/test-sandbox.mjs. Removed at the end, after the Git Bash leak guard
+// (scripts/msys-leak-guard.mjs) has reported (on CI: killed) the MSYS
+// processes the run left behind; kept, and the run failed, while Git Bash
+// /tmp still maps into it.
 const testSandbox = ensureTestSandbox(process.env);
-process.on('exit', () => testSandbox.cleanup());
+const runStartMs = Date.now();
+let sandboxFinished = false;
+// Set once a suite timed out: its tree was already killed with it, and the
+// run fails anyway, so the guard runs in its quick form (scripts/msys-leak-guard.mjs
+// reapAndCleanup: no process-table scan, /tmp probe bounded to 2 s).
+let anyTimedOut = false;
+const finishSandbox = (quick = anyTimedOut) => {
+    sandboxFinished = true;
+    return reapAndCleanup({ sandbox: testSandbox, sinceMs: runStartMs, label: 'the test run', quick });
+};
+// Signal and forced-exit paths: quick guard, then clean up.
+process.on('exit', () => { if (!sandboxFinished) finishSandbox(true); });
 
 const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const isWindows = process.platform === 'win32';
@@ -51,15 +72,39 @@ const defaultSuites = [
     { name: 'vitest', cmd: npmCmd, args: ['exec', '--', 'vitest', 'run'] },
     { name: 'apra-fleet-client', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-client'] },
     { name: 'apra-fleet-workflow', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-workflow'] },
-    { name: 'apra-fleet-se', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-se'] },
+    { name: 'apra-fleet-se', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-se'], shardOne: true },
+    { name: 'apra-fleet-gateway', cmd: npmCmd, args: ['test', '--workspace=@apralabs/apra-fleet-gateway'] },
     // packages/apra-fleet-se/apra-pm is NOT an npm workspace, so it is
     // otherwise unreached by any --workspace(s) invocation above.
     { name: 'apra-pm', cmd: npmCmd, args: ['test', '--prefix', 'packages/apra-fleet-se/apra-pm'] },
 ];
 
+// Lane (APRA_TEST_LANE) and shard (APRA_TEST_SHARD) selection: see
+// scripts/test-lanes.mjs. The lane reaches vitest.config.ts and
+// packages/apra-fleet-se/scripts/run-tests.mjs through the inherited env.
+const lane = resolveLane(process.env);
+const shard = resolveShard(process.env);
+const laneSuites = lane === 'full'
+    ? [...defaultSuites, ...fullLaneExtraSuites(process.platform).map((s) => ({ ...s, shardOne: true }))]
+    : defaultSuites;
 const suites = process.env.APRA_TEST_SUITES_JSON
     ? JSON.parse(process.env.APRA_TEST_SUITES_JSON)
-    : defaultSuites;
+    : suitesForShard(laneSuites, shard);
+if (suites.length === 0) {
+    console.error('\n> the test lane and shard select no suite: nothing would run\n');
+    process.exit(1);
+}
+{
+    const left = vitestLaneExcludes({ lane, platform: process.platform, root: path.join(import.meta.dirname, '..') }).length;
+    console.log(
+        `\n> test lane: ${lane}${shard ? `, shard ${shard.index}/${shard.count}` : ''} on ${process.platform}` +
+        (lane === 'core'
+            ? ` -- leaves ${left} vitest file(s) and the apra-fleet-se real bd/git/repo files to the full lane;` +
+              ' run APRA_TEST_LANE=full npm test to include them'
+            : ' -- every test file') +
+        `\n> suites: ${suites.map((s) => s.name).join(', ')}\n`,
+    );
+}
 
 // apra-fleet-qe83.4: test-only escape hatch that makes killTree()/child.kill()
 // no-ops, so a test can simulate "taskkill is unavailable/denied, or the
@@ -334,11 +379,25 @@ for (const suite of suites) {
     if (terminating) break;
     if (result.timedOut) {
         failed = true;
+        anyTimedOut = true;
         console.error(`\n> ${suite.name} suite TIMED OUT after ${timeoutMs}ms and was killed\n`);
     } else if (result.status !== 0) {
         failed = true;
         console.error(`\n> ${suite.name} suite FAILED (exit ${result.status})\n`);
     }
+    // Windows: a Git Bash process still alive after its suite is a test bug
+    // (see scripts/msys-leak-guard.mjs); it fails the run, named. Skipped for a
+    // timed-out suite (its tree was just killed; the run already fails).
+    const guard = result.timedOut ? { leaks: [] }
+        : reapLeakedMsys({ sinceMs: runStartMs, marker: path.basename(testSandbox.root), label: `the ${suite.name} suite` });
+    if (guard.leaks.length) {
+        failed = true;
+        console.error(`\n> ${suite.name} suite FAILED the Git Bash leak guard\n`);
+    }
+    // Windows CI: also kill node/PowerShell/cmd processes the suite left
+    // behind (only ones attributed to this run), so the next suite does not
+    // start on a loaded machine. Reported, never a failure.
+    if (!result.timedOut) reapLeftoverChildren({ sinceMs: runStartMs, marker: path.basename(testSandbox.root), label: `the ${suite.name} suite` });
 }
 
 // apra-fleet-qe83.3.5.1: an outer terminating signal must always end this
@@ -362,5 +421,12 @@ for (const suite of suites) {
 // Falling through instead keeps the process alive on nothing but that
 // pending timer, which exits 1 as soon as it has hard-killed the tree.
 if (!deferredExitPending) {
+    // End of the run: Git Bash /tmp still mapping into the run's temp dir means
+    // an MSYS process the run started is alive (scripts/msys-leak-guard.mjs).
+    const end = finishSandbox();
+    if (end.leaks.length || end.mapped) {
+        failed = true;
+        console.error('\n> the test run FAILED the Git Bash leak guard\n');
+    }
     process.exit(failed || terminating ? 1 : 0);
 }

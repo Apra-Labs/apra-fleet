@@ -165,7 +165,12 @@ abort support on top of a transport.
   `custom`) and `tool_profile_tools` (the custom `kb_*` names; an unknown
   name is refused with an error naming it, and nothing is written), or with
   `apra-fleet kb profile <full|developer|custom a,b>`. It is a usability
-  control, not a security boundary. `developer` hides tools the PM skills
+  control, not a security boundary. The same `kb_setup` also takes
+  `embedding_model` (`none`, a built-in model name or a custom-model object;
+  semantic search is on by default), or use `apra-fleet kb embedding
+  [none|<name>]`; a running server switches on its next query. While the
+  model downloads or has failed, `kb_session_prime` results carry an
+  `embedding_warning` line (keyword-only meanwhile). `developer` hides tools the PM skills
   `kb-review`, `kb-reconcile` and `knowledge-agent` need; switch back with
   `apra-fleet kb profile full` and reconnect before running them.
 
@@ -252,8 +257,8 @@ before the server's own deadline has a chance to fire.
   attempt and any single retry it runs internally (e.g. a fresh-session
   retry after an SSH inactivity exception) -- a retry's own budget is capped
   to whatever remains of `max_total_s` since the dispatch started, and
-  skipped once that remainder is exhausted (`src/tools/execute-prompt.ts`,
-  apra-fleet-y8q.1). Without that server-side sharing, a retry could burn a
+  skipped once that remainder is exhausted (`src/tools/execute-prompt.ts`).
+  Without that server-side sharing, a retry could burn a
   second full budget and this client timeout would fire before the server's
   own clean retry-and-report path ever got a chance.
 
@@ -340,7 +345,7 @@ file is written without the key and the dispatch logs a WARN naming the cause.
 | `member_name` | `string?` | Friendly name of the member. |
 | `model` | `string?` | Model tier (`"cheap"`, `"standard"`, `"premium"`) or a specific model ID. |
 | `resume` | `(boolean \| string)?` | Resume the previous session if one exists, or pass a session ID string directly. At this client/transport layer, an omitted field defaults to `true` server-side. `apra-fleet-workflow`'s `FleetWorkflow.agent()` always sends this field explicitly (defaulting it to `false` for workflow-authored prompts), so workflow callers effectively opt out of this client-level default unless they ask for it. |
-| `session_id` | `string?` | Optional explicit session ID to resume (shorthand alias for `resume: "<sessionId>"`). |
+| `session_id` | `string?` | Optional explicit session ID to resume (shorthand alias for `resume: "<sessionId>"`). Use the `sessionId` of an earlier result: every launched dispatch returns it when known, also when it failed or was stopped. |
 | `fork` | `(boolean \| string)?` | Branch a NEW session seeded from an existing one instead of continuing it in place. `true` = fork from the member's stored last session. A session-id STRING = fork from exactly that session. Mutually exclusive with `resume` (any non-default value) and with `session_id`. |
 | `substitutions` | `Record<string,string>?` | Token-name -> replacement-value map. |
 | `timeout_s` | `number?` | Inactivity timeout in seconds -- always drives the stall detector's per-dispatch baseline threshold (default: 300). Per-provider, it ALSO arms the exec-level rolling timer against this dispatch's stdout/stderr channel for Codex and Copilot (no pollable transcript); Claude and AGY take that exec-channel ceiling from `max_total_s` instead; OpenCode keeps BOTH signals armed at once (exec-channel timer plus coarse log-directory-mtime polling, OR semantics), since its transcript signal is directory-level only. |
@@ -349,6 +354,10 @@ file is written without the key and the dispatch logs a WARN naming the cause.
 | `timeoutMs` | `number?` | Client-side request timeout override (ms); not sent to the server. |
 | `signal` | `AbortSignal?` | Cancels the client-side wait only; cannot cancel a job already accepted by the server. |
 
+Once a dispatch ran, the result's `structuredContent.toolErrors` (a
+`ToolErrorsReport`) lists the fleet tool calls that failed during it; see
+execute_prompt in docs/mcp-tools.md.
+
 #### `executeCommand(options: ExecuteCommandOptions)`
 
 Calls `execute_command` -- runs a shell command on a member. Same
@@ -356,7 +365,7 @@ Calls `execute_command` -- runs a shell command on a member. Same
 
 | Field | Type | Notes |
 |---|---|---|
-| `command` | `string` | (A referenced `{{secret.NAME}}` with `network_policy: deny` blocks the call when `command` or `restart_command` uses a network tool (curl, wget, ssh, scp, sftp, rsync, nc, netcat, http, fetch, Invoke-WebRequest, Invoke-RestMethod) or a git network subcommand: `push`, `pull`, `fetch`, `clone`, `ls-remote`, `remote update`, also as `git.exe`, quoted, via `&`, or after global options such as `git -C dir push`; local git such as `status`/`log`/`commit`/`diff` is allowed. `confirm` (the default) asks for approval only when `command` itself uses one of the network tools; the git-subcommand and `restart_command` checks are deny-only.) The shell command to execute. Multi-line commands and heredocs are supported; on POSIX members (linux, macos, windows Git Bash) the whole command runs inside the member work folder (or `run_from`), and a syntax error in it is reported as `eval: line N: ...` on stderr. |
+| `command` | `string` | (A referenced `{{secret.NAME}}` with `network_policy: deny` blocks the call when `command` or `restart_command` uses a network tool (curl, wget, ssh, scp, sftp, rsync, nc, netcat, http, fetch, Invoke-WebRequest, Invoke-RestMethod) or a git network subcommand: `push`, `pull`, `fetch`, `clone`, `ls-remote`, `remote update`, also as `git.exe`, quoted, via `&`, or after global options such as `git -C dir push`; local git such as `status`/`log`/`commit`/`diff` is allowed.) The shell command to execute. Multi-line commands and heredocs are supported; on POSIX members (linux, macos, windows Git Bash) the whole command runs inside the member work folder (or `run_from`), and a syntax error in it is reported as `eval: line N: ...` on stderr. |
 | `long_running` | `boolean?` | Run as a background task. Supported on linux and windows (windows launches detached via `Invoke-CimMethod Win32_Process.Create`, session 0); darwin gets an advisory warning only. |
 | `max_retries` | `number?` | Max crash retries (long-running only). |
 | `max_total_s` | `number?` | Hard wall-clock ceiling in seconds (max 2147483): the command is killed after this total time regardless of output, and the result reason is `max_total_time`. Omitted = no total limit. Refused together with `long_running`. The derived client timeout prefers it over `timeout_s`. |
@@ -421,13 +430,68 @@ http provider serves. For a named secret (`kind: "secret"`): `secretName`,
 `resolves` (`ok` / `missing` / `expired`, from metadata; an expired record is
 never deleted; `unreadable` when the credential store cannot be read or the
 value cannot be decrypted -- the line is still shown, with `lastWritten` kept
-if only the decrypt failed), `lastWritten` (the secret's `created_at`), `tokenExpiry` (the
+if only the decrypt failed; `denied` when its network policy is deny, and every KB
+call then fails), `lastWritten` (the secret's `created_at`), `tokenExpiry` (the
 `exp` of a JWT value decoded locally, else `null`), and `lastSuccessfulCall` /
 `lastRejectedCall` (this server process; `null`, shown as `never`, until the
-first call). A literal-token config (`kind: "literal"`) carries the call times
+first call). For a live secret (`kind: "live"`): `secretName`, `resolves`
+(`not run` / `refreshing` / `ok` / `failed` / `expired`, this server process, or
+`denied` when its network policy is deny),
+`lastMinted`, `tokenExpiry` (JWT `exp` decoded locally), `lastFailure` (the
+runner's reason, never the script's output), `retryAfter` (inside the retry
+backoff) and the call times. A literal-token config (`kind: "literal"`) carries the call times
 and a `hint` that the token cannot be refreshed and how to switch to
 `{{secret.NAME}}`. A sqlite config has no `credential`. The token value and
 any JWT claim other than `exp` never appear.
+
+`liveSecrets` in JSON (`FleetStatusLiveSecret[]`; compact: one `live secret NAME`
+line each; absent when there are none) lists every live secret on this host,
+whether or not the KB uses it: `name`, `script` or `path` plus `args`, `bindings`
+(`ENV_VAR={{secret.NAME}}`, placeholders only), `state` (`not run` / `refreshing`
+/ `ok` / `failed` / `expired`, this server process), `lastMinted`, `expiresAt`,
+`lastFailure` and `retryAfter`. No token or bound value ever appears. It is shown
+with no members registered too.
+
+A live secret is registered from the CLI only (`apra-fleet secret --live`).
+`executeCommand` resolves `{{secret.NAME}}` for one, minting if needed; a failed
+mint is a failed call whose text carries `E-LIVE-SECRET`, the name and the reason.
+Every `{{secret.NAME}}` refusal is an MCP error (`isError`) with `structuredContent.reason`
+`secret_refused` and a stable `code` (`E-SECRET-NOT-FOUND`, `E-SECRET-EXPIRED`,
+`E-SECRET-MEMBER-NOT-ALLOWED`, `E-SECRET-UNAVAILABLE`, `E-SECRET-POLICY-DENY`, `E-SECRET-RAW-HANDLE`, `E-LIVE-SECRET`);
+`commandFailureOf()` returns it as `{ reason, message, code }` and `FleetWorkflow.command()`
+throws a `CommandError` whose `details` carry both.
+Other `{{secret.NAME}}` fields refuse a live secret. `credentialStoreSet`,
+`credentialStoreUpdate` and `credentialStoreDelete` refuse its name, and
+`credentialStoreDelete` also refuses a secret bound to one
+(`secret '<name>' is in use by: <live secrets>`). `credentialStoreList` marks one with
+`kind: "live"`. A secret bound to a live secret stays when it expires, and
+`credentialStoreUpdate` refuses it until it has a new value. `credentialStoreSet`
+refuses a session value (`persist: false`) for a bound name. Every deny policy a command names, static or live, is checked before any live secret's script runs.
+
+`kbHealth.embedding` (`FleetStatusKbEmbedding`; compact: a `kb embedding:` or
+`semantic search` line) is the local KB semantic-search model state: `state`
+(`idle` -- loads on first use; `downloading`; `loading`; `ready`; `disabled` --
+`embedding.model` none or `APRA_FLEET_KB_EMBED=off`; `failed` -- a `WARNING:`
+line, retried on a backoff), `modelId` and `revision` (absent when disabled),
+`dims` (when ready), and for `downloading`, `failed` and `disabled` a `reason`
+and a `fix` command (`apra-fleet kb model import <folder>`, `apra-fleet kb
+embedding <name|none>`). Reading it never loads or downloads a model.
+
+#### `queryErrors(options: QueryErrorsOptions)`
+
+Calls `query_errors` -- a member's recorded tool-call errors on the server in
+the last `since_seconds` seconds; a member session reads only its own member.
+Extract the JSON with `parseToolJson()`: a `QueryErrorsResult`. Parameters,
+fields and registry bounds: `query_errors` in docs/mcp-tools.md.
+`QueryErrorsOptions`, `QueryErrorsResult`, `ErrorEntry` and `ToolErrorsReport`
+are pinned against the server by `test/client-server-typedef-parity.test.mjs`.
+
+#### `sessionRecord(options: SessionRecordOptions)`
+
+Calls `session_record` -- when a session on a member began and which tools it
+used, read from the log its CLI keeps. Extract the JSON with `parseToolJson()`:
+a `SessionRecordResult`. Parameters and tool names: `session_record` in
+docs/mcp-tools.md.
 
 #### `memberDetail(options)`
 
@@ -442,7 +506,7 @@ session (`session.id`, the current session ID or `null`), work folder
 | `format` | `"compact" \| "json"?` | Output format (default: `"compact"`). |
 | `refresh` | `boolean?` | Re-probe the member's own apra-fleet MCP now and record the new `fleetMcp` status. Without it the recorded status is returned and nothing is probed. |
 
-`fleetMcp` (`{state, reason?, version?, checkedAt, detail?, unverified?, fleetInstalledAt?, installFailure?, beads?, port?, portSource?, replacedFullInstall?, manualInstall?, sameCoreFallback?}` or `null`) is the last recorded status of the member's own apra-fleet MCP server; `fleetInstalledAt` is the ISO 8601 time this fleet's own install last succeeded on the member (absent if it never did). `installFailure` (`{reason, detail?}`) is set when a requested upgrade failed before the member was touched and the older install stayed in use (also named in `detail`; `fleetMcpFix` then carries the upgrade fix even when `available`). `fleetMcpFix` (`string` or `null`) is a one-line operator fix, present when `fleetMcp` is `unavailable` or `unverified` and `null` when the member's KB/code tools are usable; the text output prints it as a `fleetMcp fix:` line. `beads` (`{state: "missing"|"broken"|"version-mismatch", detail, fix}`) is present only when the bd CLI is not usable on a remote member (neither on its PATH nor in `<home>/.apra-fleet/bin`), or runs but is off the pinned major.minor (`version-mismatch`, `E-BD-VERSION-MISMATCH`; re-probed on every refresh); it is independent of `state`, and the text output prints it as `bd=` and `bd fix:` lines. `port` is the remote member install's port from its member-install marker (`portSource` `"marker"`, or `"default"` when the install recorded none). `replacedFullInstall` (`{previousVersion, removed, backupPath}`) is set by the probe that replaced a full install with a member install (`fleet_install` `"replace-full"`): the replaced version, what was removed or moved, and the timestamped backup directory on the member. `manualInstall` (`string`) is set when a requested apra-fleet install/upgrade on the member did not happen (any install reason, e.g. `no-matching-release`): the OS-correct manual steps (anonymous release download URL, SHA-256 check against the release SHA256SUMS, member-mode install, then `update_member`). `sameCoreFallback` (`{tag, wantedBuild, why}`) is set when no release carries the exact orchestrator build and the member had no apra-fleet or an older core, so the signed stable release of the same core was installed instead (a NOTICE in the register/update result); never across cores.
+`modelTiers` (object or `null`) is the member's `model_tiers` as declared -- the tiers it serves; `null` = every tier (also on each `listMembers` json member). `fleetMcp` (`{state, reason?, version?, checkedAt, detail?, unverified?, fleetInstalledAt?, installFailure?, beads?, port?, portSource?, replacedFullInstall?, manualInstall?, sameCoreFallback?}` or `null`) is the last recorded status of the member's own apra-fleet MCP server; `fleetInstalledAt` is the ISO 8601 time this fleet's own install last succeeded on the member (absent if it never did). `installFailure` (`{reason, detail?}`) is set when a requested upgrade failed before the member was touched and the older install stayed in use (also named in `detail`; `fleetMcpFix` then carries the upgrade fix even when `available`). `fleetMcpFix` (`string` or `null`) is a one-line operator fix, present when `fleetMcp` is `unavailable` or `unverified` and `null` when the member's KB/code tools are usable; the text output prints it as a `fleetMcp fix:` line. `beads` (`{state: "missing"|"broken"|"version-mismatch", detail, fix}`) is present only when the bd CLI is not usable on a remote member (neither on its PATH nor in `<home>/.apra-fleet/bin`), or runs but is off the pinned major.minor (`version-mismatch`, `E-BD-VERSION-MISMATCH`; re-probed on every refresh); it is independent of `state`, and the text output prints it as `bd=` and `bd fix:` lines. `port` is the remote member install's port from its member-install marker (`portSource` `"marker"`, or `"default"` when the install recorded none). `replacedFullInstall` (`{previousVersion, removed, backupPath}`) is set by the probe that replaced a full install with a member install (`fleet_install` `"replace-full"`): the replaced version, what was removed or moved, and the timestamped backup directory on the member. `manualInstall` (`string`) is set when a requested apra-fleet install/upgrade on the member did not happen (any install reason, e.g. `no-matching-release`): the OS-correct manual steps (anonymous release download URL, SHA-256 check against the release SHA256SUMS, member-mode install, then `update_member`). `sameCoreFallback` (`{tag, wantedBuild, why}`) is set when no release carries the exact orchestrator build and the member had no apra-fleet or an older core, so the signed stable release of the same core was installed instead (a NOTICE in the register/update result); never across cores.
 
 `llm_cli.auth` is the same credential label `list_members` reports as
 `llm_auth` (`none`, or `+`-joined `api-key` / `oauth-token` / `oauth-login`, in
@@ -512,7 +576,7 @@ Calls `register_member` -- adds a machine to the fleet.
 | `auth_type` | `"password" \| "key"?` | SSH authentication method. |
 | `password` | `string?` | SSH password. Omit for out-of-band entry via terminal prompt. Supports secret variable tokens. |
 | `key_path` | `string?` | Path to SSH private key file. |
-| `git_access` | `"read" \| "push" \| "admin" \| "issues" \| "full"?` | Git access level for this member. |
+| `git_access` | `"read" \| "push" \| "admin" \| "issues" \| "security" \| "full"?` | Git access level for this member. |
 | `git_repos` | `string[]?` | Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"]). |
 | `vcs_provider` | `"github" \| "bitbucket" \| "azure-devops" \| "none"?` | VCS provider this member pushes to / opens PRs against. Omit to auto-detect from the member's git `origin` remote (registration warns loudly if detection fails); `"none"` declares the member deliberately has no VCS provider. |
 | `cloud_provider` | `"aws"?` | Cloud provider name (e.g. "aws"). When set, `cloud_instance_id` and `key_path` are required. |
@@ -525,7 +589,7 @@ Calls `register_member` -- adds a machine to the fleet.
 | `model_cheap` | `string?` | Custom cheap model choice from configured curated list. |
 | `model_standard` | `string?` | Custom standard model choice from configured curated list. |
 | `model_premium` | `string?` | Custom premium model choice from configured curated list. |
-| `model_tiers` | `{cheap?: string, standard?: string, premium?: string}?` | Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). A single model fills all tiers. |
+| `model_tiers` | `{cheap?: string, standard?: string, premium?: string}?` | Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). The tiers you list are the tiers this member serves (fleet-sprint routes by them); a one-entry map serves only that tier. Other tiers resolve to the nearest served one (round down first, then up). For a partial map the result text adds a `Serves: <tiers>` line. |
 | `unattended` | `"false" \| "auto" \| "dangerous" \| false?` | Permission mode for unattended execution. Omit or pass `false` for interactive (default); `"auto"` for auto-approve safe operations; `"dangerous"` to skip all permission checks. |
 | `category` | `string?` | Optional group label (max 64 chars). Used to group members in fleet status output. |
 | `tags` | `string[]?` | Optional list of free-form labels (max 10 tags, each max 64 chars). Used for filtering and grouping. |
@@ -539,7 +603,7 @@ Calls `register_member` -- adds a machine to the fleet.
 
 Calls `update_member` -- changes a member's settings. Every field is optional
 and means "new value for this field". Unknown input keys are rejected with an
-error naming the key (the member is not updated) -- they are no longer silently dropped. Identifies the target member via
+error naming the key (the member is not updated). Identifies the target member via
 `member_id` or `member_name`.
 
 | Field | Type | Notes |
@@ -556,7 +620,7 @@ error naming the key (the member is not updated) -- they are no longer silently 
 | `password` | `string?` | New SSH password. Omit for out-of-band entry via terminal prompt. Supports secret variable tokens. |
 | `rotate_password` | `boolean?` | Trigger secure out-of-band password re-entry for a member already using password auth. Ignored if `auth_type` is not password. |
 | `key_path` | `string?` | New SSH private key path. Used for both regular SSH connections and cloud instance lifecycle. |
-| `git_access` | `"read" \| "push" \| "admin" \| "issues" \| "full"?` | Git access level for this member. |
+| `git_access` | `"read" \| "push" \| "admin" \| "issues" \| "security" \| "full"?` | Git access level for this member. |
 | `git_repos` | `string[]?` | Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"]). |
 | `icon` | `string?` | Override the auto-assigned emoji icon. Use named aliases (blue-circle, green-square, red-circle, etc.) or pass raw emoji. |
 | `cloud_region` | `string?` | New AWS region for the cloud instance. |
@@ -567,7 +631,7 @@ error naming the key (the member is not updated) -- they are no longer silently 
 | `model_cheap` | `string?` | Change custom cheap model. |
 | `model_standard` | `string?` | Change custom standard model. |
 | `model_premium` | `string?` | Change custom premium model. |
-| `model_tiers` | `{cheap?: string, standard?: string, premium?: string}?` | Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). A single model fills all tiers. |
+| `model_tiers` | `{cheap?: string, standard?: string, premium?: string}?` | Per-member model tier map with free-form model IDs (e.g. "ollama/qwen3-coder:30b"). The tiers you list are the tiers this member serves (fleet-sprint routes by them); a one-entry map serves only that tier. Other tiers resolve to the nearest served one (round down first, then up). For a partial map the result text adds a `Serves: <tiers>` line. |
 | `unattended` | `"false" \| "auto" \| "dangerous" \| false?` | Permission mode for unattended execution. Pass `false` to reset to interactive (default); `"auto"` for auto-approve safe operations; `"dangerous"` to skip all permission checks. |
 | `category` | `string?` | Group label for this member. Pass empty string to clear. |
 | `tags` | `string[]?` | Free-form labels for this member (max 10 tags, each max 64 chars). Empty array clears all tags; non-empty array replaces existing tags. |
@@ -600,6 +664,24 @@ Calls `provision_llm_auth` -- puts LLM auth on a member. Options:
 local OAuth session to the member instead. `api_key` supports a
 `{{secret.NAME}}` token, resolved from the credential store server-side.
 
+#### `provisionKbAuth(options: ProvisionKbAuthOptions)`
+
+Calls `provision_kb_auth` -- gives a member the KB token from a secret on the
+orchestrator. Options: `member_id?`, `member_name?`, `secret` (the secret NAME,
+static or live), `remote` (the KB URL as the member reaches it), `reason?`
+(`"rejected"` after the KB server refused the token, so a live secret mints a new
+one first) and `keep_member_kb?` (never rewire a remote member KB set up for
+another remote or its local store; such a member is refused) and
+`overwrite_member_secret?` (replace a member secret of this name that a provision
+push did not store; without it such a member is refused as member-secret-exists). A remote member gets the token as a static secret with its expiry, its
+KB pointed at it and one KB call to check it; a local member gets nothing pushed,
+and the orchestrator's shared KB config must already name this remote and secret.
+`structuredContent` is `{ok, member, kind, secret, expiresAt, secretKind, refreshAt, verification, memberChange}`; a
+refusal is an error result whose `structuredContent.reason` names it
+(`ProvisionKbAuthStructured` lists them). No field carries the token. The steps
+and failure reasons are in the
+[KB guide](../../../docs/knowledge-layer.md#remote-members-provision_kb_auth).
+
 #### `provisionVcsAuth(options: ProvisionVcsAuthOptions)`
 
 Calls `provision_vcs_auth` -- configures git-host auth (GitHub App token or
@@ -612,7 +694,8 @@ applies to GitHub App mode only and decides which of these the token may do:
 - `push+pr` (write: contents, pull_requests, workflows, actions; read: metadata): clone, push, create pull requests, dispatch workflows and re-run CI jobs.
 - `admin` (write: contents, administration, actions, workflows; read: metadata): clone, push, change repository settings, dispatch workflows and re-run CI jobs; cannot create pull requests.
 - `issues` (write: issues, pull_requests, discussions; read: metadata): manage issues and discussions and create pull requests from existing branches; cannot clone private code, push or dispatch workflows.
-- `full` (write: contents, administration, issues, pull_requests, actions, discussions, workflows; read: metadata): all of the above.
+- `security` (write: vulnerability_alerts, security_events; read: metadata): read and update Dependabot and code scanning alerts; cannot clone private code or push.
+- `full` (write: contents, administration, issues, pull_requests, actions, discussions, workflows, vulnerability_alerts, security_events; read: metadata): all of the above.
 
 `provider`
 (`"github" | "bitbucket" | "azure-devops"`) is required; the rest are
@@ -626,7 +709,9 @@ non-secret fields (Bitbucket `workspace`, Azure DevOps `org_url`) are
 validated before any out-of-band prompt; a missing one returns reason
 `credential_assembly_failed` naming the field. With `non_interactive: true`
 a missing secret field is never prompted for: the call returns `ok: false`,
-reason `credential_missing`, and `structuredContent.message` names the field. `pat_expires_at` must be parseable by `Date.parse` -- the server
+reason `credential_missing`, and `structuredContent.message` names the field. Reason `app_not_configured`
+means that `github-app` mode was asked for and the server has no GitHub App;
+the member's existing credential is left as it was. `pat_expires_at` must be parseable by `Date.parse` -- the server
 rejects an unparseable value rather than storing it, because a `NaN` expiry
 silences the near-expiry warning and makes the credential-cleanup timer
 fall back to its default.
@@ -679,15 +764,28 @@ invalidate, feedback, promote or demote with another 5xx: whether it took
 effect is unknown, so it is neither retried nor queued; a read never raises
 it).
 
-`E-KB-HTTP-AUTH` is thrown by `kb_capture`, `kb_invalidate`,
-`kb_query`, `kb_context`, `kb_session_prime`, `kb_list` and `kb_promote` when the remote (HTTP) KB
-token is not accepted. For a token from a named fleet secret (`kb_setup` token
-`{{secret.NAME}}`): the secret is missing, expired, or still rejected (HTTP 401)
-after one re-read and retry; fix: `apra-fleet secret --set NAME --persist -y`
--- the next call uses it, no restart. For a literal token stored in the KB
-config: the server answered HTTP 401 (reason `rejected`, no retry); fix: run
-`kb_setup` again with a token the server accepts. The message names the secret
-(if any) and the reason, never the value. Nothing is queued.
+`E-KB-HTTP-AUTH` is thrown by `kb_capture`, `kb_invalidate`, `kb_feedback`,
+`kb_query`, `kb_context`, `kb_session_prime`, `kb_list`, `kb_promote`, `kb_demote`
+and `kb_capabilities` when the remote (HTTP) KB token is not accepted. For a
+token from a named fleet secret (`kb_setup` token `{{secret.NAME}}`): the
+secret is missing, expired, or still rejected (HTTP 401) after one re-read and
+retry. Fix: `apra-fleet secret --set NAME` -- the next call uses it, no
+restart. On a remote member's own install the secret is renewed from the
+orchestrator with `provisionKbAuth`, and the message says so. For a literal
+token stored in the KB config: the server answered HTTP 401 (reason `rejected`,
+no retry); fix: run `kb_setup` again with a token the server accepts. The
+message names the secret (if any) and the reason, never the value. Nothing is
+queued. When NAME is a live secret (`apra-fleet secret --live NAME ...`), the
+code is also raised (reason `live-secret-failed`) when its script fails or is
+inside its retry backoff, and (reason `rejected`) when the server still answers
+401 after one fresh mint; fix the script's environment on the server host (for
+a CLI login, log in again as the user the fleet server runs as), or register it
+again, which also clears the backoff. The secret's own
+policy applies on every KB call, before any request or script run: reason
+`policy-deny` when its network policy is deny, reason `member-not-allowed` when
+`allowedMembers` does not name the calling member session. An operator changes the
+policy with `apra-fleet secret --update NAME --allow` or `--members <list>`.
+`kb_setup` refuses a secret whose policy is deny.
 
 `kb_import` in a member session without the kb_maintainer grant fails with
 `E-KB-MAINTAINER-REQUIRED` and imports nothing when: it names an explicit
@@ -826,12 +924,27 @@ absent; an id the file ends up tombstoning loses its entry, and one already
 tombstoned is listed in `removed` with reason `tombstoned`) and `committed` may
 be true.
 
+#### `repo_folder` (kbQuery, kbCapabilities, codeReindex, codeStatus)
+
+Optional string on `kbQuery`, `kbCapabilities`, `codeReindex` and `codeStatus` (and on the
+other `kb_*` and `code_*` tools it is accepted on server-side: `kb_context`, `kb_session_prime`,
+`kb_capture`, `kb_feedback` and the other seven `code_*` tools). The folder of the repository the
+call is about, absolute or relative to the folder the client opened; needed when the session was
+opened in a folder that holds several repositories. All other paths in the call are relative to
+that repository. A folder outside every opened folder fails with `E-REPO-FOLDER-INVALID`; a member
+session, a client that offers no MCP roots, or a `kb_*` tool that does not take it fails with
+`E-REPO-FOLDER-UNSUPPORTED`. This package's own connect helpers declare no MCP roots, so on their
+connection `repo_folder` always fails with `E-REPO-FOLDER-UNSUPPORTED`: to use it, connect with an MCP
+client that declares the `roots` capability and answers `roots/list`. A successful call that used it also returns a text item
+`Repository: <host/path> (<folder>)`. Pass the same `repo_folder` on `codeReindex()` and the
+following `codeStatus()`.
+
 #### `kbQuery(options: KbQueryOptions)`
 
 Calls `kb_query` -- the two-level knowledge bank search. Options (`KbQueryOptions`,
 one field per `kb_query` request field): `query`, `type`, `tag`, `limit`,
 `include_stale`, `files`, `symbols`, `flagged_only`, `expand_related`,
-`confidence`, `exclude_disputed`, `own_scope`. At least one of `query`, `files`,
+`confidence`, `exclude_disputed`, `own_scope`, `repo_folder`. At least one of `query`, `files`,
 `symbols`, `tag` or `flagged_only` is required (`E-QUERY-NO-SELECTOR`).
 
 Look up by file with `files` (repo-relative paths; a directory matches the
@@ -865,13 +978,15 @@ so a following `kbBibleCommit` admits it; otherwise nothing changes
 (`rebased: false`). A member session is served `kb_promote` only with the
 kb_maintainer grant. Over a remote (http) KB a server whose reply carries no
 `basis_stamped` leaves the basis as it was, stated in `basis_stamp_unsupported`.
+Such a server may also accept the promote but defer the tier change: `deferred`
+is then true, with an optional `deferred_reason`, and the confidence is unchanged.
 Like `kbExport` / `kbBibleCommit`, the removed scope keys (`repo_path`, `repo`,
 `repo_remote_url`) are refused client-side with `E-SCOPE-KEY-REMOVED` before
 anything is sent.
 
 Result JSON (`KbPromoteResult`): `{id, previous_confidence, new_confidence,
 basis_stamped?, rebased?, previous_basis_files_changed?, unstamped_files?,
-basis_stamp_unsupported?}`.
+basis_stamp_unsupported?, deferred?, deferred_reason?}`.
 
 #### `kbDemote(options: KbDemoteOptions)`
 
@@ -898,19 +1013,24 @@ committed in its checkout (a call from such a member session records nothing).
 #### `kbCapabilities(options?: KbCapabilitiesOptions)`
 
 Calls `kb_capabilities` -- reports what the calling session's project KB
-serves. Takes no fields; the removed scope keys (`repo_path`, `repo`,
+serves. Takes the optional `repo_folder` (below); the removed scope keys (`repo_path`, `repo`,
 `repo_remote_url`) are refused client-side with `E-SCOPE-KEY-REMOVED` before
 anything is sent. Read-only.
 
 Result JSON (`KbCapabilitiesResult`): `{contract: string, routes: string[],
-branch_aware: boolean, query_filters?: string[]}`, the shape of the KB server's
+branch_aware: boolean, query_filters?: string[], semantic?: boolean}`, the shape of the KB server's
 `GET /api/kb/capabilities` body. Over an http KB provider it is the server's
 body passed through as sent (unknown route names and extra fields kept; a
-`query_filters` that is not an array of strings is dropped); a
+`query_filters` that is not an array of strings, or a `semantic` that is not a
+boolean, is dropped); a
 server that does not serve the route yields the default set (`capture`,
 `query`, `promote`, `context`, `prime`, `invalidate`, `feedback`, `list` --
-no `demote` or `withdraw`). Over a local SQLite KB it is the set the sample
-kb-server answers. Both answers also carry fleet's own
+no `demote` or `withdraw`, `semantic` false). Over a local SQLite KB it is the
+same answer the sample kb-server gives, with `semantic: true` (hybrid keyword plus
+embedding recall) while embedding is on in the fleet server and `false` when it
+is off (`APRA_FLEET_KB_EMBED=off` or `embedding.model` `none`); whether the
+model is ready right now is reported by `fleet_status`. A server without `semantic` answers `kb_query` keyword-only:
+the client sends the same request either way. Both answers also carry fleet's own
 `fleet_build: {version: string, bible_rules: number}` -- the build of the
 fleet server answering (not of the KB server) and the revision of the bible
 format and `kb_bible_commit` rules it implements; a caller about to run
@@ -925,9 +1045,20 @@ both `base-dev.json` and `base-reviewer.json`) are checked by most recent
 installation date, then by the remaining supported providers in deterministic
 order. Options: `member_id?`, `member_name?`, `role?`
 (`"doer" | "reviewer"`), `tags?`, `project_folder?`, `grant?`,
-`grant_reason?`, `dry_run?`. `dry_run: true` returns the composed allow list
-(role/tags + detected stacks, + the ledger when `project_folder` is given) as
-JSON text `{"dry_run":true,"mode","stacks","allow"}` and writes nothing.
+`grant_reason?`, `stacks?`, `reset?`, `dry_run?`. `dry_run: true` returns the
+composed allow list (role/tags + detected and declared stacks + the ledger) as
+JSON text `{"dry_run":true,"mode","stacks","allow","current_allow"}` and
+writes nothing; `current_allow` is a claude member's delivered allow list, or
+`null` (file missing or unparseable, or another provider).
+A proactive compose under the same role keeps the member's existing allow
+rules (a `Kept N existing rules ...` line); `reset: true`, or a role or tag
+change, replaces them with the composed list plus ledger grants (a
+`Removed N rules (...)` line). Without `project_folder` the ledger is the
+member's default one in the server's data directory, so every grant persists.
+`stacks` declares stacks detection misses (also read from a checked-in
+`.fleet/stacks.json`); stacks are detected in the work folder and one folder
+down. An unknown stack, an unparseable `.fleet/stacks.json` or a declared
+stack whose main tool is missing on the member returns a `[FAIL]` line.
 For a claude member, `grant` mode merges the grants into the existing
 `.claude/settings.local.json` allow list; when that file is missing/empty,
 not valid JSON, or has no `permissions.allow` list, the base role profile
@@ -976,7 +1107,7 @@ otherwise-successful result carries a `Member MCP config NOT edited: <file> is
 clears such a recorded fleetMcp status (`fleetMcp: cleared the stale
 unavailable status (<reason>)` line). Existing `deny` rules are merged by
 union -- a user-authored deny rule is never dropped; only fleet-derived
-`apra-fleet` deny rules compose no longer derives are retired.
+`apra-fleet` deny rules compose does not derive are removed.
 
 #### `setupSshKey(options: SetupSshKeyOptions)`
 
@@ -1018,18 +1149,21 @@ and `attachments` (`{ filename, content, contentType? }[]`, base64 content).
 
 The fleet credential store. `credentialStoreSet({ name, prompt, persist?,
 network_policy?, members?, ttl_seconds? })` collects a secret from the user
-out-of-band and stores it -- the value never passes through the caller.
+out-of-band and stores it -- the value never passes through the caller. For
+defaults, re-setting and `network_policy`, see
+[Storing and re-setting a secret](../../../docs/secret-variables.md#storing-and-re-setting-a-secret).
 `credentialStoreList()` takes no arguments and returns names and metadata
 only, never values (a JSON array of `{ name, scope, ... }` entries; extract
-it with `parseToolJson()`). `credentialStoreDelete({ name })` removes one.
+it with `parseToolJson()`). `unavailable` (a text) says why an entry cannot be
+used now. `credentialStoreDelete({ name })` removes one.
 `credentialStoreUpdate({ name, members?, ttl_seconds?, network_policy? })`
 changes metadata without re-entering the secret.
 
-#### `codeReindex()` / `codeStatus()`
+#### `codeReindex(options?)` / `codeStatus(options?)`
 
 Calls `code_reindex` / `code_status` -- index maintenance for the calling
 session's own repo (a member session's registered work folder, otherwise
-the first MCP client root (roots/list) inside a git repository with an origin remote, or the server working folder when the client offers no roots; neither takes arguments). `codeReindex()` starts a
+the first MCP client root (roots/list) inside a git repository with an origin remote, or the server working folder when the client offers no roots; each takes an optional options object, with `repo_folder` only, and still works with no argument). `codeReindex()` starts a
 detached `gitnexus analyze`, captures its output to
 `<data>/code-index/<slug>/analyze.log`, and returns after the first tick; its
 `outcome` is `started`, `up-to-date`, `starting`, `already-running` or
@@ -1175,8 +1309,7 @@ Resolution order:
    compared again (`AUTOSTART_VERSION_SKEW` on a mismatch; that server stays up, so the
    error says to `apra-fleet stop` it before `apra-fleet install`). Other codes: `AUTOSTART_TIMEOUT`,
    `AUTOSTART_NO_BINARY`, `SERVER_UNRESPONSIVE`. An unresponsive server gets
-   the actionable error and no start. This replaces the old private stdio
-   self-spawn fallback; stdio is now only the explicit
+   the actionable error and no start. stdio is used only through the explicit
    `APRA_FLEET_TRANSPORT=stdio` / `APRA_FLEET_SERVER_CMD`/`_BIN` path
    (`resolveFleetServerCommand()`'s four tiers: CMD string, BIN via `PATH`,
    bundled sibling `index.js`, dev `../../../dist/index.js`).
@@ -1264,7 +1397,7 @@ HTTP headers or child-process spawn options).
   an `execute_prompt`/`execute_command`; the server does the same when it
   evicts a session abandoned mid-call.
 - `isNeverDeliveredError(err)` -- the predicate behind that retry rule.
-  `StreamableHttpTransport` send errors now carry `.status`.
+  `StreamableHttpTransport` send errors carry `.status`.
 
 ## `src/client/factory.mjs`
 

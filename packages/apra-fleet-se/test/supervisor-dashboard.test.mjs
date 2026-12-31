@@ -586,21 +586,25 @@ describe('dashboard -- createDashboard', () => {
 
     test('rows are pulled concurrently: N hung children cost one timeout, not N', async () => {
         const entries = ['a', 'b', 'c', 'd'].map((id) => ({ sprintId: id, members: [], issueRoots: [], childPid: 1 }));
+        let open = 0;
+        let mostOpen = 0;
         const dashboard = createDashboard({
             ledger: fakeLedger(entries),
             watchdog: { classifySprint: async () => ({ status: WATCHDOG_STATUS.RUNNING_HEALTHY }) },
             listAllBeads: async () => [],
             resolvePort: () => 4242,
-            fetchSummary: () => new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 300)),
+            fetchSummary: () => new Promise((_, reject) => {
+                mostOpen = Math.max(mostOpen, ++open);
+                setTimeout(() => { open -= 1; reject(new Error('timeout')); }, 300);
+            }),
             driftCheck: async () => null,
             logger: { log() {}, error() {} },
         });
-        const started = Date.now();
         const views = await dashboard.buildSprintViews();
-        const elapsed = Date.now() - started;
         assert.equal(views.length, 4);
         assert.ok(views.every((v) => v.progress.state === 'unavailable'));
-        assert.ok(elapsed < 1000, `4 x 300ms pulls must overlap, took ${elapsed}ms`);
+        // Counted, not timed: a busy machine can take any time.
+        assert.equal(mostOpen, 4, 'all 4 pulls are open at the same time');
     });
 
     test('renders an "as of AGE" label from extensions.beads.computed_at', () => {
@@ -1125,6 +1129,8 @@ describe('dashboard -- buildStatePayload', () => {
         assert.equal(payload.runningCount, 1);
         assert.deepEqual(payload.sprints, [{
             sprintId: 'sprint-1',
+            // No name on the view (a sprint launched before names existed).
+            name: null,
             branch: 'feat/x',
             goal: 'P1',
             status: WATCHDOG_STATUS.RUNNING_HEALTHY,

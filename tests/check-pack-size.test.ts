@@ -330,6 +330,7 @@ describe('tarball and --dir modes (apra-fleet-kc3e.2)', () => {
     }
   });
 
+  // Explicit timeout: 1.9 s serially, 3.8 s in parallel on the 4-core macOS Intel CI runner.
   it('--dir measures the given package dir instead of the cwd', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cps-dir-'));
     try {
@@ -347,5 +348,5 @@ describe('tarball and --dir modes (apra-fleet-kc3e.2)', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 });

@@ -13,11 +13,12 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { NODE_MODULES_DIR, SCHEMAS_DIR, WORKFLOWS_DIR } from './config.js';
+import { removeRetiredPrWorkflow } from './retired-pr-reviewer.js';
+import { NODE_MODULES_DIR, SCHEMAS_DIR, WORKFLOWS_DIR, GATEWAY_DIR } from './config.js';
 
 /** Recognized built-in workflow names installed by `apra-fleet install` and
  *  eligible for workflow.ts's self-heal extraction. */
-export const BUILTIN_WORKFLOW_NAMES = ['fleet-sprint', 'hello-world'];
+export const BUILTIN_WORKFLOW_NAMES = ['fleet-sprint', 'hello-world', 'apra-pr-reviewer'];
 
 export interface WorkflowSubsystemManifest {
   workflowRuntime?: Record<string, string>;
@@ -153,7 +154,7 @@ export function extractWorkflowSubsystemAssets(opts: ExtractWorkflowSubsystemAss
 
   if (!includeBuiltins) return;
 
-  // (3) ~/.apra-fleet/workflows/{fleet-sprint,hello-world} -- clear+extract ONLY the
+  // (3) ~/.apra-fleet/workflows/{fleet-sprint,hello-world,apra-pr-reviewer} -- clear+extract ONLY the
   // named built-in subdirectory; the workflows/ root (and any sibling
   // user-authored workflow directories) is never cleared.
   for (const name of builtinNames) {
@@ -171,6 +172,8 @@ export function extractWorkflowSubsystemAssets(opts: ExtractWorkflowSubsystemAss
     extractPackageTree(path.join(WORKFLOWS_DIR, name), files, `workflows/${name}`, extractAssetBuffer, warn);
   }
 
+  removeRetiredPrWorkflow(WORKFLOWS_DIR); // before .installed.json below stops listing it
+
   // .installed.json -- records which subdirectories are built-in (vs. user-authored)
   // and the installing/self-healing binary's version, consumed by workflow.ts
   // (--list, R10 skew warning).
@@ -180,3 +183,45 @@ export function extractWorkflowSubsystemAssets(opts: ExtractWorkflowSubsystemAss
     JSON.stringify({ version, builtin: builtinNames }, null, 2) + '\n'
   );
 }
+
+export interface ExtractGatewayAssetsOptions {
+  manifest: { gatewayPackage?: Record<string, string> };
+  /** Reads one asset (SEA asset key, or a dev-mode disk-relative path) into a Buffer. */
+  extractAssetBuffer: (key: string) => Buffer;
+  /** Destination (default GATEWAY_DIR, ~/.apra-fleet/gateway); tests pass a temp dir. */
+  destDir?: string;
+  warn?: (msg: string) => void;
+}
+
+/**
+ * Extracts the fleet-gateway package to ~/.apra-fleet/gateway (its own directory, NOT under
+ * workflows/: every workflows/ subdirectory is listed as a runnable workflow). The directory is
+ * replaced wholesale via extractPackageTree; the operator's own files live in the gateway home
+ * (GATEWAY_HOME_DIR), never here. Its runtime dependency (ws) comes from the shared
+ * ~/.apra-fleet/node_modules written by extractWorkflowSubsystemAssets. Returns false (with a
+ * warning) when this build has no gateway assets.
+ */
+export function extractGatewayAssets(opts: ExtractGatewayAssetsOptions): boolean {
+  const warn = opts.warn ?? ((m: string) => console.warn(m));
+  const files = opts.manifest.gatewayPackage;
+  if (!files || Object.keys(files).length === 0) {
+    warn('  [!] This build has no fleet-gateway assets -- skipping the gateway install.');
+    return false;
+  }
+  const dest = opts.destDir ?? GATEWAY_DIR;
+  extractPackageTree(dest, files, 'gateway', opts.extractAssetBuffer, warn);
+  // Assets carry no file mode: restore the execute bit on the deploy scripts and the CLI so the
+  // documented "$KIT/01-infra.sh" style commands run on Linux and macOS.
+  if (process.platform !== 'win32') {
+    for (const rel of Object.keys(files)) {
+      if (!GATEWAY_EXECUTABLE_RE.test(rel)) continue;
+      try { fs.chmodSync(path.join(dest, ...rel.split('/')), 0o755); } catch (err) {
+        warn(`  [!] could not make ${rel} executable: ${(err as Error).message}`);
+      }
+    }
+  }
+  return true;
+}
+
+/** Gateway files installed with the execute bit (POSIX): the deploy scripts and the CLI entry. */
+export const GATEWAY_EXECUTABLE_RE = /^(deploy\/azure\/[^/]+\.sh|bin\/[^/]+\.mjs)$/;

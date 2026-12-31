@@ -26,7 +26,11 @@ wrapped in the same minimal text-content envelope, current fields only:
 ToolTextResponse = { content: [ { type: "text", text: string } ] }
 ```
 
-- `content` is always a single-element array; `text` is the JSON-stringified
+- `content` is a single-element array, with one exception: a successful call of
+  one of the 15 tools that take `repo_folder` (six `kb_*`, nine `code_*`) that
+  passed `repo_folder` carries exactly one more text item after the result,
+  `Repository: <host/path> (<folder>)` (only the folder when the repository has
+  no origin or a non-network one). `content[0].text` is the JSON-stringified
   handler payload -- so every response is JSON-parseable in practice even
   though no tool declares a response zod schema (`INVENTORY.md` section 3).
 - No tool in this surface returns `structuredContent` on a SUCCESS result;
@@ -44,8 +48,8 @@ ToolTextResponse = { content: [ { type: "text", text: string } ] }
   `structuredContent` -- because the schema documents `wrapTool`'s general
   contract, not the subset these 23 handlers happen to reach. The narrower
   claims above are REACHABILITY findings about this surface: all 23 handlers
-  return a bare `string`, so `wrapTool` emits exactly one text item and never
-  populates `structuredContent`. A consumer MUST validate against the schema,
+  return a bare `string`, so `wrapTool` emits exactly one text item (two when
+  `repo_folder` was used, see above) and never populates `structuredContent`. A consumer MUST validate against the schema,
   which accepts everything `wrapTool` can emit; a consumer that hard-codes the
   single-element shape from this prose alone would be stricter than the
   contract and would break if a handler later returned
@@ -106,7 +110,7 @@ server's response as is; while the server is unreachable the tool fails with
 `capabilitiesBody` (X-12) backs the read-only `kb_capabilities` tool: what the
 calling session's project KB serves, in the shape of the
 `GET /api/kb/capabilities` body `{contract, routes, branch_aware,
-query_filters?}` (section 2.9.1). It takes no argument besides the removed
+query_filters?, semantic?}` (section 2.9.1). It takes no argument besides the removed
 scope keys (refused with `E-SCOPE-KEY-REMOVED` like every `kb_*` tool), never
 mutates anything and never bumps `use_count`.
 
@@ -115,19 +119,23 @@ mutates anything and never bumps `use_count`.
   and returns the server's body UNCHANGED (plus `fleet_build`, below): route names fleet does not call
   and extra fields are kept, unlike the normalized view fleet keeps for route
   gating. The one exception: a `query_filters` that is not an array of
-  strings is dropped (the server honours no filter, section 2.9.1), so the
-  answer never claims a filter the server did not validly list. A server without the route (404 or 501, or a body with none of
+  strings is dropped (the server honours no filter, section 2.9.1), and so is
+  a `semantic` that is not a boolean (read as false), so the
+  answer never claims a filter or capability the server did not validly list. A server without the route (404 or 501, or a body with none of
   `contract`/`routes`/`branch_aware`) yields the default set of section 2.9.1
   (every route except `demote` and `withdraw`, `branch_aware` false, no
-  `query_filters`). Errors map exactly as the capabilities read does: a body
+  `query_filters`, `semantic` false). Errors map exactly as the capabilities read does: a body
   carrying some but not all of the fields, well typed, is
   `E-KB-HTTP-UNSUPPORTED`; a 5xx or 429 is `E-KB-HTTP-UNREACHABLE`; a 401
   (`E-KB-HTTP-AUTH`) and a 409 `PROJECT_MISMATCH`
   (`E-KB-HTTP-PROJECT-MISMATCH`) pass through as on any route.
 - Under a SQLite KB it answers from the local implementation:
   `contract` `"v1"`, every route (`demote` and `withdraw` included),
-  `branch_aware` false, `query_filters` `["files", "symbols"]` -- the same
-  value fleet's `kb-server` answers on `GET /api/kb/capabilities`.
+  `branch_aware` false, `query_filters` `["files", "symbols"]`, `semantic`
+  true while embedding is on in the answering fleet server and false when it
+  is off (`APRA_FLEET_KB_EMBED=off`, or the embedding model set to `none`) --
+  the same value fleet's `kb-server` answers on `GET /api/kb/capabilities`,
+  decided by one shared rule.
 - It is served to every member session (the base member allowlist, no
   kb_maintainer grant needed, section 2.5a) and to FULL sessions subject to
   the install-wide KB tool profile (`full` and a `custom` list naming it serve
@@ -167,8 +175,18 @@ the indexed commit.
 
 ### 2.4 Every kb_* call is scoped to the calling session (KB constraint)
 
-No `kb_*` tool takes a repo/scope argument. The KB a call reads/writes is the
-calling session's own: a member session resolves its registered work folder.
+The KB a call reads/writes is the calling session's own, unless the call names a
+repository with `repo_folder`. Six `kb_*` tools (`kb_query`, `kb_context`,
+`kb_session_prime`, `kb_capture`, `kb_feedback`, `kb_capabilities`) and the nine
+`code_*` tools take that optional input; there is no other repo/scope argument.
+Its value is absolute, or relative to a folder the client opened (its MCP
+roots). It MUST lie inside one of those folders, compared again on real paths,
+and stands for the top level of the git repository it is in; otherwise the call
+is refused with `E-REPO-FOLDER-INVALID`. A member session, a client that offers
+no usable roots, and each of the other 13 `kb_*` tools are refused with
+`E-REPO-FOLDER-UNSUPPORTED`.
+
+Without `repo_folder`, a member session resolves its registered work folder.
 Any other (FULL) session resolves from the MCP client's roots (`roots/list`):
 the first offered root inside a git repository with an origin remote wins, and
 stands for that repository's top level. The fleet server's working folder is
@@ -271,7 +289,7 @@ on the host, the basis is left as is (`basis_stamped: false`). Under the http
 provider the server's `basis_stamped`/`rebased`/`previous_basis_files_changed`/
 `unstamped_files` are passed through; a reply with no `basis_stamped` adds
 `basis_stamp_unsupported`, an `E-KB-HTTP-UNSUPPORTED` message stating the basis
-was not re-based. `kb_invalidate` takes exactly one of `files` or `ids`; `ids` discards
+was not re-based. Under the http provider an optional `deferred: true` (with an optional `deferred_reason`) on the server's reply, with `previous_confidence` equal to `new_confidence`, means the server accepted the promote but deferred the tier change; both fields are passed through to the tool result and a reply without `deferred` is unchanged. A `deferred` on a reply whose two confidences differ is ignored. The entry keeps its tier meanwhile, so a later sprint may promote it again: a server that defers must treat that as the same request (the same deferred reply, no second audit note or approval request). `kb_invalidate` takes exactly one of `files` or `ids`; `ids` discards
 the entries (sets `superseded_at`, never deletes) and returns
 `{discarded, not_found, already_discarded}`. In a member session without the
 kb_maintainer grant neither form retires a CONFIRMED entry (section 2.5a): the
@@ -430,10 +448,21 @@ A MEMBER session is served an explicit tool list
   boundary against a process on the member's host). FULL sessions and the
   kb_maintainer session without `ref` read the named or work-tree file, and
   record it as trusted only when it equals the bible committed at HEAD.
-- Under an http project KB, `kb_invalidate {ids}` (id-level discard) is refused
-  with `E-KB-HTTP-UNSUPPORTED` (thrown): the http provider has no discard
-  operation, and nothing is discarded, on the remote or in the local fallback
-  store. In a MEMBER session `kb_invalidate {files}` is refused the same way
+- Under an http project KB, `kb_invalidate {ids}` (id-level discard) is sent to
+  the server as `POST /api/kb/invalidate {ids}`. A reply with per-id lists
+  (`discarded`, `not_found`, `already_discarded`, `refused`) is reported as
+  given; a bare `{invalidated: N}` confirms every sent id only when N covers
+  them all, otherwise none is claimed discarded and the sent ids are listed
+  in `unconfirmed` (with the server's count in `server_invalidated`).
+  `ownerTag` and `keepConfirmed` are applied before sending, so an id the
+  caller may not discard is never sent. They are applied by the client and are
+  routing guards, not a security boundary: anyone holding the server's token
+  can discard any id, so a server shared by callers that do not trust each
+  other must enforce its own rules and list what it denies in `refused`. The
+  ids form fails with `E-KB-HTTP-UNSUPPORTED`, and nothing is discarded, when
+  the server refuses it (400, 404, 422 or 501), or when in a MEMBER session
+  the server does not answer `GET /api/kb/query?ids=` with exactly those
+  entries and their `tags`. In a MEMBER session `kb_invalidate {files}` is refused the same way
   (the KB server has no own-scope invalidate; nothing is sent or changed);
   outside a MEMBER session `kb_invalidate {files}` is unaffected.
 - Under an http project KB, every request carries the project slug
@@ -474,6 +503,20 @@ The grant is an unauthenticated loopback URL parameter, like `?member=` and
 not a security boundary against a local process (which can open a FULL
 session). The round-trip harness runs session A as the kb_maintainer session
 and records `kb_setup` and `kb_export` in `FULL_A`.
+
+**Knowledge-bank-off dispatches.** While an `execute_prompt` call with
+`kb_off: true` runs on a member, the server that received it MUST serve no
+`kb_*` tool to a non-engine member session it opens for that member, and MUST
+refuse a `kb_*` call from such a session opened earlier with `E-KB-OFF`
+(before any KB is resolved; nothing is read or changed). Engine-origin
+sessions are unaffected. The state is held by that server only, so it covers
+the sessions that server answers (local members); a remote member's session
+connects to the member's own server, and there the dispatch is gated by the
+provider CLI's per-dispatch tool deny flag where one exists. The state ends
+with the dispatch. Test hook: the `kb_query` `refusal-kb-off` fixture, which
+the replay scenario leaves out (it needs a KB-off dispatch running for that
+one call); `tests/member-kb-off-scope.test.ts` compares it with the real
+refusal.
 
 ### 2.6 Bible provenance (target base branch) and entry-level commits
 
@@ -717,8 +760,8 @@ because import never raises confidence on an existing row.
 
 ### 2.7 Every code_* call is scoped to the calling session (code constraint)
 
-No `code_*` tool takes a repo/scope argument either. The repo a call is about
-is resolved exactly as for `kb_*` (section 2.4): a member session's registered
+All nine `code_*` tools take the optional `repo_folder` (section 2.4) and no other
+repo/scope argument. Without it, the repo a call is about is resolved exactly as for `kb_*` (section 2.4): a member session's registered
 work folder; any other session the first MCP client root that is a git
 repository with an origin remote, else the fleet server's working folder when
 the client offers no roots. Explicit extension of that rule for `code_*` only:
@@ -909,7 +952,23 @@ server without it, with it not an array of strings (fleet then treats the
 field as absent), or not listing a filter, honours none (unknown names are
 ignored), and fleet never sends it a filter it does not list -- such a
 `kb_query` fails with `E-KB-HTTP-UNSUPPORTED` naming the filter, because a
-server that ignored an unknown parameter would answer unfiltered. Fleet's
+server that ignored an unknown parameter would answer unfiltered. A read
+the engine makes is sent with `count_usage=false` (`GET /api/kb/query`) or
+`count_usage: false` (`POST /api/kb/prime` body) so the server does not count
+it as usage (section 4.6, "Usage counting").
+
+It may also carry the optional boolean `semantic`: true when the server ranks
+`kb_query` with semantic (embedding) recall as well as keywords. The field is
+additive and informational: absence or a non-boolean value means false, and
+fleet sends the same `kb_query` request either way (no new request field), so
+a server without it answers keyword-only and a `kb_query` never fails because
+of semantic search. Hybrid ranking is a ranking detail of
+the SQLite provider (keyword and embedding results fused, with a keyword
+guard): it changes neither the request nor the response shape of `kb_query`.
+Whether a SQLite KB's model is ready right now is not part of this body; it is
+reported by `fleet_status` and, while the model downloads or has failed, by an
+`embedding_warning` line on `kb_session_prime`. Fleet never attaches a local
+embedder to an http provider. Fleet's
 client:
 
 - reads it once per connection, and again after a connection error or a
@@ -974,7 +1033,10 @@ that tells an unknown entry from a missing route.
 
 Fleet's `kb-server` always serves a local SQLite KB: it serves, and its
 capabilities list, every route above, `demote` and `withdraw` included, it
-reports `branch_aware: false`, and it lists `query_filters: ["files", "symbols"]`.
+reports `branch_aware: false`, it lists `query_filters: ["files", "symbols"]`,
+and it reports `semantic: true` while it has an embedder attached that is not
+disabled (`false` when it runs with embedding off, e.g. under
+`APRA_FLEET_KB_EMBED=off`, or when the embedding model is set to `none`).
 It is the reference implementation of these routes; the http fixtures under
 `fixtures/` and the route fixtures under `route-fixtures/` are recorded against
 it.
@@ -1139,11 +1201,20 @@ supplying a missing reason is a new request, not a retry.
 
 `E-KB-HTTP-AUTH` (remote KB whose token is a named fleet secret, or a literal
 token stored in the KB config) is the one code that clears once something
-outside the request changes -- the operator updates the secret or re-runs
+outside the request changes -- the operator updates the secret (or, for a live
+secret, fixes its script's environment or registers it again) or re-runs
 `kb_setup` with a new token, and the identical request then succeeds. It is
 still `retryable: false`: retrying it unchanged before that update fails the
 same way, and for a named secret the provider has already done its one retry
 (re-read the secret, send once more) before raising it.
+
+The secret's own policy applies on every provider call, before any request, before
+its expiry is checked and before a live secret's script runs: `network_policy` deny refuses every caller
+(reason `policy-deny`), and `allowedMembers` refuses a member session it does not
+name (reason `member-not-allowed`), matched by the friendly name that fleet server
+has registered for the session's member id. A session with no member identity has
+no member to check. A record with allow and all members behaves as if no policy
+existed.
 
 `E-KB-HTTP-UNREACHABLE` (the KB server cannot be reached, its capabilities
 read answered a 5xx or 429 so the request was never sent, it answered a write
@@ -1185,6 +1256,14 @@ project provider member reads go to the server (2.5, 2.9) and are thrown like
 any other read. No message or log line ever
 contains the secret's value.
 
+When the named credential is a live secret (a script the server runs to mint
+the token), the same code is raised, and nothing is queued, when the script
+fails or is inside its retry backoff after a failure (reason
+`live-secret-failed`; no request is sent), and when the server answers 401
+again after one retry with a freshly minted token, or a KB call comes inside the
+cool-down that second rejection starts, with no request and no mint (reason `rejected`). Neither
+the token nor the script's output appears in the message.
+
 ### 3.4 Silent refusals are named but not projectable
 
 Each code also carries `surfaced`: `thrown`, `response-field`, or `silent`. The
@@ -1221,10 +1300,12 @@ else").
 
 ### 4.1 Scope resolution and repo aliasing
 
-**THE RULE.** No `kb_*` request carries a scope field: a binding MUST NOT
-declare `repo`, `repo_path` or `repo_remote_url` on any `kb_*` request. A
-provider MUST resolve the KB from the CALLING SESSION -- a member session's
-registered work folder, otherwise the server's own working folder -- and MUST
+**THE RULE.** The only live scope field is `repo_folder`, on the tools section 2.4
+names. `repo`, `repo_path` and `repo_remote_url` are declared on `kb_*` requests
+only as REMOVED markers, and a call carrying one MUST be refused (section 2.4).
+Without `repo_folder` a provider MUST resolve the KB from the CALLING SESSION --
+a member session's registered work folder, otherwise the client's first usable
+root, or the server's own working folder when the client offers no roots -- and MUST
 refuse a folder that cannot carry a KB identity with the matching typed code
 (`E-SELF-NO-WORKFOLDER`, `E-SELF-NOT-A-REPO`, `E-SELF-NO-REMOTE`), each with a
 one-line remediation, rather than degrading to a directory-name or `default`
@@ -1239,6 +1320,15 @@ config. The profile decides which `kb_*` tools a FULL (non-member) session is
 served when it registers its tools; it MUST NOT change a MEMBER session's tool
 list, and an unknown `custom` tool name MUST be refused with nothing written.
 It is a usability control, not a security boundary.
+
+`kb_setup` MAY also set the embedding model for KB semantic search
+(`embedding_model`: `"none"`, a built-in model name or a custom-model object)
+in that global config (`embedding.model`). Semantic search is on by default
+with the default built-in model when the key is absent. A malformed value MUST
+be refused with the config file byte-identical, the other keys of the file are
+kept, and the running server switches model on its next query without a
+restart. The setting applies to the local SQLite KB only: a remote http KB
+server ranks on its own.
 
 **THE PROOF.** `src/services/knowledge/kb-self.ts` owns the resolution:
 `resolveSelfAnchor()` reads the session member id (`getSessionMemberId()`,
@@ -1723,10 +1813,9 @@ returned `string` into the text envelope) checks the stringified body against
 that schema at runtime. `INVENTORY.md` section 3 states the meta-fact
 directly (`:102`, "NO tool in this surface declares a response zod schema").
 The discriminator loss is a separate, related finding: `tests/GENERATOR-
-DECISION.md`'s D1 row records that the generator emits `anyOf`, not `oneOf`,
-for a discriminated response union, because "an OpenAPI 3.1 `discriminator`
-requires `oneOf`, so the mapping from discriminant value to branch is not
-machine-readable in the emitted schema" (tagged `x-invariant: INV-09`) --
+DECISION.md`'s D1 row records that the generator emits no `discriminator` for
+a response union, so the mapping from discriminant value to branch is not
+machine-readable in the emitted schema (tagged `x-invariant: INV-09`) --
 `kb_query.response.json`'s own two-branch `parsed` union is exactly this
 shape: `anyOf`, no `discriminator` keyword, nothing to dispatch on
 mechanically besides re-deriving `flagged_only` from the request that
@@ -1800,6 +1889,41 @@ sent. Fleet re-applies the filter to every answer not produced by its own
 SQLite store, so a server that ignored it still cannot widen the result.
 Test hook: `tests/knowledge/kb-query-cited-filter.test.ts` and the `kb_query`
 `happy-files-filter` and `http-files-filter` fixtures.
+
+**Usage counting.** A read that returns entries (`kb_query`, the
+`kb_session_prime` neighbour query and its delivery `touch`, and the
+`code_context` KB enrichment) bumps the returned entries' `use_count` and
+stamps their `last_accessed` ONLY when an agent session made it. A read made
+by the sprint engine for its own bookkeeping -- candidate reads for promotion
+or demotion, bible re-checks, the knowledge block it fetches to inject into a
+prompt -- MUST NOT bump them, so `kb_stats` `retrieval.entries_retrieved`,
+`retrieval.total_uses` and `retrieval.hit_rate` (all derived from
+`use_count`) count agent reads only. The server decides by caller kind, never
+by a tool argument: every engine KB call reaches the fleet server through an
+engine-origin member session (`origin=engine` on the member MCP URL, opened by
+the engine's member channel and the `apra-fleet call` verb), and every call
+on such a session runs with usage counting off
+(`src/services/knowledge/kb-usage-counting.ts`, applied in the tool wrapper
+of `src/services/tool-registry.ts`). An agent member session and a FULL
+session are counted. Under the http provider the store is the KB server, so
+an uncounted read carries `count_usage=false` as a query parameter on `GET
+/api/kb/query` and `count_usage: false` in the `POST /api/kb/prime` body (it
+is not a prime option); a server MUST then leave `use_count` and
+`last_accessed` unchanged for that read, and MUST count a read without the
+field as before. The field is additive and needs no capabilities entry:
+every server MUST accept it on both routes (a request carrying it is never
+refused for it), and a server that does not count usage ignores it, which
+only over-counts engine reads and never changes what the read returns.
+Fleet's client tolerates a server that breaks this MUST: an uncounted read
+answered with HTTP 400 is retried once without the field (that read is then
+counted), and the client logs one WARN per server naming the refusal.
+Engine reads do not stamp `last_accessed`, so time-based decay that keys on
+it counts agent reads only: an INFERRED entry citing no source file that only
+the engine reads drops to UNVERIFIED once the window passes without a
+promotion. The reference server (`src/commands/kb-server.ts`) honours
+it. Test hook: `tests/knowledge/kb-usage-counting.test.ts` (store and tool
+wrapper) and `tests/knowledge/kb-usage-counting-http.test.ts` (the http
+path against the reference server).
 
 **THE TEST HOOK.** The selector guard and both response shapes are checked
 by the round-trip harness at the request/happy-path level

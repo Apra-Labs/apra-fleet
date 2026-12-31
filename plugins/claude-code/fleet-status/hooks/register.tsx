@@ -267,6 +267,15 @@ export function expiresSoon(row: SecretRow): boolean {
   return row.expiry.endsWith('remaining') && !/\dh\b/.test(row.expiry)
 }
 
+/**
+ * What picking no TTL does to a row being replaced: the server keeps an expiry that
+ * has not passed, and a value replacing an expired one does not expire.
+ */
+export function noTtlLabel(rowExpiry: string | undefined): string {
+  if (!rowExpiry || rowExpiry === 'none' || rowExpiry === 'expired') return 'never'
+  return `keep current (${expiryLabel(rowExpiry)})`
+}
+
 /** credential_store_list's expiry, compact for the pane: "167h 59m remaining" -> "6d left". */
 export function expiryLabel(expiry: string): string {
   if (expiry === 'none') return 'no expiry'
@@ -370,7 +379,7 @@ export function memberActionRows(a: MemberAction): number {
 
 /** The command that stores a value from another terminal, its input hidden. */
 export function cliCommand(name: string): string {
-  return `apra-fleet secret --set ${name} --persist`
+  return `apra-fleet secret --set ${name}`
 }
 
 let secretsInFlight: Promise<void> | undefined
@@ -451,6 +460,18 @@ async function applySettings($: EngineInterface): Promise<void> {
     await setNote($, `Not applied: ${await errorText($, err)}`)
   }
   await refreshSecrets($)
+}
+
+/** A local secret and several cloud secrets may have one name. */
+const rowKey = (row: SecretRow, i: number): string => (row.scope === 'cloud' ? `cloud:${i}:${row.name}` : row.name)
+
+/** credential_store_delete takes a name: the local secret is deleted, and a cloud secret of that name is no longer used here. */
+export function deleteQuestion(items: SecretRow[], name: string): string {
+  const scopes = items.filter(r => r.name === name).map(r => r.scope)
+  if (!scopes.includes('cloud')) return `Delete secret ${name}?`
+  return scopes.some(x => x !== 'cloud')
+    ? `Delete ${name} here and stop using the cloud secret ${name}? It stays in the cloud.`
+    : `Stop using the cloud secret ${name} here? It stays in the cloud.`
 }
 
 async function deleteSecret($: EngineInterface, name: string): Promise<void> {
@@ -775,6 +796,7 @@ export const register: Register = on => {
         members: row && row.members !== '*' ? row.members : '',
         keep: row && row.scope !== 'persistent' ? 'session' : 'persistent',
         replacing: row ? true : undefined,
+        rowExpiry: row?.expiry,
       })).then(() => (l.secretsOpen ? openPane($) : setLayout($, { secretsOpen: true }))).catch(() => undefined)
     }
     const closeForm = () => {
@@ -800,16 +822,16 @@ export const register: Register = on => {
                   onInput={(t: string) => setForm(cur => ({ ...cur, members: t }))}
                   onSubmit={(t: string) => setForm(cur => ({ ...cur, members: t }))} />
               : <Text>{`Members: ${f.members.trim() || '* (all)'}`}</Text>}
-            {Select
+            {Select && !(f.replacing && f.keep === 'persistent')
               ? <Select key="secret-keep" label="Keep" value={f.keep}
                   options={[{ value: 'persistent', label: 'persistent (survives restart)' }, { value: 'session', label: 'this server session only' }]}
                   onSelect={(k: string) => setForm(cur => ({ ...cur, keep: k as SecretForm['keep'] }))} />
               : <Text>{`Keep: ${f.keep}`}</Text>}
             {Select
               ? <Select key="secret-ttl" label="Expires" value={f.ttl}
-                  options={[{ value: 'none', label: 'never' }, { value: '1h', label: 'in 1 hour' }, { value: '1d', label: 'in 1 day' }, { value: '7d', label: 'in 7 days' }]}
+                  options={[{ value: 'none', label: noTtlLabel(f.rowExpiry) }, { value: '1h', label: 'in 1 hour' }, { value: '1d', label: 'in 1 day' }, { value: '7d', label: 'in 7 days' }]}
                   onSelect={(t: string) => setForm(cur => ({ ...cur, ttl: t as SecretForm['ttl'] }))} />
-              : <Text>{`Expires: ${f.ttl}`}</Text>}
+              : <Text>{`Expires: ${f.ttl === 'none' ? noTtlLabel(f.rowExpiry) : f.ttl}`}</Text>}
           </Box>
         ) : null}
         <Text dimColor>
@@ -861,10 +883,10 @@ export const register: Register = on => {
             {s.error ? <Text color="error">{`secrets: ${s.error}`}</Text> : null}
             {s.items.length === 0
               ? (s.error ? null : <Text dimColor>No secrets stored.</Text>)
-              : s.items.map(row => (
+              : s.items.map((row, i) => (
                 <Box flexDirection="row">
                   <Box width={nameWidth}>
-                    <Button key={`secret-insert:${row.name}`} label={row.name} plain onPress={() => void insertToken(row.name)} />
+                    <Button key={`secret-insert:${rowKey(row, i)}`} label={row.name} plain onPress={() => void insertToken(row.name)} />
                   </Box>
                   {l.moreSecrets ? <Box width={12}><Text dimColor>{row.scope}</Text></Box> : null}
                   {l.moreSecrets ? <Box width={16}><Text dimColor wrap="truncate-end">{row.members === '*' ? 'all members' : row.members}</Text></Box> : null}
@@ -874,16 +896,17 @@ export const register: Register = on => {
                       : null}
                   </Box>
                   <Box flexDirection="row" gap={1}>
-                    <Button key={`secret-replace:${row.name}`} label="replace" plain dimColor onPress={() => openForm(row)} />
-                    <Button key={`secret-delete:${row.name}`} label={CROSS} plain dimColor
+                    {/* The value of a cloud secret is changed in the cloud console. */}
+                    {row.scope === 'cloud' ? null : <Button key={`secret-replace:${rowKey(row, i)}`} label="replace" plain dimColor onPress={() => openForm(row)} />}
+                    <Button key={`secret-delete:${rowKey(row, i)}`} label={CROSS} plain dimColor
                       onPress={() => setForm(cur => ({ ...cur, confirmDelete: row.name, note: undefined }))} />
                   </Box>
                 </Box>
               ))}
             {f.confirmDelete ? (
               <Box flexDirection="row" gap={1}>
-                <Text color="warning">{`Delete secret ${f.confirmDelete}?`}</Text>
-                <Button key="secret-delete-confirm" label="Delete" variant="primary" onPress={() => void deleteSecret($, f.confirmDelete!)} />
+                <Text color="warning">{deleteQuestion(s.items, f.confirmDelete)}</Text>
+                <Button key="secret-delete-confirm" label={s.items.some(r => r.name === f.confirmDelete && r.scope !== 'cloud') ? 'Delete' : 'Stop using'} variant="primary" onPress={() => void deleteSecret($, f.confirmDelete!)} />
                 <Button key="secret-delete-cancel" label="Cancel" onPress={() => setForm(cur => ({ ...cur, confirmDelete: undefined }))} />
               </Box>
             ) : null}

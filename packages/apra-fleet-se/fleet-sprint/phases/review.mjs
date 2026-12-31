@@ -65,11 +65,12 @@
 // which stays there because the Re-Review and Final Review phases call it too.
 // =============================================================================
 
-import { applyGuardedReopens, foldReplanIds, ensureRedBranchFixTask, isInGoalPriority, belowGoalOnlyReopenIds } from '../beads-transitions.mjs';
+import { applyGuardedReopens, buildReasonedReopenCommand, recordReopenApplied, foldReplanIds, ensureRedBranchFixTask, isInGoalPriority, belowGoalOnlyReopenIds } from '../beads-transitions.mjs';
+import { recordReview } from '../cycle-ledger.mjs';
 import {
     validateNewTask, appendRejectedFindingToParentNotes, persistNewTaskBestEffort,
 } from '../abort.mjs';
-import { applyReviewerDecision, reviewerReopenEntries } from '../decisions.mjs';
+import { applyReviewerDecision, reviewerReopenEntries, reviewerReopenReason } from '../decisions.mjs';
 import { nextLastBuildFailing } from '../red-build-integ-gate.mjs';
 import { roleTier, reproducesPrePolicyTiers } from '../tier-policy.mjs';
 import { applyEscalations, roundHasPremiumOrEscalated, ESCALATION_REASONS } from '../tier-escalation.mjs';
@@ -344,6 +345,7 @@ export async function runReviewPhase({
         sprintState.lastReview = { verdict: verdict.verdict, notes: typeof verdict.notes === 'string' ? verdict.notes : '', site: 'Review', cycle, ...(reviewedTip ? { tip: reviewedTip } : {}) };
         sprintState.unreviewedTipMove = false;
     }
+    recordReview(sprintState, cycle, 'Review', verdict);
     // Sticky red-build flag (../red-build-integ-gate.mjs): gates the
     // Integration Test dispatch until a later review reports the build green.
     lastBuildFailing = nextLastBuildFailing(lastBuildFailing, verdict);
@@ -370,25 +372,30 @@ export async function runReviewPhase({
     // reopened (out of scope, or simply absent from reopenIds) can
     // never short-circuit the loop.
     const skippedBelowGoalIds = [];
+    // The per-bead reason, normalized at the verdict boundary (dispatchReview).
+    const reasonOf = (id) => reviewerReopenReason(verdict, id);
     const reopenedIds = new Set(await applyGuardedReopens({
         // reopenIds, plus a NEEDS-DECISION bead (../decisions.mjs).
-        entries: reviewerReopenEntries(verdict, assignedBeadIds),
+        entries: reviewerReopenEntries(verdict, assignedBeadIds, sprintState),
         bdListScoped, goalMax, goal: validated.goal, log, command,
         member: backlogMember,
         workedOnIds,
         logPrefix: 'Reviewer reopenIds',
-        buildReopenCommand: ({ id }) => ({
-            cmd: `bd update ${id} --status=open`,
-            label: `Reopen ${id} per reviewer verdict`,
-        }),
+        buildReopenCommand: ({ id }) => buildReasonedReopenCommand(
+            { id, reason: reasonOf(id) },
+            { noteLabel: reviewLabel, label: 'per reviewer verdict' },
+        ),
         onReopened: ({ id }) => {
+            recordReopenApplied(sprintState, { id, reason: reasonOf(id) },
+                { site: reviewLabel, cycle, logPrefix: 'Reviewer reopened', log });
             // Track per-bead reopen counts for reopen-thrash detection, and
             // the reviewer finding for the verify-close reopen guard.
-            recordReopen(id, { reason: verdict.notes, site: `Review C${cycle}`, cycle });
+            recordReopen(id, { reason: reasonOf(id) || verdict.notes, site: reviewLabel, cycle });
             // Per-bead feedback routing: only beads named in reopenIds
             // carry this round's feedback into the next round's doer
             // prompt -- never a blanket broadcast.
-            perBeadFeedback.set(id, verdict.notes);
+            // The bead's own reason; the verdict notes when it has none.
+            perBeadFeedback.set(id, reasonOf(id) || verdict.notes);
         },
         onSkippedBelowGoal: ({ id }) => skippedBelowGoalIds.push(id),
     }));
@@ -403,17 +410,30 @@ export async function runReviewPhase({
             beads: roundBeads.filter((b) => b && reviewerReopened.has(String(b.id))),
             policy: tierPolicy, escalations, reason: ESCALATION_REASONS.REOPEN,
             command, member: backlogMember, log,
+            // Only to a tier some doer serves (tier eligibility).
+            servedTiers: (sprintState && sprintState.doerServedTiers) || null,
         });
     }
     // A NEEDS-DECISION verdict: record the decision for an operator and set
     // the named bead aside -- see ../decisions.mjs. A closed bead was
     // reopened just above, through the same guarded reopen call
     // (reviewerReopenEntries).
+    let decisionReturned = false;
     await applyReviewerDecision({
         verdict, scopeIds: assignedBeadIds, reopenedIds, sprintState, command,
         member: backlogMember, bdListScoped, cycle, round: devRounds,
         site: reviewLabel, log,
+        onRejected: () => { decisionReturned = true; },
     });
+    // A NEEDS-DECISION the engine returned (already answered, or an engine
+    // question) is no review verdict: nothing was reviewed, reopened or set
+    // aside. Do not count this as the cycle's review, so Cycle Evaluation runs
+    // the Re-Review this cycle (its prompt carries the binding answer and the
+    // returned feedback is on the bead) instead of losing a whole cycle.
+    if (decisionReturned) {
+        reviewedThisCycle = false;
+        log(`${reviewLabel}: the reviewer's NEEDS-DECISION was returned to it -- this round does not count as the cycle's review; the Re-Review at Cycle Evaluation reviews again.`);
+    }
     // Fold this round's reviewer `replanIds` (absent/undefined on
     // verdicts that do not use it, so a no-op then) into the cycle's
     // running union, consulted at the top of the next iteration's

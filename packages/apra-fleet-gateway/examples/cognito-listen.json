@@ -1,0 +1,16 @@
+{
+  "$comment": "Amazon Cognito user pool sign-in (UNTESTED against a real pool), listening on all interfaces with TLS terminated in front. Replace every <placeholder>.",
+  "supervisor": { "url": "http://127.0.0.1:8787" },
+  "gateway": {
+    "keyDir": "keys",
+    "publicOrigin": "https://<gateway-host>",
+    "roleMap": { "fleet-admin": "admin", "fleet-operator": "operator", "fleet-viewer": "viewer" }
+  },
+  "identity": {
+    "preset": "cognito",
+    "region": "<region>",
+    "userPoolId": "<user-pool-id>",
+    "clientId": "<app-client-id>"
+  },
+  "transport": { "type": "listen", "host": "0.0.0.0", "port": 8790, "public": true }
+}

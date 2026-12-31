@@ -216,6 +216,12 @@ describe('kbImportCmd --ref/--base-branch applies withdrawn tombstones (real kbI
     const code = await kbImportCmd(kbImport, ['--repo', repo]);
     expect(code).toBe(0);
     expect(confidenceOf(y)).toBe('CONFIRMED');
+    const printed = logSpy.mock.calls.flat().join('\n');
+    // The default path reads the work-tree bible, which is not the merged base
+    // bible, so the tombstone is deferred (reported by id). That path sets no
+    // withdrawals.warning; the warning line is covered by the --ref test below.
+    expect(printed).toMatch(/Withdrawals deferred \(1\): \S+/);
+    expect(printed).not.toContain('Withdrawals: withdrawn');
   });
 
   it('--ref without --base-branch (no remote HEAD) defers with a printed warning', async () => {

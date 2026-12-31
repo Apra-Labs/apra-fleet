@@ -98,6 +98,19 @@ export async function computeChildFloor({ command, member, parentId, log = () =>
 }
 
 /**
+ * The existence probe for one exact bead id (open or closed). `bd list --all
+ * --id <id> --json` prints `[]` and exits 0 when no bead holds the id, whereas
+ * `bd show <id>` exits non-zero -- which the sprint log records as a failed
+ * command even though "absent" is the expected, good outcome of the probe.
+ * `--id` matches exact ids only (no prefix matching).
+ * @param {string} childId
+ * @returns {string}
+ */
+export function childIdProbeCommand(childId) {
+    return `bd list --all --limit 0 --json --id ${childId}`;
+}
+
+/**
  * Classifies a `bd show <id> --json` probe failure (apra-fleet-btj9.6) into
  * one of two outcomes, so the collision guard above can tell a genuine "the
  * id is free" result apart from "the probe itself could not be evaluated":
@@ -163,7 +176,7 @@ export function classifyBdShowProbeError(probeErr) {
  * @returns {Promise<void>}
  */
 export async function assertChildIdFree({ command, member, childId, parentId }) {
-    const probeLabel = `bd show ${childId} --json`;
+    const probeLabel = childIdProbeCommand(childId);
     let existing = null;
     try {
         const raw = await command(probeLabel, { member_name: member, silent: true });
@@ -171,21 +184,17 @@ export async function assertChildIdFree({ command, member, childId, parentId }) 
         const list = Array.isArray(beads) ? beads : (beads ? [beads] : []);
         existing = list.find((b) => b && b.id === childId) || null;
     } catch (probeErr) {
-        // `bd show <missing-id> --json` does NOT yield `[]` -- it exits non-zero and
-        // prints `{"error": "no issues found matching the provided IDs",
-        // "schema_version": 1}`. So the free-id case (the common, expected
-        // outcome of this probe) always lands here, indistinguishable at
-        // the throw site alone from a genuine dispatch fault. Classify the
-        // catch into ABSENT (bd positively reported no such issue -- proceed)
-        // vs UNKNOWN (anything else -- the probe could not be evaluated).
+        // The probe is `bd list --all --id <id> --json`, which answers a free
+        // id with `[]` and exit 0 -- so the common, expected case no longer
+        // lands here (and no longer shows up as a failed command in the sprint
+        // log). A throw therefore means the probe could not be evaluated, with
+        // one tolerated exception: an older-style `bd show`-shaped
+        // "no issues found" payload is still read as ABSENT.
         //
         // FleetWorkflow.command() (packages/apra-fleet-workflow/src/workflow
-        // /index.mjs _commandDispatch) DOES surface the child process's raw
+        // /index.mjs _commandDispatch) surfaces the child process's raw
         // stdout on a non-zero exit: a typed CommandError carries it on
-        // `.details.text`, and its `.message` also embeds it (`Exit code N:
-        // ${outText}`). That makes option 1 (parse the error payload)
-        // implementable, so it is used here rather than the parent-listing
-        // probe alternative.
+        // `.details.text`, and its `.message` also embeds it.
         const outcome = classifyBdShowProbeError(probeErr);
         if (outcome === 'absent') {
             // The id is free -- the common path. Stay fast and non-noisy:
@@ -288,9 +297,13 @@ export async function createChildBeadWithAllocatedId(opts) {
         }
         // Retry with a freshly allocated id while attempts remain; the
         // null-allocator path (bd-derived id) never retries, since a fresh
-        // "allocation" there is the same request.
+        // "allocation" there is the same request. Nor does a failure a fresh
+        // id cannot fix: bd refusing the id's PREFIX (the parent's prefix
+        // differs from the database's configured issue_prefix) refuses every
+        // `<parentId>.<seq>` id the same way, so retrying only burns ids.
         consumedIds.push(outcome.childId);
-        if (outcome.childId && attempt < attempts) continue;
+        const retryable = !outcome.nonRetryable;
+        if (outcome.childId && attempt < attempts && retryable) continue;
         if (attempt === 1) {
             if (outcome.childId) outcome.error.consumedIds = [...consumedIds];
             throw outcome.error;
@@ -329,7 +342,7 @@ function normalizeBodyForCompare(text) {
  */
 async function adoptLandedChild(opts, childId) {
     const { command, member, title, parentId, log = () => {} } = opts;
-    const probeLabel = `bd show ${childId} --json`;
+    const probeLabel = childIdProbeCommand(childId);
     let existing = null;
     try {
         const raw = await command(probeLabel, { member_name: member, silent: true });
@@ -388,6 +401,33 @@ export async function createDecisionBead({ command, member, workBeadId, title, b
 }
 
 export const CHILD_CREATE_MAX_ATTEMPTS = 3;
+
+/**
+ * True when a failed `bd create` was refused because the new id's prefix does
+ * not match the database's configured issue_prefix. bd words this two ways
+ * ("prefix mismatch: database uses 'x_y-' but ID ... doesn't match" and
+ * "prefix validation failed ... prefix mismatch: issue ID ... does not match
+ * configured prefix x_y"); both contain "prefix mismatch".
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isBeadPrefixMismatchError(err) {
+    const text = [
+        err && err.details && typeof err.details.text === 'string' ? err.details.text : '',
+        err && typeof err.message === 'string' ? err.message : '',
+    ].join('\n');
+    return /prefix mismatch/i.test(text);
+}
+
+/**
+ * The operator-facing explanation attached to a prefix-mismatch refusal.
+ * @param {string} parentId
+ * @returns {string}
+ */
+const PREFIX_MISMATCH_HINT = (parentId) =>
+    `the parent '${parentId}' uses a different id prefix than the beads database's configured issue_prefix ` +
+    "(check with 'bd config get issue_prefix'), so no child id under it can be created; see the sprint-start " +
+    "beads-prefix warning for the repair";
 
 /**
  * One allocate -> probe -> stage -> create -> confirm/link attempt.
@@ -491,13 +531,16 @@ async function createChildBeadAttempt(opts, shared, attempt, attempts) {
             // Null-allocator path: bd derives the id, the allocator holds nothing.
             await allocator.release(grant.token);
         }
-        const willRetry = Boolean(grant.childId) && attempt < attempts;
+        const prefixMismatch = isBeadPrefixMismatchError(err);
+        const willRetry = Boolean(grant.childId) && attempt < attempts && !prefixMismatch;
         log(
             `[id-allocator] bd create failed for '${grant.childId ?? '(bd-derived)'}' (attempt ${attempt}/${attempts}); ` +
             `${grant.childId ? 'id stays consumed (never re-pooled)' : 'no allocator id involved'}` +
-            `${willRetry ? '; retrying with a freshly allocated id' : ''}: ${err.message}`,
+            `${willRetry ? '; retrying with a freshly allocated id' : ''}` +
+            `${prefixMismatch ? `; not retrying: ${PREFIX_MISMATCH_HINT(parentId)}` : ''}: ${err.message}`,
         );
-        return { created: false, childId: grant.childId ?? null, error: err, phase: 'create' };
+        if (prefixMismatch) err.code = 'BEAD_PREFIX_MISMATCH';
+        return { created: false, childId: grant.childId ?? null, error: err, phase: 'create', nonRetryable: prefixMismatch };
     }
     // The create landed locally -- durably commit the id BEFORE the D-push, so a
     // crash after this point can never reclaim an id that now genuinely exists.

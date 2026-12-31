@@ -50,6 +50,14 @@ export const ENGINE_FILE_SET = [
     // Output schemas ship to every target and their descriptions are LLM-facing;
     // the js string-literal tokenizer reads JSON string values correctly.
     { dir: 'apra-pm/agents/schemas', match: /\.json$/, kind: 'js' },
+    // Operator skills: the manual for running the product itself, read by the
+    // person's own session, never by a sprint role. Naming the product's
+    // installer, settings and supervisor address is their subject; its source
+    // layout, tracker ids and regression structure are not.
+    {
+        dir: 'fleet-sprint/skills', match: /\.md$/, kind: 'md',
+        productIds: ['apra-fleet-build-artifact', 'apra-fleet-env-var', 'apra-fleet-service-endpoint'],
+    },
 ];
 
 /**
@@ -63,7 +71,7 @@ export const ENGINE_FILE_SET = [
  * must match docs/fleet-sprint-getting-started.md (the test enforces that).
  */
 export const TARGET_FILE_CONTRACT = {
-    'deploy.md': { required: ['Deploy', 'Smoke test'], optional: ['Permissions'] },
+    'deploy.md': { required: ['Deploy', 'Smoke test'], optional: ['Permissions', 'Teardown'] },
     'integ-test-playbook.md': { required: [], optional: ['Permissions', 'Setup', 'Reset', 'Teardown'] },
     'regression-test-playbook.md': { required: [], optional: ['Permissions', 'Setup', 'Teardown'] },
 };
@@ -196,17 +204,20 @@ export function extractStringLiterals(src) {
             // comments as template text. An own-line `//` comment or a
             // `/* */` block there is client-JS commentary, not prompt text,
             // so it is skipped -- same treatment the workflow package's
-            // boundary test gives its HTML_TEMPLATE. Only own-line `//` is
-            // stripped so a URL mid-sentence in a real prompt survives.
+            // boundary test gives its HTML_TEMPLATE. Only an own-line comment
+            // is stripped, so a URL mid-sentence in a real prompt and a shell
+            // glob (/proc/[0-9]*/fd/*) survive as text.
             if (c === '/' && c2 === '/' && /(?:^|\n)[ \t]*$/.test(frame.buf)) {
                 while (i < n && src[i] !== '\n') advance();
                 continue;
             }
-            if (c === '/' && c2 === '*') {
-                advance(2);
-                while (i < n && !(src[i] === '*' && src[i + 1] === '/')) { if (src[i] === '\n') frame.buf += '\n'; advance(); }
-                advance(2);
-                continue;
+            if (c === '/' && c2 === '*' && /^[ \t]*$/.test(src.slice(src.lastIndexOf('\n', i) + 1, i))) {
+                // A comment closes inside its own template; anything else is text.
+                const end = src.indexOf('*/', i + 2);
+                if (end !== -1 && !src.slice(i, end).includes('`')) {
+                    while (i < end + 2) { if (src[i] === '\n') frame.buf += '\n'; advance(); }
+                    continue;
+                }
             }
             frame.buf += c;
             advance();
@@ -347,7 +358,7 @@ export function listEngineFiles(packageRoot = PACKAGE_ROOT) {
                 const full = path.join(dir, d.name);
                 if (d.isDirectory()) { if (d.name !== 'node_modules') walk(full); continue; }
                 if (entry.match.test(d.name)) {
-                    files.push({ abs: full, rel: path.relative(packageRoot, full).split(path.sep).join('/'), kind: entry.kind });
+                    files.push({ abs: full, rel: path.relative(packageRoot, full).split(path.sep).join('/'), kind: entry.kind, productIds: entry.productIds });
                 }
             }
         };
@@ -431,7 +442,8 @@ export function scanFiles(files) {
     for (const f of files) {
         const src = fs.readFileSync(f.abs, 'utf8');
         contentsByRel[f.rel] = src;
-        findings.push(...scanSource(f.rel, src, f.kind));
+        const productIds = f.productIds ?? [];
+        findings.push(...scanSource(f.rel, src, f.kind).filter((x) => !productIds.includes(x.id)));
     }
     return { findings, contentsByRel };
 }

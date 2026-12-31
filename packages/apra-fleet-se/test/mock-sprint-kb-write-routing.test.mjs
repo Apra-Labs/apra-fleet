@@ -230,7 +230,7 @@ const captureFor = (title) => ({
     type: 'knowledge',
     title,
     summary: `${title} -- a durable claim about the widget cache.`,
-    content: `${CITED} keys every entry by tenant id; ${title}.`,
+    content: `${CITED} keys every entry by tenant id, so two tenants never share a slot and an eviction for one tenant leaves the other untouched; ${title}.`,
     source_files: [CITED],
 });
 
@@ -360,11 +360,14 @@ describe('mock sprint: KB writes route through the kb_maintainer', () => {
             const promotionReads = candidateReads.filter((q) => Array.isArray(q.args.confidence) && q.args.confidence.includes('INFERRED'));
             const demotionReads = candidateReads.filter((q) => Array.isArray(q.args.confidence) && q.args.confidence.includes('CONFIRMED'));
             assert.equal(promotionReads.length + demotionReads.length, candidateReads.length, 'every tagged kb_query must be either a promotion or a demotion candidate read');
-            assert.ok(promotionReads.length >= 1);
-            for (const q of promotionReads) {
+            assert.ok(promotionReads.length >= 2);
+            // The last one is the harvest review's: the same read, wide (500),
+            // because it also considers captures from earlier sprints.
+            promotionReads.forEach((q, i) => {
                 assert.equal(q.member, 'maint');
-                assert.deepEqual(q.args, { tag: `member:${MAINT}`, confidence: ['INFERRED'], limit: 40 });
-            }
+                const limit = i === promotionReads.length - 1 ? 500 : 40;
+                assert.deepEqual(q.args, { tag: `member:${MAINT}`, confidence: ['INFERRED'], limit });
+            });
             for (const q of demotionReads) {
                 assert.equal(q.member, 'maint');
                 // Spelled out field by field rather than compared to

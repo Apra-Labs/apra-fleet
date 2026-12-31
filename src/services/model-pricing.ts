@@ -17,6 +17,7 @@
 import type { Agent, LlmProvider } from '../types.js';
 import type { ProviderAdapter } from '../providers/provider.js';
 import { getModelOverride } from './user-config.js';
+import { nearestServedTier, type ModelTier } from './model-tier-resolution.js';
 
 export interface ModelPrice {
   model: string;
@@ -82,13 +83,18 @@ const PROVIDER_MODEL_PRICING: Partial<Record<LlmProvider, Record<string, { promp
     'claude-fable-5-1': { prompt: 10.00, completion: 50.00, cacheRead: 0.25 },
   },
   agy: {
-    'gemini-3.8-flash-low': { prompt: 0.10, completion: 0.40 },
     // Effort variants of one model share its per-token rate (same weights).
-    'gemini-3.8-flash-medium': { prompt: 0.10, completion: 0.40 },
-    'gemini-3.8-flash-high': { prompt: 0.10, completion: 0.40 },
-    'gemini-3.1-pro-low': { prompt: 0.35, completion: 1.05 },
-    'gemini-3.1-pro-high': { prompt: 0.35, completion: 1.05 },
-    'claude-opus-4-6-thinking': { prompt: 5.00, completion: 25.00, cacheRead: 0.50 },
+    // agy publishes no per-token rates: hydrogen carries the rate of the
+    // flash family it replaced as the cheap default, neon that of pro.
+    'gemini-4-hydrogen-low': { prompt: 0.10, completion: 0.40 },
+    'gemini-4-hydrogen-medium': { prompt: 0.10, completion: 0.40 },
+    'gemini-4-hydrogen-high': { prompt: 0.10, completion: 0.40 },
+    'gemini-4-neon-low': { prompt: 0.35, completion: 1.05 },
+    'gemini-4-neon-medium': { prompt: 0.35, completion: 1.05 },
+    'gemini-4-neon-high': { prompt: 0.35, completion: 1.05 },
+    'gemini-4-neon-xhigh': { prompt: 0.35, completion: 1.05 },
+    // agy-hosted Claude models carry that model's Anthropic list price.
+    'claude-opus-5-5-high': { prompt: 4.00, completion: 20.00, cacheRead: 0.20 },
   },
   codex: {
     'gpt-5.4-mini': { prompt: 0.25, completion: 2.00 },
@@ -121,8 +127,8 @@ const PROVIDER_MODEL_PRICING: Partial<Record<LlmProvider, Record<string, { promp
  *   1. `agent.modelTiers` (the whole-object override, e.g. from a planner
  *      or admin setting all three tiers at once) -- if set, wins for ALL
  *      three tiers and nothing below is consulted, mirroring
- *      resolveModelForTier()'s own cheap/standard/premium-then-first-
- *      defined fallback when a specific tier is absent from the object.
+ *      resolveTierForMember()'s nearest-tier rule (round down first, then
+ *      up) when a specific tier is absent from the object.
  *   2. `agent.model<Tier>` (the single-tier per-member override set via
  *      `update_member --model-cheap/standard/premium`, docs/install.md
  *      "Customizing model tier mapping").
@@ -133,12 +139,14 @@ const PROVIDER_MODEL_PRICING: Partial<Record<LlmProvider, Record<string, { promp
 function resolveMemberTierModels(agent: Agent, provider: ProviderAdapter): Record<'cheap' | 'standard' | 'premium', string> {
   const memberTiers = agent.modelTiers;
   if (memberTiers) {
-    const fallback = memberTiers.standard ?? memberTiers.cheap ?? Object.values(memberTiers).filter(Boolean)[0] as string;
-    return {
-      cheap: memberTiers.cheap ?? fallback,
-      standard: memberTiers.standard ?? fallback,
-      premium: memberTiers.premium ?? fallback,
+    // Same nearest-tier rule execute_prompt dispatches with (round down
+    // first, then up), so the price matches the model that runs.
+    const first = Object.values(memberTiers).filter(Boolean)[0] as string;
+    const pick = (t: ModelTier): string => {
+      const n = nearestServedTier(memberTiers, t);
+      return n ? memberTiers[n] as string : first;
     };
+    return { cheap: pick('cheap'), standard: pick('standard'), premium: pick('premium') };
   }
 
   const providerName = agent.llmProvider ?? 'claude';
@@ -168,6 +176,12 @@ function priceModel(providerName: LlmProvider, model: string): ModelPrice | null
     cacheReadPrice: claude && price.cacheRead !== undefined ? price.cacheRead : price.prompt,
     cacheWritePrice: claude ? round6(price.prompt * ANTHROPIC_CACHE_WRITE_MULTIPLIER) : price.prompt,
   };
+}
+
+/** The price of one concrete model on the member's provider (e.g. the model a
+ *  dispatch actually ran on after a fallback); null when it has no known price. */
+export function getMemberModelPrice(agent: Agent, model: string): ModelPrice | null {
+  return priceModel(agent.llmProvider ?? 'claude', model);
 }
 
 /** Strip binary floating-point noise (15 * 0.1 = 1.5000000000000002). */

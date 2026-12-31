@@ -397,7 +397,7 @@ const SET_CMD = BEADS_SETUP_COMMANDS.setSyncRemote(REMOTE);
 // Issued by DoltSync (the single dolt pull/push surface), not by the set-up module.
 const DOLT_PULL = 'bd dolt pull';
 const PREFIX = BEADS_TREE_COMMANDS.prefix;
-const ADD_ORIGIN = BEADS_SETUP_COMMANDS.addOrigin(REMOTE);
+const ADD_ORIGIN = BEADS_SETUP_COMMANDS.addOrigin(REMOTE, REMOTE);
 const ENSURE_WS = `ensure-file ${BEADS_WORKSPACE_CONFIG_FILE}`;
 const ENSURE_LOCAL = `ensure-line ${BEADS_LOCAL_CONFIG_FILE} ${beadsLocalSyncRemoteLine(REMOTE)}`;
 const fakeShell = {
@@ -591,6 +591,33 @@ describe('verifyBeadsIdentity: member beads set-up', () => {
         assert.ok(h.invalidated.some((i) => i.cmd === ADD_ORIGIN), 'the dolt remote add is seen by the memo seam');
         assert.equal(res.members.m1.syncRemote, REMOTE);
         assert.deepEqual(res.setUp, ['m1']);
+    });
+
+    test('a git+ expected remote equal to the git origin is added with --allow-git-origin (bd refuses it otherwise)', async () => {
+        const url = 'git+' + REMOTE;
+        const calls = [];
+        const m1 = statefulMember({ ws: 'db' });
+        const command = async (cmd) => {
+            calls.push(cmd);
+            // bd's consent guard: the remote add of the git origin URL is refused without the flag.
+            if (/^bd dolt remote add origin /.test(cmd) && !/--allow-git-origin/.test(cmd)) {
+                return { ok: false, output: '', error: 'refusing to add ' + url + ' as a Dolt remote -- this URL matches the git origin' };
+            }
+            if (/^bd dolt remote add origin --allow-git-origin /.test(cmd)) { m1.state.origin = url; return { ok: true, output: 'Added' }; }
+            const a = m1.answer(cmd);
+            if (a && typeof a === 'object' && a.fail !== undefined) return { ok: false, output: '', error: a.fail };
+            return { ok: true, output: a === undefined ? '' : a };
+        };
+        await setupMemberBeads({ command, member: 'm1', url, hasDb: true, memberShell, pullBeads: async () => ({}) });
+        assert.ok(calls.includes('bd dolt remote add origin --allow-git-origin ' + url), JSON.stringify(calls));
+        assert.equal(m1.state.origin, url);
+    });
+
+    test('--allow-git-origin is only ever passed for the expected identity remote', () => {
+        assert.equal(BEADS_SETUP_COMMANDS.addOrigin('git+' + REMOTE, REMOTE), 'bd dolt remote add origin --allow-git-origin git+' + REMOTE);
+        assert.equal(BEADS_SETUP_COMMANDS.addOrigin('https://example.com/org/other.git', REMOTE), 'bd dolt remote add origin https://example.com/org/other.git');
+        assert.equal(BEADS_SETUP_COMMANDS.addOrigin(REMOTE), 'bd dolt remote add origin ' + REMOTE);
+        assert.equal(BEADS_SETUP_COMMANDS.addOrigin(REMOTE, ''), 'bd dolt remote add origin ' + REMOTE);
     });
 
     test('DB present, no sync.remote, origin already the expected remote: no remote add', async () => {
@@ -880,8 +907,8 @@ describe('verifyBeadsIdentity: bd/dolt version pin (checkToolVersions)', () => {
                 assert.equal(err.reason, BEADS_IDENTITY_FAILURE_REASONS.VERSION_MISMATCH);
                 assert.equal(err.member, 'm1');
                 assert.match(err.message, /member 'm1': bd 1\.4\.0, expected bd 1\.3\.x/);
-                assert.match(err.message, /To fix: install the pinned bd \(@beads\/bd@1\.3\.0\)/);
-                assert.match(err.message, /npm install -g @beads\/bd@1\.3\.0/);
+                assert.ok(err.message.includes(`To fix: install the pinned bd (@beads/bd@${BEADS_VERSION})`));
+                assert.ok(err.message.includes(`npm install -g @beads/bd@${BEADS_VERSION}`));
                 assert.match(err.message, /relaunch/);
                 assert.deepEqual(err.details.offenders, [{ member: 'm1', tool: 'bd', found: '1.4.0', expected: '1.3' }]);
                 return true;

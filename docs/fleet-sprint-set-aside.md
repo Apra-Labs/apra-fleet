@@ -124,6 +124,58 @@ forever or burning cycles on it.
    open-sync bracket and after a fatal pull, so the bead is released with the
    beads state in a consistent position.
 
+7. **An answered decision is binding, not re-asked, merged and actionable**
+   (fleet-sprint/decision-binding.mjs). The rules are deterministic: bead
+   lineage (`parent` links) and decision ids, never text similarity.
+   - Lineage: each decision records its subject bead(s), their ancestors,
+     descendants, parent(s) and family (subjects, ancestors and the subtree
+     of each subject's parent). It is recomputed at every cycle's Route and
+     after planning, so beads planned after the answer are covered.
+   - Binding: every later dispatch of planner, plan-reviewer, scoped replan,
+     doer, reviewer (Review and Re-Review), integ-test-runner and final review
+     gets an "Operator decisions (binding)" block listing each answered
+     decision in its scope (subject, question gist, answer, decision bead id)
+     and the pending ones. Bead-scoped dispatches (doer, reviewer) get the
+     decisions whose family holds one of their beads; the others get all.
+     Applying an answer notes it on the subject, on every merged duplicate's
+     bead and on every in-scope ancestor, stating it supersedes bead text that
+     says the matter is undecided.
+   - No re-asking: a NEEDS-DECISION on a bead that is the subject of an
+     answered decision, or a descendant of a subject that is not a sprint
+     root, is returned to the role, not filed (doer: the bead stays open with
+     the feedback in its notes; reviewer: no reopen, no set-aside, and the
+     round does not count as the cycle's review, so the Re-Review runs this
+     cycle; planner: feedback for its next round, a BLOCKED planner is
+     re-dispatched). Ancestors never count (an answer on a task does not
+     settle a question on its epic), and an answer on a sprint root settles
+     only the root itself. It is filed only with a non-empty
+     `newInformation`, and the filed request quotes the earlier answer(s). A
+     planner BLOCKED without a decision object is sent back once per cycle
+     with the binding answers; a second BLOCKED is filed.
+   - Merge: a request whose `sameAs` names a pending decision (decision id or
+     decision bead id) on the same lineage -- same bead, ancestor/descendant,
+     or same parent -- is attached to it: its bead is set aside under that
+     decision and one answer releases and annotates both. Any other `sameAs`
+     is logged and the request is filed as usual.
+   - Engine questions: a request with `category` `engine` (or `routing`), or
+     one that declares no category and whose question/options use the
+     engine's exact verify-route phrases, is returned to the role. Operators decide product, scope, environment and
+     policy questions only, with options the agents can carry out.
+   - No rework deadlock: at the first plan after an answer, a verify-routed
+     bead (all children closed) that is the decision's subject or an ancestor
+     of it is lifted out of the verify-route exclusion for that cycle, and the
+     planner and plan reviewer are told rework under it is allowed when the
+     delivered work does not match the answer (the scoped replan gets the
+     same lift). A closed subject that no successful doer or reviewer
+     dispatch carried the answer to (or a closed in-scope ancestor no
+     dispatch carried it to) is reopened once, with a note, through the same
+     goal-scope guard as every verdict reopen. A
+     planned rework child keeps the bead out of that cycle's integration-test
+     verify set.
+   - Limit: the answered-decision record lives in the run. A relaunched run
+     starts without it; the answers stay in the decision beads and in the
+     notes of the subject beads and their parents.
+
 ## Design points
 
 - Blocked ids come from the doer's structured `blockedIds` field. An explicit

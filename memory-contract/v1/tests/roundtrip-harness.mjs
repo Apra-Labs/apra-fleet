@@ -240,7 +240,7 @@ export const ENVIRONMENT = {
     FULL_A: { kind: 'full', repo: 'A' },
     // A kb_maintainer member session over an http project KB (kbHttp names the
     // sample-server variant): records kb_bible_commit's bible_skipped,
-    // kb_invalidate ids' E-KB-HTTP-UNSUPPORTED, and member own-scope over http
+    // and member own-scope over http
     // (another member's entry is absent from kb_query).
     HTTP_A: { member: 'contract-http-a', kind: 'local', repo: 'HTTP', kbMaintainer: true, kbHttp: 'tagged' },
     // The same over a server for a DIFFERENT project (409 PROJECT_MISMATCH on
@@ -325,14 +325,16 @@ function assertNoForeignEntry(parsed) {
 }
 
 // kb_capabilities: the GET /api/kb/capabilities shape of fleet's local
-// implementation, which is also exactly what the sample kb-server answers --
-// so the SQLite answer and the http pass-through of that server's body must
-// both equal it (demote and withdraw among the routes).
+// implementation, which is also what the sample kb-server answers -- so the
+// SQLite answer and the http pass-through of that server's body must both
+// equal it (demote and withdraw among the routes). semantic is false in both:
+// embedding is off in the process that runs this harness.
 const LOCAL_KB_CAPABILITIES = {
   contract: 'v1',
   routes: ['capture', 'query', 'promote', 'context', 'prime', 'invalidate', 'feedback', 'list', 'demote', 'withdraw'],
   branch_aware: false,
   query_filters: ['files', 'symbols'],
+  semantic: false,
 };
 // Both answers also carry fleet's own fleet_build ({version, bible_rules}),
 // checked for shape and then left out of the comparison (version is volatile).
@@ -459,6 +461,7 @@ function assertDirectiveQuarantined(parsed, ctx) {
 export const SCENARIO = [
   // -- PASS 1: happy path per tool ------------------------------------------
   { tool: 'kb_setup', case: 'happy' },
+  { tool: 'kb_setup', case: 'embedding-model' },
   { tool: 'kb_capture', case: 'happy', captureId: 'FOO' },
   { tool: 'kb_capture', case: 'happy-context-cache' },
   { tool: 'kb_context', case: 'happy' },
@@ -576,6 +579,7 @@ export const SCENARIO = [
   // -- PASS 2: taxonomy-coded refusals + non-error outcomes -----------------
   { tool: 'kb_query', case: 'refusal-no-selector' },
   { tool: 'kb_query', case: 'refusal-scope-key-removed' },
+  { tool: 'kb_query', case: 'refusal-repo-folder-unsupported' },
   { tool: 'kb_capture', case: 'refusal-scope-key-removed' },
   { tool: 'kb_export', case: 'refusal-scope-key-removed' },
   { tool: 'kb_freshness_sweep', case: 'refusal-scope-key-removed' },
@@ -749,9 +753,8 @@ export const SCENARIO = [
   },
   { tool: 'kb_bible_commit', case: 'restore', derive: { restore_ids: ['WITHDRAWN'] }, assertParsed: idListIs('restored', 'WITHDRAWN') },
   // Over an http project KB: kb_bible_commit skips (nothing merged or
-  // committed) and kb_invalidate {ids} is refused with a typed code.
+  // committed).
   { tool: 'kb_bible_commit', case: 'http-skip', assertParsed: assertBibleSkipped },
-  { tool: 'kb_invalidate', case: 'refusal-kb-http-unsupported' },
   // kb_capabilities over an http project KB: the sample kb-server's body,
   // passed through unchanged.
   { tool: 'kb_capabilities', case: 'http-happy', assertParsed: assertLocalCapabilities },
@@ -788,6 +791,12 @@ export const SCENARIO = [
     setup: [{ op: 'ref', repo: 'HTTP', name: 'refs/remotes/origin/main' }],
     assertParsed: idListIs('withdrawals.withdrawn', 'HTTP_WITHDRAWN'),
   },
+  // Id-level discard over an http project KB, served by the sample
+  // kb-server's POST /api/kb/invalidate {ids}: the session's own entry is
+  // discarded, and a second discard reports it as already discarded.
+  { tool: 'kb_capture', case: 'setup-for-http-discard', captureId: 'HTTP_DISCARDED' },
+  { tool: 'kb_invalidate', case: 'http-happy', derive: { ids: ['HTTP_DISCARDED'] }, assertParsed: idListIs('discarded', 'HTTP_DISCARDED') },
+  { tool: 'kb_invalidate', case: 'http-already-discarded', derive: { ids: ['HTTP_DISCARDED'] }, assertParsed: idListIs('already_discarded', 'HTTP_DISCARDED') },
   // A server for another project is reachable but wrong: a read and a
   // promote by id are refused, never answered from a local store.
   { tool: 'kb_query', case: 'refusal-http-project-mismatch' },
@@ -1082,6 +1091,8 @@ function assertProviderIdentity(provider) {
  */
 export const FIXTURES_OUTSIDE_SCENARIO = new Map([
   ['kb_feedback/refusal-unreachable', 'needs an unreachable HTTP KB server; tests/knowledge/kb-feedback-http.test.ts compares it with the real tool error'],
+  ['kb_query/refusal-kb-off', 'needs a KB-off dispatch running on the member for that one call; tests/member-kb-off-scope.test.ts compares it with the real refusal'],
+  ['kb_query/refusal-repo-folder-invalid', 'needs a client that offers MCP roots and a folder outside them, which the harness full session does not offer; tests/knowledge/kb-repo-folder-http.test.ts compares it with the real error'],
 ]);
 
 function coverageFailures(rosterTools) {

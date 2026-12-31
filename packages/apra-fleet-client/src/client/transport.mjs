@@ -16,11 +16,11 @@ import { fetch as undiciFetch, Agent as UndiciAgent } from 'undici';
 const sseDispatcher = new UndiciAgent({
     headersTimeout: 0,
     bodyTimeout: 0,
-    // Stay BELOW Node's http-server default keepAliveTimeout (5000ms): a
-    // pooled connection the server has just decided to close can otherwise
-    // be picked for reuse in the race window, failing the request at the
-    // socket level ("fetch failed", cause ECONNRESET) -- observed live as
-    // sporadic command/dispatch failures (stabilization log Issue 13).
+    // Used only when the server sends no Keep-Alive hint. When it does (the
+    // fleet server and the supervisor send timeout=65), undici keeps an idle
+    // connection for the hint minus 2 s, so it lets go before the server does.
+    // A pooled connection the server has just decided to close can otherwise
+    // be picked for reuse ("fetch failed", cause ECONNRESET).
     keepAliveTimeout: 4000,
 });
 
@@ -346,6 +346,50 @@ export class StreamableHttpTransport extends EventEmitter {
     }
     
     /**
+     * Send an explicit notifications/cancelled for each of this client's own
+     * unanswered requests, so the server stops them. Best effort, bounded.
+     */
+    async cancelInFlight() {
+        const sid = this.sessionId;
+        const pending = [...this.inFlight];
+        this.inFlight.clear();
+        if (!sid) return;
+        await Promise.all(pending.map(async (requestId) => {
+            try {
+                const res = await undiciFetch(this.url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json, text/event-stream',
+                        'mcp-session-id': sid,
+                        'mcp-protocol-version': '2024-11-05',
+                        ...(this.options.headers || {}),
+                    },
+                    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason: 'client released its session' } }),
+                    signal: AbortSignal.timeout(5000),
+                    dispatcher: sseDispatcher,
+                });
+                if (res && res.body) await res.body.cancel().catch(() => {});
+            } catch { /* best effort: the session may already be gone */ }
+        }));
+    }
+
+    /**
+     * Give unanswered requests up to `waitMs` to finish (also those whose
+     * caller stopped waiting), then cancel the rest. The session stays open.
+     * @returns {Promise<number>} how many were cancelled
+     */
+    async endPendingRequests(waitMs) {
+        const deadline = Date.now() + waitMs;
+        while (this.inFlight.size > 0 && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const left = this.inFlight.size;
+        await this.cancelInFlight();
+        return left;
+    }
+
+    /**
      * Release the server-side session (HTTP DELETE with the session id, best
      * effort and short-bounded), then stop(). stop() alone only aborts the
      * local streams and leaves the server's session, McpServer and any member
@@ -356,29 +400,9 @@ export class StreamableHttpTransport extends EventEmitter {
     async close() {
         const sid = this.sessionId;
         if (sid) {
-            // Cancel this client's own unanswered requests first (explicit
-            // notifications/cancelled): the server stops those, while a bare
-            // session close would leave them running. Best effort, bounded.
-            const pending = [...this.inFlight];
-            this.inFlight.clear();
-            await Promise.all(pending.map(async (requestId) => {
-                try {
-                    const res = await undiciFetch(this.url, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Accept': 'application/json, text/event-stream',
-                            'mcp-session-id': sid,
-                            'mcp-protocol-version': '2024-11-05',
-                            ...(this.options.headers || {}),
-                        },
-                        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason: 'client released its session' } }),
-                        signal: AbortSignal.timeout(5000),
-                        dispatcher: sseDispatcher,
-                    });
-                    if (res && res.body) await res.body.cancel().catch(() => {});
-                } catch { /* best effort: the session may already be gone */ }
-            }));
+            // Cancel this client's own unanswered requests first: a bare
+            // session close would leave them running on the server.
+            await this.cancelInFlight();
             try {
                 const res = await undiciFetch(this.url, {
                     method: 'DELETE',

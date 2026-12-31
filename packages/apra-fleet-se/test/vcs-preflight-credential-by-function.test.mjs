@@ -244,7 +244,8 @@ describe('case 5: Azure DevOps member -- the REST repository probe runs at Sprin
         await h.ensure('ado');
         const execs = h.tools.filter((t) => t.name === 'vcs_credential_exec');
         assert.equal(execs.length, 1);
-        assert.equal(execs[0].args.label, 'azure-devops');
+        assert.ok(execs[0].args.url, 'selected by the origin URL');
+        assert.equal(execs[0].args.label, undefined);
         assert.match(execs[0].args.command, /GET -u ':\{\{vcs_token_inline\}\}' [\s\S]*\/_apis\/git\/repositories\/example-repo\?api-version=7\.1'$/);
         assert.equal(errorsOf(h.logs).length, 0, h.logs.join('\n'));
         assert.equal(warnsOf(h.logs).length, 0, h.logs.join('\n'));

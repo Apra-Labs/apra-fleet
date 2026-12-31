@@ -268,6 +268,7 @@ describe.skipIf(isWin)('code_reindex / code_status with a fake gitnexus', () => 
     await waitFor(() => (codeStatus(repo, codeIndexReadiness('gitnexus', repo)).analyze?.phase === 'done' ? true : undefined));
   });
 
+  // Explicit timeout: 2.3 s serially, 1.7 s in parallel on the 4-core macOS Intel CI runner (runs git).
   it('a code index build leaves the target work tree unchanged (index-only, .gitnexus/ excluded)', async () => {
     seedAgentDocs(repo);
     const before = porcelain(repo);
@@ -284,7 +285,7 @@ describe.skipIf(isWin)('code_reindex / code_status with a fake gitnexus', () => 
     const excl = execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], { cwd: repo, encoding: 'utf8' }).trim();
     const lines = fs.readFileSync(path.resolve(repo, excl), 'utf8').split('\n');
     expect(lines.filter((l) => l === '/.gitnexus/')).toHaveLength(1);
-  });
+  }, 20_000);
 
   it('negative control: the fake dirties the repo when run without --index-only', () => {
     seedAgentDocs(repo);

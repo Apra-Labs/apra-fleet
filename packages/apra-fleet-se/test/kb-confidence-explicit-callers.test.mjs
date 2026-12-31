@@ -25,6 +25,28 @@ describe('callers needing non-CONFIRMED KB entries pass an explicit confidence l
         assert.match(md, /flagged_only` is exempt/);
     });
 
+    test('kb-reconciler.md: every non-flagged_only kb_query example passes an explicit limit and tier list', () => {
+        // A member session's kb_query without an explicit limit returns slim
+        // summary rows and no L2 content, so a prompt example that expects the
+        // entry content must pass limit. flagged_only is exempt from the filter.
+        const md = read('apra-pm/agents/kb-reconciler.md');
+        const calls = [...md.matchAll(/kb_query\(\{([^}]*)\}\)/g)].map((m) => m[1]);
+        const direct = calls.filter((body) => !/\bflagged_only\s*:\s*true\b/.test(body));
+        assert.ok(direct.length > 0, 'kb-reconciler.md must show at least one direct kb_query example');
+        for (const body of direct) {
+            assert.match(body, /\blimit\s*:\s*\d+/, `direct kb_query example must pass an explicit limit: ${body}`);
+            assert.match(body, /\bconfidence\s*:\s*\[/, `direct kb_query example must pass a tier list: ${body}`);
+        }
+    });
+
+    test('kb-reconciler.md does not claim kb_list returns full entry content', () => {
+        // Normalise whitespace so a sentence wrapped across lines is still one sentence.
+        const text = read('apra-pm/agents/kb-reconciler.md').replace(/\s+/g, ' ');
+        const sentences = text.split(/(?<=[.:;])\s/);
+        const offending = sentences.filter((s) => /kb_list/.test(s) && /full content/i.test(s));
+        assert.deepEqual(offending, [], 'no sentence may say kb_list yields full content');
+    });
+
     test('skills/pm/kb-review.md passes an explicit tier list for non-flagged lookups', () => {
         const md = read('apra-pm/skills/pm/kb-review.md');
         assert.ok(md.includes(EXPLICIT_ALL), 'kb-review.md must show an explicit confidence list');

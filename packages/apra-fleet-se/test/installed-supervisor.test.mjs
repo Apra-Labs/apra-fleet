@@ -9,6 +9,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createBeadsFixture, envWithoutBeadsDir } from './helpers/beads-fixture.mjs';
+import { createProcessTracker, killOwned } from './helpers/owned-pids.mjs';
 
 // apra-fleet-7h6n.4 -- merged from n4lu2-packaged-supervisor-boot.test.mjs,
 // qqof-supervisor-selfcontained-audit.test.mjs, and
@@ -59,8 +60,9 @@ const tmpDirs = new Set();
 // Beads fixtures, removed via their own cleanup() (with retries) after the
 // processes using them are killed.
 const fixtureCleanups = [];
-/** @type {Set<number>} */
-const spawnedPids = new Set();
+// Killed through owned-pids.mjs: a pid whose process already exited may belong
+// to an unrelated process by cleanup time (Windows reuses pids within seconds).
+const spawned = createProcessTracker();
 
 async function mkTmp(prefix) {
     const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -76,18 +78,17 @@ async function mkTmp(prefix) {
     return fsp.realpath(dir);
 }
 
-function track(pid) {
-    if (Number.isInteger(pid) && pid > 0) spawnedPids.add(pid);
-    return pid;
+/** Track a ChildProcess (preferred: killed via its handle) or a bare pid. */
+function track(procOrPid) {
+    return spawned.track(procOrPid);
 }
 
-function forceKill(pid) {
-    try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+function forceKill(procOrPid) {
+    killOwned(procOrPid);
 }
 
 after(async () => {
-    for (const pid of spawnedPids) forceKill(pid);
-    spawnedPids.clear();
+    spawned.killAll();
     for (const cleanup of fixtureCleanups.splice(0)) {
         // eslint-disable-next-line no-await-in-loop
         await cleanup();
@@ -465,7 +466,7 @@ describe('installed-supervisor: deployed supervisor boots without ERR_MODULE_NOT
             env: envWithoutBeadsDir({ APRA_FLEET_DATA_DIR: dataDir, FLEET_SE_DATA_DIR: seDataDir }),
             windowsHide: true,
         });
-        track(serve.pid);
+        track(serve);
         serve.stderr.on('data', (chunk) => { stderrBuf += chunk.toString('utf-8'); });
         let exited = false;
         serve.once('exit', () => { exited = true; });

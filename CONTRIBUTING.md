@@ -26,8 +26,41 @@ npm run build
 ## Running Tests
 
 ```bash
-npm test
+npm test                       # core lane: what every pull request runs
+APRA_TEST_LANE=full npm test   # full lane: every test file
 ```
+
+`scripts/test-lanes.mjs` defines the lanes. The core lane leaves out the
+apra-fleet-se real bd/git/repo files, a few slow end-to-end files, and, on
+Windows and macOS, a reviewed list of OS-agnostic KB, memory-contract and
+code-index files. A new test file runs on all 3 OS unless listed there.
+CI runs the full lane on all 3 OS after each merge to main, so a break there
+shows up one merge later. To run one of those files directly, set
+`APRA_TEST_LANE=full`, or the lane excludes it.
+
+Pull requests and the merge queue run the tests on Linux and Windows only:
+hosted Macs are scarce, and a job that gets none fails the run. CI's macOS test
+jobs run after each merge to main, on Intel (`macos-15-intel`), in 2 shards, so a
+macOS-only break appears on main. For a change that behaves differently on
+macOS, run them on your branch before merging
+(`gh workflow run ci.yml --ref <branch>`). That run reports the same check names
+on the commit, so if it gets no Mac the macOS check can turn red: re-run its
+failed jobs. On Apple silicon
+(`macos-15`), `macos-arm-nightly.yml` runs the full lane and builds and
+smoke-tests the installer, nightly and on demand; a failure of either fails the
+run. CI itself builds both macOS installers only on pushes to main and
+`stabilize_*` and on `v*` tags, where they are published, so a packaging break
+that only macOS shows appears after the merge, not on the pull request: for a
+packaging change, dispatch the nightly on your branch
+(`gh workflow run macos-arm-nightly.yml --ref <branch>`).
+`macos-capacity-retry.yml` re-runs the failed jobs of that run, or of a
+push-to-main CI run, when a macOS job in it was cancelled before any step
+started (no runner) and nothing else really failed. It also sweeps the watched
+nightlies hours later, and main-guard raises an issue when a nightly stays red
+two scheduled runs in a row (docs/main-ci-autofix.md).
+
+A vitest test or hook may take 30 s (`vitest.config.ts`). That limit only ends a
+hang; a test of a deadline asserts the elapsed time itself.
 
 For watch mode during development:
 
@@ -37,9 +70,25 @@ npm run test:watch
 
 Every suite runs in a per-run sandbox (`scripts/test-sandbox.mjs`): HOME, USERPROFILE,
 APPDATA/LOCALAPPDATA, XDG dirs and `APRA_FLEET_DATA_DIR` point at a temp dir, and a guard
-preloaded into every node process refuses to run if the real profile would be used. Run package
+preloaded into every node process refuses to run if the real profile would be used. The same
+guard refuses a node:fs write into the checkout's git dir (hooks, config) or the real profile's
+fleet and tool dirs; a vitest test fails even if the code caught that error. Run package
 suites through their `npm test` scripts (or `node scripts/with-test-sandbox.mjs <cmd>`), never a bare
 `node --test`, so tests can never touch your real `~/.apra-fleet` (fleet.key, server.json, bin/).
+
+The sandbox also gives the whole run one TMP/TEMP/TMPDIR. Never point TMP/TEMP/TMPDIR at a
+directory that is deleted while bash may run: Git Bash maps /tmp once per Windows user and keeps
+that mapping while any bash lives. For private scratch, use a subdir of the inherited temp dir.
+On Windows the runner fails a suite that leaves a Git Bash process running.
+
+vitest runs test files in parallel, by default on all cores but one (`APRA_TEST_MAX_WORKERS=<n>`
+overrides it; CI sets 2 on the 4-core macOS Intel and Windows runners). Each file gets its own HOME, USERPROFILE, APPDATA/LOCALAPPDATA, XDG dirs and
+`APRA_FLEET_DATA_DIR` inside the run sandbox (`tests/setup.ts`), so files never share
+registry.json, fleet.key or git config. Use OS-assigned ports (`listen(0)`). A file that shares
+something per-file isolation cannot separate (a literal port, a per-user named pipe), or times a
+tight real-time deadline that CPU contention breaks, goes on
+`SERIAL_VITEST` in `scripts/test-lanes.mjs` with its reason; those files run one at a time, after
+the rest.
 
 ## Branch Naming
 

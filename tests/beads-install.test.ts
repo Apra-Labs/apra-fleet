@@ -4,6 +4,9 @@
  * only: no npm, no bd, no member.
  */
 import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { installBeads, bdPinWarning, beadsLinkLossWarning, BEADS_NPM_PACKAGE, describeExecFailure, type BeadsInstallDeps } from '../src/cli/beads-install.js';
 import { BEADS_VERSION } from '../src/cli/beads-pin.js';
@@ -26,6 +29,8 @@ const NATIVE = path.join('/home/kbrmember', '.apra-fleet', 'staging', 'beads', '
 
 interface FakeWorld {
   onPath: boolean;
+  /** BIN_DIR itself is an entry of PATH, after every other one. */
+  binDirOnPath: boolean;
   /** Outcome of `npm install -g`. */
   globalNpm: 'ok' | 'eacces' | 'no-npm';
   /** Outcome of the user-level `npm install --prefix`. */
@@ -50,7 +55,7 @@ function eacces(): Error {
 
 function fake(over: Partial<FakeWorld> = {}): { world: FakeWorld; deps: BeadsInstallDeps } {
   const world: FakeWorld = {
-    onPath: false, globalNpm: 'eacces', userNpm: 'ok', files: new Set(), calls: [], copies: [], chmods: [],
+    onPath: false, binDirOnPath: false, globalNpm: 'eacces', userNpm: 'ok', files: new Set(), calls: [], copies: [], chmods: [],
     pathOut: 'bd version 1.3.0 (system)\n', binOut: 'bd version 1.3.0 (fleet)\n', nativeOut: 'bd version 1.3.0 (fleet)\n', ...over,
   };
   const deps: BeadsInstallDeps = {
@@ -59,6 +64,7 @@ function fake(over: Partial<FakeWorld> = {}): { world: FakeWorld; deps: BeadsIns
       world.calls.push([cmd, ...args].join(' '));
       if (cmd === 'bd') {
         if (world.onPath) return world.pathOut;
+        if (world.binDirOnPath && world.files.has(BD)) return world.binOut;
         throw new Error('bd: command not found');
       }
       if (cmd === BD) {
@@ -79,6 +85,7 @@ function fake(over: Partial<FakeWorld> = {}): { world: FakeWorld; deps: BeadsIns
       }
       throw new Error(`unexpected exec ${cmd}`);
     },
+    findOnPath: () => (world.onPath ? '/usr/local/bin/bd' : world.binDirOnPath && world.files.has(BD) ? BD : null),
     existsSync: p => world.files.has(p),
     mkdirSync: () => {},
     rmSync: () => {},
@@ -151,6 +158,7 @@ describe('installBeads', () => {
     const chmods: string[] = [];
     const r = installBeads(winBin, {
       platform: 'win32',
+      findOnPath: () => null,
       exec: (cmd, args) => {
         calls.push([cmd, ...args].join(' '));
         if (cmd === 'bd') throw new Error("'bd' is not recognized as an internal or external command");
@@ -229,6 +237,69 @@ describe('installBeads: bd major.minor pin', () => {
   it('the pinned install itself reporting another version is a mismatch, not installed', () => {
     const { deps } = fake({ nativeOut: 'bd version 1.4.1\n' });
     expect(installBeads(BIN, deps)).toMatchObject({ state: 'version-mismatch', found: '1.4.1', location: 'bin-dir' });
+  });
+});
+
+describe('the fleet bin dir on PATH (what the Windows installer sets up)', () => {
+  const world = (over: Partial<FakeWorld>) => {
+    const w = fake({ binDirOnPath: true, ...over });
+    w.world.files.add(BD);
+    return w;
+  };
+
+  it('a stale bd of ours that PATH finds is still replaced, not reported as somebody else\'s', () => {
+    const { world: w, deps } = world({ binOut: 'bd version 1.0.4 (old)\n' });
+    expect(installBeads(BIN, deps)).toMatchObject({ state: 'installed', location: 'bin-dir', binPath: BD });
+    expect(w.copies).toEqual([[NATIVE, BD]]);
+  });
+
+  it('a current bd of ours that PATH finds is left alone', () => {
+    const { world: w, deps } = world({});
+    expect(installBeads(BIN, deps)).toMatchObject({ state: 'present', location: 'bin-dir', binPath: BD });
+    expect(w.copies).toEqual([]);
+  });
+
+  it('another bd earlier on PATH is still not ours and never replaced', () => {
+    const { world: w, deps } = world({ onPath: true, pathOut: 'bd version 1.0.4 (theirs)\n' });
+    expect(installBeads(BIN, deps)).toMatchObject({ state: 'version-mismatch', location: 'path' });
+    expect(w.copies).toEqual([]);
+  });
+
+  it('status names the file to replace, not "remove the other bd from PATH"', () => {
+    const { deps } = world({ binOut: 'bd version 1.0.4 (old)\n' });
+    const w = bdPinWarning(deps.exec, 'h', { findOnPath: deps.findOnPath, platform: 'linux', binDir: BIN })!;
+    expect(w).toContain(`found 1.0.4 (${BD})`);
+    expect(w).toContain(`remove ${BD} and re-run the install`);
+    expect(w).not.toContain('remove the other bd from PATH');
+  });
+
+  it('the member probe, run in a real shell, tags our bd found through PATH and not another one', () => {
+    const win = process.platform === 'win32';
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bd probe's-"));
+    try {
+      const [ours, theirs] = ['ours', 'theirs'].map(n => {
+        const f = path.join(dir, n, win ? 'bd.cmd' : 'bd');
+        fs.mkdirSync(path.dirname(f));
+        fs.writeFileSync(f, win ? `@echo bd version 1.0.4 ${n}\r\n` : `#!/bin/sh\necho bd version 1.0.4 ${n}\n`, { mode: 0o755 });
+        return f;
+      });
+      const script = decodePowerShellEncodedCommand(buildBeadsProbe(ours, win ? 'windows' : 'linux', (win ? 'powershell5' : 'bash') as any));
+      const run = (dirs: string[]) => {
+        const key = Object.keys(process.env).find(k => /^path$/i.test(k))!;
+        const env = { ...process.env, [key]: [...dirs, process.env[key]].join(path.delimiter) };
+        return String(win
+          ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { env, stdio: 'pipe' })
+          : execFileSync('/bin/sh', ['-c', script], { env, stdio: 'pipe' }));
+      };
+      const ourAnswer = run([path.dirname(ours)]);
+      expect(ourAnswer).toContain('__APRA_FLEET_BD_IN_BIN_DIR__');
+      expect(ourAnswer).toContain('1.0.4 ours');
+      const theirAnswer = run([path.dirname(theirs), path.dirname(ours)]);
+      expect(theirAnswer).toContain('1.0.4 theirs');
+      expect(theirAnswer).not.toContain('__APRA_FLEET_BD_IN_BIN_DIR__');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -354,7 +425,8 @@ describe('beadsLinkLossWarning (conflicted-pull link loss)', () => {
 });
 
 describe('bdPinWarning (apra-fleet status)', () => {
-  const run = (out: string | Error) => bdPinWarning(() => { if (out instanceof Error) throw out; return out; }, 'status-host');
+  const run = (out: string | Error) => bdPinWarning(() => { if (out instanceof Error) throw out; return out; }, 'status-host',
+    { findOnPath: () => null, platform: 'linux', binDir: BIN });
   it('names the code, found, expected and fix for a bd off the pin', () => {
     const w = run('bd version 1.0.4 (old)\n')!;
     expect(w).toContain('E-BD-VERSION-MISMATCH');

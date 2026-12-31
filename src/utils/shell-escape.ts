@@ -25,22 +25,16 @@ export function escapeShellArg(s: string): string {
 }
 
 /**
- * Escape a string for safe use inside double-quoted Unix shell arguments.
- * Escapes: $ ` " \ ! (characters with special meaning inside double quotes).
+ * Escape a literal for double-quoted arguments in non-interactive Unix shells.
  */
 export function escapeDoubleQuoted(s: string): string {
-  return s
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\$/g, '\\$')
-    .replace(/`/g, '\\`')
-    .replace(/!/g, '\\!');
+  return escapeForDoubleQuotes(s, false);
 }
 
 /**
  * Escape a literal value for embedding inside "..." in a member-bound command.
  * POSIX: backslash, ", $ and backtick are live inside double quotes. `!` is
- * deliberately NOT escaped (unlike escapeDoubleQuoted): history expansion is
+ * deliberately left literal: history expansion is
  * off in the non-interactive shells commands run in, so `\!` would stay a
  * literal backslash + `!` and corrupt the path. PowerShell: backtick, ", $ (and
  * the curly double quotes U+201C..U+201E, which PowerShell treats as quotes)
@@ -89,11 +83,22 @@ export function escapePowerShellArg(s: string): string {
 }
 
 /**
- * Escape batch (cmd.exe) metacharacters for safe use in .bat file content.
- * Escapes: & | > < ^ % by prefixing each with ^.
+ * Escape a value for an unquoted `echo` line of a .bat file: cmd.exe then prints
+ * it as it is. & | > < ^ " get a ^ in front (an escaped " opens no quoted part);
+ * % is doubled, because cmd.exe expands it before it looks at ^. A ! is only
+ * literal while delayed expansion is off. Line breaks cannot be escaped.
  */
 export function escapeBatchMetachars(s: string): string {
-  return s.replace(/([&|><^%])/g, '^$1');
+  return s.replace(/%/g, '%%').replace(/([&|><^"])/g, '^$1');
+}
+
+/**
+ * A value for the `%b` of a printf in Git Bash, inside single quotes. Each
+ * backslash goes as its octal code: Git for Windows makes one of two that
+ * follow each other when it reads its command line.
+ */
+export function escapePrintfBArgInner(s: string): string {
+  return escapeShellArgInner(s.replace(/\\/g, '\\0134'));
 }
 
 /**

@@ -264,14 +264,13 @@ could resume and overspend.
 ### 4.6 Cooperative cancellation
 
 `FleetWorkflow.requestStop(reason)` aborts every currently active run's `AbortController`.
-Each `runWithContext()` run gets its own controller; `agent()`/`command()` default to that
-run's `signal` (via the internal `_currentSignal()`) unless the caller passes its own
-`opts.signal`, and pass it through to the underlying `fleetApi` call. When a dispatch is
-rejected because of that abort, `agent()`/`command()` recognize the client-side `AbortError`
-(`.code === 'ABORTED'`) and re-wrap it as a typed `CancelledError` rather than a generic
-`FleetTransportError`, so callers/tests can distinguish "the user asked to stop" from "the
-network broke." `WorkflowEngine.executeFile()` treats a `CancelledError` specially, marking
-the run's terminal status `cancelled` instead of `failed`.
+Each `runWithContext()` run gets its own controller. `agent()`/`command()` pass a signal to
+the underlying `fleetApi` call that aborts when either the run's signal or the caller's optional
+`opts.signal` aborts. When either signal aborts a dispatch, `agent()`/`command()` recognize
+the client-side `AbortError` (`.code === 'ABORTED'`) and re-wrap it as a typed `CancelledError`,
+so callers/tests can distinguish cancellation from a transport failure.
+`WorkflowEngine.executeFile()` records the run's terminal status as `cancelled` when it
+catches a `CancelledError`.
 
 This is client-side/local cancellation only: a remote fleet member that already accepted a
 job may keep running to completion even after the workflow run itself unwinds as cancelled.

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FLEET_DIR } from './test-helpers.js';
-import { loadUserConfig, getModelOverride, getLogPreviewChars, DEFAULT_LOG_PREVIEW_CHARS, _resetCache } from '../src/services/user-config.js';
+import { loadUserConfig, getModelOverride, getLogPreviewChars, DEFAULT_LOG_PREVIEW_CHARS, _resetCache, cloudDeviceSyncSwitchOn } from '../src/services/user-config.js';
 
 const CONFIG_PATH = path.join(FLEET_DIR, 'config.json');
 
@@ -218,7 +218,7 @@ describe('agy provider uses user-config for display name', () => {
       tier: 'cheap',
     });
     // Default cheap model id (AGY's stable slug, not a display name)
-    expect(cmd).toContain('gemini-3.8-flash-low');
+    expect(cmd).toContain('gemini-4-hydrogen-medium');
   });
 
   it('uses user-config override when config is present', async () => {
@@ -252,6 +252,45 @@ describe('agy provider uses user-config for display name', () => {
       tier: 'standard',
     });
     // standard not overridden -- should use hardcoded default
-    expect(cmd).toContain('gemini-3.8-flash-high');
+    expect(cmd).toContain('gemini-4-neon-high');
+  });
+});
+
+describe('cloud.deviceSync switch', () => {
+  beforeEach(() => {
+    _resetCache();
+    if (!fs.existsSync(FLEET_DIR)) fs.mkdirSync(FLEET_DIR, { recursive: true });
+    try { fs.unlinkSync(CONFIG_PATH); } catch { /* ignore */ }
+  });
+  afterEach(() => {
+    _resetCache();
+    try { fs.unlinkSync(CONFIG_PATH); } catch { /* ignore */ }
+  });
+
+  it('is off with no config file and with no cloud section', () => {
+    expect(cloudDeviceSyncSwitchOn()).toBe(false);
+    _resetCache();
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify({ logging: { previewChars: 10 } }));
+    expect(cloudDeviceSyncSwitchOn()).toBe(false);
+  });
+
+  it('is on only for the boolean true', () => {
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify({ cloud: { deviceSync: true } }));
+    expect(cloudDeviceSyncSwitchOn()).toBe(true);
+    for (const v of [false, 'true', 1, null]) {
+      _resetCache();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      fs.writeFileSync(CONFIG_PATH, JSON.stringify({ cloud: { deviceSync: v } }));
+      expect(cloudDeviceSyncSwitchOn()).toBe(false);
+    }
+  });
+
+  it('keeps cloud.changeChannel as given (the sync validates it), next to deviceSync', () => {
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify({ cloud: { deviceSync: true, changeChannel: 'ws' } }));
+    expect(loadUserConfig().cloud).toEqual({ deviceSync: true, changeChannel: 'ws' });
+    _resetCache();
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify({ cloud: { changeChannel: 'bogus' } }));
+    expect(loadUserConfig().cloud?.changeChannel).toBe('bogus');
+    expect(cloudDeviceSyncSwitchOn()).toBe(false);
   });
 });

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { getSeCommands } from '../fleet-sprint/se-os-commands.mjs';
-import { createBranchWithdrawnEntries, createBaseBibleIds } from '../fleet-sprint/runner.js';
+import { createBranchWithdrawnEntries, createBaseBibleIds, createBibleEntriesById } from '../fleet-sprint/runner.js';
 
 // Git Bash (MSYS) rewrites a git argument such as `origin/main:.fleet/x.json`
 // into the path list `origin\main;.fleet\x.json` before git.exe sees it, so
@@ -71,6 +71,18 @@ describe('bible reads route <ref>:<path> through the member shell', () => {
         const ids = await createBaseBibleIds({ command, memberShell: async () => gitbash })('win-maint', sha);
         assert.deepEqual([...ids], ['kb-1']);
         assert.equal(calls[1], `MSYS_NO_PATHCONV=1 git show ${sha}:${BIBLE}`);
+    });
+
+    test('createBibleEntriesById: the HEAD bible entries for the ids, CONFIRMED; no bible is empty, a failed read is not ok', async () => {
+        const doc = { entries: [{ id: 'kb-1', source_files: ['a.js'] }, { id: 'kb-2' }] };
+        const { calls, command } = recordingCommand({ [`MSYS_NO_PATHCONV=1 git show HEAD:${BIBLE}`]: doc });
+        const res = await createBibleEntriesById({ command, memberShell: async () => gitbash })('win-maint', ['kb-1', 'kb-x']);
+        assert.deepEqual(res, { ok: true, rows: [{ id: 'kb-1', source_files: ['a.js'], confidence: 'CONFIRMED' }] });
+        assert.deepEqual(calls, [`MSYS_NO_PATHCONV=1 git show HEAD:${BIBLE}`]);
+        const none = recordingCommand({ [`git ls-tree --name-only HEAD -- ${BIBLE}`]: '' });
+        assert.deepEqual(await createBibleEntriesById({ command: none.command })('m', ['kb-1']), { ok: true, rows: [] });
+        const broken = recordingCommand({});
+        assert.equal((await createBibleEntriesById({ command: broken.command })('m', ['kb-1'])).ok, false);
     });
 });
 

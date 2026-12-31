@@ -28,7 +28,8 @@ import { monitorTask } from '../src/tools/monitor-task.js';
 import { credentialStoreSet } from '../src/tools/credential-store-set.js';
 import { credentialStoreDelete } from '../src/tools/credential-store-delete.js';
 import * as authSocket from '../src/services/auth-socket.js';
-import { credentialSet, credentialDelete, credentialList } from '../src/services/credential-store.js';
+import { credentialSet, credentialDelete, credentialList, prepareLiveSecret, saveLiveSecret } from '../src/services/credential-store.js';
+import { resetLiveTokenCache } from '../src/services/live-secret-cache.js';
 import { encryptPassword } from '../src/utils/crypto.js';
 import { getActiveLogFile } from '../src/utils/log-helpers.js';
 import type { SSHExecResult } from '../src/types.js';
@@ -54,7 +55,7 @@ vi.mock('../src/services/auth-socket.js', async (importOriginal) => ({
 }));
 
 // The tools' existing status glyphs, spelled as escapes (ASCII-only repo rule).
-const CHECK = String.fromCodePoint(0x2713);
+const CHECK = '[OK]';
 const DONE = String.fromCodePoint(0x2705);
 
 const OLD = 'dummy-rot-old-4c1e9a';
@@ -67,6 +68,14 @@ const BASE_KEYS = ['taskId', 'status', 'exitCode', 'retries', 'started', 'update
 function decodeEncoded(cmd: string): string {
   const m = cmd.match(/powershell -EncodedCommand (\S+)/);
   return m ? Buffer.from(m[1], 'base64').toString('utf16le') : '';
+}
+
+/** Moves only Date forward, so a lifetime ends without a real wait and cannot
+ *  end early on a slow machine. Undone by afterEach. */
+function advanceClock(ms: number): void {
+  const now = Date.now();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(now + ms);
 }
 
 let seq = 0;
@@ -155,6 +164,7 @@ describe('long_running task + secret rotation: loud warning through the real too
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     // Scenario 7: the leak check runs after EVERY scenario.
     for (const t of seenTexts) assertNoLeak(t);
     assertNoLeak(consoleText.join('\n'));
@@ -234,10 +244,11 @@ describe('long_running task + secret rotation: loud warning through the real too
 
   it('5. expired secret -> reported expired, and monitor_task does NOT delete the entry', async () => {
     const name = uniqueName();
-    credentialSet(name, OLD, true, 'allow', '*', 0.3);
+    credentialSet(name, OLD, true, 'allow', '*', 600);
     const member = addMember('linux');
     const taskId = await launch(member.id, name);
-    await new Promise(r => setTimeout(r, 400));
+    expect(await monitor(member.id, taskId)).not.toHaveProperty('secretChanges');
+    advanceClock(601_000);
 
     const r = await monitor(member.id, taskId);
     expect(r.secretChanges).toEqual([{ name, change: 'expired' }]);
@@ -306,5 +317,35 @@ describe('long_running task + secret rotation: loud warning through the real too
       expect(w.indexOf('Stop-Process')).toBeLessThan(relaunchAt);
     }
     credentialDelete(name);
+  });
+
+  it('9. live secret: not reported while its launch token is valid, then expired with no credential_store_set advice', async () => {
+    const name = uniqueName();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lr-live-'));
+    const js = path.join(dir, 'mint.js');
+    // A fresh token on every run, valid for 10 minutes.
+    fs.writeFileSync(js, `process.stdout.write(JSON.stringify({ token: 'dummy-live-' + Math.random().toString(36).slice(2), expires_at: new Date(Date.now() + 600000).toISOString() }));`);
+    resetLiveTokenCache();
+    saveLiveSecret(prepareLiveSecret(name, { program: process.execPath, args: [js], env: [] }));
+    try {
+      const member = addMember('linux');
+      const taskId = await launch(member.id, name);
+
+      const fresh = await monitor(member.id, taskId);
+      expect(fresh.secretChanges).toBeUndefined();
+      expect(fresh.secretWarning).toBeUndefined();
+
+      advanceClock(601_000);
+      const later = await monitor(member.id, taskId);
+      expect(later.secretChanges).toEqual([{ name, change: 'expired', live: true }]);
+      const w = String(later.secretWarning);
+      expect(w).toContain(`${name} (expired)`);
+      expect(w).toContain('the relaunch mints a fresh token');
+      expect(w).not.toContain('credential_store_set');
+    } finally {
+      credentialDelete(name);
+      resetLiveTokenCache();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

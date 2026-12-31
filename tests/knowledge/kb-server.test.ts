@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { startKbServer, KbServerHttpProviderRefusedError, KB_SERVER_CAPABILITIES } from '../../src/commands/kb-server.js';
+import { startKbServer, KbServerHttpProviderRefusedError, KB_SERVER_CAPABILITIES, kbServerCapabilities } from '../../src/commands/kb-server.js';
 import { FLEET_DIR } from '../../src/paths.js';
 import { encryptPassword } from '../../src/utils/crypto.js';
 import { resetKbProviders, getProjectSlug } from '../../src/services/knowledge/kb-providers.js';
@@ -117,9 +117,22 @@ describe('kb-server promote and tag filter', () => {
       routes: ['capture', 'query', 'promote', 'context', 'prime', 'invalidate', 'feedback', 'list', 'demote', 'withdraw'],
       branch_aware: false,
       query_filters: ['files', 'symbols'],
+      // No embedder attached in this process (tests/setup.ts sets
+      // APRA_FLEET_KB_EMBED=off, and an in-process server keeps the default
+      // keyword-only role), so the server does not advertise semantic ranking.
+      semantic: false,
     });
     const unauthenticated = await request('GET', '/api/kb/capabilities', { token: null });
     expect(unauthenticated.status).toBe(401);
+  });
+
+  it('semantic is advertised only while the served provider has an embedder attached', () => {
+    // Attached but off (this process runs with APRA_FLEET_KB_EMBED=off), or
+    // not attached: no semantic ranking. The attached-and-on and
+    // embedding.model none cases run on real servers in
+    // kb-process-role-entry-points-e2e and kb-embedding-switch-live-server-e2e.
+    expect(kbServerCapabilities({ embedderAttached: true })).toEqual({ ...KB_SERVER_CAPABILITIES, semantic: false });
+    expect(kbServerCapabilities({ embedderAttached: false })).toEqual({ ...KB_SERVER_CAPABILITIES, semantic: false });
   });
 
   it('HttpKbProvider reads the capabilities of this server: every contract route, demote included', async () => {
@@ -127,6 +140,7 @@ describe('kb-server promote and tag filter', () => {
     try {
       expect(await provider.capabilities()).toEqual({
         ...KB_SERVER_CAPABILITIES, routes: [...KB_SERVER_CAPABILITIES.routes], query_filters: [...KB_SERVER_CAPABILITIES.query_filters],
+        semantic: false, // no embedder attached in this process (see above)
       });
       expect(await provider.servesRoute('demote')).toBe(true);
       expect(await provider.servesRoute('list')).toBe(true);
@@ -533,6 +547,28 @@ describe('kb-server', () => {
     });
     expect(res.status).toBe(400);
     expect(res.body.code).toBe('PATH_TRAVERSAL');
+  });
+
+  it('POST /api/kb/invalidate {ids} discards by id with per-id lists, and takes exactly one of files or ids', async () => {
+    const captured = await request('POST', '/api/kb/capture', {
+      body: {
+        type: 'learning', title: 'Discard by id over REST', summary: 'discardroute summary', content: 'discardroute content',
+        source_files: ['src/commands/kb-server.ts'], symbols: [], tags: [],
+        content_hash: '', content_hash_type: 'sha256', flagged_for_review: false,
+        author: 'test-agent', source: 'doer', confidence: 'INFERRED',
+      },
+    });
+    const id = captured.body.id as string;
+    const first = await request('POST', '/api/kb/invalidate', { body: { ids: [id, 'no-such-entry'] } });
+    expect(first.status).toBe(200);
+    expect(first.body).toEqual({ discarded: [id], not_found: ['no-such-entry'], already_discarded: [] });
+    const again = await request('POST', '/api/kb/invalidate', { body: { ids: [id] } });
+    expect(again.body).toEqual({ discarded: [], not_found: [], already_discarded: [id] });
+    for (const body of [{}, { files: ['src/a.ts'], ids: [id] }, { ids: [] }, { ids: 'x' }]) {
+      const res = await request('POST', '/api/kb/invalidate', { body });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('BAD_REQUEST');
+    }
   });
 
   // kb_query trust filters over REST: the route must parse confidence (a

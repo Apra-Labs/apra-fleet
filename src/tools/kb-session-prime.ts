@@ -1,17 +1,22 @@
 import { z } from 'zod';
 import { KB_REMOVED_SCOPE_KEYS_SHAPE } from '../services/knowledge/kb-removed-scope-keys.js';
+import { REPO_FOLDER_SHAPE } from '../services/knowledge/kb-repo-folder-input.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getSelfReadKb, getMemberSplitRead, mergeSplitById, type KbAnchor } from '../services/knowledge/kb-self.js';
 import { validateFilePaths } from '../services/knowledge/path-validation.js';
 import { HttpKbProvider } from '../services/knowledge/http-provider.js';
 import { extractBibleDemotions, tombstonedIds } from '../services/knowledge/bible-import.js';
-import { getProvider } from './code-intelligence.js';
+import { readyGraphFor } from './code-intelligence.js';
+import { splitPayload } from './code-intelligence-gitnexus.js';
+import { isTestPath } from './code-intelligence-tests.js';
 import type { KBEntry, MemoryProvider } from '../services/knowledge/types.js';
 import type { SqliteProvider } from '../services/knowledge/sqlite-provider.js';
 import { FLEET_DIR } from '../paths.js';
 import { OWN_BIBLE_REL, readCommittedBibleBlob } from '../services/knowledge/bible-blob-id.js';
 import { logWarn } from '../utils/log-helpers.js';
+import { embeddingNotice } from '../services/knowledge/embedding/embedding-notice.js';
+import { kbConfigSelectsHttp, kbReportedEmbeddingState } from '../services/knowledge/kb-providers.js';
 
 export const kbSessionPrimeSchema = z.object({
   confidence: z.array(z.enum(['CONFIRMED', 'INFERRED', 'UNVERIFIED'])).min(1).optional()
@@ -22,6 +27,8 @@ export const kbSessionPrimeSchema = z.object({
   // Removed pre-redesign scope keys: declared only so a caller still passing one
   // is refused with E-SCOPE-KEY-REMOVED instead of silently re-scoped.
   ...KB_REMOVED_SCOPE_KEYS_SHAPE,
+  // Its own key, after the spread so it wins over the shared refused one.
+  repo_folder: REPO_FOLDER_SHAPE.repo_folder,
 });
 
 export type KbSessionPrimeInput = z.infer<typeof kbSessionPrimeSchema>;
@@ -173,34 +180,34 @@ function toCanonicalKBEntry(e: CanonicalBibleEntry, via: string = 'canonical-bib
 
 // Pull neighbor symbol names out of a code-intelligence `context` result.
 // The provider returns a normal MCP result object -- a `content` array of text
-// blocks plus an optional `isError` flag -- whose text block (when the symbol
-// is found) is a JSON string of shape:
+// blocks plus an optional `isError` flag -- whose first text block (when the
+// symbol is found) is a JSON string of shape:
 //   { status, symbol, incoming: { calls: [{ name }] }, outgoing: { calls: [...] } }
-// (see docs/code-intelligence-child-surface.md). Parse defensively: isError,
-// missing/!array content, no text block, unparseable JSON, or an ambiguous
-// candidate response (no incoming/outgoing) all mean "no neighbors".
+// (see docs/code-intelligence-child-surface.md), followed by the child's
+// "\n\n---\n**Next:**..." hint, which splitPayload cuts off before parsing.
+// Parse defensively: isError, missing content, unparseable JSON, an ambiguous
+// candidate response (no incoming/outgoing) or an answer flagged as being
+// about a different symbol (resolution_mismatch) all mean "no neighbors".
+// File nodes, symbols in test files and plain lowercase words are dropped.
 function parseContextNeighbors(result: unknown): string[] {
   try {
-    if (!result || typeof result !== 'object') return [];
-    const r = result as { isError?: boolean; content?: unknown };
-    if (r.isError) return [];
-    if (!Array.isArray(r.content)) return [];
-    const textBlock = r.content.find(
-      (c): c is { type: string; text: string } =>
-        !!c && typeof c === 'object' && (c as { type?: unknown }).type === 'text' &&
-        typeof (c as { text?: unknown }).text === 'string',
-    );
-    if (!textBlock) return [];
-    const parsed = JSON.parse(textBlock.text) as {
+    const parsed = splitPayload(result)?.payload as {
       incoming?: { calls?: unknown };
       outgoing?: { calls?: unknown };
-    };
+      resolution_mismatch?: unknown;
+    } | undefined;
+    if (!parsed || parsed.resolution_mismatch) return [];
     const names: string[] = [];
     for (const group of [parsed.incoming?.calls, parsed.outgoing?.calls]) {
       if (!Array.isArray(group)) continue;
       for (const call of group) {
-        const name = (call as { name?: unknown })?.name;
-        if (typeof name === 'string' && name.length > 0) names.push(name);
+        const { name, uid, filePath } = (call ?? {}) as { name?: unknown; uid?: unknown; filePath?: unknown };
+        // A whole file (uid File:...) or a symbol in a test file is not a code
+        // neighbour worth a KB lookup: on a real index they crowd out the rest.
+        if (typeof uid === 'string' && uid.startsWith('File:')) continue;
+        if (typeof filePath === 'string' && isTestPath(filePath)) continue;
+        // A plain lowercase word (run, context, query) matches unrelated KB entries.
+        if (typeof name === 'string' && name.length > 0 && !/^[a-z]+$/.test(name)) names.push(name);
       }
     }
     return names;
@@ -209,7 +216,33 @@ function parseContextNeighbors(result: unknown): string[] {
   }
 }
 
+/**
+ * Add one `embedding_warning` line when local semantic search is downloading
+ * or failed, so an agent knows results are keyword-only for now. Omitted when
+ * the model is ready or loading, when it is deliberately off (embedding.model
+ * none: no warning on every prime that could invite an assistant to undo the
+ * choice) and when the project KB is a remote http server (it ranks on its
+ * own; the local model is irrelevant). Reads the state only: never loads or
+ * downloads a model, never throws, never changes the result otherwise.
+ */
+function withEmbeddingWarning(json: string): string {
+  try {
+    if (kbConfigSelectsHttp()) return json;
+    const notice = embeddingNotice(kbReportedEmbeddingState());
+    if (!notice || notice.state === 'off') return json;
+    const parsed = JSON.parse(json) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return json;
+    return JSON.stringify({ ...(parsed as Record<string, unknown>), embedding_warning: notice.line });
+  } catch {
+    return json;
+  }
+}
+
 export async function kbSessionPrime(input: KbSessionPrimeInput, anchor?: KbAnchor): Promise<string> {
+  return withEmbeddingWarning(await kbSessionPrimeCore(input, anchor));
+}
+
+async function kbSessionPrimeCore(input: KbSessionPrimeInput, anchor?: KbAnchor): Promise<string> {
   if (input.session_files?.length) validateFilePaths(input.session_files);
 
   // Prime the calling session's own KB (kb-self.ts): a member session's work
@@ -362,10 +395,17 @@ async function primeFrom(
   // entries BELOW all direct hits. The ENTIRE block is a hard-skip: any failure
   // (graph offline, no index, unparseable response, KB query error) leaves
   // `result` exactly as prime returned it -- no throw, no error text. Also
-  // skipped when hint_symbols is empty/absent.
+  // skipped when hint_symbols is empty/absent, and when the calling session's
+  // repo has no ready index (readyGraphFor): without that check each symbol
+  // started an unscoped provider child and waited on it. With a ready index
+  // each context() call runs the provider's per-call checks (readyGraphFor's
+  // doc): a not-found symbol costs one extra index query, and a reindex
+  // started mid-loop makes the remaining lookups fail fast (skipped).
   if (input.hint_symbols?.length) {
     try {
-      const provider = await getProvider();
+      const graph = await readyGraphFor();
+      if (!graph) throw new Error('no ready code index for this session');
+      const { provider, repo } = graph;
 
       // Collect distinct neighbor names not already in hint_symbols, capped at
       // NEIGHBOR_CAP. A per-symbol try/catch keeps one bad symbol from aborting
@@ -376,7 +416,7 @@ async function primeFrom(
         if (neighbors.length >= NEIGHBOR_CAP) break;
         let ctxResult: unknown;
         try {
-          ctxResult = await provider.context({ name: symbol });
+          ctxResult = await provider.context({ name: symbol, repo });
         } catch {
           continue;
         }

@@ -4,14 +4,17 @@ import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell, touchAgent, checkVcsTokenExpiry } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { getAgent } from '../services/registry.js';
-import { getVcsCredentials, listVcsCredentials, recordVcsCredential } from '../services/vcs-credential-record.js';
-import { revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
+import { UNRESTRICTED_SIGN_IN_TEXT, changeVcsRecord, forgetVcsCredential, getVcsCredentials, listVcsCredentials, recordVcsCredential } from '../services/vcs-credential-record.js';
+import { removeCloudSignInFile, revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
 import type { VcsCredentialRevokeResult } from '../services/vcs-credential-revoke.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
-import { isSafeGitCredentialScope } from '../os/os-commands.js';
-import { credentialResolve } from '../services/credential-store.js';
+import { GIT_HELPER_EARLIER_KEPT, GIT_HELPER_UNRESTRICTED, isSafeGitCredentialScope } from '../os/os-commands.js';
+import { credentialResolve, tryRememberGitSecretNames, type CredentialMeta } from '../services/credential-store.js';
+import { cutLineEnd } from '../os/git-sign-in-value.js';
+import { cloudSecretsInUse, cloudSignInsChanged } from '../services/cloud-secret-gate.js';
+import { asPersonsVcsChange } from '../services/vcs-sign-in-guard.js';
 import { collectOobApiKey } from '../services/auth-socket.js';
-import { decryptPassword } from '../utils/crypto.js';
+import { decryptPassword, encryptPassword, sha256Hex } from '../utils/crypto.js';
 import { githubProvider } from '../services/vcs/github.js';
 import { mapAccessLevel } from '../services/github-app.js';
 import { bitbucketProvider } from '../services/vcs/bitbucket.js';
@@ -32,20 +35,29 @@ import type { VcsProviderService, VcsDeployResult } from '../services/vcs/types.
  */
 type SecretFieldFailure = 'secret_variable_not_found' | 'secret_variable_denied' | 'secret_variable_expired';
 
-function resolveSecretField(value: string, callingMember: string): { resolved: string; legacyNames: string[] } | { error: string; code: SecretFieldFailure } {
+function resolveSecretField(value: string, callingMember: string): { resolved: string; legacyNames: string[]; names: string[]; cloud?: NonNullable<CredentialMeta['cloud']> } | { error: string; code: SecretFieldFailure } {
   const tokens = findSecretTokens(value);
   const tokenNames = new Set(tokens.map((t) => t.name));
   const legacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
   let resolved = value;
+  let cloud: CredentialMeta['cloud'];
+  const localNames: string[] = [];
   for (const name of tokenNames) {
     const entry = credentialResolve(name, callingMember);
-    if (!entry) return { error: `Credential "${name}" not found. Run credential_store_set first.`, code: 'secret_variable_not_found' };
+    if (!entry) return { error: `Credential "${name}" not found. Run credential_store_set first${cloudSecretsInUse() ? ', or give this computer the secret in the cloud console' : ''}.`, code: 'secret_variable_not_found' };
     if ('denied' in entry) return { error: entry.denied, code: 'secret_variable_denied' };
     if ('expired' in entry) return { error: entry.expired, code: 'secret_variable_expired' };
-    resolved = resolved.replaceAll(`{{secret.${name}}}`, entry.plaintext);
-    resolved = resolved.replaceAll(`{{secure.${name}}}`, entry.plaintext); // legacy spelling
+    if (entry.meta.cloud) {
+      // Only a whole value can be written again when the secret gets a new one.
+      if (tokens[0].raw !== value) {
+        return { error: `Credential '${name}' is a cloud secret: it must be the whole value of the field, {{secret.${name}}} and nothing else, so that the sign-in can be renewed with it. Nothing was deployed.`, code: 'secret_variable_denied' };
+      }
+      cloud = entry.meta.cloud;
+    } else localNames.push(name);
+    resolved = resolved.replaceAll(`{{secret.${name}}}`, () => entry.plaintext);
+    resolved = resolved.replaceAll(`{{secure.${name}}}`, () => entry.plaintext); // legacy spelling
   }
-  return { resolved, legacyNames };
+  return { resolved, legacyNames, names: localNames, ...(cloud ? { cloud } : {}) };
 }
 
 /** What each GitHub App git_access level lets a member do, in plain words (grants: mapAccessLevel). */
@@ -55,7 +67,8 @@ export const GIT_ACCESS_ACTIONS = {
   'push+pr': 'clone, push, create pull requests, dispatch workflows and re-run CI jobs',
   admin: 'clone, push, change repository settings, dispatch workflows and re-run CI jobs; cannot create pull requests',
   issues: 'manage issues and discussions and create pull requests from existing branches; cannot clone private code, push or dispatch workflows',
-  full: 'clone, push, create pull requests, dispatch workflows, re-run CI jobs, manage issues and discussions, and change repository settings',
+  security: 'read and update Dependabot and code scanning alerts; cannot clone private code or push',
+  full: 'clone, push, create pull requests, dispatch workflows, re-run CI jobs, manage issues and discussions, read and update Dependabot and code scanning alerts, and change repository settings',
 } as const;
 
 /** The GitHub permissions a level requests, read from mapAccessLevel so the text cannot drift from it. */
@@ -125,7 +138,7 @@ export const provisionVcsAuthSchema = z.object({
   // GitHub fields
   github_mode: z.enum(['github-app', 'pat']).optional().describe('GitHub auth mode: github-app (mint via configured app) or pat (personal access token)'),
   token: z.string().optional().describe('Personal access token (GitHub PAT or Azure DevOps PAT). Supports {{secret.NAME}} token -- value is resolved from the credential store before use.'),
-  git_access: z.enum(['read', 'push', 'push+pr', 'admin', 'issues', 'full']).optional().describe(GIT_ACCESS_DESCRIPTION),
+  git_access: z.enum(['read', 'push', 'push+pr', 'admin', 'issues', 'security', 'full']).optional().describe(GIT_ACCESS_DESCRIPTION),
   repos: z.array(z.string()).optional().describe('GitHub App repository list override'),
   gh_login: z.boolean().optional().describe('GitHub only: also log the gh CLI in with the new token. gh keeps ONE login per OS user, so this replaces the token every other process of that user runs gh with (the operator sessions on a local member, other members on the same host user). Default: only for label "github" on a remote member that no other registered member shares; skipped otherwise, and metadata.ghCliAuth says why. true: always log gh in (refresh the host gh on purpose). false: never. A gh login made this way is a snapshot and is not refreshed; for unattended operator automation run gh as `apra-fleet operator-auth exec -- gh ...`. Git and vcs_credential_exec use the per-member, per-label credential either way.'),
 
@@ -189,12 +202,14 @@ export type ProvisionVcsAuthReason =
   | 'credential_missing'
   /** The resolved provider implements no buildCredentials hook (a wiring bug). */
   | 'credential_assembly_unsupported'
-  /** The provider rejected the supplied fields (e.g. a required field is absent). */
+  /** The provider rejected the supplied fields (e.g. a required field is absent), or a token cannot be written on the member (e.g. a line break in it). */
   | 'credential_assembly_failed'
   /** service.deploy() threw. */
   | 'deploy_threw'
   /** service.deploy() returned success:false. */
   | 'deploy_failed'
+  /** App mode was asked for but this server has no app configured; nothing on the member was touched. */
+  | 'app_not_configured'
   /** scope_url is not a plain scheme://host[:port][/path] URL; nothing was deployed. */
   | 'scope_url_invalid';
 
@@ -239,6 +254,8 @@ interface ProvisionVcsAuthFields {
   metadata: Record<string, string> | null;
   /** Near-expiry warning text when one applies, else null. */
   expiryWarning: string | null;
+  /** Set when the sign-in file was written but could not be restricted to its user, else null. */
+  fileWarning: string | null;
   /**
    * Upgrade migration of a LEGACY helper this label held (an older release
    * registered it in the per-OS-user global git config), or null when there
@@ -319,6 +336,17 @@ function stripResultMarker(text: string): string {
 }
 
 export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuthResult> {
+  const member = resolveMember(input.member_id, input.member_name);
+  if (typeof member === 'string') return provision(input);
+  try {
+    return await asPersonsVcsChange((member as Agent).id, input.label ?? input.provider, () => provision(input));
+  } finally {
+    // The cloud secret may have changed or gone while this ran, or a sign-in was left incomplete.
+    cloudSignInsChanged();
+  }
+}
+
+async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuthResult> {
   const label = input.label ?? input.provider;
   // Secret values in play (resolved token/api_token/pat, OOB-collected value).
   // Every result built below is redacted against this list so a provider or OS
@@ -347,6 +375,7 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
         verificationReason: fields.verificationReason ?? null,
         metadata: fields.metadata ?? null,
         expiryWarning: fields.expiryWarning ?? null,
+        fileWarning: fields.fileWarning ?? null,
         legacyGlobalHelper: fields.legacyGlobalHelper ?? null,
         memberId: fields.memberId ?? null,
         memberName: fields.memberName ?? null,
@@ -371,13 +400,19 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
   // Resolve {{secret.NAME}} / legacy {{secure.NAME}} tokens in credential fields
   const resolvedInput = { ...input };
   const legacyNames: string[] = [];
+  const secretNames = new Set<string>();
+  const cloudFields = new Map<string, NonNullable<CredentialMeta['cloud']>>();
+  const secretsOf = new Map<string, string[]>();
   for (const field of ['token', 'api_token', 'pat'] as const) {
     if (resolvedInput[field]) {
       const r = resolveSecretField(resolvedInput[field]!, agent.friendlyName);
       if ('error' in r) return vcsResult(`[FAIL] ${r.error}`, { ...who, reason: r.code });
-      resolvedInput[field] = r.resolved;
-      if (r.resolved) knownSecrets.push(r.resolved);
+      resolvedInput[field] = cutLineEnd(r.resolved);
+      if (resolvedInput[field]) knownSecrets.push(resolvedInput[field]!);
+      secretsOf.set(field, [...r.names, ...(r.cloud ? [r.cloud.name] : [])]);
       legacyNames.push(...r.legacyNames);
+      for (const n of r.names) secretNames.add(n);
+      if (r.cloud) cloudFields.set(field, r.cloud);
     }
   }
   if (legacyNames.length > 0) {
@@ -412,7 +447,7 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
     if ('fallback' in oob) {
       return vcsResult(oob.fallback ?? 'Error: OOB operation cancelled.', { ...who, reason: 'oob_cancelled' });
     }
-    resolvedInput[missing.field] = decryptPassword(oob.password!);
+    resolvedInput[missing.field] = cutLineEnd(decryptPassword(oob.password!));
     knownSecrets.push(resolvedInput[missing.field] as string);
   }
 
@@ -431,6 +466,31 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
     });
   }
 
+  // A token that cannot be written is refused here, before anything is sent or changed.
+  const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
+  for (const field of ['token', 'api_token', 'pat'] as const) {
+    const value = resolvedInput[field];
+    // A field this provider or mode does not use is no reason.
+    if (!value || !Object.values(creds as object).includes(value)) continue;
+    const problem = cmds.gitSignInValueProblem(value);
+    if (!problem) continue;
+    const names = secretsOf.get(field) ?? [];
+    const from = names.length > 0 ? ` (secret ${names.map((n) => `"${n}"`).join(', ')})` : '';
+    return vcsResult(
+      `[FAIL] The value of "${field}"${from} ${problem}. Nothing was sent to the member and nothing was changed. ${names.length > 0 ? 'Store the secret again' : 'Pass the token again'}: only the token itself, in one line.`,
+      { ...who, reason: 'credential_assembly_failed' },
+    );
+  }
+
+  // The cloud secret whose value goes to the member, if one does: a field this
+  // provider or mode does not use (a token next to the GitHub App) is none.
+  const cloudField = [service.missingCredential?.field, ...cloudFields.keys()]
+    .filter((f): f is 'token' | 'api_token' | 'pat' => f !== undefined && cloudFields.has(f))
+    .filter((f) => Object.values(creds as object).includes(resolvedInput[f]))
+    [0];
+  const cloud = cloudField && cloudFields.get(cloudField);
+  if (cloud && 'ghLogin' in (creds as object)) (creds as { ghLogin?: unknown }).ghLogin = 'cloud-secret';
+
   const host = PROVIDER_HOSTS[input.provider];
   const scopeUrl = input.scope_url ?? `https://${host}`;
   // The scope URL is registered for git through the member's dispatch
@@ -445,7 +505,9 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
 
   // Cancel the cleanup timer of THIS label only: every other label this
   // member holds keeps its own timer (src/services/credential-cleanup.ts).
-  cancelCredentialCleanup(agent.id, label);
+  // With no app to mint from nothing is replaced, so the timer stays too.
+  const noApp = service.appNotConfigured?.(creds) ?? null;
+  if (!noApp) cancelCredentialCleanup(agent.id, label);
 
   const strategy = getStrategy(agent);
   const conn = await strategy.testConnection();
@@ -454,10 +516,15 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
       { ...who, reason: 'member_offline', scopeUrl });
   }
 
-  const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
+  if (noApp) {
+    return vcsResult(`[FAIL] ${noApp}`, { ...who, reason: 'app_not_configured', scopeUrl });
+  }
+
+  let unrestricted = false;
   const exec = async (cmd: string): Promise<string> => {
     const result = await strategy.execCommand(cmd, 15000);
     if (result.code !== 0 && result.stderr) throw new Error(result.stderr);
+    if (result.stdout?.includes(GIT_HELPER_UNRESTRICTED)) unrestricted = true;
     return result.stdout;
   };
 
@@ -497,9 +564,52 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
   // record, so its global key is migrated below like a labeled legacy one.
   const unlabeled = listVcsCredentials(getAgent(agent.id) ?? agent).find(e => e.label === undefined);
 
+  const cloudSecret = cloud ? {
+    id: cloud.id, name: cloud.name, valueVersion: cloud.valueVersion, workspaceId: cloud.workspaceId, deviceId: cloud.deviceId,
+    ...(cloud.expiresAt !== null ? { expiresAt: cloud.expiresAt } : {}),
+  } : undefined;
+  // A sign-in from a cloud secret is known before its file is written, marked
+  // for removal until it is complete: a failure or a crash leaves no file that
+  // nobody takes back. The same over a sign-in from another cloud secret. One
+  // made by hand, from a local secret or by the App stays recorded, with a note:
+  // its file is only ever touched when it is found to hold the cloud value.
+  const announced = cloudSecret !== undefined && (previous === undefined || (previous.cloudSecret !== undefined && previous.cloudSecret.id !== cloudSecret.id));
+  if (announced) {
+    recordVcsCredential(agent.id, label, {
+      provider: input.provider, scopeUrl, memberScoped: true,
+      cloudSecret: { ...cloudSecret, removal: { why: 'incomplete', since: new Date().toISOString() } },
+    });
+  }
+
+  // The other way round: a sign-in made from a cloud secret is taken away, file
+  // and record, right before the new one is written. So what the new one leaves
+  // is never taken for a cloud one, and a token that cannot be minted changes nothing.
+  let takeAway = cloudSecret === undefined && previous?.cloudSecret !== undefined;
+  let tookAway = false;
+  const deployExec = async (cmd: string): Promise<string> => {
+    if (takeAway) {
+      if (!await removeCloudSignInFile(agent, { provider: previous!.provider, label, scopeUrl: previous!.scopeUrl, memberScoped: true }, cmds, exec)) {
+        throw new Error('the sign-in of this label was made from a cloud secret, and its file could not be removed from the member (another program may hold it). Nothing was changed. Try again.');
+      }
+      takeAway = false;
+      tookAway = true;
+      forgetVcsCredential(agent.id, label);
+    }
+    try {
+      return await exec(cmd);
+    } catch (err: any) {
+      if (!tookAway) throw err;
+      throw new Error(`${String(err.message).trim().replace(GIT_HELPER_EARLIER_KEPT, '')}. The earlier sign-in of this label, made from a cloud secret, is already removed: there is none now. Try again.`);
+    }
+  };
+
   let deployResult;
   try {
-    deployResult = await service.deploy(agent, cmds, exec, creds, label, scopeUrl);
+    if (cloudSecret && previous && !previous.cloudSecret) {
+      const unsettled = { provider: input.provider, scopeUrl, cloudSecret, digest: encryptPassword(sha256Hex(resolvedInput[cloudField!]!)), since: new Date().toISOString() };
+      changeVcsRecord(agent.id, label, (r) => ({ ...r, unsettled }));
+    }
+    deployResult = await service.deploy(agent, cmds, deployExec, creds, label, scopeUrl);
   } catch (err: any) {
     return vcsResult(`[FAIL] Failed to deploy ${input.provider} credentials on "${agent.friendlyName}": ${err.message}`,
       { ...who, reason: 'deploy_threw', scopeUrl });
@@ -522,7 +632,13 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
     scopeUrl,
     ...(expiresAt ? { expiresAt } : {}),
     memberScoped: true,
+    // Names only (never values): which secrets back this git credential.
+    ...(secretNames.size > 0 ? { secretNames: [...secretNames].sort() } : {}),
+    ...(cloudSecret ? { cloudSecret } : {}),
   }) ?? agent;
+  // The device-level git-backing set outlives this label (revoke, member removal).
+  // Never fails provisioning; silent unless cloud device sync runs here.
+  tryRememberGitSecretNames([...secretNames], (msg) => logWarn('provision_vcs_auth', msg, agent));
 
   // Migration of a LEGACY entry this label held (a release that wrote the
   // shared per-OS-user file and the global git config key): only now, after
@@ -612,6 +728,7 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
     + (meta ? meta + '\n' : '')
     + `  Verification: ${verificationLine}`
     + (expiryWarning ? `\n  ${expiryWarning}` : '')
+    + (unrestricted ? `\n  [WARN] On this member ${UNRESTRICTED_SIGN_IN_TEXT}` : '')
     + (legacyNames.length > 0 ? `\n${legacyTokenWarning(legacyNames)}` : '')
     + (legacyGlobalHelper?.notice ? `\n  ${legacyGlobalHelper.notice}` : ''),
     {
@@ -625,6 +742,7 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
       verificationReason: connectivity.skipped ? null : (connectivity.reason ?? null),
       metadata: filteredMetadata,
       expiryWarning: expiryWarning ?? null,
+      fileWarning: unrestricted ? UNRESTRICTED_SIGN_IN_TEXT : null,
     },
   );
 }

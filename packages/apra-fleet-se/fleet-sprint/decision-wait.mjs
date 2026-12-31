@@ -105,11 +105,12 @@
 // `bd human respond` command an operator runs, so the bead state is identical:
 //   - while the run is waiting: the wait is woken at once, resumes the run
 //     once and applies it;
-//   - while the run is running: the runner calls applyRecordedAnswers() inside
-//     its next beads sync bracket (the start of the next cycle, after the
-//     bracket's pull), which writes the `bd human respond` / `bd note`
-//     commands and pushes once, all inside that bracket and under the dolt
-//     push mutex -- never a free-standing push overlapping a phase's own.
+//   - while the run is running: the runner calls applyRecordedAnswers() at
+//     the start of the next Develop round or cycle, whichever comes first,
+//     inside a beads sync bracket opened for it (after the bracket's pull);
+//     it writes the `bd human respond` / `bd note` commands and pushes once,
+//     all inside that bracket and under the dolt push mutex -- never a
+//     free-standing push overlapping a phase's own.
 // An apply error surfaces in the log and in the published 'decisions' state
 // (answerErrors), not through the route; the decision stays pending so it can
 // be answered again.
@@ -117,7 +118,8 @@
 
 import { stageCommandBodyMemberSide } from './member-provisioning.mjs';
 import { collectSetAsideEntries } from './set-aside.mjs';
-import { removeStagedBody } from './decisions.mjs';
+import { removeStagedBody, appendBeadNote } from './decisions.mjs';
+import { formatAncestorDecisionNote, decisionSubjectIds } from './decision-binding.mjs';
 import { CancelledError } from '@apralabs/apra-fleet-workflow';
 
 /** The run state while waiting (sprintState.decisionWait.state, published under 'decisions'). */
@@ -228,7 +230,8 @@ export function formatDecisionAnswerNote(decision, answer, via) {
         '',
         `Recommendation was: ${decision.recommendation}`,
         '',
-        'Follow this answer when working the bead.',
+        'Follow this answer when working the bead. It is binding: it supersedes any text in this bead, its parent ' +
+            'or its children that says the matter is undecided, open, or reserved for the operator.',
     ].join('\n');
 }
 
@@ -307,8 +310,10 @@ export function createDecisionWait({
     // has no answer path (polling reads decision beads; bd human respond and
     // recordDecisionAnswer both respond on one), so waiting on it could never
     // end: it does not hold the run, and a stall on it throws
-    // StalledSprintError naming it with its full question, as before.
-    const holding = () => settingAside().filter((d) => d.decisionBeadId);
+    // StalledSprintError naming it with its full question, as before. A
+    // decision filed with holdsRun false (decisions.mjs recordPendingDecision)
+    // never holds the run either: the stall ends it with the question named.
+    const holding = () => settingAside().filter((d) => d.decisionBeadId && d.holdsRun !== false);
 
     const publish = (state) => {
         const pending = [...pendingMap().values()].map((d) => ({
@@ -317,6 +322,14 @@ export function createDecisionWait({
             raisedBy: d.raisedBy, cycle: d.cycle, round: d.round, raisedAt: d.raisedAt || null,
             notification: d.notification || {},
             answerRecorded: queued.has(d.decisionId),
+            // The recorded (not yet applied) answer, so the banner shows
+            // "Answer recorded: <answer> -- applying..." instead of the form.
+            recordedAnswer: queued.has(d.decisionId) ? queued.get(d.decisionId).answer : null,
+            ...(d.category ? { category: d.category } : {}),
+            // Duplicate requests merged into this decision (one answer settles all).
+            attached: Array.isArray(d.attached)
+                ? d.attached.map((a) => ({ beadId: a.beadId, raisedBy: a.raisedBy, question: a.question }))
+                : [],
         }));
         try {
             publishState(DECISIONS_STATE_NAMESPACE, {
@@ -362,6 +375,24 @@ export function createDecisionWait({
             log(`decision ${decision.decisionId}: appending the answer to '${decision.beadId}' notes FAILED (non-fatal): ${err.message}`);
         }
         await removeStagedBody({ command, member, file: noteFile, log });
+        // Binding on every bead the answer governs (decision-binding.mjs): the
+        // same note on each merged duplicate's bead, and an ancestor note on
+        // each in-scope ancestor (epic/parent), so bead text there that still
+        // says the matter is undecided is visibly superseded.
+        const subjects = decisionSubjectIds(decision);
+        for (const id of subjects.filter((x) => x !== decision.beadId)) {
+            await appendBeadNote({
+                command, member, beadId: id, content: formatDecisionAnswerNote({ ...decision, beadId: id }, answer, via),
+                label: `Append operator decision to ${id} notes`, log,
+            });
+        }
+        const ancestors = decision.lineage && Array.isArray(decision.lineage.ancestorIds) ? decision.lineage.ancestorIds : [];
+        for (const id of ancestors.filter((x) => !subjects.includes(x))) {
+            await appendBeadNote({
+                command, member, beadId: id, content: formatAncestorDecisionNote(decision, answer),
+                label: `Append operator decision to ancestor ${id} notes`, log,
+            });
+        }
         const released = [];
         for (const [id, e] of [...setAside()]) {
             if (e && e.decisionId === decision.decisionId) {
@@ -614,8 +645,9 @@ export function createDecisionWait({
         /**
          * Applies the answers recorded while the run was running, and pushes
          * once when any applied. The runner calls this INSIDE an open beads
-         * sync bracket (after its pull); this is the only place a mid-run
-         * answer's bd writes and push happen. Returns the applied records.
+         * sync bracket (after its pull) at the start of every Develop round
+         * and every cycle; this is the only place a mid-run answer's bd
+         * writes and push happen. Returns the applied records.
          */
         async applyRecordedAnswers() {
             if (waiting || queued.size === 0) return [];
@@ -719,7 +751,7 @@ export function createDecisionWait({
             }
             queued.set(decisionId, { answer: text, recordedAt: new Date(now()).toISOString() });
             answerErrors.delete(decisionId);
-            log(`Decision ${decisionId}: answer recorded; it is applied ${waiting ? 'now (the paused run is woken)' : 'in the next beads sync bracket'}.`);
+            log(`Decision ${decisionId}: answer recorded; it is applied ${waiting ? 'now (the paused run is woken)' : 'at the start of the next Develop round or cycle'}.`);
             publish(waiting ? PAUSED_AWAITING_DECISION : 'running');
             if (wake) wake();
             return { status: 'recorded', decisionId, released: [] };

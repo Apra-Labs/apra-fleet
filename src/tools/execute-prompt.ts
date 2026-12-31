@@ -9,7 +9,7 @@ import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getProvider } from '../providers/index.js';
 import { getAgentOS, getAgentShell, touchAgent, getStoredPid, isPosixShellMember } from '../utils/agent-helpers.js';
-import { updateAgent } from '../services/registry.js';
+import { updateAgent, getAgent } from '../services/registry.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { isRetryable, authErrorAdvice, workspaceNotTrustedAdvice, type PromptErrorCategory } from '../utils/prompt-errors.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
@@ -20,15 +20,17 @@ import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { getStallDetector, resolveSessionLogPath, type StallReason } from '../services/stall/index.js';
 import { getCachedMemberPathContext } from '../services/member-home.js';
 import { provisionAgents, remoteAgentsDir, loadCanonicalAgentSet } from '../services/agent-provisioner.js';
+import { installedAgentRelPath } from '../cli/agent-transform.js';
 import { ensureNoProjectAgentShadows } from '../services/agent-shadow.js';
 import { escapeWindowsArg, escapeDoubleQuoted } from '../os/os-commands.js';
 import { resolveTilde } from './execute-command.js';
-import { clearStoredPid } from '../utils/agent-helpers.js';
-import { tryKillPid, isPidAlive } from '../utils/pid-helpers.js';
+import { setStoredPid, clearStoredPidIf } from '../utils/agent-helpers.js';
+import { tryKillPid, killMemberPid, isPidAlive } from '../utils/pid-helpers.js';
+import { noteDispatchPid } from '../utils/dispatch-pid-hook.js';
 import { clearTreeKills, collectTreeKills } from '../utils/tree-kill-tracker.js';
 import { watchCaller } from '../services/mcp-client-cancel.js';
 import { markDetached, finishDetached, runningDetached, type DetachedDispatch } from '../services/detached-dispatch.js';
-import { recoverOrphanedDispatch, isRemoteProcessAlive } from '../services/orphan-recovery.js';
+import { recoverOrphanedDispatch, probeRemoteProcess } from '../services/orphan-recovery.js';
 import { hasSecretToken } from '../services/secret-token.js';
 import { seedWorkspaceTrust } from '../utils/workspace-trust.js';
 import { durableOutputPath } from '../os/linux.js';
@@ -45,14 +47,18 @@ import { sendMessage } from './send-message.js';
 import { serverVersion } from '../version.js';
 import { registerPending } from '../services/pending-responses.js';
 import { inFlightAgents } from '../services/in-flight-agents.js';
+import { beginMemberKbOff, kbOffDeniedToolNames } from '../services/kb-off-members.js';
 import type { Agent, SSHExecResult } from '../types.js';
 import type { AgentStrategy } from '../services/strategy.js';
 import type { ProviderAdapter } from '../providers/index.js';
-import type { ParsedResponse, PermissionDenial, TokenUsage, UsageLimitSignal } from '../providers/provider.js';
+import type { ParsedResponse, PermissionDenial, TokenUsage, UsageLimitSignal, InvalidModelRejection } from '../providers/provider.js';
 import { isMaxTurnsResponse } from '../providers/provider.js';
+import { listProviderModels, forgetProviderModels, pickFallbackModel, describeAvailableModels } from '../services/provider-models.js';
 import { preflightCheck } from '../services/preflight-check.js';
 import { ensureAgyProject } from '../services/agy-project.js';
+import { MODEL_TIERS, nearestServedTier, type ModelTier } from '../services/model-tier-resolution.js';
 import { sessionMcpInjectionAvailable, sessionMcpConfigPath, sessionMcpConfigIsPerDispatch, writeSessionMcpConfig, resolveSessionMcpAlwaysLoad } from '../services/session-mcp-config.js';
+import { queryMemberToolErrors, defaultMemberErrorQueryDeps, type MemberErrorQueryDeps, type ToolErrorsReport } from '../services/member-error-query.js';
 
 
 /**
@@ -96,13 +102,18 @@ export interface ExecutePromptStructured {
     // substitutions, provider none, named agent file missing, and interactive-
     // session delivery/timeout/death failures (interactive_failed: the prompt may
     // have been delivered, so it carries no dispatched:false).
-    | 'secret_in_prompt' | 'invalid_arguments' | 'substitution_failed' | 'provider_none' | 'agent_file_not_found' | 'interactive_failed';
+    | 'secret_in_prompt' | 'invalid_arguments' | 'substitution_failed' | 'provider_none' | 'agent_file_not_found' | 'interactive_failed' | 'invalid_model';
   // The LLM's actual reply text on success. Callers that dispatch execute_prompt
   // via an MCP client only ever see structuredContent (the content array is
   // dropped when structuredContent is also present) -- this field exists so the
   // reply reaches them at all, rather than being stranded in the display text.
   response?: string;
   usage?: StructuredUsage;
+  /** The session of the latest attempt, on every result of a launched
+   *  dispatch (success and failure) when fleet knows it; an explicit resume of
+   *  it is accepted. Absent when nothing was launched, the agent never started,
+   *  or the provider creates its own id and had not reported it. On
+   *  session_not_found: the id that was asked for. */
   sessionId?: string;
   /** The model id the dispatch ran on: the id the provider reported when it
    *  named one (modelSource 'reported'), else the id handed to the provider
@@ -152,19 +163,47 @@ export interface ExecutePromptStructured {
    *  timeout or cancel) when that kill left processes of the agent's tree
    *  alive on the member: their pids. Absent when the whole tree went down. */
   reapSurvivors?: number[];
-  /** false when nothing was dispatched to the member: a max_total_time
-   *  failure that ran out of budget during setup (cloud start, before the
-   *  first attempt). Absent on every other result. */
+  /** false on a failure where no prompt reached the member: an early
+   *  rejection, a max_total_time that ran out of budget during setup, or a
+   *  stop, cancel or stall before the first launch. Absent on every result
+   *  of a launched dispatch; not every rejection sets it. */
   dispatched?: false;
+  /** FYI, set when a dispatch ran: every error the member's fleet server
+   *  recorded for this member in the last sinceSeconds seconds (this call's
+   *  elapsed time plus a few seconds of slack) -- the dispatched agent's tool
+   *  calls and any concurrent session of it, but not the engine's own calls
+   *  as that member (origin engine). available:false, with detail, when
+   *  they could not be read (e.g. an older member install without
+   *  query_errors) -- never an empty list then. No action is taken on them. */
+  toolErrors?: ToolErrorsReport;
   /** The tier that actually ran (cheap|standard|premium): the member's model_tiers
    *  key that supplied resolved_model. Equals the requested tier keyword ('standard'
-   *  when model omitted) unless the member lacks that tier and fell back to another,
-   *  in which case it names the fallback tier. null when the caller passed a literal
+   *  when model omitted) unless the member lacks that tier, in which case it names
+   *  the nearest tier the member serves (round down first, then up). null when the caller passed a literal
    *  model id. Present on every result that got as far as model resolution. */
   resolved_tier?: 'cheap' | 'standard' | 'premium' | null;
-  /** Concrete model string actually passed to the provider. */
+  /** Concrete model string actually passed to the provider -- after a model
+   *  fallback (see modelFallback), the fallback that ran. */
   resolved_model?: string;
+  /** Present when the provider CLI refused the requested model and the
+   *  dispatch was retried once on the first model the CLI lists: names both
+   *  and says which setting to fix. A warning on whatever result follows. */
+  modelFallback?: ModelFallbackWarning;
+  /** Present on an 'invalid_model' failure: the refused model, the fallback
+   *  tried (when one was), and the models the CLI accepts. */
+  requestedModel?: string;
+  fallbackModel?: string;
+  availableModels?: string[];
+  /** Warnings raised while preparing the dispatch (e.g. the member's agent
+   *  project re-created on a fallback model). Also in the text as [WARN]. */
+  warnings?: string[];
   [key: string]: unknown;
+}
+
+export interface ModelFallbackWarning {
+  requestedModel: string;
+  fallbackModel: string;
+  message: string;
 }
 
 /** Failure classes that win over a permission denial carried in the same
@@ -185,7 +224,9 @@ export const executePromptSchema = z.object({
     'true = best-effort resume of the member\'s stored last session (a stale/unknown stored session, or one recorded by a different server build, transparently falls back to a fresh session). ' +
     'false = always start a fresh session. ' +
     'A session-id STRING = EXPLICIT resume of exactly that session, preferred over the member\'s stored session -- the caller asserts this prompt depends on that session\'s prior context, so an unknown/expired id is a TERMINAL error ' +
-    '(structured {isError, reason: "session_not_found"}, NO LLM call, and NO fresh-session fallback) rather than a silent wrong-context dispatch.'
+    '(structured {isError, reason: "session_not_found"}, NO LLM call, and NO fresh-session fallback) rather than a silent wrong-context dispatch. ' +
+    'To continue earlier work, prefer the id over true: the stored last session may belong to another role or task. ' +
+    'Every result of a launched dispatch, success or failure, returns structuredContent.sessionId when the session is known.'
   ),
   fork: z.union([z.boolean(), z.string()]).optional().describe(
     'Branch a NEW session from an existing one instead of continuing it in place. ' +
@@ -199,7 +240,7 @@ export const executePromptSchema = z.object({
     'MODE RESOLUTION (minting/wiring the forked session) is implemented separately.'
   ),
   timeout_s: z.number().default(300).describe('Inactivity timeout in seconds -- always drives the stall detector\'s per-dispatch baseline threshold, measured against the member\'s own session transcript activity (default: 300s / 5 minutes). Omitting it yields a 300s baseline, a deliberate change from the previously silent 150s stall-detector default. Per-provider, it ALSO arms the exec-level rolling timer against this dispatch\'s stdout/stderr channel for Codex and Copilot, which have no pollable transcript; Claude and AGY take that exec-channel ceiling from max_total_s instead; and OpenCode keeps BOTH signals armed at once (this exec-channel timer plus coarse log-directory-mtime polling, combined with OR semantics -- either advancing counts as not-stalled), since its transcript signal is directory-level only, not a per-turn file (see ProviderAdapter.execTimeoutSource()).'),
-  max_total_s: z.number().optional().describe('Hard ceiling in seconds, measured from the moment the call is received (setup such as member readiness and preflight counts) -- the command is killed after this total elapsed time regardless of activity and the call returns reason max_total_time. If omitted, there is no total time limit.'),
+  max_total_s: z.number().optional().describe('Hard ceiling in seconds, measured from the moment the call is received (setup such as member readiness and preflight counts) -- the command is killed after this total elapsed time regardless of activity and the call returns reason max_total_time, with the sessionId to resume by when the session is known. If omitted, there is no total time limit.'),
   max_turns: z.number().min(1).max(500).optional().describe('Max turns for claude -p (default: 50)'),
   fail_on_permission_denial: z.boolean().optional().describe('Strict permission handling (default: false). true = a tool call the member CLI refused fails the dispatch with reason "permission_denied" and a permissionDenied block (suggestedGrants to heal it with compose_permissions), even when the reply looks complete -- except a Claude refusal with healable:false (auto/bypass mode: safety classifier or deny rule) on a complete reply, which is only a permissionWarning. Omitted/false = each provider keeps its earlier behaviour: a complete Claude reply is a success carrying the refusals in permissionWarning; AGY refusals still fail permission_denied. Either way a max_turns / auth / server / overloaded result keeps its own reason, with the refusals attached as permissionDenied.'),
   model: z.string().optional().describe('Model tier ("cheap", "standard", "premium") or a specific model ID for power users. Prefer tier names -- the server resolves them to the correct model per provider. If omitted, defaults to the standard tier. Applies to both new and resumed sessions.'),
@@ -213,10 +254,12 @@ export const executePromptSchema = z.object({
     'Optional agent name to activate. ' +
     'For Claude: invokes claude --agent <name>. ' +
     'For AGY: invokes agy --agent <name>. ' +
+    'For Codex: the session is told to load and follow the agent\'s role file first (codex exec has no --agent flag). ' +
     'Agent file must exist at the provider-specific path on the member: ' +
     'Claude: <workFolder>/.claude/agents/<name>.md or ~/.claude/agents/<name>.md; ' +
     'AGY: <workFolder>/.gemini/antigravity-cli/agents/<name>.md or ~/.gemini/antigravity-cli/agents/<name>.md; ' +
-    'OpenCode: <workFolder>/.opencode/agents/<name>.md or ~/.config/opencode/agents/<name>.md -- ' +
+    'OpenCode: <workFolder>/.opencode/agents/<name>.md or ~/.config/opencode/agents/<name>.md; ' +
+    'Codex: <workFolder>/.codex/agents/<name>.toml or ~/.codex/agents/<name>.toml -- ' +
     'the call is rejected with a clear error if neither is present.'
   ),
   sprint_id: z.string().optional().describe(
@@ -243,6 +286,17 @@ export const executePromptSchema = z.object({
     'S/M/L map to configured token estimates (fleet defaults, overridable via ' +
     'config.json\'s contextAdmission.sizeBucketTokens). Ignored when expected_context_tokens ' +
     'is also set.'
+  ),
+  kb_off: z.boolean().optional().describe(
+    'Knowledge-bank-off dispatch (default false), for a sprint launched with the knowledge bank off. ' +
+    'true = the dispatched session is denied every kb_* tool where the provider CLI has a per-dispatch ' +
+    'deny flag (claude), whichever server the session connects to. On THIS server, for exactly the duration ' +
+    'of this call, member sessions opened for this member (not engine-origin ones) list no kb_* tools and a ' +
+    'kb_* call from one is refused with E-KB-OFF naming the KB-off sprint (sprint_id when given); this ' +
+    'covers local members only, since the session of a remote member uses its own server. A remote member on a ' +
+    'provider without a deny flag is not gated: a WARN is logged. The state is cleared when this call ends, ' +
+    'however it ends, so a later dispatch without the flag sees the kb_* tools again. ' +
+    'Omitted/false = unchanged behavior.'
   ),
 }).strict();
 
@@ -381,9 +435,12 @@ async function writePromptFile(agent: Agent, strategy: AgentStrategy, promptFile
   }
 }
 
-async function deletePromptFile(agent: Agent, strategy: AgentStrategy, promptFilePath: string, extraPaths: string[] = []): Promise<void> {
+/** Remove a dispatch's own files (extraPaths) and, unless keepPrompt, the
+ *  member's prompt file, which every dispatch to that folder shares. */
+async function deletePromptFile(agent: Agent, strategy: AgentStrategy, promptFilePath: string, extraPaths: string[] = [], keepPrompt = false): Promise<void> {
+  if (keepPrompt && extraPaths.length === 0) return;
   if (agent.agentType === 'local') {
-    try { fs.unlinkSync(promptFilePath); } catch { /* ignore */ }
+    if (!keepPrompt) { try { fs.unlinkSync(promptFilePath); } catch { /* ignore */ } }
     for (const p of extraPaths) {
       try { fs.unlinkSync(p); } catch { /* ignore */ }
     }
@@ -402,7 +459,7 @@ async function deletePromptFile(agent: Agent, strategy: AgentStrategy, promptFil
     // paths); PowerShell members have no durable stdout mirror.
     // Removed first, by absolute path, independent of the work folder.
     const extras = extraPaths.map(p => `Remove-Item -LiteralPath '${escapePowerShellArgInner(p)}' -Force -ErrorAction SilentlyContinue; `).join('');
-    const psScript = `${extras}Set-Location "${escapedFolder}"; Remove-Item "${promptFileName}" -Force -ErrorAction SilentlyContinue`;
+    const psScript = keepPrompt ? extras : `${extras}Set-Location "${escapedFolder}"; Remove-Item "${promptFileName}" -Force -ErrorAction SilentlyContinue`;
     const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
     await strategy.execCommand(`powershell -EncodedCommand ${encoded}`).catch(() => { /* ignore */ });
   } else {
@@ -413,27 +470,25 @@ async function deletePromptFile(agent: Agent, strategy: AgentStrategy, promptFil
     // extraPaths are absolute (durable mirror, staged credential files): removed
     // unconditionally, even when the work folder is gone and the cd fails.
     const extrasRm = extras ? `rm -f${extras}; ` : '';
-    await strategy.execCommand(`${extrasRm}cd "${escapedFolder}" && rm -f ${promptFileName}`).catch(() => { /* ignore */ });
+    await strategy.execCommand(keepPrompt ? extrasRm : `${extrasRm}cd "${escapedFolder}" && rm -f ${promptFileName}`).catch(() => { /* ignore */ });
   }
 }
 
-type ModelTier = 'cheap' | 'standard' | 'premium';
-const MODEL_TIERS: readonly ModelTier[] = ['cheap', 'standard', 'premium'];
-
 /**
  * The model a tier request resolves to on a member, and the tier that model
- * actually belongs to. A member whose model_tiers lacks the requested tier
- * falls back to standard, then cheap, then its first configured model; `tier`
- * then names the fallback (null when that first model sits under a key that
- * is not a tier name), so a caller can see the request was not honoured.
+ * actually belongs to. The tiers a member serves are the keys of its
+ * model_tiers; a request for a tier it does not serve resolves to the NEAREST
+ * served tier, rounding down first, then up (nearestServedTier) -- never a
+ * refusal, so direct calls outside sprints keep working. `tier` names the
+ * tier that runs, so a caller can see the request was not honoured.
  */
 export function resolveTierForMember(agent: Agent, tier: string, provider: ProviderAdapter): { tier: ModelTier | null; model: string } {
   const memberTiers = agent.modelTiers;
   if (memberTiers) {
     const t = tier as keyof typeof memberTiers;
     if (memberTiers[t]) return { tier: tier as ModelTier, model: memberTiers[t] as string };
-    if (memberTiers.standard) return { tier: 'standard', model: memberTiers.standard };
-    if (memberTiers.cheap) return { tier: 'cheap', model: memberTiers.cheap };
+    const nearest = (MODEL_TIERS as readonly string[]).includes(tier) ? nearestServedTier(memberTiers, tier as ModelTier) : null;
+    if (nearest) return { tier: nearest, model: memberTiers[nearest] as string };
     const first = Object.entries(memberTiers).find(([, v]) => Boolean(v));
     const key = first ? first[0] : null;
     return {
@@ -486,11 +541,27 @@ export function currentSprintId(): string | undefined {
 
 export { inFlightAgents };
 
+/** The execute_prompt that holds each member, from the moment it claims it.
+ *  stop_prompt sets `stopped`: a run still in setup then never launches, and
+ *  the run it kills is not taken for a stale session or a passing fault and
+ *  launched again by an internal retry.
+ *  `sprintId` is the sprint the call came from (none: a manual prompt); it is
+ *  what stop_prompt's sprint_id is compared with. `latePid`: the pid a run
+ *  that was already ended reported afterwards; it is killed, never stored. */
+export interface RunningDispatch { stopped: boolean; sprintId?: string; latePid?: number; interactive?: boolean }
+export const runningDispatches = new Map<string, RunningDispatch>();
+
+/** The dispatch was stopped, cancelled or declared stalled while no process
+ *  was running, so the launch that would have followed did not happen. */
+class LaunchRefusedError extends Error {
+  constructor(message: string, readonly reason: 'dispatch_failed' | 'stalled' = 'dispatch_failed') { super(message); }
+}
+
 // Member ids whose remote agent files (planner.md, doer.md, _shared/, schemas/, ...)
 // have already been probed/refreshed this server process uptime -- the #336
 // provisioner is a real SSH round trip, so we pay that cost once per member per
 // run rather than on every dispatch. Local members share the operator's home dir
-// and never need this; providers with no remote agents dir (codex, copilot) are
+// and never need this; providers with no remote agents dir (copilot) are
 // cheap to check and also skipped.
 export const provisionedRemoteAgents = new Set<string>();
 
@@ -541,7 +612,7 @@ async function ensureAgentFilesProvisioned(agent: Agent): Promise<void> {
  * apra-fleet-idb: liveness probe for a busy-locked member's backing process.
  * An inFlightAgents entry can outlive the process it was guarding -- a child
  * reaped without its 'close'/'error' handler ever firing (e.g. a hung SSH
- * channel that never signals exit, so clearStoredPid never runs), or an
+ * channel that never signals exit, so the stored pid is never cleared), or an
  * interactive member's underlying claude process dying/disconnecting after
  * its session was registered -- permanently wedging the member: every future
  * dispatch would keep returning busy even though fleet_status's own
@@ -554,7 +625,15 @@ async function ensureAgentFilesProvisioned(agent: Agent): Promise<void> {
  * interactive session pid nor a subprocess pid) is treated as still busy, not
  * as evidence of staleness -- a dispatch that has not reached its pid-capture
  * step yet must never be raced by a concurrent "self-heal" attempt. Only a
- * DEFINITIVE dead-pid reading releases the lock.
+ * DEFINITIVE dead-pid reading releases the lock: the caller then kills the
+ * stored pid, so a wrong reading ends a live run. A remote probe that fails
+ * keeps the member busy until a later one answers. Meanwhile the run that
+ * holds the lock releases it when it ends: with its process, when the
+ * connection is lost, or at its time limit. A stall does not cover a dead CLI
+ * whose channel a leftover child holds open while the probes fail: the stall
+ * detector reads over the same connection, and a failed read is no stall. That
+ * run lasts until its time limit (24 hours without max_total_s on providers
+ * with a total ceiling only); stop_prompt frees the member at once.
  */
 async function findDeadLockPid(agent: Agent, workspaceId: string): Promise<number | undefined> {
   // Interactive sessions are always local (register_member's interactive
@@ -579,10 +658,11 @@ async function findDeadLockPid(agent: Agent, workspaceId: string): Promise<numbe
   // (possibly wedged) channel that produced the stale lock.
   const subprocessPid = getStoredPid(agent.id);
   if (subprocessPid !== undefined) {
-    const alive = agent.agentType === 'local'
-      ? isPidAlive(subprocessPid)
-      : await isRemoteProcessAlive(getStrategy(agent), subprocessPid, getAgentOS(agent), getAgentShell(agent));
-    if (!alive) return subprocessPid;
+    const state = agent.agentType === 'local'
+      ? (isPidAlive(subprocessPid) ? 'alive' : 'dead')
+      : await probeRemoteProcess(getStrategy(agent), subprocessPid, getAgentOS(agent), getAgentShell(agent));
+    if (state === 'dead') return subprocessPid;
+    if (state === 'unknown') logWarn('busy_lock', `could not check whether pid=${subprocessPid} still runs on "${agent.friendlyName}" -- keeping the member busy`, agent);
   }
 
   return undefined;
@@ -667,6 +747,7 @@ async function executePromptInteractive(
   input: ExecutePromptInput,
   workspaceId: string,
   heuristicWarningSuffix: string,
+  sprintId: string | null | undefined,
 ): Promise<string | ExecutePromptResult> {
   const timeoutS = input.timeout_s ?? 300;
   const scope = new LogScope('execute_prompt', `[interactive] timeout=${timeoutS}s ${truncateForLog(maskSecrets(input.prompt))}`, agent);
@@ -680,6 +761,8 @@ async function executePromptInteractive(
       structuredContent: { isError: true, reason: 'interactive_failed', dispatched: false },
     };
   }
+  // The session works on it from here, also after this call gave up waiting.
+  noteDispatchPid(agent.id, sprintId, sessionRegistry.get(workspaceId, agent.id)?.pid ?? sessionRegistry.lastKnownPid(workspaceId, agent.id) ?? null, parsed.msgid);
 
   try {
     const response = await waitForInteractiveResponse(agent, workspaceId, parsed.msgid, timeoutS * 1000, scope);
@@ -718,8 +801,144 @@ async function executePromptInteractive(
   }
 }
 
+/** Wall-clock bound on the post-dispatch query_errors read from a remote member. */
+export const TOOL_ERRORS_QUERY_TIMEOUT_MS = 5_000;
+/** Below this much of max_total_s left, the remote query is skipped (reported unavailable). */
+const TOOL_ERRORS_MIN_BUDGET_MS = 2_000;
+/** Mirrors the client's TIMEOUT_GRACE_MS (packages/apra-fleet-client deriveTimeoutMs). */
+const CLIENT_DEADLINE_GRACE_MS = 30_000;
+/**
+ * Seconds added to the start of the toolErrors window: the member computes
+ * "the last N seconds" only after the home probe, SSH connect and its binary
+ * start, so an error in the call's first moments would otherwise fall out.
+ */
+export const TOOL_ERRORS_WINDOW_SLACK_S = 5;
+
+let errorQueryDeps: MemberErrorQueryDeps | null = null;
+
+/** Test-only: replace how toolErrors are read from a member. Pass null to restore. */
+export function __setMemberErrorQueryDeps(deps: MemberErrorQueryDeps | null): void {
+  errorQueryDeps = deps;
+}
+
+/** Set by the dispatch body once a prompt is sent to the member. */
+interface DispatchTrack { agent?: Agent }
+
+/**
+ * The member's tool-call errors for the window this call ran, as an FYI on
+ * the result. Never throws and never fails the dispatch: a remote query that
+ * cannot run in time is reported as unavailable.
+ *
+ * Time bound for a remote member, so the read never pushes a finished
+ * dispatch past a caller's deadline:
+ * - max_total_s set: the read gets what is left of it (skipped under 2 s).
+ * - timeout_s only: it is an inactivity timeout, not a total, so it bounds
+ *   nothing by itself. But apra-fleet-client derives its request deadline
+ *   from it (timeout_s + 30 s grace), so while that deadline may still be
+ *   pending -- elapsed within [timeout_s - 2 s, timeout_s + 30 s] -- the read
+ *   is skipped. Before that window a 5 s read ends well inside it; after it
+ *   such a client has already given up.
+ */
+async function toolErrorsAfterDispatch(agent: Agent, startedAt: number, limits: { maxTotalS?: number; timeoutS?: number }, signal: AbortSignal | undefined): Promise<ToolErrorsReport> {
+  const elapsedMs = Date.now() - startedAt;
+  const sinceSeconds = Math.ceil(elapsedMs / 1000) + TOOL_ERRORS_WINDOW_SLACK_S;
+  const skip = (detail: string): ToolErrorsReport => ({ available: false, sinceSeconds, detail });
+  try {
+    let timeoutMs = TOOL_ERRORS_QUERY_TIMEOUT_MS;
+    if (agent.agentType !== 'local') {
+      if (signal?.aborted) return skip('the call was cancelled, or its caller disconnected, before the errors were read');
+      if (limits.maxTotalS !== undefined) {
+        const left = limits.maxTotalS * 1000 - elapsedMs;
+        if (left < TOOL_ERRORS_MIN_BUDGET_MS) return skip('max_total_s left no time to read the member errors');
+        timeoutMs = Math.min(timeoutMs, left);
+      } else if (limits.timeoutS !== undefined) {
+        const clientDeadlineMs = limits.timeoutS * 1000;
+        if (elapsedMs >= clientDeadlineMs - TOOL_ERRORS_MIN_BUDGET_MS && elapsedMs <= clientDeadlineMs + CLIENT_DEADLINE_GRACE_MS) {
+          return skip('a client deadline derived from timeout_s may be about to expire, so the member errors were not read');
+        }
+      }
+    }
+    return await queryMemberToolErrors(agent, sinceSeconds, { timeoutMs, signal }, errorQueryDeps ?? defaultMemberErrorQueryDeps());
+  } catch (err) {
+    return skip(`could not read the member errors: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * Attach toolErrors to a finished call's result -- only when a dispatch ran
+ * (`dispatchedAgent` set) and the result already carries structuredContent:
+ * adding structuredContent where there was none would change what MCP
+ * callers read. Otherwise returns `result` untouched and never reads.
+ * Exported for tests.
+ */
+export async function withToolErrors(
+  result: string | ExecutePromptResult,
+  dispatchedAgent: Agent | undefined,
+  read: (agent: Agent) => Promise<ToolErrorsReport>,
+): Promise<string | ExecutePromptResult> {
+  if (!dispatchedAgent || typeof result === 'string' || !result.structuredContent) return result;
+  const toolErrors = await read(dispatchedAgent);
+  return { ...result, structuredContent: { ...result.structuredContent, toolErrors } };
+}
+
+export async function executePrompt(input: ExecutePromptInput, extra?: any): Promise<string | ExecutePromptResult> {
+  const startedAt = Date.now();
+  const track: DispatchTrack = {};
+  const result = await executePromptResolved(input, extra, track);
+  return withToolErrors(result, track.agent, agent =>
+    toolErrorsAfterDispatch(agent, startedAt, { maxTotalS: input.max_total_s, timeoutS: input.timeout_s }, extra?.signal));
+}
+
 /** Output-only: the tier that actually ran and the concrete model passed to the provider. */
-interface PromptResolution { resolved_tier?: 'cheap' | 'standard' | 'premium' | null; resolved_model?: string }
+interface PromptResolution {
+  resolved_tier?: 'cheap' | 'standard' | 'premium' | null;
+  resolved_model?: string;
+  /** Set when the CLI refused the requested model and the dispatch ran on a fallback. */
+  model_fallback?: ModelFallbackWarning;
+  /** Warnings raised while preparing the dispatch (e.g. member setup redone
+   *  on a fallback model), surfaced on whatever result follows. */
+  warnings?: string[];
+}
+
+/** What the dispatch learns while it runs, for the result that ends it. */
+interface DispatchTap {
+  model?: string;
+  reportedModel?: string;
+  onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void;
+  /** The latest attempt that was launched, absent when nothing was. sessionId:
+   *  the id its command line named, replaced by the id the provider reported
+   *  when its output could be read. Absent when the provider creates its own
+   *  id and has not reported it. */
+  attempt?: { agent: Agent; providerName: string; sessionId?: string };
+}
+
+/**
+ * GitHub #1005: every result of a launched dispatch returns the session id of
+ * its latest attempt, however it ended, and records it so that an explicit
+ * resume of that id is accepted. Applied once here, so a new error path cannot
+ * forget it. Not applied when:
+ * - nothing was launched;
+ * - the agent never started, so no session exists;
+ * - the result is session_not_found, which names the id that was asked for.
+ */
+function withAttemptSession(result: string | ExecutePromptResult, attempt: DispatchTap['attempt']): string | ExecutePromptResult {
+  if (!attempt || typeof result === 'string' || !result.structuredContent) return result;
+  const sc = result.structuredContent;
+  if (sc.reason === 'session_not_found') return result;
+  if (sc.reason === 'agent_never_started') {
+    return { ...result, text: `${result.text}\n\nThere is no session to resume.` };
+  }
+  const sessionId = sc.sessionId ?? attempt.sessionId;
+  if (!sessionId) {
+    if (!sc.isError) return result;
+    return { ...result, text: `${result.text}\n\nNo session id to resume: ${attempt.providerName} creates its own session id and had not reported it yet.` };
+  }
+  recordKnownSession(attempt.agent.id, sessionId);
+  const hint = sc.isError
+    ? `\n\nSession: ${sessionId}. To continue it, call execute_prompt with resume: "${sessionId}".`
+    : '';
+  return { ...result, text: `${result.text}${hint}`, structuredContent: { ...sc, sessionId } };
+}
 
 /**
  * The concrete model id a dispatch ran on (after tier mapping) is stamped onto
@@ -729,16 +948,22 @@ interface PromptResolution { resolved_tier?: 'cheap' | 'standard' | 'premium' | 
  * model_tiers fallback) and the model passed to the provider. Results returned
  * before resolution carry none.
  */
-export async function executePrompt(input: ExecutePromptInput, extra?: any): Promise<string | ExecutePromptResult> {
+async function executePromptResolved(input: ExecutePromptInput, extra: any, track: DispatchTrack): Promise<string | ExecutePromptResult> {
   const resolution: PromptResolution = {};
-  const tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void } = {};
+  const tap: DispatchTap = {};
   let result: string | ExecutePromptResult;
+  // kb_off: mark the member KB-off for exactly this call (released in the
+  // finally, however the call ends).
+  const releaseKbOff = beginKbOffForDispatch(input);
   try {
-    result = await executePromptImpl(input, extra, tap, resolution);
+    result = await executePromptImpl(input, extra, tap, resolution, track);
   } catch (err) {
     tap.onDetachedEnd?.(undefined, err);
     throw err;
+  } finally {
+    releaseKbOff?.();
   }
+  result = withAttemptSession(result, tap.attempt);
   // A dispatch whose caller disconnected: record how it ended, from the very
   // result the caller would have received.
   tap.onDetachedEnd?.(result);
@@ -752,6 +977,22 @@ export async function executePrompt(input: ExecutePromptInput, extra?: any): Pro
       },
     };
   }
+  if (typeof result === 'object' && result !== null && resolution.warnings?.length) {
+    result = {
+      ...result,
+      text: `${result.text}${resolution.warnings.map(w => `
+
+[WARN] ${w}`).join('')}`,
+      structuredContent: { ...(result.structuredContent ?? {}), warnings: [...resolution.warnings] },
+    };
+  }
+  if (typeof result === 'object' && result !== null && resolution.model_fallback) {
+    result = {
+      ...result,
+      text: `${result.text}\n\n[WARN] ${resolution.model_fallback.message}`,
+      structuredContent: { ...(result.structuredContent ?? {}), modelFallback: resolution.model_fallback },
+    };
+  }
   if (tap.model && result && typeof result === 'object' && result.structuredContent
       && result.structuredContent.model === undefined) {
     // Prefer the id the provider itself reported; fall back to the id/alias
@@ -763,7 +1004,15 @@ export async function executePrompt(input: ExecutePromptInput, extra?: any): Pro
   return result;
 }
 
-async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { model?: string; reportedModel?: string; onDetachedEnd?: (result: string | ExecutePromptResult | undefined, err?: unknown) => void }, resolution: PromptResolution): Promise<string | ExecutePromptResult> {
+/** Begin the member's KB-off hold for a kb_off dispatch; undefined when none applies. */
+function beginKbOffForDispatch(input: ExecutePromptInput): (() => void) | undefined {
+  if (input.kb_off !== true) return undefined;
+  const agentOrError = resolveMember(input.member_id, input.member_name);
+  if (typeof agentOrError === 'string') return undefined;
+  return beginMemberKbOff(agentOrError.id, input.sprint_id);
+}
+
+async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: DispatchTap, resolution: PromptResolution, track: DispatchTrack): Promise<string | ExecutePromptResult> {
   // GitHub #563: max_total_s is measured from HERE, handler entry -- cloud
   // readiness, preflight and agent provisioning are all charged to it, since
   // the client's own deadline (max_total_s + a fixed grace) starts at the call.
@@ -924,10 +1173,21 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     // fleet_status (which decides busy/idle from its own independent live
     // process check) and this dispatch gate from ever disagreeing: a stale
     // lock self-heals here instead of permanently wedging the member.
+    const holder = runningDispatches.get(agent.id);
+    const holderPid = getStoredPid(agent.id);
     const staleLockPid = await findDeadLockPid(agent, getTokenIssuer().workspaceId());
-    if (staleLockPid !== undefined) {
+    // The answer is about the holder and pid from before the probe. If either
+    // changed meanwhile, the lock belongs to a run that nobody checked.
+    const sameHolder = runningDispatches.get(agent.id) === holder && getStoredPid(agent.id) === holderPid;
+    if (!inFlightAgents.has(agent.id)) {
+      // The holding run ended during the probe and released the member, so it
+      // is free. That run may have stored a new session: re-read the member,
+      // or a resume would continue the session from before it.
+      agent = getAgent(agent.id) ?? agent;
+    } else if (staleLockPid !== undefined && sameHolder) {
       logWarn('busy_lock', `orphaned busy-lock for "${agent.friendlyName}" -- locked pid=${staleLockPid} is confirmed dead; releasing the stale lock and proceeding with this dispatch instead of rejecting it as busy`, agent);
       inFlightAgents.delete(agent.id);
+      clearStoredPidIf(agent.id, staleLockPid);
       getStallDetector().remove(agent.id);
       writeStatusline(new Map([[agent.id, 'idle']]));
     } else {
@@ -969,6 +1229,37 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   // the lock and stall entry here and rethrow. Body deliberately not
   // reindented to keep this release fix minimal.
   let claimGuardActive = true;
+  let clearedByStall = false;
+  const running: RunningDispatch = { stopped: false, sprintId: dispatchSprintId };
+  runningDispatches.set(agent.id, running);
+  // stop_prompt and a stall release the member at once, so a newer run can
+  // hold it while this one is still unwinding. From then on the busy lock, the
+  // stall entry, the statusline, the stored pid and the prompt file belong to
+  // the newer run. With no marker, nobody holds the member and cleaning up is
+  // both safe and needed.
+  const heldByNewerRun = (): boolean => {
+    const holder = runningDispatches.get(agent.id);
+    return holder !== undefined && holder !== running;
+  };
+  // Stricter, for launching: a run that was superseded does not get the member
+  // back when the newer run ends and takes its marker away.
+  const holdsMember = (): boolean => runningDispatches.get(agent.id) === running;
+  const releaseMember = (): void => {
+    if (heldByNewerRun()) return;
+    inFlightAgents.delete(agent.id);
+    getStallDetector().remove(agent.id);
+    writeStatusline(new Map([[agent.id, 'idle']]));
+  };
+  // A stop, cancel or stall can arrive while no process runs, when there is
+  // nothing to kill. What would follow must then be refused. Same choice of
+  // signal as watchCaller: a caller that only disconnects does not count.
+  const callerCancel: AbortSignal | undefined = extra?.cancelSignal ?? extra?.signal;
+  const refuseIfEnded = (): void => {
+    if (running.stopped) throw new LaunchRefusedError('stopped by stop_prompt');
+    if (callerCancel?.aborted) throw new LaunchRefusedError('cancelled by the caller');
+    if (clearedByStall) throw new LaunchRefusedError('stalled before anything was launched', 'stalled');
+    if (!holdsMember()) throw new LaunchRefusedError('a newer run took over the member');
+  };
   try {
 
   // Peek at session state early so the preflight check can skip interactive
@@ -997,7 +1288,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       // stale-lock self-heal to recognize). Release and propagate unchanged
       // -- this preserves the exact same exception the caller would have
       // seen before the lock was claimed this early.
-      inFlightAgents.delete(agent.id);
+      if (!heldByNewerRun()) inFlightAgents.delete(agent.id);
       throw err;
     }
     if (!preflight.ok) {
@@ -1012,7 +1303,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
         : 'dispatch_failed';
       // Release the lock claimed above -- this return happens before the
       // interactive/subprocess split's own add+finally cleanup ever runs.
-      inFlightAgents.delete(agent.id);
+      if (!heldByNewerRun()) inFlightAgents.delete(agent.id);
       return {
         text: `[FAIL] Pre-dispatch check failed for "${agent.friendlyName}": ${preflight.reason}`,
         structuredContent: {
@@ -1131,10 +1422,11 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     writeStatusline(new Map([[agent.id, 'busy']]));
     claimGuardActive = false;
     try {
-      return await executePromptInteractive(agent, renderedPrompt, input, workspaceId, heuristicWarningSuffix);
+      refuseIfEnded();
+      running.interactive = true;
+      return await executePromptInteractive(agent, renderedPrompt, input, workspaceId, heuristicWarningSuffix, dispatchSprintId);
     } finally {
-      inFlightAgents.delete(agent.id);
-      writeStatusline(new Map([[agent.id, 'idle']]));
+      releaseMember();
     }
   }
 
@@ -1148,10 +1440,11 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   let agyProjectId: string | undefined;
   if (agent.llmProvider === 'agy') {
     try {
-      agyProjectId = (await ensureAgyProject(agent)).projectId;
+      const ensured = await ensureAgyProject(agent);
+      agyProjectId = ensured.projectId;
+      if (ensured.modelWarning) (resolution.warnings ??= []).push(ensured.modelWarning);
     } catch (e: any) {
-      inFlightAgents.delete(agent.id);
-      writeStatusline(new Map([[agent.id, 'idle']]));
+      releaseMember();
       return {
         text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- the member's agy project could not be provisioned: ${e?.message ?? String(e)}. No LLM call was made.`,
         structuredContent: { isError: true, reason: 'dispatch_failed' },
@@ -1161,7 +1454,6 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
 
   await ensureAgentFilesProvisioned(agent);
   const stallDetector = getStallDetector();
-  let clearedByStall = false;
   // GitHub #562: which stall fired -- a frozen transcript, or a session log
   // that never appeared at its authoritative path (the agent never started).
   let stallReason: StallReason = 'stalled';
@@ -1180,6 +1472,8 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   // gets a 300s baseline (the schema default), a deliberate change from the
   // previously silent 150s DEFAULT_STALL_THRESHOLD_MS fallback.
   const stallThresholdMs = (input.timeout_s ?? 300) * 1000;
+  // Before the entry exists: a stopped run must not replace a newer run's.
+  refuseIfEnded();
   stallDetector.add(agent.id, {
     sessionId: null,
     logFilePath: null,
@@ -1197,7 +1491,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       // Our job: clear in-process state so the member can accept new calls.
       // clearedByStall prevents the eventually-resolving finally block from clobbering
       // a new execute_prompt that may have already claimed the member.
-      inFlightAgents.delete(agent.id);
+      if (!heldByNewerRun()) inFlightAgents.delete(agent.id);
       clearedByStall = true;
       claimGuardActive = false;
       // apra-fleet-6z8.2: a CONFIRMED stall means the remote turn made no
@@ -1207,7 +1501,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       // whatever dispatch takes the member next. Kill the tracked pid too.
       // Best-effort and never awaited: onStall is a fire-and-forget callback
       // from the poll loop, and tryKillPid already swallows its own errors.
-      void tryKillPid(agent, strategy, cmds).catch(() => {});
+      void killOwnProcess().catch(() => {});
       // apra-fleet-3c9.1: killing the remote pid alone left the pending
       // execCommand promise still awaiting its full deadline. Abort it now so
       // the dispatch settles promptly and returns a typed 'stalled' error.
@@ -1224,6 +1518,9 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   const strategy = getStrategy(agent);
   const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
   const provider = getProvider(agent.llmProvider);
+  const killOwnProcess = async (): Promise<void> => {
+    if (!heldByNewerRun()) await tryKillPid(agent, strategy, cmds);
+  };
 
   const tiers = provider.modelTiers();
   let resolvedModel = input.model || 'standard';
@@ -1327,9 +1624,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       && (isKnownSession(agent.id, explicitResumeId) || explicitResumeId === agent.sessionId);
     if (!resumable) {
       scope.abort(`explicit resume rejected -- session "${explicitResumeId}" is unknown/expired (no LLM call)`);
-      inFlightAgents.delete(agent.id);
-      stallDetector.remove(agent.id);
-      writeStatusline(new Map([[agent.id, 'idle']]));
+      releaseMember();
       return {
         text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- session "${explicitResumeId}" cannot be resumed (unknown or expired). No LLM call was made. Rebuild the context and re-dispatch with a full, self-contained prompt (resume=false), or resume=true for best-effort recovery.`,
         structuredContent: { isError: true, reason: 'session_not_found', sessionId: explicitResumeId },
@@ -1350,9 +1645,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     // silently downgraded to a plain fresh/resume dispatch (the wrong behavior).
     if (!provider.supportsFork?.()) {
       scope.abort(`fork rejected -- provider "${provider.name}" does not support fork-mode dispatch (no LLM call)`);
-      inFlightAgents.delete(agent.id);
-      stallDetector.remove(agent.id);
-      writeStatusline(new Map([[agent.id, 'idle']]));
+      releaseMember();
       return {
         text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- provider "${provider.name}" does not support fork-mode dispatch. No LLM call was made. Re-dispatch without fork (resume=true/false), or use a fork-capable provider.`,
         structuredContent: { isError: true, reason: 'fork_unsupported' },
@@ -1365,9 +1658,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       const forkable = isKnownSession(agent.id, explicitForkId) || explicitForkId === agent.sessionId;
       if (!forkable) {
         scope.abort(`explicit fork rejected -- source session "${explicitForkId}" is unknown/expired (no LLM call)`);
-        inFlightAgents.delete(agent.id);
-        stallDetector.remove(agent.id);
-        writeStatusline(new Map([[agent.id, 'idle']]));
+        releaseMember();
         return {
           text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- source session "${explicitForkId}" cannot be forked (unknown or expired). No LLM call was made. Rebuild the context and re-dispatch with a full, self-contained prompt (fork=false/resume=false), or fork=true for best-effort branching from the member's stored session.`,
           structuredContent: { isError: true, reason: 'session_not_found', sessionId: explicitForkId },
@@ -1427,7 +1718,13 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     fork: forkDescriptor,
     projectId: agyProjectId,
     ...(sessionMcpPath ? { mcpConfigPath: sessionMcpPath } : {}),
+    // kb_off: the provider CLI denies the kb_* tools to the session, whichever
+    // server answers it (a remote member's own server never sees the hold).
+    ...(input.kb_off === true && provider.deniedToolsFlag ? { deniedTools: kbOffDeniedToolNames() } : {}),
   };
+  if (input.kb_off === true && !provider.deniedToolsFlag && agent.agentType !== 'local') {
+    scope.warn(`kb_off: provider ${provider.name} cannot deny tools per dispatch; this remote member's session still lists the kb_* tools (its kb_* calls show in session_stats)`);
+  }
 
   // apra-fleet issue #390: session log paths live on the MEMBER's machine, under
   // the MEMBER's home directory, joined with the MEMBER's OS convention. Before
@@ -1580,9 +1877,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       const userPath = path.join(os.homedir(), dirs.home);
       agentFound = fs.existsSync(projPath) || fs.existsSync(userPath);
       if (!agentFound) {
-        inFlightAgents.delete(agent.id);
-        stallDetector.remove(agent.id);
-        writeStatusline(new Map([[agent.id, 'idle']]));
+        releaseMember();
         return {
           text: `execute_prompt: agent "${input.agent}" not found.\n\nExpected at:\n  ${projPath.replace(/\\/g, '/')}\n  ${userPath.replace(/\\/g, '/')}`,
           structuredContent: { isError: true, reason: 'agent_file_not_found', dispatched: false },
@@ -1601,7 +1896,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       // found" even when the file genuinely existed (apra-fleet P0 bug, fleet-
       // sprint via a Windows remote member always failed plan-review with
       // "agent 'plan-reviewer' not found").
-      const canonicalRelPath = `${input.agent}.md`;
+      const canonicalRelPath = installedAgentRelPath(provider.name, `${input.agent}.md`);
       agentFound = remoteAgentsDir(provider.name) !== null
         && loadCanonicalAgentSet(provider.name).some((f) => f.relPath === canonicalRelPath);
 
@@ -1622,9 +1917,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       }
 
       if (!agentFound) {
-        inFlightAgents.delete(agent.id);
-        stallDetector.remove(agent.id);
-        writeStatusline(new Map([[agent.id, 'idle']]));
+        releaseMember();
         return {
           text: `execute_prompt: agent "${input.agent}" not found on "${agent.friendlyName}".\n\nExpected at:\n  ${resolvedWorkFolder}/${dirs.project}\n  ~/${dirs.home}`,
           structuredContent: { isError: true, reason: 'agent_file_not_found', dispatched: false },
@@ -1648,9 +1941,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     });
     if (!admission.allowed) {
       scope.abort(`insufficient context headroom: demand=${admission.detail.demand} headroom=${admission.detail.headroom} window=${admission.detail.window}`);
-      inFlightAgents.delete(agent.id);
-      stallDetector.remove(agent.id);
-      writeStatusline(new Map([[agent.id, 'idle']]));
+      releaseMember();
       return {
         text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- insufficient context headroom (demand=${admission.detail.demand}, headroom=${admission.detail.headroom}, window=${admission.detail.window}). Start a fresh session, shrink the task, or split it.`,
         structuredContent: { isError: true, reason: 'insufficient_context_headroom', detail: admission.detail },
@@ -1671,9 +1962,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     const preBudget = await evaluateBudget({ scope: budgetScope, agent, provider });
     if (preBudget?.exhausted) {
       scope.abort(`budget exhausted: scope=${budgetScope} spent=${preBudget.block.spent} budget=${preBudget.block.budget} source=${preBudget.block.source}`);
-      inFlightAgents.delete(agent.id);
-      stallDetector.remove(agent.id);
-      writeStatusline(new Map([[agent.id, 'idle']]));
+      releaseMember();
       return {
         text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- budget exhausted (scope=${budgetScope}, spent=${preBudget.block.spent}, budget=${preBudget.block.budget} ${preBudget.block.unit}, source=${preBudget.block.source}). No LLM call was made; raise or reset the budget to resume.`,
         structuredContent: { isError: true, reason: 'budget_exhausted', budgetUsage: preBudget.block },
@@ -1693,9 +1982,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   } catch (err) {
     if (!(err instanceof SecretDeliveryError)) throw err;
     scope.abort(`secret delivery unavailable (no LLM call)`);
-    inFlightAgents.delete(agent.id);
-    stallDetector.remove(agent.id);
-    writeStatusline(new Map([[agent.id, 'idle']]));
+    releaseMember();
     return {
       text: `[FAIL] execute_prompt on "${agent.friendlyName}" rejected -- ${err.message} No LLM call was made.`,
       structuredContent: { isError: true, reason: 'secret_delivery_unavailable' },
@@ -1704,16 +1991,20 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   if (preStaged.path) stagedEnvPaths.push(preStaged.path);
 
   try {
+    refuseIfEnded();
     // Kill any leftover session from a previous (possibly zombie) execute_prompt call
     await tryKillPid(agent, strategy, cmds);
     // Tree-kill outcomes reported on this dispatch's result are only its own
     // (apra-fleet-lqdz.9): drop that leftover kill's and any earlier ones.
     clearTreeKills(agent.id);
 
+    // Again after the await: the prompt file is shared with a newer run.
+    refuseIfEnded();
     // Write the rendered prompt (with substitutions applied) to the prompt file before execution
     await writePromptFile(agent, strategy, promptFilePath, renderedPrompt);
   } catch (err) {
     if (preStaged.path) await removeMemberSecretFile(agent, preStaged.path);
+    if (err instanceof LaunchRefusedError) scope.abort(err.message);
     throw err;
   }
   if (sessionMcpPath) {
@@ -1748,6 +2039,17 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   const onPidCaptured = (pid: number) => {
     capturedPid = pid;
     scope.info(`pid=${pid}`);
+    // Before the stop check: a process that is about to be killed is recorded too.
+    noteDispatchPid(agent.id, dispatchSprintId, pid);
+    // A stop, cancel or stall that arrived after the launch but before this pid
+    // was known found nothing to kill. Kill this pid: the stored one may be a
+    // newer run's, and so may the stall entry.
+    if (running.stopped || callerCancel?.aborted || clearedByStall || !holdsMember()) {
+      running.latePid = pid;
+      void killMemberPid(agent, strategy, cmds, pid).catch(() => {});
+      return;
+    }
+    setStoredPid(agent.id, pid);
     if (mintedId) {
       let logPath: string | null = null;
       try {
@@ -1773,7 +2075,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   const caller = watchCaller(extra, {
     onCancel: (reason) => {
       scope.warn(`cancelled (${reason}) -- stopping the dispatch`);
-      tryKillPid(agent, strategy, cmds).catch(() => {});
+      killOwnProcess().catch(() => {});
     },
     onDisconnect: () => {
       scope.warn('MCP client disconnected -- the dispatch continues on the member');
@@ -1798,6 +2100,9 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   // due together and the inactivity one, armed first, wins the tie. That
   // kill IS the max_total_s ceiling, so it is classified as max_total_time.
   let lastAttempt: { timeoutMs: number; maxTotalMs: number | undefined } | undefined;
+  // An internal retry in a fresh session: never for an explicit resume or fork,
+  // never after stop_prompt.
+  const mayRetryFresh = (): boolean => allowFreshSessionFallback && !running.stopped;
   // Stored auth env vars reach the CLI through a per-attempt owner-only file
   // the command loads and deletes (stageAuthEnv) -- never as inline values in
   // the command line, which would sit in the member shell's argv (readable
@@ -1811,17 +2116,25 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   // Compared against the UNPREFIXED cmd: the auth-env prefix is added here,
   // per attempt, so it never affects the resume-cost-delta decision.
   let lastAttemptContinues: string | undefined;
-  const dispatchAttempt = async (cmd: string, attemptTimeoutMs: number, attemptMaxTotalMs: number | undefined) => {
-    lastAttempt = { timeoutMs: attemptTimeoutMs, maxTotalMs: attemptMaxTotalMs };
-    lastAttemptContinues = cmd === claudeCmd
-      ? (forkDescriptor ? forkDescriptor.sourceSessionId : (resuming ? resumeTargetId : undefined))
-      : undefined;
+  // sessionId: the id this attempt's command line names. Every retry mints a
+  // new one, so it must be passed with the command, never read from mintedId.
+  const dispatchAttempt = async (cmd: string, sessionId: string | undefined, attemptTimeoutMs: number, attemptMaxTotalMs: number | undefined) => {
+    refuseIfEnded();
     let staged = preStaged;
     preStaged = undefined;
     if (!staged) {
       staged = await stageAuthEnv(agent);
       if (staged.path) stagedEnvPaths.push(staged.path);
     }
+    // Again after the await. Nothing may be awaited from here to the launch,
+    // and only a real launch may be recorded as the latest attempt.
+    refuseIfEnded();
+    track.agent = agent;
+    lastAttempt = { timeoutMs: attemptTimeoutMs, maxTotalMs: attemptMaxTotalMs };
+    lastAttemptContinues = cmd === claudeCmd
+      ? (forkDescriptor ? forkDescriptor.sourceSessionId : (resuming ? resumeTargetId : undefined))
+      : undefined;
+    tap.attempt = { agent, providerName: provider.name, sessionId };
     // The member's git credential helpers reach every git the LLM session
     // starts through the dispatch environment (src/services/vcs-git-env.ts).
     return strategy.execCommand(vcsGitEnvPrefix(agent) + staged.prefix + cmd, attemptTimeoutMs, attemptMaxTotalMs, onPidCaptured, dispatchSignal);
@@ -1841,15 +2154,13 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   let _epError: string | undefined;
   let _epUsage: TokenUsage | undefined;
   let _epOffline = false;
-  // The last session id a provider parse produced. Typed failures that follow a
-  // parse (max_turns_exhausted, empty_response, dispatch_failed) carry it so an
-  // explicit-id resume of that exact session passes isKnownSession.
-  let _epParsedSid: string | undefined;
-  const sessionIdField = (sid: string | undefined): { sessionId?: string } => {
-    if (!sid) return {};
-    recordKnownSession(agent.id, sid);
-    return { sessionId: sid };
-  };
+  // The id the first command line names (retries mint their own). A provider
+  // that creates its own ids is only given one when it resumes, and Codex and
+  // Copilot continue "the last session" without naming it: then the id is not
+  // known to be the session that ran.
+  const commandSessionId = isCallerMinted
+    ? (forkDescriptor?.newSessionId ?? mintedId)
+    : (mintedId && provider.resumeFlag(mintedId, true).includes(mintedId) ? mintedId : undefined);
   // GitHub #563: the typed result for a dispatch that ran out of max_total_s
   // (measured from handler entry), so callers never see a raw transport timeout.
   // dispatched=false: the budget ran out before anything was sent to the
@@ -1898,10 +2209,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   // returned session's usage still recorded. `extra` rides on structuredContent
   // (the permission_denied path attaches its denial).
   const terminalMismatchFailure = async (p: ParsedResponse, expectedSid: string | undefined, extra: Record<string, unknown> = {}): Promise<ExecutePromptResult> => {
-    inFlightAgents.delete(agent.id);
-    stallDetector.remove(agent.id);
-    writeStatusline(new Map([[agent.id, 'idle']]));
-    clearStoredPid(agent.id);
+    clearStoredPidIf(agent.id, capturedPid);
     if (p.sessionId) {
       recordKnownSession(agent.id, p.sessionId);
     }
@@ -1915,11 +2223,11 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       });
       recordSessionUsage(p.sessionId ?? expectedSid, p.usage);
       if (budgetScope) {
-        await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: p.usage });
+        await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: p.usage, model: resolution.model_fallback?.fallbackModel });
       }
     }
     return {
-      text: `[FAIL] execute_prompt on "${agent.friendlyName}" failed -- resumed session mismatch. Expected session "${expectedSid}", but provider returned "${p.sessionId}".`,
+      text: `[FAIL] execute_prompt on "${agent.friendlyName}" failed -- resumed session mismatch. Expected session "${expectedSid}", but provider returned "${p.sessionId}". To continue the session that ran, call execute_prompt with resume: "${p.sessionId}".`,
       structuredContent: {
         isError: true,
         reason: 'session_not_found',
@@ -1943,7 +2251,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     } catch {
       postLogPath = null;
     }
-    stallDetector.update(agent.id, {
+    if (!heldByNewerRun()) stallDetector.update(agent.id, {
       sessionId: finalSid,
       logFilePath: postLogPath,
       provisional: !postLogPath,
@@ -1963,14 +2271,14 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     if (isMismatch) touchAgent(agent.id, undefined);
     else touchAgent(agent.id, p.sessionId ?? expectedSid);
     recordLandedSession(p.sessionId ?? expectedSid);
-    clearStoredPid(agent.id);
+    clearStoredPidIf(agent.id, capturedPid);
     if (p.usage) {
       const prev = agent.tokenUsage ?? { input: 0, output: 0 };
       updateAgent(agent.id, {
         tokenUsage: { input: prev.input + p.usage.input_tokens, output: prev.output + p.usage.output_tokens },
       });
       recordSessionUsage(p.sessionId ?? mintedId, p.usage);
-      if (budgetScope) await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: p.usage });
+      if (budgetScope) await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: p.usage, model: resolution.model_fallback?.fallbackModel });
     }
   };
   // Every provider.parseResponse in the dispatch path goes through this, so
@@ -1982,7 +2290,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
   // token counts instead.
   const parseDispatch = (r: SSHExecResult): ParsedResponse => {
     const p = provider.parseResponse(r, parseCtx);
-    _epParsedSid = p.sessionId;
+    if (p.sessionId && tap.attempt) tap.attempt.sessionId = p.sessionId;
     if (p.reportedModel) tap.reportedModel = p.reportedModel;
     if (typeof p.sessionCostUsd === 'number') {
       const landedOn = p.sessionId ?? (lastAttemptContinues && !forkDescriptor ? lastAttemptContinues : undefined);
@@ -2030,7 +2338,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       return maxTotalTimeResult(false);
     }
     try {
-      result = await dispatchAttempt(claudeCmd, firstBudget.timeoutMs, firstBudget.maxTotalMs);
+      result = await dispatchAttempt(claudeCmd, commandSessionId, firstBudget.timeoutMs, firstBudget.maxTotalMs);
     } catch (dispatchErr: any) {
       // apra-fleet-02s.1: a genuine command-execution exception (e.g. an
       // inactivity timeout, or any other error strategy.execCommand throws)
@@ -2051,22 +2359,115 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       // apra-fleet-eft.78.1: an explicit-id resume must NOT retry in a fresh
       // session (that would run a context-dependent delta prompt with no
       // context). Let the exception surface as dispatch_failed instead.
-      if (!allowFreshSessionFallback) throw dispatchErr;
+      if (!mayRetryFresh()) throw dispatchErr;
       // apra-fleet-y8q.1: no budget left to share with a retry (the original
       // attempt already consumed the whole max_total_s) -- retrying here would
       // just re-burn a fresh full budget past what the client is waiting for.
       // Let the original exception surface instead of retrying blind.
+      // An attempt that its limit ended is never retried, whatever the clock
+      // says: a timer can fire while Date.now() is still 1 ms short of it.
       const budget = retryBudget();
-      if (budget.exhausted) throw dispatchErr;
+      if (budget.exhausted || isMaxTotalKill(dispatchErr)) throw dispatchErr;
       scope.info(`[${resolvedModel}] retrying -- dispatch exception: ${dispatchErr.message}`);
-      await tryKillPid(agent, strategy, cmds);
+      await killOwnProcess();
       const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };
       const retryCmd = cmds.buildAgentPromptCommand(provider, freshOpts);
-      result = await dispatchAttempt(retryCmd, budget.timeoutMs, budget.maxTotalMs);
+      result = await dispatchAttempt(retryCmd, freshOpts.sessionId, budget.timeoutMs, budget.maxTotalMs);
     }
     let parsed = parseDispatch(result);
     if (parsed.usage) _epUsage = parsed.usage;
     {
+      const usageLimitResult = checkUsageLimit(result, parsed);
+      if (usageLimitResult) return usageLimitResult;
+    }
+
+    // The provider CLI refused the model before running any turn (a provider
+    // whose refusal would otherwise parse as a reply implements
+    // detectInvalidModel). Retry ONCE on the first model the CLI lists, in the
+    // same session (no turn ran, so nothing is lost), and report the swap
+    // loudly; never hand the refusal back as a success. Checked before the
+    // stale-session/overload retries so they never repeat the refused model.
+    const rejection = provider.detectInvalidModel?.(result, parsed) ?? null;
+    if (rejection) {
+      const rejectedModel = resolvedModel;
+      const fixHint = resolution.resolved_tier === null
+        ? 'the model passed to execute_prompt, or the member\'s model_tiers with update_member'
+        : agent.modelTiers
+          ? 'the member\'s model_tiers with update_member'
+          : 'the member\'s model_tiers with update_member (it has none, so the server\'s tier defaults or config overrides chose this model)';
+      // The listing shares the call's time budget: skipped once it is spent,
+      // and never allowed to outlast what remains of it.
+      const listBudget = retryBudget();
+      const catalog = listBudget.exhausted
+        ? null
+        : await listProviderModels(agent, provider, undefined, { cache: true, timeoutMs: listBudget.maxTotalMs });
+      const fallback = pickFallbackModel(rejectedModel, rejection, catalog);
+      const invalidModelFailure = (exitCode: number, why: string, lastRejection: InvalidModelRejection, tried?: string): ExecutePromptResult => {
+        const available = describeAvailableModels(lastRejection, catalog);
+        _epExitCode = exitCode;
+        _epError = `invalid model: ${rejectedModel}`;
+        logWarn('execute_prompt', `"${agent.friendlyName}": the ${provider.name} CLI rejected model "${rejectedModel}"${tried ? ` and the fallback "${tried}"` : ''} -- ${why}`, agent);
+        return {
+          text: `[FAIL] execute_prompt on "${agent.friendlyName}": the ${provider.name} CLI does not accept model "${rejectedModel}"${tried ? `, nor the fallback "${tried}"` : ''} (${why}). Update ${fixHint}.\n`
+            + (available.length ? `Valid models:\n${available.map(m => `  - ${m}`).join('\n')}\n` : '')
+            + `${provider.name} said: ${lastRejection.message}`,
+          structuredContent: {
+            isError: true,
+            reason: 'invalid_model',
+            requestedModel: rejectedModel,
+            ...(tried ? { fallbackModel: tried } : {}),
+            availableModels: available,
+          },
+        };
+      };
+      if (listBudget.exhausted) return invalidModelFailure(result.code, 'no time budget left to retry', rejection);
+      if (!fallback) {
+        const listCmd = provider.listModelsArgs ? provider.cliCommand(provider.listModelsArgs()) : 'the model listing';
+        return invalidModelFailure(result.code, catalog ? 'no other model is listed' : `"${listCmd}" could not be run to find another`, rejection);
+      }
+      const budget = retryBudget();
+      if (budget.exhausted) return invalidModelFailure(result.code, 'no time budget left to retry', rejection);
+      scope.info(`[${rejectedModel}] retrying -- model rejected by the CLI, falling back to ${fallback}`);
+      await killOwnProcess();
+      promptOpts.model = fallback;
+      resolvedModel = fallback;
+      parseCtx.model = fallback;
+      // Stamped BEFORE the retry runs: a typed failure that ends it (the
+      // max_total_s ceiling killing the retry) still names the fallback as the
+      // model that ran and carries the warning. Undone if the fallback is
+      // refused too, since then it never ran.
+      const refusedResolvedModel = resolution.resolved_model;
+      const refusedTapModel = tap.model;
+      resolution.resolved_model = fallback;
+      tap.model = fallback;
+      resolution.model_fallback = {
+        requestedModel: rejectedModel,
+        fallbackModel: fallback,
+        message: `Model "${rejectedModel}" is not accepted by the ${provider.name} CLI on "${agent.friendlyName}"; this dispatch ran on "${fallback}" (the first model the CLI lists) instead. Update ${fixHint}.`,
+      };
+      const undoFallbackStamp = () => {
+        resolution.resolved_model = refusedResolvedModel;
+        tap.model = refusedTapModel;
+        delete resolution.model_fallback;
+      };
+      try {
+        result = await dispatchAttempt(cmds.buildAgentPromptCommand(provider, promptOpts), commandSessionId, budget.timeoutMs, budget.maxTotalMs);
+      } catch (err) {
+        if (err instanceof LaunchRefusedError) undoFallbackStamp();
+        throw err;
+      }
+      parsed = parseDispatch(result);
+      if (parsed.usage) _epUsage = parsed.usage;
+      const retryRejection = provider.detectInvalidModel?.(result, parsed) ?? null;
+      if (retryRejection) {
+        undoFallbackStamp();
+        forgetProviderModels(agent, provider);
+        return invalidModelFailure(result.code, 'the fallback was rejected too', retryRejection, fallback);
+      }
+      // The fallback ran: every result from here on (success, or a later
+      // typed failure) names it as the model that ran and carries the warning
+      // (stamped by executePrompt from `resolution`).
+      logWarn('execute_prompt', resolution.model_fallback.message, agent);
       const usageLimitResult = checkUsageLimit(result, parsed);
       if (usageLimitResult) return usageLimitResult;
     }
@@ -2098,16 +2499,16 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     // wrong-context fresh dispatch the explicit-fork gate exists to prevent.
     // allowFreshSessionFallback is false only for explicit resume/fork; it stays
     // true for resume=true and fork=true, which the AC permits to degrade.
-    if (result.code !== 0 && allowFreshSessionFallback && input.resume === true && agent.sessionId) {
+    if (result.code !== 0 && mayRetryFresh() && input.resume === true && agent.sessionId) {
       // apra-fleet-y8q.1: share the remaining max_total_s budget with this
       // retry too -- skip it outright once exhausted (see retryBudget above).
       const staleBudget = retryBudget();
       if (!staleBudget.exhausted) {
         scope.info(`[${resolvedModel}] retrying -- stale session`);
-        await tryKillPid(agent, strategy, cmds);
+        await killOwnProcess();
         const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };
         const retryCmd = cmds.buildAgentPromptCommand(provider, freshOpts);
-        result = await dispatchAttempt(retryCmd, staleBudget.timeoutMs, staleBudget.maxTotalMs);
+        result = await dispatchAttempt(retryCmd, freshOpts.sessionId, staleBudget.timeoutMs, staleBudget.maxTotalMs);
         parsed = parseDispatch(result);
         if (parsed.usage) _epUsage = parsed.usage;
         const usageLimitResult = checkUsageLimit(result, parsed);
@@ -2118,17 +2519,17 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     // Server/overloaded error retry -- single attempt after delay. Skipped for
     // an explicit-id resume (apra-fleet-eft.78.1): the retry starts a fresh
     // session, which would discard the exact context the caller asked to resume.
-    if (result.code !== 0 && allowFreshSessionFallback && isRetryable(provider.classifyError(result.stderr || result.stdout))) {
+    if (result.code !== 0 && mayRetryFresh() && isRetryable(provider.classifyError(result.stderr || result.stdout))) {
       // apra-fleet-y8q.1: share the remaining max_total_s budget with this
       // retry too -- skip it outright once exhausted (see retryBudget above).
       const overloadBudget = retryBudget();
       if (!overloadBudget.exhausted) {
         scope.info(`[${resolvedModel}] retrying -- server overloaded`);
-        await tryKillPid(agent, strategy, cmds);
+        await killOwnProcess();
         await new Promise(r => setTimeout(r, SERVER_RETRY_DELAY_MS));
         const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };
         const retryCmd = cmds.buildAgentPromptCommand(provider, freshOpts);
-        result = await dispatchAttempt(retryCmd, overloadBudget.timeoutMs, overloadBudget.maxTotalMs);
+        result = await dispatchAttempt(retryCmd, freshOpts.sessionId, overloadBudget.timeoutMs, overloadBudget.maxTotalMs);
         parsed = parseDispatch(result);
         if (parsed.usage) _epUsage = parsed.usage;
         const usageLimitResult = checkUsageLimit(result, parsed);
@@ -2137,6 +2538,17 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     }
 
     _epExitCode = result.code;
+
+    // The CLI has no conversation under the id it was asked to resume or fork
+    // (the run was killed before the session was created, or its transcript is
+    // gone). Same answer as the pre-launch gate, so callers handle both alike.
+    const askedForId = explicitResumeId ?? explicitForkId;
+    if (askedForId && provider.isSessionNotFound?.(result, askedForId)) {
+      return {
+        text: `[FAIL] execute_prompt on "${agent.friendlyName}" failed -- the member has no conversation with session id "${askedForId}", so there is nothing to continue. Send a full, self-contained prompt in a new session (resume=false).`,
+        structuredContent: { isError: true, reason: 'session_not_found', sessionId: askedForId },
+      };
+    }
 
     // Permission refusals (parsed.permissionDenial). Order matters:
     //
@@ -2240,7 +2652,6 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
           // stats.totalCost of $0). Attach it here whenever it's available so
           // the caller can record the real partial cost instead of nothing.
           ...(_epUsage ? { usage: toStructuredUsage(_epUsage) } : {}),
-          ...sessionIdField(parsed.sessionId),
           ...carriedDenialField,
         },
       };
@@ -2320,7 +2731,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
       // onAuthFailure shape: a repeat failure after the heal is terminal, not
       // looped).
       if ((!parsed.result || parsed.result.trim() === '')
-        && allowFreshSessionFallback
+        && mayRetryFresh()
         && provider.classifyError(result.stderr || result.stdout) === 'workspace_not_trusted'
         && !trustHealAttempted) {
         trustHealAttempted = true;
@@ -2328,10 +2739,10 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
         await seedWorkspaceTrust(agent, strategy, 'execute_prompt');
         const healBudget = retryBudget();
         if (!healBudget.exhausted) {
-          await tryKillPid(agent, strategy, cmds);
+          await killOwnProcess();
           const freshOpts = { ...promptOpts, sessionId: isCallerMinted ? uuid() : undefined, resuming: false, fork: undefined };
           const retryCmd = cmds.buildAgentPromptCommand(provider, freshOpts);
-          result = await dispatchAttempt(retryCmd, healBudget.timeoutMs, healBudget.maxTotalMs);
+          result = await dispatchAttempt(retryCmd, freshOpts.sessionId, healBudget.timeoutMs, healBudget.maxTotalMs);
           parsed = parseDispatch(result);
           if (parsed.usage) _epUsage = parsed.usage;
           const usageLimitResult = checkUsageLimit(result, parsed);
@@ -2346,7 +2757,7 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
           text: trustClassified
             ? `[FAIL] ${workspaceNotTrustedAdvice(agent.friendlyName)}\n${stderrTail}`
             : `[FAIL] execute_prompt on "${agent.friendlyName}" exited 0 but produced no parseable output (empty result -- the member CLI likely died mid-turn without printing its result envelope).${stderrTail ? `\n[stderr tail]\n${stderrTail}` : ''}`,
-          structuredContent: { isError: true, reason: trustClassified ? 'workspace_not_trusted' : 'empty_response', ...(trustClassified ? {} : sessionIdField(parsed.sessionId)), ...carriedDenialField },
+          structuredContent: { isError: true, reason: trustClassified ? 'workspace_not_trusted' : 'empty_response', ...carriedDenialField },
         };
       }
     }
@@ -2360,8 +2771,8 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     } else {
       touchAgent(agent.id, parsed.sessionId ?? expectedSid);
     }
-    recordLandedSession(parsed.sessionId ?? expectedSid);
-    clearStoredPid(agent.id);
+    recordLandedSession(parsed.sessionId ?? tap.attempt?.sessionId ?? expectedSid);
+    clearStoredPidIf(agent.id, capturedPid);
 
     if (parsed.usage) {
       const prev = agent.tokenUsage ?? { input: 0, output: 0 };
@@ -2387,17 +2798,18 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: { m
     // band, and nothing happens at all when no budget is configured.
     let budgetUsage: BudgetUsageBlock | undefined;
     if (budgetScope && parsed.usage) {
-      const postBudget = await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: parsed.usage });
+      const postBudget = await recordAndEvaluate({ scope: budgetScope, agent, provider, tier: resolvedTier, usage: parsed.usage, model: resolution.model_fallback?.fallbackModel });
       if (postBudget?.warned) budgetUsage = postBudget.block;
     }
 
     let output = `[RESULT] Response from ${agent.friendlyName}:
 
 ${parsed.result}`;
-    if (parsed.sessionId) output += `
+    const repliedSid = parsed.sessionId ?? tap.attempt?.sessionId;
+    if (repliedSid) output += `
 
 ---
-session: ${parsed.sessionId}`;
+session: ${repliedSid}`;
     // Auto-harvest learnings from session output (fire-and-forget)
     if (parsed.result) {
       // apra-fleet-tm7.2: always pass resolvedWorkFolder, local or remote.
@@ -2474,6 +2886,10 @@ session: ${parsed.sessionId}`;
       },
     };
   } catch (err: any) {
+    if (err instanceof LaunchRefusedError && !tap.attempt) {
+      _epError = err.message;
+      throw err; // the outer catch builds the result
+    }
     // apra-fleet-lqdz.9: a timeout / max_total_s / stall / cancel kill took
     // the agent's whole process tree down on the member; any pid it left
     // alive is reported in the typed result (reapSurvivors), never dropped.
@@ -2513,14 +2929,14 @@ session: ${parsed.sessionId}`;
     _epError = err.message;
     return {
       text: `[FAIL] Failed to execute prompt on "${agent.friendlyName}": ${err.message}${reapNote}`,
-      structuredContent: { isError: true, reason: 'dispatch_failed', ...sessionIdField(_epParsedSid), ...reap },
+      structuredContent: { isError: true, reason: 'dispatch_failed', ...reap },
     };
   } finally {
     caller.detach();
     if (caller.detached()) {
       const inv = scope.getInv();
       const exitCode = typeof _epExitCode === 'number' ? _epExitCode : undefined;
-      const parsedSid = _epParsedSid;
+      const lastSid = tap.attempt?.sessionId;
       const epError = _epError;
       tap.onDetachedEnd = (res, thrown) => {
         const sc = typeof res === 'object' && res ? res.structuredContent : undefined;
@@ -2530,7 +2946,7 @@ session: ${parsed.sessionId}`;
             : thrown !== undefined ? `exception: ${String((thrown as Error)?.message ?? thrown)}`
             : (epError ?? 'no structured result'))
           : undefined;
-        const sessionId = typeof sc?.sessionId === 'string' ? sc.sessionId : parsedSid;
+        const sessionId = typeof sc?.sessionId === 'string' ? sc.sessionId : lastSid;
         const end = { outcome: failed ? 'failed' as const : 'ok' as const, exitCode, reason, sessionId };
         finishDetached(agent.id, 'execute_prompt', inv, end);
         logLine('execute_prompt', `caller had disconnected; dispatch ended: ${end.outcome}${exitCode !== undefined ? ` exit=${exitCode}` : ''}${reason ? ` reason=${reason}` : ''}${sessionId ? ` session=${sessionId}` : ''}`, agent, inv);
@@ -2540,23 +2956,33 @@ session: ${parsed.sessionId}`;
     if (_epExitCode === 'error') scope.abort(`${_epError ?? 'exception'}${_epTok}`);
     else if (_epExitCode !== 0) scope.fail(`exit=${_epExitCode}${_epTok}`);
     else scope.ok(`exit=0${_epTok}`);
-    // Skip if stall detector already cleared state -- a new execute_prompt may have
-    // claimed inFlightAgents and set busy again; clobbering it here would be wrong.
-    if (!clearedByStall) {
-      writeStatusline(new Map([[agent.id, _epOffline ? 'offline' : 'idle']]));
-      inFlightAgents.delete(agent.id);
+    // Before the release: the next run writes the same prompt file.
+    await deletePromptFile(agent, strategy, promptFilePath, [...(durablePath ? [durablePath] : []), ...stagedEnvPaths, ...sessionMcpCleanup], heldByNewerRun());
+    // A stall already released the lock and wrote its own status.
+    if (!heldByNewerRun()) {
+      if (!clearedByStall) {
+        writeStatusline(new Map([[agent.id, _epOffline ? 'offline' : 'idle']]));
+        inFlightAgents.delete(agent.id);
+      }
+      stallDetector.remove(agent.id);
     }
-    stallDetector.remove(agent.id);
-    await deletePromptFile(agent, strategy, promptFilePath, [...(durablePath ? [durablePath] : []), ...stagedEnvPaths, ...sessionMcpCleanup]);
   }
   } catch (err) {
-    if (claimGuardActive) {
-      inFlightAgents.delete(agent.id);
-      getStallDetector().remove(agent.id);
-      // The stall detector writes busy(mm:ss) on every tick once its entry
-      // exists; removing the entry alone would leave that busy persisted.
-      writeStatusline(new Map([[agent.id, 'idle']]));
+    // The stall detector writes busy(mm:ss) on every tick once its entry
+    // exists; removing the entry alone would leave that busy persisted.
+    if (claimGuardActive) releaseMember();
+    // A stall released the lock and wrote its own status, but not its entry.
+    else if (clearedByStall && !heldByNewerRun()) getStallDetector().remove(agent.id);
+    if (err instanceof LaunchRefusedError) {
+      logLine('execute_prompt', `nothing launched: ${err.message}`, agent);
+      return {
+        text: `[FAIL] Failed to execute prompt on "${agent.friendlyName}": ${err.message}`,
+        structuredContent: { isError: true, reason: err.reason, dispatched: false },
+      };
     }
     throw err;
+  } finally {
+    // Every exit since the claim. A newer run's marker is left alone.
+    if (runningDispatches.get(agent.id) === running) runningDispatches.delete(agent.id);
   }
 }

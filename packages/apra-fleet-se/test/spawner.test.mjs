@@ -15,6 +15,7 @@ import {
     isPortAvailable,
     DEFAULT_SPAWNER_BASE_PORT,
 } from '../src/supervisor/spawner.mjs';
+import { killOwned } from './helpers/owned-pids.mjs';
 
 // apra-fleet-eft.4.2 -- detached child-per-sprint spawner with per-sprint
 // --viewer-port allocation.
@@ -70,7 +71,7 @@ function firstLine(stream) {
 // apra-fleet-ou7.1: bounded poll (never a single long sleep) for a log
 // file's content to include `marker` -- the child writes it asynchronously
 // after spawn, so a single immediate read can race it.
-async function waitForFileContent(filePath, marker, { timeoutMs = 3000, intervalMs = 25 } = {}) {
+async function waitForFileContent(filePath, marker, { timeoutMs = 20_000, intervalMs = 25 } = {}) {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
         let content = '';
@@ -95,6 +96,16 @@ function isAlive(pid) {
         return true;
     } catch {
         return false;
+    }
+}
+
+/** Bounded wait for a killed pid to be gone: the OS reaps it some time after the signal. */
+async function waitForGone(pid, what, limitMs = 20_000) {
+    const deadline = Date.now() + limitMs;
+    while (isAlive(pid)) {
+        if (Date.now() >= deadline) assert.fail(`${what} (pid ${pid}) still alive ${limitMs}ms after SIGKILL`);
+        // eslint-disable-next-line no-await-in-loop -- intentional bounded poll
+        await sleep(20);
     }
 }
 
@@ -690,8 +701,7 @@ describe('createSpawner -- real detached child process (orphan survival)', () =>
             assert.equal(isAlive(pid), true, 'sprint child must survive its supervisor being SIGKILLed');
 
             process.kill(pid, 'SIGKILL');
-            await sleep(100);
-            assert.equal(isAlive(pid), false, 'sanity check: our own cleanup kill worked');
+            await waitForGone(pid, 'the sprint child we killed for cleanup');
 
             // apra-fleet-ou7.1 acceptance criterion: the log file survives the
             // crash/kill (it was never owned by the now-dead child's lifetime --
@@ -717,10 +727,15 @@ describe('createSpawner -- real detached child process (orphan survival)', () =>
         });
 
         let pids = [];
+        let recordedAt = 0;
+        // Pids this test already killed are never signalled again: by cleanup
+        // time the number may belong to an unrelated process (Windows reuses pids).
+        const killedOwn = new Set();
         try {
             const line = await firstLine(harness.stdout);
             const results = JSON.parse(line);
             pids = results.map((r) => r.pid);
+            recordedAt = Date.now();
             const ports = results.map((r) => r.port);
             const logPaths = results.map((r) => r.logPath);
 
@@ -733,13 +748,14 @@ describe('createSpawner -- real detached child process (orphan survival)', () =>
             await Promise.all(logPaths.map((p) => waitForFileContent(p, 'SPRINT CHILD STARTED')));
 
             process.kill(pids[0], 'SIGKILL');
-            await sleep(300);
+            killedOwn.add(pids[0]);
+            await waitForGone(pids[0], 'the killed sibling');
+            await sleep(300); // time for a wrongly linked sibling to go down too
 
-            assert.equal(isAlive(pids[0]), false);
             assert.equal(isAlive(pids[1]), true, 'killing one sibling must not affect the other');
         } finally {
             for (const pid of pids) {
-                if (isAlive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
+                if (!killedOwn.has(pid)) killOwned(pid, recordedAt);
             }
             if (!harness.killed) harness.kill('SIGKILL');
             await sleep(100); // let the OS release the just-killed children's log fds

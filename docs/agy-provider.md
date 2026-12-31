@@ -275,7 +275,22 @@ agy --add-dir <workFolder> --project <agyProjectId> --model <model> --output-for
   three-tier precedence:
   1. Member-level override (`member.modelTiers[tier]` or legacy member tier fields in `registry.json`)
   2. Machine-level mapping (`modelMapping.agy[tier]` in `config.json`)
-  3. Provider default for the tier (`AGY_MODEL_FOR_TIER[tier]`)
+  3. Provider default for the tier (`AGY_MODEL_FOR_TIER[tier]`: cheap
+     `gemini-4-hydrogen-medium`, standard `gemini-4-neon-high`, premium
+     `gemini-4-neon-xhigh`)
+- A model agy does not accept: agy prints `invalid model selection ...` and
+  exits without a turn. `execute_prompt` retries once on the first model
+  `agy models` lists (agy lists its best model first). `resolved_model` names
+  the model that ran, and the result carries a `modelFallback` warning naming
+  both models and the setting to fix (fleet-sprint prints it to the sprint log
+  as `[Agent Model Fallback]`). Budgets price the run as the fallback model.
+  The listing shares the call's `max_total_s` budget and is reused for a few
+  minutes per member. When no fallback is found, or the
+  fallback is refused too, the dispatch fails with reason `invalid_model` and
+  lists the models agy accepts. Project creation (`agy --new-project`) runs on
+  the member's cheap-tier model and falls back the same way, and
+  `register_member`/`update_member` check agy `model_tiers` against
+  `agy models` (warn and save; also warn when the listing cannot be run).
 - Windows local members: dispatches execute in PowerShell with CRLF line
   endings. Output parsing handles single-line and multiline JSON envelopes with
   CRLF, cleanly extracting inner structured output and tool responses across

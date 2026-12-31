@@ -154,7 +154,7 @@ describe('pre-flight self-heal (ensureGitNexusIndexReady)', () => {
     expect(err.message).toContain('is marked incomplete and no running analyze was found');
     expect(err.message).toContain('An index build was requested automatically.');
     expect(err.remediation).toMatch(/Retry the same call in a few minutes/);
-    expect(err.message).not.toMatch(/npx/);
+    expect(err.message).not.toMatch(/\bnpx /);
     expect(err.message.split('Remediation:')).toHaveLength(2);
   });
 
@@ -163,7 +163,7 @@ describe('pre-flight self-heal (ensureGitNexusIndexReady)', () => {
     const err = thrown(() => ensureGitNexusIndexReady(repo));
     expect(schedule).toHaveBeenCalledWith(repo);
     expect(err.message).toContain('No gitnexus code index found');
-    expect(err.message).not.toMatch(/npx/);
+    expect(err.message).not.toMatch(/\bnpx /);
   });
 
   it('building: never schedules, says retry', () => {
@@ -171,7 +171,7 @@ describe('pre-flight self-heal (ensureGitNexusIndexReady)', () => {
     const err = thrown(() => ensureGitNexusIndexReady(repo));
     expect(schedule).not.toHaveBeenCalled();
     expect(err.message).toContain('is still being built.');
-    expect(err.message).not.toMatch(/npx/);
+    expect(err.message).not.toMatch(/\bnpx /);
   });
 
   it('ready: returns without scheduling', () => {
@@ -216,7 +216,7 @@ describe('pre-flight self-heal (ensureGitNexusIndexReady)', () => {
   it('indexNotReadyError without a heal outcome points to code_reindex, not npx', () => {
     const err = indexNotReadyError('gitnexus', '/r', 'missing');
     expect(err.remediation).toMatch(/code_reindex/);
-    expect(err.message).not.toMatch(/npx/);
+    expect(err.message).not.toMatch(/\bnpx /);
   });
 });
 

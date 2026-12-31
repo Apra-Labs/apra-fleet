@@ -11,6 +11,8 @@
 // forgets the removed-key markers, or a scope key that becomes live again,
 // fails here.
 import { describe, it, expect } from 'vitest';
+import { z } from 'zod';
+import { REPO_FOLDER_SHAPE } from '../../src/services/knowledge/kb-repo-folder-input.js';
 import { registerAllTools } from '../../src/services/tool-registry.js';
 import {
   KB_REMOVED_SCOPE_KEYS, KB_REMOVED_SCOPE_KEYS_SHAPE, KB_REMOVED_SCOPE_KEY_REPLACEMENTS,
@@ -83,6 +85,54 @@ for (const [family, members] of Object.entries(FAMILIES)) {
     );
   });
 }
+
+// repo_folder (src/services/knowledge/kb-repo-folder-input.ts): six kb_* tools
+// declare it as a real string input; the other 13 declare the shared
+// not-supported marker so a caller passing it is refused, not stripped.
+const REPO_FOLDER_KB_TOOLS = ['kb_query', 'kb_context', 'kb_session_prime', 'kb_capture', 'kb_feedback', 'kb_capabilities'];
+
+describe('repo_folder on the kb_* tools', () => {
+  it('the six supported tools declare it as a string; the other 13 declare the shared not-supported marker', async () => {
+    const tools = await registeredKbTools();
+    const supported = [...tools.keys()].filter(t => REPO_FOLDER_KB_TOOLS.includes(t)).sort();
+    const unsupported = [...tools.keys()].filter(t => !REPO_FOLDER_KB_TOOLS.includes(t)).sort();
+    expect(supported).toEqual([...REPO_FOLDER_KB_TOOLS].sort());
+    expect(unsupported).toHaveLength(13);
+    for (const tool of supported) {
+      const key = tools.get(tool)!.shape.repo_folder;
+      expect(key, tool).toBe(REPO_FOLDER_SHAPE.repo_folder);
+      expect(z.object({ repo_folder: key as z.ZodTypeAny }).safeParse({ repo_folder: 'widgets' }).success, tool).toBe(true);
+      expect(z.object({ repo_folder: key as z.ZodTypeAny }).safeParse({ repo_folder: 7 }).success, tool).toBe(false);
+    }
+    for (const tool of unsupported) {
+      expect(tools.get(tool)!.shape.repo_folder, tool).toBe(KB_REMOVED_SCOPE_KEYS_SHAPE.repo_folder);
+    }
+    expect((KB_REMOVED_SCOPE_KEYS_SHAPE.repo_folder as { description?: string }).description).toMatch(/^Not supported on this tool -- .*E-REPO-FOLDER-UNSUPPORTED/);
+  });
+
+  it('repo_folder is not a removed key; repo, repo_path and repo_remote_url stay refused', () => {
+    expect(KB_REMOVED_SCOPE_KEYS).not.toContain('repo_folder');
+    expect([...KB_REMOVED_SCOPE_KEYS].sort()).toEqual(['repo', 'repo_path', 'repo_remote_url']);
+  });
+
+  it.each(['kb_list', 'kb_stats', 'kb_promote', 'kb_demote', 'kb_invalidate', 'kb_harvest', 'kb_export', 'kb_import',
+    'kb_bible_commit', 'kb_freshness_sweep', 'kb_reconcile_prefilter', 'kb_resolve_contradiction', 'kb_setup'])(
+    '%s refuses repo_folder with E-REPO-FOLDER-UNSUPPORTED',
+    async (tool) => {
+      const { handler } = (await registeredKbTools()).get(tool)!;
+      const err = await handler({ repo_folder: 'widgets' }).then(() => null, (e: unknown) => e as Error);
+      expect(err, `${tool} accepted repo_folder`).toBeInstanceOf(Error);
+      expect((err as Error & { code?: string }).code).toBe('E-REPO-FOLDER-UNSUPPORTED');
+      expect(err!.message).toContain('Open the client inside that repository and run the tool there.');
+    },
+  );
+
+  it('a removed key next to repo_folder is still E-SCOPE-KEY-REMOVED', async () => {
+    const { handler } = (await registeredKbTools()).get('kb_query')!;
+    const err = await handler({ query: 'x', repo_path: '/a', repo_folder: 'widgets' }).then(() => null, (e: unknown) => e as Error);
+    expect((err as Error & { code?: string }).code).toBe('E-SCOPE-KEY-REMOVED');
+  });
+});
 
 describe('removed scope keys: edge cases', () => {
   it('names every removed key present in one call', async () => {

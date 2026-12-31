@@ -8,6 +8,13 @@ other session to the server's folder. A repo key supplied in the input is
 overwritten, so a caller can never point a code tool at another folder. The old
 "single in-flight agent" guessing heuristic is gone.
 
+**Multiple repositories from one parent folder:** when the client is opened in
+a folder holding several repositories, the optional `repo_folder` input (see
+[code-intelligence-providers.md](code-intelligence-providers.md)) lets a session
+work with multiple repositories by specifying which one per call. Code calls in
+each repository can start index builds in parallel. Each worktree (created by
+`git worktree`) has its own index, but worktrees of one origin build one at a time.
+
 ## Truthful readiness
 
 An index counts as ready only when it has a non-empty `lastCommit`, no

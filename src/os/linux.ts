@@ -1,9 +1,13 @@
 import { execSync } from 'node:child_process';
 import type { OsCommands, ProviderAdapter, PromptOptions, UnsetEnvOptions } from './os-commands.js';
-import { escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, FLEET_KILL_SURVIVORS_MARKER, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
+import { GIT_HELPER_GONE, GIT_HELPER_NO_PASSWORD, GIT_HELPER_NOT_WRITTEN, GIT_HELPER_SHA256, GIT_HELPER_THERE, GIT_HELPER_UNRESTRICTED, escapeDoubleQuoted, escapeGrepPattern, sanitizeSessionId, GIT_LS_REMOTE_OK_MARKER, FLEET_ENV_MARKER, FLEET_TASK_PROMPT_FILE, FLEET_KILL_SURVIVORS_MARKER, unsetEnvSedExpr, envSourceLine, envSourceLineSedExpr, FLEET_ENV_DIR, gitCredentialHelperStem, groupGitCredentialHelpers, gitHelperParamWord, gitResetParamWords } from './os-commands.js';
 import type { GitCredentialHelperRegistration } from './os-commands.js';
+import { checkedSignIn, signInValueProblem } from './git-sign-in-value.js';
 import { escapeShellArg, escapeForDoubleQuotes } from '../utils/shell-escape.js';
 import { assertAuthorizedKeyMatch } from './ssh-key-match.js';
+
+/** The SHA-256 of an empty text. */
+const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
 // The two filters below type no backslash: a doubled backslash in a command
 // is halved by some transports before the member shell sees it (a native
@@ -405,17 +409,34 @@ export class LinuxCommands implements OsCommands {
 
   // --- Git credential helper ---
 
+  gitSignInValueProblem(value: string): string | null {
+    return signInValueProblem(value, false);
+  }
+
   gitCredentialHelperWrite(host: string, username: string, token: string, label?: string, _scopeUrl?: string, memberId?: string): string {
-    const escapedHost = escapeDoubleQuoted(host);
-    const escapedUser = escapeDoubleQuoted(username);
-    const escapedToken = escapeDoubleQuoted(token);
+    ({ host, username, token } = checkedSignIn({ host, username, token }, false));
+    // The helper prints each line with printf '%s\n' '<line>', and is itself
+    // written that way: a value is quoted once for each shell that reads it and
+    // is never part of a format string. (No echo: some interpret backslashes.)
+    const script = ['#!/bin/sh', ...['protocol=https', `host=${host}`, `username=${username}`, `password=${token}`]
+      .map((line) => `printf '%s\\n' ${escapeShellArg(line)}`)].map(escapeShellArg).join(' ');
     // $HOME (not `~`) -- `~` is only tilde-expanded by the shell in an UNQUOTED
     // leading position; every use below is inside double quotes (needed for
     // the other interpolated values), which suppresses that expansion.
     // The file is per member AND label and is registered nowhere in git
     // config: git finds it through gitCredentialEnvPrefix() at dispatch time.
     const credFile = `$HOME/${gitCredentialHelperStem(label, memberId)}`;
-    return `printf '#!/bin/sh\\necho "protocol=https"\\necho "host=${escapedHost}"\\necho "username=${escapedUser}"\\necho "password=${escapedToken}"\\n' > "${credFile}" && chmod 600 "${credFile}" && chmod +x "${credFile}"`;
+    // Written to a restricted temp file and moved over the old one: git never
+    // reads a half written file, and a failure leaves the old one and says so.
+    // Where no temp file can be put in place, the file itself is written.
+    return [
+      `_fleet_gc="${credFile}"; _fleet_gt="$_fleet_gc.tmp"; _fleet_ok=0; _fleet_un=0; _fleet_direct=1; _fleet_um=$(umask); umask 077`,
+      // $1: the file. chmod 600 may fail (no file modes there); the file must be executable though.
+      `_fleet_put() { ( : > "$1" ) 2>/dev/null || return 1; chmod 600 "$1" 2>/dev/null || _fleet_un=1; _fleet_direct=0; printf '%s\\n' ${script} > "$1" && { chmod u+x "$1" 2>/dev/null || [ -x "$1" ]; }; }`,
+      `rm -f "$_fleet_gt"; if _fleet_put "$_fleet_gt"; then if mv -f "$_fleet_gt" "$_fleet_gc" 2>/dev/null; then _fleet_ok=1; else _fleet_direct=1; fi; fi; rm -f "$_fleet_gt"`,
+      `if [ $_fleet_ok = 0 ] && [ $_fleet_direct = 1 ]; then _fleet_un=0; _fleet_put "$_fleet_gc" && _fleet_ok=1; fi; umask "$_fleet_um"`,
+      `if [ $_fleet_ok = 0 ]; then echo '${GIT_HELPER_NOT_WRITTEN}' >&2; false; elif [ $_fleet_un = 1 ]; then echo ${GIT_HELPER_UNRESTRICTED}; fi`,
+    ].join('; ');
   }
 
   gitCredentialHelperRemoveLegacyFile(): string {
@@ -436,7 +457,21 @@ export class LinuxCommands implements OsCommands {
   }
 
   gitCredentialHelperRemove(_host: string, label?: string, _scopeUrl?: string, memberId?: string): string {
-    return `rm -f "$HOME/${gitCredentialHelperStem(label, memberId)}"`;
+    const file = `$HOME/${gitCredentialHelperStem(label, memberId)}`;
+    return `rm -f "${file}" "${file}.tmp"`;
+  }
+
+  gitCredentialHelperDigest(label: string | undefined, memberId: string): string {
+    const file = `"$HOME/${gitCredentialHelperStem(label, memberId)}${this.gitHelperSuffix()}"`;
+    return `if [ -e ${file} ]; then ${file} | sed -n 's/^password=//p' | tr -d '\\r\\n' `
+      + `| { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null || openssl dgst -sha256 -r 2>/dev/null; } `
+      // Nothing, or the digest of an empty text: the helper gave no password.
+      + `| { read -r _fleet_h _fleet_r; case "$_fleet_h" in ''|${EMPTY_SHA256}) echo '${GIT_HELPER_NO_PASSWORD}' >&2; false;; *) echo "${GIT_HELPER_SHA256}$_fleet_h";; esac; }; else echo ${GIT_HELPER_GONE}; fi`;
+  }
+
+  gitCredentialHelperCheck(label: string | undefined, memberId: string): string {
+    const file = `$HOME/${gitCredentialHelperStem(label, memberId)}${this.gitHelperSuffix()}`;
+    return `if [ -e "${file}" ] || [ -e "${file}.tmp" ]; then echo ${GIT_HELPER_THERE}; else echo ${GIT_HELPER_GONE}; fi`;
   }
 
   gitCredentialHelperRemoveLegacyGlobal(host: string, label?: string, scopeUrl?: string): string {

@@ -175,6 +175,7 @@ the member list the launch form needs):
 | Method | Path |
 |---|---|
 | POST | `/api/sprints` |
+| POST | `/api/sprints/check` |
 | POST | `/api/sprints/:id/stop` |
 | POST | `/api/sprints/:id/decisions/:decisionId` |
 | POST | `/sprints/:id/live/stop` |
@@ -208,6 +209,11 @@ role):
 | POST | `/api/child-id-allocator/confirm` |
 | POST | `/api/child-id-allocator/release` |
 | GET | `/api/child-id-allocator` |
+| GET | `/api/cloud-orders` |
+| GET | `/api/cloud-orders/:orderId` |
+| POST | `/api/cloud-orders/:orderId/check` |
+| POST | `/api/cloud-orders/:orderId/start` |
+| POST | `/api/cloud-runs/:runId/stop` |
 
 Rules:
 
@@ -344,8 +350,11 @@ is trusted: see "Security notes".
 The front is any process that follows the "Front contract" below. It typically signs users in
 with an OpenID Connect identity provider (your organisation's directory, or a hosted user pool),
 maps the provider's groups or app roles to `viewer` / `operator` / `admin`, and publishes the
-supervisor to browsers. Ready-made fronts and provider-specific walkthroughs live with the front
-implementation, not in this repository.
+supervisor to browsers. apra-fleet ships one front, **fleet-gateway** (`packages/apra-fleet-gateway`,
+installed to `~/.apra-fleet/gateway`): Microsoft Entra ID or any OpenID Connect provider, published on a
+network address or through Azure Relay. Its step-by-step Azure setup is
+[packages/apra-fleet-gateway/docs/setup-azure.md](../../apra-fleet-gateway/docs/setup-azure.md); its `keys`
+command prints the exact supervisor settings for step 3 below.
 
 Procedure:
 
@@ -465,8 +474,8 @@ Any front MUST:
    `X-Forwarded-Prefix`, every other `X-Fleet-*` header, `Authorization`, and its own session
    cookie. Send `X-Forwarded-Prefix` only if it publishes the supervisor under a path, and only
    with a value the supervisor accepts.
-5. Block the local-only routes (`/api/dolt-push-mutex` and `/api/child-id-allocator`, and
-   everything under them) from outside, in a way that case, percent-encoding or repeated slashes
+5. Block the local-only routes (`/api/dolt-push-mutex`, `/api/child-id-allocator`,
+   `/api/cloud-orders` and `/api/cloud-runs`, and everything under them) from outside, in a way that case, percent-encoding or repeated slashes
    cannot bypass. The supervisor refuses them anyway; blocking them at the front keeps them off
    the network entirely.
 6. Map the identity provider's groups or app roles to the fleet roles `viewer`, `operator` and

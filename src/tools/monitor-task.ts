@@ -8,6 +8,7 @@ import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { awsProvider } from '../services/cloud/aws.js';
 import { getTaskCredentials, getTaskSecretChanges, type TaskSecretChange } from '../services/credential-store.js';
 import { parseGpuUtilization } from '../utils/gpu-parser.js';
+import { redactSecretValues } from '../utils/redact-known-secrets.js';
 import type { Agent } from '../types.js';
 
 export const monitorTaskSchema = z.object({
@@ -34,18 +35,31 @@ function errMessage(err: unknown): string {
  * So: snapshot the wrapper's direct children, kill the wrapper (ends the
  * retry loop), then kill the snapshotted child trees, which would otherwise
  * be orphaned. taskkill /T is not used: it does not guarantee that order.
+ *
+ * Windows keeps the number of a dead parent and reuses numbers, so start times
+ * decide: a process older than its recorded parent is not its child, and one
+ * that is younger than task.pid (5 s of slack for a clock that was set) is not
+ * the wrapper. Without a process list only the wrapper is ended, and it says so.
  */
 export function stopTaskStep(taskId: string, isWindows: boolean): { command: string; description: string } {
   if (isWindows) {
     const pidFile = `$env:USERPROFILE\\.fleet-tasks\\${taskId}\\task.pid`;
     const script = [
-      'function Stop-FleetTree($i) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$i" | ForEach-Object { Stop-FleetTree $_.ProcessId }; Stop-Process -Id $i -Force -ErrorAction SilentlyContinue }',
+      'function Stop-FleetTree($i, $t) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$i" | Where-Object { $_.CreationDate -ge $t } | ForEach-Object { Stop-FleetTree $_.ProcessId $_.CreationDate }; Stop-Process -Id $i -Force -ErrorAction SilentlyContinue }',
       `if (-not (Test-Path "${pidFile}")) { echo 'no task.pid: the task is not running'; exit 0 }`,
       `$p = [int](Get-Content "${pidFile}" -Raw).Trim()`,
-      '$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$p")',
-      'Stop-Process -Id $p -Force -ErrorAction SilentlyContinue',
-      'foreach ($k in $kids) { Stop-FleetTree $k.ProcessId }',
-      'echo stopped',
+      `$at = (Get-Item "${pidFile}").LastWriteTime`,
+      "$other = $false; $kids = @(); $said = 'stopped'",
+      'try { $w = Get-CimInstance Win32_Process -Filter "ProcessId=$p" -ErrorAction Stop; ' +
+        '$other = [bool]($w -and ($w.CreationDate -gt $at.AddSeconds(5))); ' +
+        '$from = if ($w -and -not $other) { $w.CreationDate } else { $at }; ' +
+        '$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$p" -ErrorAction Stop | Where-Object { ($_.CreationDate -ge $from) -and -not ($other -and ($_.CreationDate -ge $w.CreationDate)) }) } ' +
+        "catch { $said = 'stopped the task wrapper only: the process list could not be read, so check for processes that the task started' }",
+      'if ($other) { $said = "process $p is younger than the task and was left alone; ended what the task had left running" }',
+      'if (-not $other) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }',
+      'foreach ($k in $kids) { Stop-FleetTree $k.ProcessId $k.CreationDate }',
+      `Remove-Item -Path "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\run.ps1", "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\main.cmd", "$env:USERPROFILE\\.fleet-tasks\\${taskId}\\restart.cmd" -Force -ErrorAction SilentlyContinue`,
+      'echo $said',
     ].join('; ');
     return {
       command: wrapPowerShellEncoded(script),
@@ -58,7 +72,8 @@ export function stopTaskStep(taskId: string, isWindows: boolean): { command: str
       `p=$(cat ${pidFile} 2>/dev/null); if [ -n "$p" ]; then ` +
       `kids=$(pgrep -P "$p" 2>/dev/null); kill -9 "$p" 2>/dev/null; ` +
       `_fleet_kill_tree() { for c in $(pgrep -P "$1" 2>/dev/null); do _fleet_kill_tree "$c"; done; kill -9 "$1" 2>/dev/null; }; ` +
-      `for k in $kids; do _fleet_kill_tree "$k"; done; echo stopped; ` +
+      `for k in $kids; do _fleet_kill_tree "$k"; done; ` +
+      `rm -f ~/.fleet-tasks/${taskId}/main.cmd ~/.fleet-tasks/${taskId}/restart.cmd ~/.fleet-tasks/${taskId}/run.sh; echo stopped; ` +
       `else echo 'no task.pid: the task is not running'; fi`,
     description: `kill of the PID in ${pidFile} (the task wrapper, which ends its retry loop), then of that wrapper's child process trees`,
   };
@@ -72,14 +87,17 @@ export function stopTaskStep(taskId: string, isWindows: boolean): { command: str
 export function secretChangeWarning(taskId: string, changes: TaskSecretChange[], isWindows: boolean): string {
   const list = changes.map(c => `${c.name} (${c.change})`).join(', ');
   const step = stopTaskStep(taskId, isWindows);
-  const reset = changes.some(c => c.change !== 'rotated')
+  const reset = changes.some(c => c.change !== 'rotated' && !c.live)
     ? ' A deleted or expired secret must be set again with credential_store_set before relaunching, or the relaunch cannot resolve its placeholder.'
+    : '';
+  const live = changes.some(c => c.live)
+    ? ' A live secret needs nothing set: the relaunch mints a fresh token.'
     : '';
   return `WARNING: secret(s) ${list} changed after task ${taskId} launched. ` +
     'A long_running task resolves each {{secret.NAME}} once at launch, so this task still uses the OLD value and cannot pick up the new one ' +
     '(expect authentication failures). Restart it: ' +
     `1) stop it on the member with execute_command running: ${step.command} -- that is a ${step.description}; ` +
-    '2) relaunch the command with execute_command long_running=true.' + reset;
+    '2) relaunch the command with execute_command long_running=true.' + reset + live;
 }
 
 export async function monitorTask(input: MonitorTaskInput): Promise<string> {
@@ -104,7 +122,7 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
   // via Invoke-CimMethod Win32_Process.Create, so these commands read the
   // same status.json/task.pid/task.log shape that script writes.
   //
-  // Shell-agnostic by construction (apra-fleet-7dir.5.2 audit): statusCmd,
+  // These readers are shell-agnostic (apra-fleet-7dir.5.2 audit): statusCmd,
   // pidCmd and logCmd below branch on `isWindows` alone -- getAgentShell(agent)
   // is intentionally NOT consulted -- because each Windows branch is already
   // wrapped in wrapPowerShellEncoded, which base64-encodes the whole script
@@ -114,7 +132,8 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
   // literal powershell.exe binary with an opaque base64 argument -- nothing is
   // left for that outer shell to re-tokenize or corrupt, the same reasoning
   // execute-command.ts's long_running Windows launch documents for why it does
-  // not branch on isPosixShell either. A gitbash member therefore gets the
+  // not branch on isPosixShell for its launcher either (the command inside
+  // the task does run in the member's own shell). A gitbash member gets the
   // exact same statusCmd/pidCmd/logCmd string as a powershell5/pwsh7/unset
   // Windows member; only true POSIX members (linux/darwin) get a different,
   // byte-identical-to-before string.
@@ -199,11 +218,9 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
     ? logResult.value.stdout.trim()
     : '';
 
-  const taskCreds = getTaskCredentials(input.task_id);
-  const logTail = taskCreds.reduce(
-    (out, c) => c.plaintext.length > 0 ? out.replaceAll(c.plaintext, `[REDACTED:${c.name}]`) : out,
-    rawLogTail,
-  );
+  // The wrapper already redacts on write; this masks the raw value and every
+  // escaped/encoded form again, for logs written before that.
+  const logTail = redactSecretValues(rawLogTail, getTaskCredentials(input.task_id).map((c) => c.plaintext), '[REDACTED]');
 
   // Secrets bound at launch whose current value differs (read side-effect
   // free: no expired-entry deletion, no member-scope check).

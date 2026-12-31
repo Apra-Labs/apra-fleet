@@ -31,7 +31,8 @@ info:
     401 {"error":"unauthenticated"}; unsigned loopback callers are the local
     operator. A verified caller below a route's minimum role gets 403
     {"error":"forbidden","requiredRole":"<role>"}; a local-only route (the
-    dolt-push-mutex and child-id-allocator callbacks) or an unlisted route is
+    dolt-push-mutex and child-id-allocator callbacks, and the cloud-orders and
+    cloud-runs routes) or an unlisted route is
     403 {"error":"forbidden"}. These 401/403 answers apply to every route
     below and are not repeated per operation.
   version: "1.0.0"
@@ -50,6 +51,10 @@ tags:
     description: Cross-sprint dolt-push serialization (dolt-mutex.mjs)
   - name: id-allocator
     description: Cross-sprint child-bead-id minting (id-allocator.mjs)
+  - name: cloud-orders
+    description: Sprint orders of the cloud, local-only (cloud-orders.mjs)
+  - name: commands
+    description: Supervisor command registry (commands/index.mjs)
   - name: dashboard
     description: HTML operator dashboard and per-sprint live/history/log views
 
@@ -210,6 +215,75 @@ paths:
   # ---------------------------------------------------------------------
   # Sprint / member / backlog operator endpoints (api.mjs)
   # ---------------------------------------------------------------------
+  /api/commands/{cmd}:
+    post:
+      tags: [commands]
+      summary: Run a supervisor command (command registry, src/supervisor/commands/)
+      description: >
+        Role operator. Only commands in the registry run; there is no generic
+        exec or prompt command. generateSprintName (v1) always answers 200 for
+        valid args: with no naming member configured, or when the LLM fails or
+        times out, it answers the title-based name with source "default".
+      parameters:
+        - name: cmd
+          in: path
+          required: true
+          schema: { type: string, example: generateSprintName }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [args]
+              properties:
+                v: { type: integer, description: "contract version; default the latest" }
+                args:
+                  type: object
+                  description: >
+                    generateSprintName: { beads: [{ id, title?, type?, priority? }] },
+                    1 to 100 beads, titles at most 200 characters.
+                  properties:
+                    beads:
+                      type: array
+                      minItems: 1
+                      maxItems: 100
+                      items:
+                        type: object
+                        required: [id]
+                        properties:
+                          id: { type: string }
+                          title: { type: string, maxLength: 200 }
+                          type: { type: string }
+                          priority: { oneOf: [{ type: integer }, { type: string }] }
+      responses:
+        "200":
+          description: the command's result (generateSprintName shown)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, description, source]
+                properties:
+                  name: { type: string, minLength: 3, maxLength: 80 }
+                  description: { type: string, maxLength: 1000 }
+                  source: { type: string, enum: [llm, default] }
+        "400":
+          description: bad_args -- invalid body or args; names the field
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CommandError" }
+        "404":
+          description: unknown_command
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CommandError" }
+        "409":
+          description: unsupported_version
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CommandError" }
+
   /api/members:
     get:
       tags: [sprints]
@@ -346,6 +420,34 @@ paths:
                 properties:
                   error: { type: string, enum: ["failed to build backlog tasks"] }
 
+  /api/sprints/check:
+    post:
+      tags: [sprints]
+      summary: Check a sprint's set-up without launching it
+      description: >
+        Takes the body of POST /api/sprints and reports every problem at once.
+        Changes nothing: no reservation, no beads pull, no spawn. See
+        supervisor-api.md "Set-up check".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, description: "same fields as POST /api/sprints" }
+      responses:
+        "200":
+          description: the check ran; `ok` is false when a finding has level error
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, findings, notes]
+                properties:
+                  ok: { type: boolean }
+                  findings:
+                    type: array
+                    items: { $ref: "#/components/schemas/SetupFinding" }
+                  notes: { type: array, items: { type: string } }
+
   /api/sprints:
     get:
       tags: [sprints]
@@ -411,6 +513,7 @@ paths:
                 target_issue: { type: string, description: "alias of issue" }
                 base_branch: { type: string, description: "alias of base" }
                 kbDemotionLoop: { type: string, enum: ["on", "off"] }
+                kb: { type: string, enum: ["on", "off"] }
                 decisionNotify:
                   description: decision-notify config (object or JSON string); see supervisor-api.md
                   oneOf: [ { type: object }, { type: string } ]
@@ -450,6 +553,16 @@ paths:
                 maxCycles:
                   type: integer
                   description: positive integer (else 400, field maxCycles); forwarded into the child's --max-cycles argv
+                dispatchTimeoutS:
+                  type: integer
+                  minimum: 60
+                  description: >
+                    Per-dispatch time budget in seconds: an integer >= 60 (else
+                    400, field dispatchTimeoutS), checked by the same validator
+                    as the CLI's --dispatch-timeout-s. Forwarded into the
+                    child's --dispatch-timeout-s argv. Omitted, the engine
+                    default (9000) applies. Integ-test dispatches get 2x and
+                    regression-test dispatches 3x this value.
                 allowMissingMembers:
                   type: boolean
                   description: forwarded into the child's --allow-missing-members flag
@@ -491,8 +604,14 @@ paths:
                     that role's tier; doerDefault is the tier of a doer
                     dispatch whose beads declare none; doerCeiling caps
                     escalation; premiumCapPct (integer 0..100, or null for no
-                    cap) replaces the preset's cap. Unknown keys or bad values
-                    -> 400 (field tierOverrides) before any spawn. Forwarded as
+                    cap) replaces the preset's cap; tierFallback (up | down |
+                    fail, default up) decides where a tier no member of a
+                    role serves runs. Unknown keys or bad values
+                    -> 400 (field tierOverrides) before any spawn. With
+                    tierFallback fail, a fixed role whose assigned member's
+                    declared model_tiers lack the role's tier is also a 400
+                    (field tierOverrides) naming the role and tier; doer tiers
+                    are checked by the engine after planning. Forwarded as
                     --tier-overrides. See docs/fleet-sprint-tier-policy.md.
                   type: object
                   additionalProperties: false
@@ -509,6 +628,7 @@ paths:
                     streakAssignment: { type: string, enum: [cheap, standard, premium] }
                     doerDefault: { type: string, enum: [cheap, standard, premium] }
                     doerCeiling: { type: string, enum: [cheap, standard, premium] }
+                    tierFallback: { type: string, enum: [up, down, fail] }
                     premiumCapPct:
                       type: integer
                       nullable: true
@@ -538,6 +658,20 @@ paths:
                     relaunch gate (a deterministic, unaddressed prior
                     terminal failure for the same issue root). Never a
                     silent bypass -- must be passed explicitly.
+                name:
+                  type: string
+                  maxLength: 80
+                  description: >
+                    Optional human-readable sprint name. Trimmed; at most 80
+                    characters; printable ASCII only (space to tilde); no
+                    braces; must not start with a dash.
+                    Anything else -> 400 (field name). Blank or omitted: the
+                    supervisor generates one from the root beads' titles
+                    (the single title, or "<first title> + N more"). Stored
+                    on the ledger entry and history events, returned as
+                    name, forwarded to the child as --sprint-name, and used
+                    in the PR title as "fleet-sprint [VERDICT]: <name>
+                    (<branch>)".
       responses:
         "201":
           description: Sprint launched and reservation claimed
@@ -548,6 +682,7 @@ paths:
                 required: [sprintId, pid, port, issueRoots, members]
                 properties:
                   sprintId: { type: string, description: "generated as `<issue>-<uuid>`, also forwarded to the child as --run-id" }
+                  name: { type: string, nullable: true, description: "the sprint's human-readable name: the request's name, else the generated default" }
                   pid: { type: integer }
                   port: { type: integer }
                   logPath: { type: [string, "null"] }
@@ -569,6 +704,10 @@ paths:
                       the beads database is over its size threshold
                       (beadsSizeWarning). Empty when there is nothing to warn
                       about.
+                  findings:
+                    type: array
+                    items: { $ref: "#/components/schemas/SetupFinding" }
+                    description: warnings of the set-up check (see POST /api/sprints/check)
                   beadsSizeWarning:
                     type: string
                     description: >
@@ -607,9 +746,10 @@ paths:
             "orchestrator" key with different values, the "@path" file
             form, or a backlog role (or its alias) naming a member other
             than this supervisor's own backlog member (the error names it).
-            Also 400 (field goal / maxCycles / budget) for an invalid goal
-            (not one of P1, P1/P2, P1/P2/P3), a non-positive-integer
-            maxCycles, or a negative / non-finite budget -- the same
+            Also 400 (field goal / maxCycles / budget / dispatchTimeoutS)
+            for an invalid goal (not one of P1, P1/P2, P1/P2/P3), a
+            non-positive-integer maxCycles, a negative / non-finite budget,
+            or a dispatchTimeoutS that is not an integer >= 60 -- the same
             validators the sprint arg contract uses, before any spawn.
             Also 400 (field issue) when a requested issue id is absent from
             the scope guard's backlog snapshot: the message names each
@@ -636,6 +776,8 @@ paths:
             this supervisor's history records it as ended (a force-released
             event counts only with killed: true, never serverOnly) -- see
             supervisor-api.md "Stale server-side reservations".
+            Or, without a field, the set-up check found an error that would
+            stop the sprint later (see POST /api/sprints/check).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FieldError" }
@@ -724,7 +866,7 @@ paths:
                       latest: { $ref: "#/components/schemas/HistoryEvent" }
                       resultStatus:
                         type: string
-                        description: present for a finished sprint; success or success-with-warnings (branch pushed, PR skipped for a VCS auth failure). Treat both as success.
+                        description: "present for a finished sprint; success or success-with-warnings (a PASS with warnings: branch pushed but PR skipped, a beads sync failure, a deploy.md Teardown that failed, or was not run although deploy.md has a Check line or could not be read, or an instance an earlier sprint left that may still be up; the reasons are in warnings). Treat both as success."
                       warnings:
                         type: array
                         items: { type: string }
@@ -760,6 +902,10 @@ paths:
     post:
       tags: [sprints]
       summary: Proxy the child's own cooperative /stop endpoint
+      description: >
+        The child ends this sprint's prompts on its members, releases the
+        members and exits without the failure grace. GET /api/sprints/{id}
+        then carries `stop` (StopResult).
       parameters:
         - $ref: "#/components/parameters/SprintId"
       responses:
@@ -836,10 +982,12 @@ paths:
       tags: [reservations]
       summary: Manually tear down a wedged reservation
       description: >
-        Releases BOTH ledger axes (members + issueRoots) atomically, best-
-        effort kills the reservation's still-live child (SIGKILL, in the
-        production wiring; a kill failure never blocks the release), and
-        records a FORCE_RELEASED history event. When the ledger has NO
+        Asks the reservation's still-live child to stop itself and waits up to
+        90 s for it to exit (it ends its prompts and runs deploy.md's Teardown
+        first); if it does not, best-effort kills it (SIGKILL, in
+        the production wiring; a kill failure never blocks the release) and
+        ends the sprint's prompts from the supervisor. Then releases BOTH
+        ledger axes (members + issueRoots) atomically and records a FORCE_RELEASED history event. When the ledger has NO
         entry for sprintId but fleet-server members carry reservedBy ==
         sprintId (for example an older version's branch-name holder, or a
         dead sprint launched directly from the CLI), those member
@@ -879,14 +1027,16 @@ paths:
                       the recorded history event, plus childPid (the pid
                       that was recorded before release, or null),
                       killed (boolean, or null if no childPid was
-                      recorded), and branch/base/goal (each null for
-                      legacy entries) -- captured before release so a
+                      recorded), and branch/base/goal/maxCycles/
+                      dispatchTimeoutS/tierPolicy/tierOverrides (each null
+                      when the entry did not record it) -- captured before release so a
                       dashboard Restart control can re-POST /api/sprints
                       without a separate lookup. For a fleet-server-only
                       holder: serverOnly (true), releasedMembers (the
                       members released) and, when the fleet server refused
                       any release, failedMembers [{member, error}].
                     properties:
+                      stop: { $ref: "#/components/schemas/StopResult" }
                       serverOnly: { type: boolean }
                       releasedMembers: { type: array, items: { type: string } }
                       failedMembers:
@@ -1198,6 +1348,104 @@ paths:
                               expiresAt: { type: integer }
 
   # ---------------------------------------------------------------------
+  # Sprint orders of the cloud (cloud-orders.mjs): local-only, for the fleet
+  # server of this computer.
+  # ---------------------------------------------------------------------
+  /api/cloud-orders:
+    get:
+      tags: [cloud-orders]
+      summary: The backlog member, the reserved sprints, and what cannot be used
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, storeId, supervisor, reserved, strays]
+                properties:
+                  version: { type: integer }
+                  storeId: { type: string, nullable: true }
+                  supervisor: { type: string, nullable: true }
+                  damaged: { type: string, description: path of a cloud-orders.json that cannot be used }
+                  noBacklog: { type: boolean, enum: [true], description: present when the supervisor runs for no backlog member }
+                  reserved:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        sprintId: { type: string }
+                        members: { type: array, items: { type: string } }
+                  strays: { type: array, items: { type: string } }
+        "503": { $ref: "#/components/responses/CloudOrderRefused" }
+  /api/cloud-orders/{orderId}:
+    get:
+      tags: [cloud-orders]
+      summary: What became of an order
+      parameters: [{ $ref: "#/components/parameters/OrderId" }]
+      responses:
+        "200": { $ref: "#/components/responses/CloudOrderState" }
+        "503": { $ref: "#/components/responses/CloudOrderRefused" }
+  /api/cloud-orders/{orderId}/check:
+    post:
+      tags: [cloud-orders]
+      summary: Whether a start would go through; starts nothing
+      parameters: [{ $ref: "#/components/parameters/OrderId" }]
+      requestBody: { $ref: "#/components/requestBodies/CloudOrderStart" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  findings: { type: array, items: { type: object } }
+                  storeId: { type: string }
+        "400": { $ref: "#/components/responses/CloudOrderRefused" }
+        "409": { $ref: "#/components/responses/CloudOrderRefused" }
+        "503": { $ref: "#/components/responses/CloudOrderRefused" }
+  /api/cloud-orders/{orderId}/start:
+    post:
+      tags: [cloud-orders]
+      summary: Starts the sprint of an order, at most one process for each order
+      parameters: [{ $ref: "#/components/parameters/OrderId" }]
+      requestBody: { $ref: "#/components/requestBodies/CloudOrderStart" }
+      responses:
+        "200": { $ref: "#/components/responses/CloudOrderState" }
+        "400": { $ref: "#/components/responses/CloudOrderRefused" }
+        "409": { $ref: "#/components/responses/CloudOrderRefused" }
+        "503": { $ref: "#/components/responses/CloudOrderRefused" }
+  /api/cloud-runs/{runId}/stop:
+    post:
+      tags: [cloud-orders]
+      summary: Remembers the run as stopped and ends its sprint; may be asked again
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                orderIds: { type: array, maxItems: 100, items: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ended, sprints]
+                properties:
+                  ended: { type: boolean, description: false when a process may still run }
+                  sprints: { type: array, items: { type: object } }
+                  strays: { type: array, items: { type: string } }
+        "400": { $ref: "#/components/responses/CloudOrderRefused" }
+        "503": { $ref: "#/components/responses/CloudOrderRefused" }
+
+  # ---------------------------------------------------------------------
   # Dashboard / per-sprint live, history, log views -- HTML/plain-text, not JSON
   # ---------------------------------------------------------------------
   /:
@@ -1403,21 +1651,66 @@ components:
       name: id
       required: true
       schema: { type: string }
+    OrderId:
+      in: path
+      name: orderId
+      required: true
+      schema: { type: string, pattern: "^[0-9A-HJKMNP-TV-Z]{26}$" }
+  requestBodies:
+    CloudOrderStart:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [runId, supervisor, launch]
+            properties:
+              runId: { type: string }
+              supervisor: { type: string, description: name of the backlog member of the project }
+              launch: { type: object, description: a part of the fields of POST /api/sprints }
+              retryFailed: { type: boolean, enum: [true] }
+              storeId: { type: string, description: from the check; needed for a start }
+  responses:
+    CloudOrderState:
+      description: What became of the order
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [phase]
+            properties:
+              phase: { type: string, enum: [none, starting, not_started, running, ended, unknown] }
+              sprintId: { type: string }
+              end: { type: object, nullable: true }
+              storeId: { type: string, nullable: true }
+    CloudOrderRefused:
+      description: Refused, with a code
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: { type: string }
+              code: { type: string }
+              findings: { type: array, items: { type: object } }
+              failedItems: { type: array, items: { type: string } }
   schemas:
     SprintSummary:
       type: object
       description: >
         The stable top-level sprint summary (src/supervisor/sprint-summary.mjs).
         Every field is always present; null when unknown.
-      required: [sprintId, live, status, phase, phaseKind, cycle, maxCycles, round, startedAt, elapsedMs, durationMs, cost, tokens, pause, prSourceBranch, prTargetBranch]
+      required: [sprintId, name, live, status, phase, phaseKind, cycle, maxCycles, dispatchTimeoutS, round, startedAt, elapsedMs, durationMs, cost, tokens, pause, prSourceBranch, prTargetBranch]
       properties:
         sprintId: { type: string }
+        name: { type: [string, "null"], description: "the sprint's human-readable name (launch name or generated default); null for a sprint launched before names existed" }
         live: { type: boolean, description: "true while a running child answered for this sprint" }
         status: { type: [string, "null"], description: "the run status (running, completed, failed, ...); for a sprint known only from history, the latest history event name" }
         phase: { type: [string, "null"], description: "current (or last) phase title, e.g. Develop C1 R2" }
         phaseKind: { type: [string, "null"], description: "the phase title's name part in kebab case, e.g. develop, final-review, ensure-sprint-branch" }
         cycle: { type: [integer, "null"], description: "the C<n> number in the phase title" }
         maxCycles: { type: [integer, "null"], description: "the launch's maxCycles; null when the launch did not set it (engine default applies)" }
+        dispatchTimeoutS: { type: [integer, "null"], description: "the launch's dispatchTimeoutS (per-dispatch time budget, seconds); null when the launch did not set it (engine default 9000 applies)" }
         round: { type: [integer, "null"], description: "the R<n> number in the phase title" }
         startedAt: { type: [string, "null"], format: date-time, description: "ISO-8601 run start" }
         elapsedMs: { type: [number, "null"], description: "live milliseconds since start while running; the final duration once ended" }
@@ -1434,6 +1727,13 @@ components:
       required: [error]
       properties:
         error: { type: string }
+    CommandError:
+      type: object
+      required: [error, message]
+      properties:
+        error: { type: string, enum: [bad_args, unknown_command, unsupported_version] }
+        message: { type: string }
+        field: { type: string }
     FieldError:
       allOf:
         - $ref: "#/components/schemas/Error"
@@ -1442,6 +1742,19 @@ components:
             field:
               type: string
               description: name of the offending request field, present on every 400 this API returns and on the two 409s POST /api/sprints returns ("issue" or "members")
+            findings:
+              type: array
+              items: { $ref: "#/components/schemas/SetupFinding" }
+              description: POST /api/sprints only -- every problem found, not only the one in `error`
+    SetupFinding:
+      type: object
+      required: [code, level, sentence]
+      properties:
+        code: { type: string, description: "stable; listed in supervisor-api.md under Set-up check" }
+        member: { type: string, description: "present when the finding is about one member" }
+        members: { type: array, items: { type: string }, description: "present when the finding is about several members" }
+        level: { type: string, enum: [error, warning] }
+        sentence: { type: string, description: "what is wrong and what to do" }
     ScopeFreshness:
       type: object
       required: [lastSyncedAt, ageSeconds]
@@ -1481,6 +1794,21 @@ components:
             properties:
               sprintId: { type: string }
               count: { type: integer }
+    StopResult:
+      type: object
+      description: what became of a stopped sprint's running prompts
+      required: [endedAt, members, notEnded]
+      properties:
+        endedAt: { type: string, description: ISO-8601 }
+        members:
+          type: array
+          items:
+            type: object
+            properties:
+              member: { type: string }
+              outcome: { type: string, enum: [stopped, not_running, not_confirmed, unknown, member_not_found] }
+              detail: { type: string, nullable: true }
+        notEnded: { type: array, items: { type: string }, description: members whose prompt could not be shown to have ended }
     HistoryEvent:
       type: object
       required: [sprintId, event, at]
@@ -1500,4 +1828,6 @@ components:
         terminalReason: { type: string, nullable: true, description: meaningful only for event=finished; the engine's own terminalReason verbatim }
         verdict: { type: string, nullable: true, description: meaningful only for event=finished }
         killed: { type: boolean, description: "event=force-released only, present when the entry had a child pid: whether the kill landed. Only killed: true lets a later launch treat the holder as dead" }
+        stop: { $ref: "#/components/schemas/StopResult" }
+        launch: { type: object, description: "event=force-released only: branch, base, goal, maxCycles, dispatchTimeoutS, tierPolicy and tierOverrides of the launch, each null when not recorded" }
         serverOnly: { type: boolean, description: "event=force-released only: the holder was known only to the fleet server and nothing was killed" }

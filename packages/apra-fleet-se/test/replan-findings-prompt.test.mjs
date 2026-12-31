@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import { runReplanPhase } from '../fleet-sprint/phases/replan.mjs';
 import { REPLAN_FINDINGS_MAX_LENGTH } from '../fleet-sprint/prompts.mjs';
 import { createRecordingCtx } from './helpers/dispatch-role-harness.mjs';
+import { createDecisionWait } from '../fleet-sprint/decision-wait.mjs';
+import { recordPendingDecision } from '../fleet-sprint/decisions.mjs';
+import { evaluateSetAsideStall, formatSetAsideStallMessage } from '../fleet-sprint/set-aside.mjs';
 
 // apra-fleet-i4ku.2 -- verification for apra-fleet-i4ku.1's fix: the scoped
 // in-cycle replan dispatch told the planner to "read the reviewer feedback
@@ -197,5 +200,95 @@ describe('scoped in-cycle replan prompt: threads the reviewer findings that trig
         await runReplanPhase(buildState({ perBeadFeedback: big, dispatchCtx: second.ctx, eligibleReplan: eligible, replanIds: new Set(IDS) }));
         const truncatedPrompt = second.rec.dispatches[0].prompt;
         assert.ok(truncatedPrompt.includes('TRUNCATED') && truncatedPrompt.includes(String(REPLAN_FINDINGS_MAX_LENGTH)));
+    });
+});
+
+describe('scoped replan: a BLOCKED planner', () => {
+    const NOTES = 'The export format must be chosen by an operator before this bead can be planned.';
+    async function runBlocked(extra = {}, planner = {}) {
+        const { ctx, rec } = createRecordingCtx({ responses: [{ status: 'BLOCKED', notes: NOTES, ...planner }, { verdict: 'APPROVED', notes: 'ok', taskAssignments: [] }] });
+        const commands = [];
+        const sprintState = {};
+        const replanIds = new Set([FLAGGED_ID]);
+        const outcome = await runReplanPhase({
+            ...buildState({ perBeadFeedback: new Map([[FLAGGED_ID, 'criteria are ambiguous']]), dispatchCtx: ctx, replanIds }),
+            gitSync: { syncBeadsAfter: async () => {}, withOpenSyncBracket: async (fn) => fn() },
+            sprintState,
+            command: async (cmd) => { commands.push(cmd); return cmd.startsWith('bd create') ? 'x-dec' : cmd.startsWith('bd list') ? '[]' : '/tmp/f'; },
+            bdListScoped: async () => [{ id: FLAGGED_ID, status: 'open', dependencies: [] }, { id: 'dep', status: 'open', dependencies: [{ depends_on_id: FLAGGED_ID, type: 'blocks' }] }],
+            ...extra,
+        });
+        return { rec, commands, sprintState, replanIds, outcome };
+    }
+
+    test('files its notes as an operator decision, sets the bead and its dependents aside, and reviews nothing', async () => {
+        const { rec, commands, sprintState, replanIds, outcome } = await runBlocked();
+        assert.equal(rec.dispatches.length, 1, 'there is no plan to review');
+        assert.ok(commands.some((c) => c.startsWith('bd create') && / -l human /.test(c)), commands.join('\n'));
+        assert.deepEqual([...sprintState.doctorBlockedIds.keys()], [FLAGGED_ID, 'dep']);
+        assert.equal([...sprintState.pendingDecisions.values()][0].question, NOTES);
+        assert.equal(outcome.approved, false);
+        assert.ok(replanIds.has(FLAGGED_ID), 'the bead was not re-planned');
+    });
+
+    test('its question never holds the run: decision-wait has nothing to wait for, and the set-aside stall ends the run naming the question', async () => {
+        const { sprintState } = await runBlocked();
+        const waitFor = (state) => createDecisionWait({
+            sprintState: state, requestPause: () => { throw new Error('must not pause'); }, requestResume: async () => {},
+            command: async () => '', member: 'm',
+        });
+        assert.equal(sprintState.pendingDecisions.size, 1, 'the question is still filed');
+        assert.equal(waitFor(sprintState).hasPending(), false, 'nothing the run would park on');
+        const stall = evaluateSetAsideStall({
+            openIds: [FLAGGED_ID, 'dep'], integBoundIds: new Set(), verifyBlockedIds: new Set(),
+            doctorBlockedIds: sprintState.doctorBlockedIds, deploySetAside: null, stuckIds: new Map(), permissionBlockedIds: new Map(),
+        });
+        assert.ok(stall, 'with nothing else open the run stops at the set-aside stall');
+        assert.ok(formatSetAsideStallMessage(stall, { where: 'C1', scope: 'x' }).includes(NOTES), 'the end text names the question');
+
+        // Control: any other operator decision still holds the run, as on main.
+        const other = {};
+        await recordPendingDecision({
+            sprintState: other, raisedBy: 'doer', cycle: 1, round: 1, member: 'm',
+            command: async (cmd) => (cmd.startsWith('bd create') ? 'x-dec2' : cmd.startsWith('bd list') ? '[]' : '/tmp/f'),
+            decision: { beadId: 'x-9', question: 'CSV or JSON for the export?', options: [{ id: 'a', text: 'CSV.' }, { id: 'b', text: 'JSON.' }], recommendation: 'a' },
+            scopeBeads: [{ id: 'x-9', status: 'open', dependencies: [] }],
+        });
+        assert.equal(waitFor(other).hasPending(), true);
+    });
+
+    test('a later decision on the same bead holds the run exactly as on main', async () => {
+        const { sprintState } = await runBlocked();
+        const record = await recordPendingDecision({
+            sprintState, raisedBy: 'planner (Plan C2)', cycle: 2, round: null, member: 'm',
+            command: async (cmd) => (cmd.startsWith('bd create') ? 'x-dec2' : cmd.startsWith('bd list') ? '[]' : '/tmp/f'),
+            decision: { beadId: FLAGGED_ID, question: NOTES, options: [{ id: 'a', text: 'CSV.' }, { id: 'b', text: 'JSON.' }], recommendation: 'a' },
+            scopeBeads: [{ id: FLAGGED_ID, status: 'open', dependencies: [] }],
+        });
+        assert.equal(record, null, 'still one pending decision per bead, as on main');
+        const wait = createDecisionWait({
+            sprintState, requestPause: () => {}, requestResume: async () => {}, command: async () => '', member: 'm',
+        });
+        assert.equal(wait.hasPending(), true, 'the pending decision now holds the run');
+    });
+
+    test('its own decision, returned because the operator already answered it, is not asked again as notes', async () => {
+        const answered = { decisionId: 'd1', beadId: FLAGGED_ID, question: 'CSV or JSON?', answer: 'CSV' };
+        const decision = {
+            beadId: FLAGGED_ID, question: 'Which export format should the report use, CSV or JSON?',
+            options: [{ id: 'a', text: 'Use CSV for the export.' }, { id: 'b', text: 'Use JSON for the export.' }], recommendation: 'a, because it is simpler.',
+        };
+        const { rec, commands, sprintState } = await runBlocked({ sprintState: { answeredDecisions: new Map([['d1', answered]]) } }, { decision });
+        assert.ok(!commands.some((c) => c.startsWith('bd create')), commands.join('\n'));
+        assert.equal(commands.filter((c) => c.startsWith(`bd note ${FLAGGED_ID} `)).length, 1, 'the planner gets the answer back in the bead notes, once');
+        assert.equal(rec.dispatches.length, 1);
+        assert.deepEqual(sprintState, {});
+    });
+
+    test('in a premium-cap re-plan it files nothing: the cap gate asks the operator itself', async () => {
+        const { commands } = await runBlocked({
+            premiumCap: { premiumIds: [FLAGGED_ID], mustMove: 1, capPct: 10, allowed: 0, total: 1, attempt: 1, maxReplans: 2 },
+        });
+        assert.ok(!commands.some((c) => c.startsWith('bd create')), commands.join('\n'));
     });
 });

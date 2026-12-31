@@ -13,7 +13,7 @@ const readKey = (): Promise<Buffer> =>
   });
 
 export const NON_TTY_SET_MESSAGE =
-  "x secret --set needs a terminal to read the value. To pipe the value on stdin, add -y: <cmd> | apra-fleet secret --set NAME --persist -y";
+  "x secret --set needs a terminal to read the value. To pipe the value on stdin, add -y: <cmd> | apra-fleet secret --set NAME -y";
 
 export async function collectSecret(prompt: string): Promise<string> {
   if (!process.stdin.isTTY) {

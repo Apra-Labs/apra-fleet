@@ -86,6 +86,7 @@ describe('short-lived fleet-client connections', () => {
     expect(handle.sessions.size).toBe(0);
   });
 
+  // Explicit timeout: 4.1 s serially (waits for the idle sweep), 4.2 s in parallel on the 4-core macOS Intel CI runner.
   it('stop() leaves the session open until the idle sweep evicts it', async () => {
     const { handle, advance } = await startServer();
     const t = new StreamableHttpTransport(handle.url, { headers: memberSecretHeaders() });
@@ -104,7 +105,7 @@ describe('short-lived fleet-client connections', () => {
     const health = await (await fetch(handle.url.replace('/mcp', '/health'))).json() as { sessions: number; sessionsEvicted: number };
     expect(health.sessions).toBe(0);
     expect(health.sessionsEvicted).toBe(1);
-  });
+  }, 20_000);
 });
 
 describe('idle eviction never takes a live session', () => {

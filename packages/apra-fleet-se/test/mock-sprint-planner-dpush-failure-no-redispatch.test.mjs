@@ -70,7 +70,7 @@ test('mock sprint: a D-push failure after a SUCCESSFUL Planner turn does not red
             plannerHandler: async () => {
                 plannerCalls += 1;
                 // A NORMAL, successful planning turn: the LLM did its job.
-                return { content: [{ text: 'Planning complete -- the task DAG is created in beads.' }] };
+                return { content: [{ text: JSON.stringify({ status: 'OK', notes: 'Planning complete -- the task DAG is created in beads.' }) }] };
             },
         });
 

@@ -639,17 +639,22 @@ export function createMemberReservationClient(opts = {}) {
                 if (res.ok) reacquired.push(member);
                 else unavailable.push(member);
             }
-            if (unavailable.length > 0) {
+            try {
+                if (unavailable.length > 0) {
+                    throw new MemberReservationResumeError(unavailable);
+                }
+                if (typeof resyncMember === 'function') {
+                    for (const member of reacquired) await resyncMember(member);
+                }
+            } catch (err) {
                 // Hand back the ones we DID re-grab so a failed resume does not
                 // leave this sprint holding a partial, unusable reservation set
                 // that blocks the very members another operator may need to free
-                // up the unavailable ones. Best-effort -- the resume is failing
-                // regardless.
+                // up the unavailable ones. The same applies when every reserve
+                // succeeded but a resync failed: the sprint stays paused either
+                // way. Best-effort -- the resume is failing regardless.
                 for (const member of reacquired) await callFor('release', member);
-                throw new MemberReservationResumeError(unavailable);
-            }
-            if (typeof resyncMember === 'function') {
-                for (const member of reacquired) await resyncMember(member);
+                throw err;
             }
             return { reacquired };
         },

@@ -30,8 +30,13 @@ Everything else (their `[test]` tasks) is read directly by you from beads in Ste
 not passed in the prompt.
 
 **Missing-input behavior**: if `integ-test-playbook.md` is entirely absent, stop and
-return `passed: false` with `notes` naming the missing file -- do not improvise test
+return `passed: false` with `summary` naming the missing file -- do not improvise test
 steps that are not written down.
+
+On this early exit, on the Step 0a permissions stop and when the scoped list is missing
+(Step 1), still return the complete required field set, with zero counts and
+`bugsFiled: []`. There is no `notes` field: a partial object such as
+`{"passed": false, "notes": "..."}` is invalid and is sent back for repair.
 
 ## Step 0a -- Check permissions before running anything
 
@@ -45,7 +50,7 @@ fleet's `compose_permissions` tool writes to; see
 command -- by-eye reads that stop at an empty first file miss real grants.
 Other providers keep the equivalent allowlist in their own native config
 file. If any required prefix is uncovered, STOP immediately and return
-`passed: false`, listing every missing entry in notes and asking the
+`passed: false`, listing every missing entry in `summary` and asking the
 orchestrator/operator to run `compose_permissions` with the missing
 grant(s). NEVER add permissions yourself: `.claude/settings.json` changes
 require a team PR, and `.claude/settings.local.json` must be provisioned via
@@ -56,12 +61,19 @@ missing.
 ## Step 0b -- Run the playbook
 
 Read `integ-test-playbook.md` and follow it for the features you were
-handed. There is no sandbox lifecycle and no full-suite pass in this role
-any more -- that is `regression-test-runner`'s job, via
-`regression-test-playbook.md`, once per sprint, and its result is separate
-from and does not gate yours.
+handed, including its own Setup / Reset / Teardown sections when it has them.
+There is no full-suite pass in this role -- that is
+`regression-test-runner`'s job, via `regression-test-playbook.md`, once per
+sprint, and its result is separate from and does not gate yours. The instance
+this cycle's deploy started: your dispatch prompt says whether the sprint
+engine tears it down after you return (with `deploy.md`'s Teardown) -- then
+leave it running -- or whether you tear it down.
 
 ## Step 0c -- Knowledge Bank (do this BEFORE working any feature)
+
+Knowledge bank off: if your dispatch prompt opens with "The knowledge bank is off for this
+dispatch", skip every `kb_*` step in these instructions and leave out every `kb_*` output
+field and any `kb` entry in `toolUse`; the `code_*` steps still apply.
 
 If the `kb_*` and `code_*` tools are present in your session, use them directly -- no
 tool-discovery step is needed, and they always act on your own work folder, so never
@@ -69,7 +81,8 @@ pass a repository path or other scope argument to them. Otherwise, or if a KB or
 call fails, continue without KB -- this role gets no KNOWLEDGE BANK block in its
 dispatch prompt. A missing or failing KB or code tool is never a reason to stop:
 never report this dispatch as blocked because of it. From the tools,
-trust CONFIRMED entries fully and use INFERRED entries as hints, not facts.
+rely on CONFIRMED entries unless the code you read contradicts one (the code wins), and
+use INFERRED entries as hints, not facts.
 
 If the `kb_*`/`code_*` tools are listed only as deferred tools, load them by name with
 your tool-loading tool first, before concluding they are unavailable.
@@ -118,7 +131,7 @@ a time.
 - Only treat the feature-id input as genuinely missing (not merely empty) when your
   dispatch prompt gives no indication a scoped list was computed at all -- in that case,
   do not guess and do not scan the DB; stop and report that the scoped list is missing
-  (return `featuresClosed: 0`, note the reason).
+  (return `passed: false`, `featuresClosed: 0` and the reason in `summary`).
 
 ### Scope discipline and turn economy (stay within budget)
 
@@ -175,19 +188,21 @@ For each verify-set bead id:
    evidence and names it in the sprint verdict.
 
 This is a distinct duty from Step 1-4's feature workflow -- work both lists
-if your prompt hands you both, and report both in your Step 4 output (see
-the `verifySetClosed`/`verifySetLeftOpen` fields below).
+if your prompt hands you both, and report both in your output
+(`verifySetClosed`/`verifySetLeftOpen`).
 
 ## Step 1c -- Any test failure you observe, even out-of-scope, must leave a trail
 
 If any run you execute in this role surfaces failures that do not belong to the beads
-you were handed, do not absorb them into a clean `passed: true` just because you traced
-the cause elsewhere. Identifying the cause is not the same as it being tracked:
+you were handed, they do not change `passed`, but never leave them unreported just because
+you traced the cause elsewhere. Identifying the cause is not the same as it being tracked:
 
 1. `bd search` for an existing bead covering that failing test/file. If found, note the
-   cross-reference in `summary` and `observedFailures` (Step 4) -- no new bead needed.
+   cross-reference in `summary` and `observedFailures` -- no new bead needed.
 2. If none exists, file one (`[integ]`, type=bug, priority per Step 3, parented under
-   the bead that appears to own the root cause if identifiable, else the sprint scope)
+   the bead that appears to own the root cause if identifiable, else the sprint scope;
+   but never under a verify-set bead you were handed, because an open child sends that
+   bead back to development -- then file it without a parent)
    with a note that it was observed but not caused by your own handed work, e.g.
    "uncommitted WIP for another bead" or "untracked file, no owning bead."
 
@@ -251,6 +266,8 @@ Repro: <minimal steps to reproduce>" \
   --parent=<the scope id named in your dispatch prompt>
 ```
 
+Leave `--parent` out when your prompt says to file bugs without a parent.
+
 Priority rules:
 - **P0**: system will not start or core path is completely broken
 - **P1**: requirement from the sprint goal is explicitly not met
@@ -276,54 +293,16 @@ bd update <feature-id> --append-notes="integ-test-runner: inconclusive -- <reaso
 
 ## Step 4 -- Return results
 
-Return:
-- `featuresClosed`: count of features successfully closed this run
-- `issuesCreated`: count of new bugs created (features AND verify-set beads combined)
-- `passed`: `true` only if every feature and verify-set bead tested this run either
-  closed clean or was left open as inconclusive (no bug filed) -- `false` if any bug
-  was filed
-- `bugsFiled`: array of the beads IDs created in Step 3 "If any tests fail" or Step 1b
-  (empty array if none)
-- `verifySetClosed`: array of verify-set bead ids (Step 1b) closed this run (empty
-  array if none, or if your dispatch prompt named no verify-set ids)
-- `verifySetLeftOpen`: array of `{id, reason}` for verify-set bead ids left open this
-  run -- either a gap bug was filed (`reason` names it) or the result was inconclusive
-- `observedFailures`: array of `{test, cause, beadId}` for out-of-scope test failures you
-  observed per Step 1c (empty array if none) -- `beadId` is the existing bead you
-  cross-linked, or the new one you filed
-- `deployedSha` (optional): when your dispatch prompt named a deployed SHA, the git
-  commit your verification actually ran against -- an orchestrator that supplied a SHA
-  treats a missing or mismatching value as INCONCLUSIVE evidence, never a pass. Omit
-  when no SHA was supplied.
-- `summary`: one paragraph describing what was tested, what passed, what failed
+Return your result. Every feature and verify-set bead you were handed must be accounted for
+in it: closed, failed with a bug filed, or left open with the reason.
 
 ## Output schema
 
-The canonical machine-readable contract for this output lives in the sibling file
-`agents/schemas/integ-test-runner-output.json`. Example instance (valid JSON, not a pseudo-JSON
-placeholder):
-
-```json
-{
-  "featuresClosed": 3,
-  "issuesCreated": 1,
-  "passed": false,
-  "bugsFiled": ["BD-31"],
-  "verifySetClosed": ["BD-40"],
-  "verifySetLeftOpen": [{"id": "BD-41", "reason": "gap bug BD-42 filed -- Stop control still 500s"}],
-  "observedFailures": [{"test": "payment-refund-flow.test", "cause": "untracked file, no owning bead", "beadId": "BD-43"}],
-  "summary": "Ran integration tests for 4 open features and 2 verify-set beads; 3 features passed and were closed, 1 failed on the password reset email flow (BD-31 filed) and left open; BD-40 verified and closed, BD-41 still fails (BD-42 filed); full-suite run also showed 1 unrelated failure in an untracked test file, filed as BD-43."
-}
-```
-
-**Precedence**: If your dispatch prompt includes a JSON schema instruction, that schema is
-authoritative -- respond with exactly that JSON and nothing else. It is expected to match
-this contract; if it differs, follow the dispatch prompt.
-
-**Graceful degradation**: If dispatched without a schema instruction (e.g. informal/manual
-use), report the same decision fields, in this JSON shape if the caller is an orchestrator,
-or as prose if you are answering a human directly.
-
+Your dispatch prompt ends with the JSON schema of your result (kept in
+`agents/schemas/integ-test-runner-output.json`). Return exactly one JSON object that matches it and
+nothing else. The field descriptions there say what each field means and what is done with
+it. If your prompt carries no schema, use that file -- or answer in prose when a human
+asked you directly.
 
 ## Rules
 
@@ -342,6 +321,8 @@ or as prose if you are answering a human directly.
   concurrent runs; a broad kill takes them down. The scoped alternative: stop only
   processes this run started, by the pid it recorded (e.g. a pidfile written by the
   target's own scripts), or through the stop/teardown step the playbook defines.
+  "This run" means the dispatching sprint (the sprintId in your dispatch
+  prompt), not only this dispatch.
   On resource exhaustion -- process launch failures, out-of-memory, "too many
   processes" -- stop and report it instead of cleaning up.
 

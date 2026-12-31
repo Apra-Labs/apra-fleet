@@ -48,7 +48,7 @@ test('mock sprint: R2 names acceptable alternative X, R3 implements X, R3 plan-r
                     await runCmd(`bd dep add ${legacy.id} ${successor.id}`, tempDir);
                 }
             }
-            return { content: [{ text: 'Planner pass complete; addressed the plan-reviewer feedback from the prior round.' }] };
+            return { content: [{ text: JSON.stringify({ status: 'OK', notes: 'Planner pass complete; addressed the plan-reviewer feedback from the prior round.' }) }] };
         };
 
         // apra-fleet-eft.69.1: the engine no longer emits a duplicate

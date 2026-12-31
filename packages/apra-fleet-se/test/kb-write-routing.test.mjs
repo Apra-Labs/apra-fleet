@@ -96,10 +96,47 @@ describe('KB write routing: the queue and the maintainer session', () => {
         assert.equal(out.captured, 1, 'other ops in the batch still apply');
         assert.equal(h.calls().filter((c) => c.tool === 'kb_promote').length, 5);
         for (const [id, from, to] of [['p2', 'INFERRED', 'INFERRED'], ['p3', 'CONFIRMED', 'CONFIRMED'], ['p4', 'UNVERIFIED', 'INFERRED']]) {
-            assert.ok(h.logs.includes(`[kb-work] kb_promote: ${id} not promoted (${from} -> ${to})`), JSON.stringify(h.logs));
+            const why = id === 'p2' ? ' -- the KB kept the tier and gave no reason' : '';
+            assert.ok(h.logs.includes(`[kb-work] kb_promote: ${id} not promoted (${from} -> ${to})${why}`), JSON.stringify(h.logs));
         }
         assert.ok(h.logs.some((l) => l.startsWith('[kb-work] kb_promote: p5 not promoted')), JSON.stringify(h.logs));
         assert.equal(h.logs.filter((l) => l.includes('not promoted')).length, 4);
+    });
+
+    test('a deferred promote reply is counted as deferred: not promoted, not a confirmation, not retried', async () => {
+        const results = {
+            d1: { id: 'd1', previous_confidence: 'INFERRED', new_confidence: 'INFERRED', deferred: true, deferred_reason: 'awaiting a governance decision' },
+            d2: { id: 'd2', previous_confidence: 'INFERRED', new_confidence: 'INFERRED', deferred: true },
+            c1: { id: 'c1', previous_confidence: 'INFERRED', new_confidence: 'CONFIRMED' },
+            n1: { id: 'n1', previous_confidence: 'INFERRED', new_confidence: 'INFERRED' },
+        };
+        const h = harness({ memberCall: (m, tool, args) => (tool === 'kb_promote' ? results[args.id] : {}) });
+        await h.offer('doer-a', ['d1', 'd2', 'c1', 'n1']);
+        const out = await h.client.apply('reviewer', 'doer-a', {
+            kb_promotions: ['d1', 'd2', 'c1', 'n1'].map((id) => ({ id, reason: REASON })),
+        });
+        assert.equal(out.deferred, 2);
+        assert.equal((await h.client.flushAll()).deferred, undefined, 'the key exists only when a reply was deferred');
+        assert.equal(out.promoted, 1, 'only the ordinary CONFIRMED reply is a promotion');
+        assert.deepEqual(h.client.pendingConfirmations(REPO_A), ['c1'], 'a deferred promote is never queued for the bible');
+        assert.equal(h.calls().filter((c) => c.tool === 'kb_promote').length, 4, 'no retry');
+        assert.ok(h.logs.includes('[kb-work] kb_promote: d1 deferred by the KB server (awaiting a governance decision) (INFERRED -> INFERRED); not counted as promoted'), JSON.stringify(h.logs));
+        assert.ok(h.logs.some((l) => l.startsWith('[kb-work] kb_promote: d2 deferred by the KB server (INFERRED')), JSON.stringify(h.logs));
+        assert.ok(!h.logs.some((l) => l.includes('d1 not promoted') || l.includes('d2 not promoted')));
+        assert.ok(h.logs.includes('[kb-work] kb_promote: n1 not promoted (INFERRED -> INFERRED) -- the KB kept the tier and gave no reason'), JSON.stringify(h.logs));
+        assert.ok(h.logs.some((l) => l.includes('promoted 1') && l.includes('deferred 2')), JSON.stringify(h.logs));
+    });
+
+    test('a discard the KB server did not confirm is logged and not counted', async () => {
+        const h = harness({
+            memberCall: (m, tool, args) => (tool === 'kb_invalidate'
+                ? { discarded: [], not_found: [], already_discarded: [], unconfirmed: args.ids, server_invalidated: 0 }
+                : {}),
+        });
+        await h.offer('doer-a', ['x1']);
+        const out = await h.client.apply('reviewer', 'doer-a', { kb_discards: [{ id: 'x1', reason: REASON }] });
+        assert.equal(out.discarded, 0);
+        assert.ok(h.logs.some((l) => l.includes('did not confirm discarding x1')), JSON.stringify(h.logs));
     });
 
     test('a bare member name routes the same way as a member record', async () => {
@@ -198,17 +235,17 @@ describe('KB write routing: busy maintainer', () => {
         h = harness({
             memberCall: async (m, tool, args) => {
                 // The maintainer's next dispatch opens while the first write is in flight.
-                if (args.title === 'first') await h.client.dispatchStarted('maint-a');
+                if (args.title === 'first claim') await h.client.dispatchStarted('maint-a');
                 return {};
             },
         });
-        const out = await h.client.apply('doer', 'doer-a', { kb_captures: [capture('first'), capture('second')] });
+        const out = await h.client.apply('doer', 'doer-a', { kb_captures: [capture('first claim'), capture('second claim')] });
         assert.equal(out.captured, 1);
         assert.deepEqual(h.shape(), ['gpull:maint-a', 'kb_capture@maint-a']);
         assert.equal(h.client.pendingCount(REPO_A), 1);
         await h.client.dispatchEnded('maint-a');
         assert.deepEqual(h.shape(), ['gpull:maint-a', 'kb_capture@maint-a', 'gpull:maint-a', 'kb_capture@maint-a']);
-        assert.equal(h.calls()[1].args.title, 'second');
+        assert.equal(h.calls()[1].args.title, 'second claim');
     });
 
     test('dispatchStarted waits out a write already in flight to the maintainer', async () => {
@@ -266,7 +303,7 @@ describe('KB write routing: unreachable maintainer', () => {
         let tripped = false;
         const h = harness({
             memberCall: async (m, tool, args) => {
-                if (!tripped && args.title === 'second') { tripped = true; down = true; }
+                if (!tripped && args.title === 'second claim') { tripped = true; down = true; }
                 if (down) {
                     const err = new Error(`member ${m.name} unreachable`);
                     err.code = 'E-CONNECT';
@@ -275,19 +312,19 @@ describe('KB write routing: unreachable maintainer', () => {
                 return {};
             },
         });
-        const out = await h.client.apply('doer', 'doer-a', { kb_captures: [capture('first'), capture('second'), capture('third')] });
+        const out = await h.client.apply('doer', 'doer-a', { kb_captures: [capture('first claim'), capture('second claim'), capture('third claim')] });
         assert.equal(out.captured, 1);
         assert.equal(h.client.pendingCount(REPO_A), 2, 'nothing is lost');
-        assert.ok(h.logs.some((l) => l.startsWith("[kb-work] WARN: maintainer 'maint-a' unreachable during kb_capture for \"second\"") && l.endsWith('2 KB write(s) for github.com/org/repo-a stay queued')), JSON.stringify(h.logs));
+        assert.ok(h.logs.some((l) => l.startsWith("[kb-work] WARN: maintainer 'maint-a' unreachable during kb_capture for \"second claim\"") && l.endsWith('2 KB write(s) for github.com/org/repo-a stay queued')), JSON.stringify(h.logs));
 
         h.client.warnPending();
-        assert.ok(h.logs.some((l) => l.startsWith('[kb-work] WARN: 2 KB write(s) for github.com/org/repo-a are still queued (maintainer busy or unreachable, or KB server unreachable or its token refused) -- not applied: kb_capture "second", kb_capture "third"')), JSON.stringify(h.logs));
+        assert.ok(h.logs.some((l) => l.startsWith('[kb-work] WARN: 2 KB write(s) for github.com/org/repo-a are still queued (maintainer busy or unreachable, or KB server unreachable or its token refused) -- not applied: kb_capture "second claim", kb_capture "third claim"')), JSON.stringify(h.logs));
 
         down = false;
         const before = h.calls().length;
         const later = await h.client.flushAll();
         assert.equal(later.captured, 2);
-        assert.deepEqual(h.calls().slice(before).map((c) => c.args.title), ['second', 'third']);
+        assert.deepEqual(h.calls().slice(before).map((c) => c.args.title), ['second claim', 'third claim']);
     });
 });
 
@@ -308,14 +345,14 @@ describe('KB write routing: KB server unreachable (E-KB-HTTP-UNREACHABLE)', () =
             let tripped = false;
             const h = harness({
                 memberCall: async (m, tool, args) => {
-                    if (!tripped && args.title === 'second') { tripped = true; serverDown = true; }
+                    if (!tripped && args.title === 'second claim') { tripped = true; serverDown = true; }
                     return serverDown ? fail() : {};
                 },
             });
-            const out = await h.client.apply('doer', 'doer-a', { kb_captures: [capture('first'), capture('second'), capture('third')] });
+            const out = await h.client.apply('doer', 'doer-a', { kb_captures: [capture('first claim'), capture('second claim'), capture('third claim')] });
             assert.equal(out.captured, 1);
             assert.equal(h.client.pendingCount(REPO_A), 2, 'the failed write and the one behind it stay queued');
-            assert.ok(h.logs.some((l) => l.startsWith("[kb-work] WARN: KB server unreachable during kb_capture for \"second\" on maintainer 'maint-a'")
+            assert.ok(h.logs.some((l) => l.startsWith("[kb-work] WARN: KB server unreachable during kb_capture for \"second claim\" on maintainer 'maint-a'")
                 && l.endsWith('2 KB write(s) for github.com/org/repo-a stay queued')), JSON.stringify(h.logs));
             assert.ok(!h.logs.some((l) => /non-fatal/.test(l)), 'not consumed as a rejection');
 
@@ -324,7 +361,7 @@ describe('KB write routing: KB server unreachable (E-KB-HTTP-UNREACHABLE)', () =
             const later = await h.client.flushAll();
             assert.equal(later.captured, 2);
             assert.equal(h.client.pendingCount(), 0);
-            assert.deepEqual(h.calls().slice(before).map((c) => c.args.title), ['second', 'third']);
+            assert.deepEqual(h.calls().slice(before).map((c) => c.args.title), ['second claim', 'third claim']);
         });
     }
 
@@ -334,7 +371,7 @@ describe('KB write routing: KB server unreachable (E-KB-HTTP-UNREACHABLE)', () =
                 ? { isError: true, content: [{ type: 'text', text: 'E-KB-HTTP-SERVER-ERROR: POST /api/kb/capture: the KB server at http://127.0.0.1:7878 answered HTTP 502: Bad gateway' }] }
                 : {}),
         });
-        const out = await h.client.apply('doer', 'doer-a', { kb_captures: [capture('maybe stored'), capture('next')] });
+        const out = await h.client.apply('doer', 'doer-a', { kb_captures: [capture('maybe stored'), capture('next claim')] });
         assert.equal(out.captured, 1);
         assert.equal(h.client.pendingCount(), 0);
         assert.ok(h.logs.some((l) => l.startsWith('[kb-work] kb_capture rejected for "maybe stored" (non-fatal): E-KB-HTTP-SERVER-ERROR')), JSON.stringify(h.logs));
@@ -346,7 +383,7 @@ describe('KB write routing: KB server unreachable (E-KB-HTTP-UNREACHABLE)', () =
 // keeps it queued exactly as for an unreachable server.
 describe('KB write routing: KB server token refused (E-KB-HTTP-AUTH)', () => {
     const AUTH_TEXT = 'E-KB-HTTP-AUTH: the KB server rejected the token from fleet secret "kb-token" (HTTP 401), also on one retry after re-reading the secret. '
-        + 'Remediation: apra-fleet secret --set kb-token --persist -y (the next KB call uses the new value; no restart needed)';
+        + 'Remediation: apra-fleet secret --set kb-token (the next KB call uses the new value; no restart needed)';
     // A literal token stored in the KB config, answered 401: same code, no secret named.
     const LITERAL_AUTH_TEXT = 'E-KB-HTTP-AUTH: the KB server rejected the literal token stored in the KB config (HTTP 401). '
         + 'Remediation: run kb_setup again with a token the KB server accepts, which replaces the token stored in the KB config (the next KB call uses it)';
@@ -361,14 +398,14 @@ describe('KB write routing: KB server token refused (E-KB-HTTP-AUTH)', () => {
             let tripped = false;
             const h = harness({
                 memberCall: async (m, tool, args) => {
-                    if (!tripped && args.title === 'second') { tripped = true; expired = true; }
+                    if (!tripped && args.title === 'second claim') { tripped = true; expired = true; }
                     return expired ? fail() : {};
                 },
             });
-            const out = await h.client.apply('doer', 'doer-a', { kb_captures: [capture('first'), capture('second'), capture('third')] });
+            const out = await h.client.apply('doer', 'doer-a', { kb_captures: [capture('first claim'), capture('second claim'), capture('third claim')] });
             assert.equal(out.captured, 1);
             assert.equal(h.client.pendingCount(REPO_A), 2, 'the refused write and the one behind it stay queued');
-            assert.ok(h.logs.some((l) => l.startsWith("[kb-work] WARN: KB server token refused during kb_capture for \"second\" on maintainer 'maint-a'")
+            assert.ok(h.logs.some((l) => l.startsWith("[kb-work] WARN: KB server token refused during kb_capture for \"second claim\" on maintainer 'maint-a'")
                 && l.endsWith('2 KB write(s) for github.com/org/repo-a stay queued')), JSON.stringify(h.logs));
             assert.ok(!h.logs.some((l) => /non-fatal/.test(l)), 'not consumed as a rejection');
 
@@ -377,7 +414,7 @@ describe('KB write routing: KB server token refused (E-KB-HTTP-AUTH)', () => {
             const later = await h.client.flushAll();
             assert.equal(later.captured, 2);
             assert.equal(h.client.pendingCount(), 0);
-            assert.deepEqual(h.calls().slice(before).map((c) => c.args.title), ['second', 'third']);
+            assert.deepEqual(h.calls().slice(before).map((c) => c.args.title), ['second claim', 'third claim']);
         });
     }
 });

@@ -108,11 +108,25 @@ interface ToolCallContext {
   /** Client roots of a FULL session; undefined when none were offered/fetched. */
   roots?: SessionRoots;
   /**
+   * The repository folder a FULL session's call asked for (repo_folder), as
+   * the caller wrote it; never set for a MEMBER session.
+   */
+  repoFolder?: string;
+  /** True when the running tool supports a requested repository folder. */
+  repoFolderSupported: boolean;
+  /**
    * Per-call memo for the (self) folder a FULL session resolves to, so kb and
    * code resolution inside one call probe the roots once and cannot diverge.
    * Owned by src/services/knowledge/kb-self.ts.
    */
   selfMemo?: { value?: unknown; error?: unknown };
+  /**
+   * Per-call memo of the origin remote read for a requested repository folder,
+   * keyed by folder, so the store choice, the X-Repository header, the
+   * Repository reply line and the kb call log all use ONE read.
+   * Owned by src/services/knowledge/call-origin.ts.
+   */
+  originMemo?: Map<string, unknown>;
 }
 
 const toolCallContext = new AsyncLocalStorage<ToolCallContext>();
@@ -120,17 +134,40 @@ const toolCallContext = new AsyncLocalStorage<ToolCallContext>();
 /**
  * Run a tool handler with the calling session's member id (and whether that
  * member session carries the kb_maintainer grant) in context. `roots` carries
- * the client roots of a FULL session (ignored for a MEMBER session, whose
- * scope is always its registered work folder).
+ * the client roots of a FULL session and `repoFolder` the repository folder
+ * its call asked for (both ignored for a MEMBER session, whose scope is always
+ * its registered work folder). `repoFolderSupported` marks a tool that
+ * accepts a requested repository folder.
  */
 export function runWithSessionMember<T>(
   sessionMemberId: string | undefined,
   fn: () => T,
-  opts: { kbMaintainer?: boolean; roots?: SessionRoots } = {},
+  opts: { kbMaintainer?: boolean; roots?: SessionRoots; repoFolder?: string; repoFolderSupported?: boolean } = {},
 ): T {
-  const ctx: ToolCallContext = { sessionMemberId, kbMaintainer: opts.kbMaintainer === true };
+  const ctx: ToolCallContext = {
+    sessionMemberId,
+    kbMaintainer: opts.kbMaintainer === true,
+    repoFolderSupported: opts.repoFolderSupported === true,
+  };
   if (sessionMemberId === undefined && opts.roots !== undefined) ctx.roots = opts.roots;
+  if (sessionMemberId === undefined && opts.repoFolder !== undefined) ctx.repoFolder = opts.repoFolder;
   return toolCallContext.run(ctx, fn);
+}
+
+/**
+ * The repository folder the FULL session's running call asked for, exactly as
+ * written; undefined when none was asked for, for a MEMBER session and
+ * outside any tool call.
+ */
+export function getRequestedRepoFolder(): string | undefined {
+  const store = toolCallContext.getStore();
+  if (!store || store.sessionMemberId !== undefined) return undefined;
+  return store.repoFolder;
+}
+
+/** True when the running tool accepts a requested repository folder. */
+export function isRepoFolderSupported(): boolean {
+  return toolCallContext.getStore()?.repoFolderSupported === true;
 }
 
 /**
@@ -154,6 +191,17 @@ export function getSelfMemoSlot(): { value?: unknown; error?: unknown } | undefi
 }
 
 /**
+ * The per-call origin memo (see ToolCallContext.originMemo), or undefined
+ * outside a tool call.
+ */
+export function getOriginMemoSlot(): Map<string, unknown> | undefined {
+  const store = toolCallContext.getStore();
+  if (!store) return undefined;
+  if (!store.originMemo) store.originMemo = new Map();
+  return store.originMemo;
+}
+
+/**
  * The member id of the MCP session whose tool call is currently executing,
  * or undefined for a FULL (non-member) session or outside any tool call.
  */
@@ -169,4 +217,15 @@ export function getSessionMemberId(): string | undefined {
  */
 export function getSessionKbMaintainer(): boolean {
   return toolCallContext.getStore()?.kbMaintainer === true;
+}
+
+/**
+ * The folder the running call's (self) resolution chose, read from the
+ * per-call memo (kb-self.ts resolveSelfSession); undefined when the call has
+ * not resolved one (or failed before it did) and outside a tool call. Never
+ * resolves anything itself.
+ */
+export function resolvedSelfFolderOfCall(): string | undefined {
+  const value = getSelfMemoSlot()?.value as { folder?: unknown } | undefined;
+  return typeof value?.folder === 'string' ? value.folder : undefined;
 }

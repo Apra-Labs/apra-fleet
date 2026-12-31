@@ -33,6 +33,8 @@ The v1 contract evolves according to these rules:
 - **Additive extensions** (new tools, new optional request fields, new response keys, new provider methods) = **MINOR version bump** (e.g., v1.0 -> v1.1)
 - **Breaking changes** (tool removal, required field removal, response key removal, provider method signature change) = **MAJOR version bump with a migration note** (e.g., v1.x -> v2.0, documented in the GitHub release notes / PR description)
 
+Applied so far: v1.1 (the OpenAPI catalog `info.version` is `1.1.0`) added the optional `repo_folder` request field on six `kb_*` and nine `code_*` tools (declared as not supported on the other 13 `kb_*` tools), the codes `E-REPO-FOLDER-INVALID` and `E-REPO-FOLDER-UNSUPPORTED`, and the extra `Repository:` text item on a successful call that used `repo_folder`.
+
 Rationale: additive changes are backward compatible and allow consumers to upgrade in place. Breaking changes require explicit migration notes so all stakeholders see the migration cost upfront.
 
 ## $id URI Base Decision

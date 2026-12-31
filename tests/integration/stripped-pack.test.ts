@@ -150,8 +150,11 @@ describe('pack-stripped mechanics on a fixture package (apra-fleet-kc3e.4 part A
     sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'stripped-pack-fixture-'));
     const src = path.join(sandbox, 'src-pkg');
     const outDir = path.join(sandbox, 'out');
-    const tmp = path.join(sandbox, 'tmp');
-    fs.mkdirSync(tmp);
+    // The script stages in os.tmpdir(): point it at a dir of this test, so a
+    // leftover is detectable. A subdir of the run's temp dir that is never
+    // removed here: npm and tar can start Git Bash tools, which must never get
+    // a temp dir that is deleted while they may run (scripts/test-sandbox.mjs).
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stripped-pack-tmp-'));
     fs.mkdirSync(path.join(src, 'dist'), { recursive: true });
     fs.mkdirSync(path.join(src, 'packages', 'apra-fleet-client', 'src'), { recursive: true });
 
@@ -171,7 +174,6 @@ describe('pack-stripped mechanics on a fixture package (apra-fleet-kc3e.4 part A
     fs.writeFileSync(path.join(src, 'packages', 'apra-fleet-client', 'src', 'client.js'), exemptText);
     const before = snapshot(src);
 
-    // Point the script's temp staging at the sandbox so a leftover is detectable.
     process.env.TMPDIR = tmp;
     process.env.TEMP = tmp;
     process.env.TMP = tmp;

@@ -7,7 +7,7 @@ import { runInstall, _setSeaOverride, _setManifestOverride } from '../src/cli/in
 import { writeInstallConfig, INSTALL_CONFIG_PATH } from '../src/cli/config.js';
 
 // apra-fleet-7pm.5 -- install.ts additive workflow-install step
-// (~/.apra-fleet/node_modules, /schemas, /workflows/{fleet-sprint,hello-world}),
+// (~/.apra-fleet/node_modules, /schemas, /workflows/{fleet-sprint,hello-world,apra-pr-reviewer}),
 // the --workflows <all|none> flag, and install-config workflowsMode persistence.
 // See docs/workflow-subsystem-plan.md Section 6 / Section 2.1.
 
@@ -43,6 +43,8 @@ const NEW_MANIFEST = {
     'fleet-sprint/main.mjs': 'fleet-sprint/main.mjs',
     'hello-world/workflow.json': 'hello-world/workflow.json',
     'hello-world/main.mjs': 'hello-world/main.mjs',
+    'apra-pr-reviewer/workflow.json': 'apra-pr-reviewer/workflow.json',
+    'apra-pr-reviewer/main.mjs': 'apra-pr-reviewer/main.mjs',
   },
 };
 
@@ -218,6 +220,7 @@ describe('runInstall workflow-runtime extraction (new manifest)', () => {
     const helloWorldDest = path.join(WORKFLOWS_DIR, 'hello-world');
     expect(renameCalls.some(c => c[1] === fleetSprintDest)).toBe(true);
     expect(renameCalls.some(c => c[1] === helloWorldDest)).toBe(true);
+    expect(renameCalls.some(c => c[1] === path.join(WORKFLOWS_DIR, 'apra-pr-reviewer'))).toBe(true);
 
     // clearDirSync/rmSync must never target the workflows/ root itself.
     const rmCalls = vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString());
@@ -230,7 +233,7 @@ describe('runInstall workflow-runtime extraction (new manifest)', () => {
     const installedCall = writeCalls.find(c => c[0] === path.join(WORKFLOWS_DIR, '.installed.json'));
     expect(installedCall).toBeDefined();
     const data = JSON.parse(installedCall![1] as string);
-    expect(data.builtin.sort()).toEqual(['fleet-sprint', 'hello-world']);
+    expect(data.builtin.sort()).toEqual(['apra-pr-reviewer', 'fleet-sprint', 'hello-world']);
     expect(typeof data.version).toBe('string');
   });
 });
@@ -306,7 +309,7 @@ describe('runInstall EBUSY handling on a locked built-in workflow directory', ()
     expect(renameCalls.some(c => c[1] === helloWorldDest)).toBe(true);
 
     warnSpy.mockRestore();
-  }, 10000);
+  });
 });
 
 // apra-fleet-eft.19.2 -- regression coverage for apra-fleet-eft.19 (dev-mode
@@ -798,5 +801,75 @@ describe('package.json "files" ships every module the supervisor (bin/serve.mjs)
     expect(reached.some((rel) => rel.startsWith('packages/apra-fleet-se/src/supervisor/'))).toBe(true);
     const missing = reached.filter((rel) => !shipped(rel));
     expect(missing, `not covered by package.json "files": ${missing.join(', ')}`).toEqual([]);
+  });
+});
+
+// fleet-gateway: the package is extracted to ~/.apra-fleet/gateway (its own directory, not under
+// workflows/) together with the workflow runtime, and the fleet-gateway-setup skill is installed for
+// every provider like fleet-supervisor. Older manifests without the sections still install.
+describe('runInstall fleet-gateway package and setup skill', () => {
+  const GATEWAY_DIR = path.join(mockHome, '.apra-fleet', 'gateway');
+  const GATEWAY_MANIFEST = {
+    ...NEW_MANIFEST,
+    gatewayPackage: {
+      'package.json': 'packages/apra-fleet-gateway/package.json',
+      'bin/fleet-gateway.mjs': 'packages/apra-fleet-gateway/bin/fleet-gateway.mjs',
+    },
+    fleetGatewaySetupSkill: {
+      'SKILL.md': 'packages/apra-fleet-gateway/skills/fleet-gateway-setup/SKILL.md',
+    },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(os.homedir).mockReturnValue(mockHome);
+    makeFsMock();
+    _setSeaOverride(false);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    _setSeaOverride(null);
+    _setManifestOverride(null);
+  });
+
+  it('extracts the gateway to ~/.apra-fleet/gateway (extract-to-temp-then-rename), not under workflows/', async () => {
+    _setManifestOverride(GATEWAY_MANIFEST as any);
+    await runInstall(['--skill', 'none']);
+    const renameCalls = vi.mocked(fs.renameSync).mock.calls;
+    const gw = renameCalls.find(c => c[1] === GATEWAY_DIR);
+    expect(gw).toBeDefined();
+    expect((gw![0] as string).startsWith(`${GATEWAY_DIR}.tmp-`)).toBe(true);
+    expect(renameCalls.some(c => String(c[1]).startsWith(path.join(WORKFLOWS_DIR, 'gateway')))).toBe(false);
+    const writes = vi.mocked(fs.writeFileSync).mock.calls.map(c => c[0].toString());
+    expect(writes.some(p => p.startsWith(`${GATEWAY_DIR}.tmp-`) && p.endsWith(path.join('bin', 'fleet-gateway.mjs')))).toBe(true);
+    // The gateway home (operator settings and keys) is never touched by an install.
+    const touched = [...writes, ...vi.mocked(fs.rmSync).mock.calls.map(c => c[0].toString())];
+    expect(touched.some(p => p.startsWith(path.join(mockHome, '.apra-fleet', 'gateway-home')))).toBe(false);
+  });
+
+  it('installs the fleet-gateway-setup skill into <configDir>/skills for the provider', async () => {
+    _setManifestOverride(GATEWAY_MANIFEST as any);
+    await runInstall([]);
+    const writes = vi.mocked(fs.writeFileSync).mock.calls.map(c => c[0].toString());
+    expect(writes).toContain(path.join(mockHome, '.claude', 'skills', 'fleet-gateway-setup', 'SKILL.md'));
+  });
+
+  it('--workflows none installs no gateway package', async () => {
+    _setManifestOverride(GATEWAY_MANIFEST as any);
+    await runInstall(['--skill', 'none', '--workflows', 'none']);
+    expect(vi.mocked(fs.renameSync).mock.calls.some(c => c[1] === GATEWAY_DIR)).toBe(false);
+  });
+
+  it('an older manifest without the gateway sections still installs, with a warning', async () => {
+    _setManifestOverride(NEW_MANIFEST as any);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await runInstall([]);
+    expect(vi.mocked(fs.renameSync).mock.calls.some(c => c[1] === GATEWAY_DIR)).toBe(false);
+    const warnings = warn.mock.calls.map(c => c.join(' ')).join('\n');
+    expect(warnings).toContain('no fleet-gateway assets');
+    expect(warnings).toContain('fleet-gateway-setup skill not in this build');
   });
 });
