@@ -8,7 +8,9 @@
 //   * is re-dispatched once more on the next round with CHANGED input -- an
 //     escalated tier and a prompt naming the timeout;
 //   * a second timeout on the same bead sets it aside with the typed reason
-//     'repeated-timeout', and no further doer dispatch happens for it;
+//     'repeated-timeout', and no further doer dispatch happens for it --
+//     unless that timed-out dispatch pushed a commit: work that moves the
+//     branch is progress and is never set aside;
 //   * the timed-out dispatch's reported usage reaches the run's activity
 //     record (what the supervisor's cost/tokens totals sum);
 //   * control: a non-timeout dispatch failure keeps its in-round retry.
@@ -48,8 +50,9 @@ test('(a) a timed-out doer is not retried in its round; its new tip is reviewed;
             doerHandler: async ({ opts }) => {
                 doerCalls.push({ model: opts.model, prompt: opts.prompt });
                 events.push('doer');
-                // The doer pushed one commit before it ran out of time.
-                MOCK_BRANCH_TIPS.set(opts.member_name || '(none)', doerCalls.length === 1 ? tipA : tipB);
+                // The first doer pushed one commit before it ran out of time;
+                // the second pushed nothing.
+                MOCK_BRANCH_TIPS.set(opts.member_name || '(none)', tipA);
                 return timeoutFailure(doerCalls.length === 1 ? TIMED_OUT_USAGE : null);
             },
             reviewerHandler: async () => { events.push('review'); return approve(); },
@@ -79,6 +82,28 @@ test('(a) a timed-out doer is not retried in its round; its new tip is reviewed;
         const timedOut = activityEnds.filter((m) => m.type === 'agent' && m.success === false && m.usage);
         assert.ok(timedOut.length >= 1, `a failed activity carries its usage: ${JSON.stringify(activityEnds.map((m) => [m.type, m.success, !!m.usage]))}`);
         assert.equal(timedOut[0].usage.total_tokens, 1500);
+    });
+});
+
+test('(d) a timed-out doer that pushes a commit every time is never set aside', async () => {
+    await withScenarioMarkers('doer max_total_time progress', async () => {
+        const doerCalls = [];
+        const run = await runDevelopLoopScenario('doer-timeout-progress', {
+            members: ['local'],
+            taskSpecs: [{ title: 'Task: times out with progress', priority: 'P1' }],
+            maxCycles: 2,
+            doerHandler: async ({ opts }) => {
+                doerCalls.push({ prompt: opts.prompt });
+                // Every attempt pushes a new commit before it runs out of time.
+                MOCK_BRANCH_TIPS.set(opts.member_name || '(none)', String(doerCalls.length).padStart(40, 'c'));
+                return timeoutFailure(null);
+            },
+            reviewerHandler: async () => approve(),
+        });
+        MOCK_BRANCH_TIPS.clear();
+        assert.ok(doerCalls.length >= 2, `the bead is dispatched again: ${doerCalls.length}`);
+        assert.ok(!run.logs.some((l) => l.includes('Doer repeated-timeout set-aside')), 'a timeout that moved the branch never sets the bead aside');
+        assert.ok(/RETRY AFTER A TIMEOUT/.test(doerCalls[1].prompt), 'the redo still names the timeout');
     });
 });
 

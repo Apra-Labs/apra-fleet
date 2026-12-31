@@ -644,10 +644,13 @@ export async function runDevelopPhase({
     // counted: the first timeout queues a one-tier escalation after the round
     // and a note naming the timeout for the bead's next prompt; the second
     // sets the bead aside for the run with REPEATED_TIMEOUT_KIND.
-    const recordDoerTimeout = ({ unclosedIds, doerMember, streakIds, elapsedS, salvageRef }) => {
+    // A timeout whose dispatch moved the sprint branch tip (its commits are
+    // on the branch) made progress: it is treated like a first timeout every
+    // time and never sets the bead aside; the stall detector still bounds it.
+    const recordDoerTimeout = ({ unclosedIds, doerMember, streakIds, elapsedS, salvageRef, tipMoved = false }) => {
         for (const id of unclosedIds) {
             const prior = doerTimeouts.get(id);
-            const count = (prior ? prior.count : 0) + 1;
+            const count = tipMoved ? 1 : (prior ? prior.count : 0) + 1;
             const facts = `timed out (max_total_time) after ${elapsedS}s on member '${doerMember}' in cycle ${cycle} round ${devRounds}` +
                 (salvageRef ? `; its unpublished work is saved on local ref '${salvageRef}'` : '');
             if (count >= 2) {
@@ -1345,6 +1348,7 @@ export async function runDevelopPhase({
                     unclosedIds, doerMember, streakIds: actualBeadIds,
                     elapsedS: Math.round((Date.now() - dispatchStartedMs) / 1000),
                     salvageRef: dispatchError.details.salvageRef || null,
+                    tipMoved: Boolean(tipFacts.tipMoved),
                 });
             }
             if (permissionScopeBlocked) {
