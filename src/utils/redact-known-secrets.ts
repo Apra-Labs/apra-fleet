@@ -38,6 +38,8 @@ function forms(secret: string, usernames: string[]): string[] {
   const add = (v: string | undefined) => { if (v && v.length >= MIN_SECRET_LENGTH) out.add(v); };
   add(secret);
   add(encodeURIComponent(secret));
+  // A JSON string: a line break or a quote in the value is escaped there.
+  add(JSON.stringify(secret).slice(1, -1));
   // POSIX single quotes (escapeShellArg: httpGetStatusWithBearer, git-bash helper).
   add(escapeShellArgInner(secret));
   // The same twice: a line of the helper script (linux/macos gitCredentialHelperWrite).
@@ -245,13 +247,15 @@ function prepareSecret(secret: string): PreparedSecret | null {
   const heads = new Uint8Array(65536);
   for (const f of spellings) {
     if (f.length < PIECES_MIN_SECRET) continue;
-    for (const n of [PIECE, WORD_PIECE]) {
-      for (let i = 0; i + n <= f.length; i++) {
-        const piece = f.slice(i, i + n);
-        if (!worthMasking(piece) || (n === PIECE && plain(piece))) continue;
-        pieces.add(piece);
-        heads[pairKey(piece.charCodeAt(0), piece.charCodeAt(1))] = 1;
+    for (let i = 0; i + PIECE <= f.length; i++) {
+      let piece = f.slice(i, i + PIECE);
+      if (plain(piece) || !worthMasking(piece)) {
+        // Only here is the longer piece ever looked up.
+        piece = f.slice(i, i + WORD_PIECE);
+        if (piece.length < WORD_PIECE || !worthMasking(piece)) continue;
       }
+      pieces.add(piece);
+      heads[pairKey(piece.charCodeAt(0), piece.charCodeAt(1))] = 1;
     }
   }
   return {

@@ -189,7 +189,17 @@ export function resolveLaunchSettings(
 ): { settings: LaunchSettings; conflicts: string[] } {
   const user = parseSettings(probe.user);
   const account = parseSettings(probe.account ?? { state: 'absent' });
-  const member = (name: string) => valueOf(user.env, name, windows) ?? valueOf(account.env, name, windows) ?? valueOf(storedEnv, name, windows) ?? probe.env[name] ?? '';
+  const sources: Array<(name: string) => string | undefined> = [
+    ...[user.env, account.env, storedEnv].map((env) => (name: string) => valueOf(env, name, windows)), (name) => probe.env[name],
+  ];
+  // The first source that has one of the names decides.
+  const member = (...names: string[]) => {
+    for (const from of sources) {
+      const values = names.map(from).filter((v) => v !== undefined);
+      if (values.length > 0) return values.find((v) => v !== '') ?? '';
+    }
+    return '';
+  };
   const settings: LaunchSettings = { env: {}, apiKeyHelper: user.apiKeyHelper };
   for (const [name, neutral] of Object.entries(GUARDED_ENV)) {
     const value = member(name) || neutral;
@@ -203,7 +213,7 @@ export function resolveLaunchSettings(
     for (const name of AWS_ENV) if (member(name)) settings.env[name] = member(name);
   }
   // One spelling the member set stands for both.
-  for (const name of PROXY_ENV) settings.env[name] = member(name) || member(name === name.toUpperCase() ? name.toLowerCase() : name.toUpperCase());
+  for (const name of PROXY_ENV) settings.env[name] = member(name, name === name.toUpperCase() ? name.toLowerCase() : name.toUpperCase());
 
   const conflicts = new Set<string>();
   probe.project.forEach((file, i) => {

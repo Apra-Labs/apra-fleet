@@ -241,7 +241,7 @@ const posixBash = process.platform === 'win32' ? gitBash : '/bin/bash';
 const WRAPPER_FORMS = [escapeShellArgInner(FAKE), FAKE.replace(/'/g, "''"), FAKE].sort((a, b) => b.length - a.length);
 
 function runWindowsWrapper(taskId: string, command: string, commandShell: 'bash' | 'powershell', bashExe?: string) {
-  const script = generateTaskWrapperWindows({ taskId, command, maxRetries: 0, activityIntervalSec: 300, redactForms: WRAPPER_FORMS, commandShell });
+  const script = generateTaskWrapperWindows({ taskId, command, maxRetries: 0, activityIntervalSec: 1, redactForms: WRAPPER_FORMS, commandShell });
   const scriptPath = path.join(tmpRoot, `${taskId}.ps1`);
   fs.writeFileSync(scriptPath, script);
   const taskDir = path.join(tmpRoot, taskId);
@@ -302,7 +302,7 @@ describe.runIf(!!posixBash)('live: POSIX wrapper', () => {
       taskId,
       command: `echo 'v=${escapeShellArgInner(FAKE)}'; echo '${escapeShellArgInner(FAKE)}' )`,
       maxRetries: 0,
-      activityIntervalSec: 300,
+      activityIntervalSec: 1,
       redactForms: WRAPPER_FORMS,
     });
     const scriptPath = path.join(tmpRoot, `${taskId}.sh`);

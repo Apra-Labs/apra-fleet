@@ -29,6 +29,29 @@ export function decryptAuthEnvVars(agent: Agent): Record<string, string> {
   return out;
 }
 
+/** Stored names and values that are no secret: a folder, a profile, hosts, a
+ *  region, a model, an address without a user, a path or a query. Masking them
+ *  would only make ordinary output unreadable. The names are listed whole: any
+ *  other name may hold a key. */
+const PLAIN_NAME = /^(?:(?:CLAUDE|ANTHROPIC)_CONFIG_DIR|(?:ANTHROPIC|AWS)_PROFILE|NODE_EXTRA_CA_CERTS|(?:NPM_CONFIG_)?NO_PROXY|AWS_(?:DEFAULT_)?REGION|CLOUD_ML_REGION|ANTHROPIC_(?:SMALL_FAST_|DEFAULT_(?:FABLE|OPUS|SONNET|HAIKU)_)?MODEL)$/i;
+const PLAIN_PROXY_HOST = /^(?:[\w.-]+|\[[0-9a-f:.]+\]):\d+\/?$/i;
+const PLAIN_ADDRESS = /^[a-z][a-z0-9+.-]*:\/\/(?:[\w.-]+|\[[0-9a-f:.]+\])(?::\d+)?\/?$/i;
+const STORED_SECRET_MIN = 8;
+
+/** The stored auth env values to mask in what a member returns: any program it
+ *  runs has them in its environment. A value that cannot be decrypted never
+ *  reached the member. */
+export function storedEnvSecrets(agent: Agent): string[] {
+  const out = new Set<string>();
+  for (const [name, encrypted] of Object.entries(agent.encryptedEnvVars ?? {})) {
+    let value: string;
+    try { value = decryptPassword(encrypted); } catch { continue; }
+    const plain = PLAIN_NAME.test(name) || PLAIN_ADDRESS.test(value) || (/PROXY$/i.test(name) && PLAIN_PROXY_HOST.test(value));
+    if (value.length >= STORED_SECRET_MIN && !plain) out.add(value);
+  }
+  return [...out];
+}
+
 /**
  * File content for the member's shell.
  *  - POSIX: `export NAME='value'` lines (single-quoted: fully literal, safe for

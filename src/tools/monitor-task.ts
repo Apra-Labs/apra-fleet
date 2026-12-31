@@ -8,6 +8,7 @@ import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { awsProvider } from '../services/cloud/aws.js';
 import { getTaskCredentials, getTaskSecretChanges, type TaskSecretChange } from '../services/credential-store.js';
 import { parseGpuUtilization } from '../utils/gpu-parser.js';
+import { storedEnvSecrets } from '../utils/auth-env.js';
 import { mayRepeatCommand, redactSecretValues } from '../utils/redact-known-secrets.js';
 import type { Agent } from '../types.js';
 
@@ -222,7 +223,7 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
   // escaped/encoded form again, for logs written before that. Pieces of a
   // value too, unless the task succeeded without a PowerShell error.
   const pieces = mayRepeatCommand({ code: statusData.status === 'completed' ? 0 : 1, stdout: rawLogTail });
-  const logTail = redactSecretValues(rawLogTail, getTaskCredentials(input.task_id).map((c) => c.plaintext), '[REDACTED]', pieces);
+  const logTail = redactSecretValues(rawLogTail, [...getTaskCredentials(input.task_id).map((c) => c.plaintext), ...storedEnvSecrets(agent)], '[REDACTED]', pieces);
 
   // Secrets bound at launch whose current value differs (read side-effect
   // free: no expired-entry deletion, no member-scope check).

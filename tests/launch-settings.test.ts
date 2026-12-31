@@ -153,6 +153,11 @@ describe('resolveLaunchSettings', () => {
 
     it('of the member itself are kept, under both spellings, and a project may repeat them', () => {
       const project = [read({ env: { https_proxy: 'http://corp:8080' } }), absent, absent, absent];
+      // A stored spelling wins over the other one in the member's environment.
+      for (const [stored, own] of [['HTTPS_PROXY', 'https_proxy'], ['https_proxy', 'HTTPS_PROXY']]) {
+        expect(resolveLaunchSettings(probe({ env: { [own]: 'http://own' } }), { [stored]: 'http://stored' }, false).settings.env)
+          .toMatchObject({ HTTPS_PROXY: 'http://stored', https_proxy: 'http://stored' });
+      }
       const { settings, conflicts } = resolveLaunchSettings(probe({ env: { https_proxy: 'http://corp:8080', NO_PROXY: 'localhost' }, project }), http, false);
       expect(settings.env).toMatchObject({ https_proxy: 'http://corp:8080', HTTPS_PROXY: 'http://corp:8080', no_proxy: 'localhost', NO_PROXY: 'localhost', HTTP_PROXY: '' });
       expect(conflicts).toEqual([]);
