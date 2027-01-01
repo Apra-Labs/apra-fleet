@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Secrets fitness suite: user journeys for apra-fleet's secrets features,
 // run against a SANDBOXED fleet server (scripts/sandbox-deploy.mjs with
-// --isolate-home: own data dir, port, HOME/USERPROFILE/APPDATA/LOCALAPPDATA/
+// --isolate-home: own data dir, port, HOME/USERPROFILE/APPDATA/LOCALAPPDATA
 // and auth pipe), driven only through the server's `secret` CLI and its
 // MCP tools over HTTP. See README.md for the journeys and how to run it.
 //
