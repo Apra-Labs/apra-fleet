@@ -558,6 +558,29 @@
       }
     },
     {
+      "id": "8d84b51c-f399-4fe4-8031-db0bc5de666b",
+      "type": "learning",
+      "title": "Tests with a hand-built McpServer wrapper must unwrap object tool results",
+      "summary": "Some tests register a tool on their own McpServer as content [{type:'text', text: await toolFn()}]. When the tool returns an object such as toolRefusal {text,isError} instead of a string, the SDK rejects the call with MCP error -32602 (text expected string).",
+      "symbols": [
+        "toolRefusal",
+        "credentialStoreSet",
+        "wrapTool"
+      ],
+      "source_files": [
+        "tests/credential-confirm-policy-removed.test.ts",
+        "src/tools/credential-store-set.ts",
+        "src/services/tool-registry.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T07:58:02.938Z",
+      "source_file_hashes": {
+        "src/services/tool-registry.ts": "26ec6786e37d3fb1a302ef7dfe4965bed3da61e8",
+        "src/tools/credential-store-set.ts": "a71e0ad852aaec2f2b17b7bb80c14497b1709e2d",
+        "tests/credential-confirm-policy-removed.test.ts": "43c5edb8d896680a3600709ebf0c1387bfea2d07"
+      }
+    },
+    {
       "id": "8fdf21fa-e64c-43d2-a22a-edfd21bd6791",
       "type": "knowledge",
       "title": "Git credential helper on a member: get path and command from gitCredentialHelperRead, never by hand",
