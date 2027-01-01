@@ -18,6 +18,8 @@ import { getVcsCredentials } from '../src/services/vcs-credential-record.js';
 import { scheduleCredentialCleanup, cancelCredentialCleanup } from '../src/services/credential-cleanup.js';
 import { provisionVcsAuth } from '../src/tools/provision-vcs-auth.js';
 import { revokeVcsAuth } from '../src/tools/revoke-vcs-auth.js';
+import { vcsCredentialExec } from '../src/tools/vcs-credential-exec.js';
+import { getOsCommands } from '../src/os/index.js';
 import { removeMember } from '../src/tools/remove-member.js';
 import { memberDetail } from '../src/tools/member-detail.js';
 import { monitorTask } from '../src/tools/monitor-task.js';
@@ -207,6 +209,32 @@ describe('an expired live sign-in', () => {
     h.prints(NEW, HOUR);
     expect(await renewLiveVcsSignIns(getAgent(member.id)!)).toEqual([]);
     expect(writes()).toEqual([NEW]);
+  });
+
+  it('vcs_credential_exec by URL renews it first, runs with the new token and reports the new expiry', async () => {
+    const { h, member } = await signIn('viaexec');
+    const map = getVcsCredentials(getAgent(member.id)!);
+    const past = new Date(Date.now() - 1000).toISOString();
+    updateAgent(member.id, { vcsCredentials: { lbl: { ...map.lbl, expiresAt: past, liveSecret: { ...map.lbl.liveSecret!, refreshAt: past, digest: undefined } } } });
+    resetLiveTokenCache();
+    const expires = h.prints(NEW, HOUR);
+    const read = getOsCommands('linux').gitCredentialHelperRead('lbl', member.id).command;
+    const base = makeConfigAwareExec();
+    let onMember: string | undefined; // the expired file is gone
+    const ran: string[] = [];
+    mockExecCommand.mockImplementation(async (cmd: string) => {
+      const t = tokenInSignInWrite(cmd);
+      if (t !== undefined) onMember = t;
+      if (cmd === read) return onMember ? { stdout: `username=x-access-token\npassword=${onMember}\n`, stderr: '', code: 0 } : { stdout: '', stderr: 'no such file', code: 1 };
+      if (cmd.includes('echo use')) ran.push(cmd);
+      return base(cmd);
+    });
+    const r = await vcsCredentialExec({ member_id: member.id, url: 'https://github.com/acme/widgets', command: 'echo use {{vcs_token}}' } as never);
+    expect(r.structuredContent.ok, r.text).toBe(true);
+    expect(ran).toHaveLength(1);
+    expect(ran[0]).toContain(NEW);
+    expect(r.structuredContent.credentialExpiresAt).toBe(expires);
+    expect(r.text).not.toContain('EXPIRED');
   });
 
   it('pat_expires_at does not replace the expiry the helper gives', async () => {

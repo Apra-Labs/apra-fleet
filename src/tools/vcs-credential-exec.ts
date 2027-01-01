@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { getAgent } from '../services/registry.js';
 import { renewLiveVcsSignIns } from '../services/live-vcs-renewal.js';
 import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
@@ -339,7 +340,7 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
     credentialResolvedBy: resolvedBy,
     credentialFix: fix,
   };
-  const credentialText = described ? describeVcsCredential(described) : `label '${label ?? '(unlabelled)'}' (no record)`;
+  let credentialText = described ? describeVcsCredential(described) : `label '${label ?? '(unlabelled)'}' (no record)`;
   const forUrl = requestedUrl ? ` chosen for ${requestedUrl}` : '';
   const fixText = fix ? ` Fix: ${fix}` : ' Re-run provision_vcs_auth.';
 
@@ -389,6 +390,13 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
   // A sign-in whose token came from a live secret is written again first when it is due.
   // A failed renewal never stops the command: its warning line rides on every result below.
   const renewWarnings = await renewLiveVcsSignIns(agent);
+  const renewed = described && listVcsCredentials(getAgent(agent.id) ?? agent).find(e => e.label === label && e.liveSecret);
+  if (described && renewed) {
+    // The result names the expiry of the token that is used, not of the one it replaced.
+    described = { ...described, expiresAt: renewed.expiresAt ?? null };
+    who.credentialExpiresAt = described.expiresAt;
+    credentialText = describeVcsCredential(described);
+  }
   const done = (
     text: string,
     fields: Partial<VcsCredentialExecFields> & { reason: VcsCredentialExecReason },
