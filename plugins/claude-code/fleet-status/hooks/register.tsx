@@ -2,6 +2,9 @@
 //
 // - A status line entry, kept fresh: busy and stalled members by name, the
 //   rest counted ("<busy> alice 02:14  <idle> 3  <offline> 1").
+//   In the desktop app the same text is a button that opens the pane: a status
+//   line entry is plain text and takes no press, so it is drawn in the footer's
+//   mode labels (SessionMode) there instead.
 // - /fleet-status opens a pane listing every member by category, each with
 //   a Remove control (remove_member after a confirm press; never forced, so
 //   the server still refuses a busy or held member).
@@ -399,8 +402,7 @@ function refreshSecrets($: EngineInterface): Promise<void> {
     }
     await update($, secrets, () => fresh)
     // A delete or apply changes the expiring count: keep the status line in step.
-    const v = await read($, view)
-    if (v.fetchedAt) $.ui.status(withSecrets(statusLine(v), fresh))
+    await showStatus($)
   })().finally(() => {
     secretsInFlight = undefined
   })
@@ -603,6 +605,21 @@ async function setLayout($: EngineInterface, patch: Partial<PaneLayout>): Promis
   await openPane($).catch(() => undefined)
 }
 
+/** True once the desktop app asked for the footer button: an app too old to ask keeps the text entry. */
+let buttonDrawn = false
+
+/**
+ * Pin the status line entry, or clear it where the footer button says the same:
+ * only when every attached surface is the desktop app and it draws the button.
+ */
+async function showStatus($: EngineInterface): Promise<void> {
+  const v = await read($, view)
+  if (!v.fetchedAt) return
+  const surfaces = buttonDrawn ? await $.session.surfaces() : []
+  const onButton = surfaces.length > 0 && surfaces.every(s => s === 'desktop')
+  $.ui.status(onButton ? undefined : withSecrets(statusLine(v), await read($, secrets)))
+}
+
 let inFlight: Promise<void> | undefined
 let startedAt = Date.now()
 let poll: { cancel: () => void } | undefined
@@ -626,7 +643,7 @@ function refresh($: EngineInterface): Promise<void> {
     }
     await update($, view, () => fresh)
     await refreshSecrets($)
-    $.ui.status(withSecrets(statusLine(fresh), await read($, secrets)))
+    await showStatus($)
     // Bounded by STARTUP_MS: after it a failure is no longer CONNECTING and
     // reads settle to the 30s poll.
     if (fresh.error === CONNECTING) $.clock.after(RETRY_MS, () => void refresh($))
@@ -656,6 +673,27 @@ export const register: Register = on => {
     await openPane($)
     return { text: summaryText(await read($, view)) }
   })
+
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    if (e.surface !== 'desktop') return next(e)
+    const label = withSecrets(statusLine(await read($, view)), await read($, secrets))
+    if (!label) return next(e)
+    if (!buttonDrawn) {
+      buttonDrawn = true
+      void showStatus($).catch(() => undefined)
+    }
+    const { Box, Button } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="row" gap={2}>
+        {await next(e)}
+        <Button key="open-fleet" label={`fleet ${label}`} plain dimColor onPress={async () => {
+          // Open on what is known, then freshen it: a slow server must not delay the press.
+          await openPane($)
+          void refresh($)
+        }} />
+      </Box>
+    )
+  }).catch(($, e, next) => next(e))
 
   // Any other apra-fleet tool call may change a member's state: re-read
   // shortly after it starts (execute_prompt marks the member busy at

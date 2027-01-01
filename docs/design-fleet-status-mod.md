@@ -30,6 +30,11 @@ Once the mod is installed, apra-fleet stops writing Claude Code's
    `server too old: update apra-fleet` (connected, but no fleet_snapshot).
    On an error the pane keeps the last known list under the error line.
 
+   In the desktop app the same text is a button that opens the pane, drawn in
+   the footer's mode labels: a status line entry takes no press. The text entry
+   stays wherever a terminal is attached too, or the app never asks for the
+   button.
+
 2. **`/fleet-status`** opens a pane (docked beside the transcript in a wide
    fullscreen terminal, inline above the prompt otherwise) and prints a
    one-line summary (`6 members: 3 busy, 2 idle, 1 offline`). The pane:
