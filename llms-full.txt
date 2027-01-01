@@ -133,6 +133,8 @@ and how to switch that off (`--no-path`).
 
 The default install includes fleet-se (fleet-sprint, supervisor, bd), which requires a system Node.js 22.16+ and npm on PATH; the installer fails up front if they are missing. Use `apra-fleet install --workflows none` to install the core only.
 
+To start the fleet-sprint supervisor for a project at every login/boot, add `--supervisor-autostart --beads-dir <project dir>` (optionally `--supervisor-port <n>`, default 8787): `apra-fleet install --supervisor-autostart --beads-dir /path/to/project`. It registers one launchd, systemd `--user` or Task Scheduler entry per project, starts it, and confirms that this supervisor answers `/api/health`. It needs Node.js 22.16+ and `bd`, whose paths it records. On a machine where this version is already installed it only registers: nothing is reinstalled or stopped; it is off unless you pass the flag. `apra-fleet status` lists each registered supervisor with its port and health. Remove one with `apra-fleet uninstall --supervisor-autostart --beads-dir <project dir>` (a running supervisor keeps running; stop it with `POST /api/shutdown`); a full `apra-fleet uninstall` stops and removes them all. See the [fleet-supervisor skill](packages/apra-fleet-se/fleet-sprint/skills/fleet-supervisor/SKILL.md#auto-start-on-loginboot).
+
 For Claude Code, `install` also adds the **fleet-status mod** -- a Claude Code
 plugin that shows every member's state in the status line and opens a
 `/fleet-status` pane where you can also remove a member and list, add,
@@ -560,6 +562,7 @@ third-party verticals.
 | The PM skill (doer-reviewer sprints, `/pm` commands) | [docs/pm-skill-overview.md](docs/pm-skill-overview.md) |
 | FAQ | [docs/FAQ.md](docs/FAQ.md) |
 | Troubleshooting | [docs/troubleshooting.md](docs/troubleshooting.md) |
+| Supervisor auto-start at login/boot (per-project launchd/systemd/Task Scheduler service, `apra-fleet supervisor`) | [docs/supervisor-autostart.md](docs/supervisor-autostart.md) |
 | Supervisor/viewer request guard | [docs/supervisor-request-guard.md](docs/supervisor-request-guard.md) |
 | Keeping Fleet updated (`apra-fleet update`) | [docs/features/update.md](docs/features/update.md) |
 | Live member activity (`apra-fleet watch`, `logging.previewChars`) | [docs/features/watch.md](docs/features/watch.md) |

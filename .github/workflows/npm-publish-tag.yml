@@ -65,7 +65,16 @@ jobs:
       - name: Require a green regression run on the tag commit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/ci/check-release-regression.mjs "$GITHUB_REPOSITORY" "$(git rev-parse HEAD)"
+        # The script comes from this workflow's own commit: a tag can be older
+        # than the script, or carry an older copy of it.
+        run: |
+          set -euo pipefail
+          git fetch --depth 1 origin "$GITHUB_WORKFLOW_SHA"
+          mkdir -p "$RUNNER_TEMP/gate"
+          for f in check-release-regression.mjs gh-api.mjs; do
+            git show "$GITHUB_WORKFLOW_SHA:scripts/ci/$f" > "$RUNNER_TEMP/gate/$f"
+          done
+          node "$RUNNER_TEMP/gate/check-release-regression.mjs" "$GITHUB_REPOSITORY" "$(git rev-parse HEAD)"
 
       - name: Setup Node.js 22.x
         uses: actions/setup-node@v4

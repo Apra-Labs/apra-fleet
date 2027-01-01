@@ -514,7 +514,7 @@ jobs:
 
   # Stable releases only: the latest regression.yml run on the release commit
   # must be green (scripts/ci/check-release-regression.mjs). Prereleases
-  # (* tags), main and pull requests are not gated.
+  # (tags with an underscore), main and pull requests are not gated.
   release-regression-gate:
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '_')
     runs-on: ubuntu-latest

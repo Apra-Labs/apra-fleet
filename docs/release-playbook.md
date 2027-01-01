@@ -75,9 +75,11 @@ green (`scripts/ci/check-release-regression.mjs`, job `release-regression-gate`
 in `ci.yml`; `npm-publish-tag.yml` runs the same check). Dispatch it before
 tagging (`gh workflow run regression.yml --ref main`) and check that the run's
 headSha is the release commit (`gh run list --workflow=regression.yml --limit 1
---json headSha,conclusion`). A missing, running or red run refuses the release;
-fix or re-run it on that commit, then re-run the release. Prerelease (`*`) tags
-are not gated.
+--json headSha,conclusion`). The newest run
+on the commit counts: a missing, running or red one refuses the release, also when
+an earlier run was green (a nightly can land on the same commit after yours). Fix
+or re-run it on that commit, then re-run the release. Prerelease tags (with an
+underscore, `vX.Y.Z_<sha>`) are not gated.
 
 Releases are tag-triggered. Pushing a `v*` tag kicks off the `release` job
 in `.github/workflows/ci.yml`, which builds the binaries and creates the

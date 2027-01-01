@@ -102,6 +102,15 @@ describe('release regression gate workflow shape', () => {
     const check = t.indexOf('check-release-regression.mjs');
     expect(check).toBeGreaterThan(0);
     expect(check).toBeLessThan(t.indexOf('Publish to npm'));
+    // Both files of the script come from the workflow's commit, not from the (maybe older) tag.
+    expect(t).not.toContain('node scripts/ci/check-release-regression.mjs');
+    expect(t).toContain('git show "$GITHUB_WORKFLOW_SHA:scripts/ci/$f" > "$RUNNER_TEMP/gate/$f"');
+    const files = /for f in (.*); do/.exec(t)![1].split(' ');
+    const dir = path.join(process.cwd(), 'scripts', 'ci');
+    for (const f of files) {
+      for (const m of fs.readFileSync(path.join(dir, f), 'utf-8').matchAll(/from '\.\/([^']+)'/g)) expect(files).toContain(m[1]);
+    }
+    expect(files).toContain('check-release-regression.mjs');
     expect(t).toMatch(/actions:\s*read/);
   });
 
