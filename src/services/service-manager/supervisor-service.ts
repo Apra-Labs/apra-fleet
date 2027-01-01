@@ -63,6 +63,8 @@ export type SupervisorAutostartReason =
 
 /** The one error type every refusal and service-manager failure throws. */
 export class SupervisorAutostartError extends Error {
+  /** A changed registration was refused and the previous one put back. */
+  previousRestored?: boolean;
   readonly code = SUPERVISOR_AUTOSTART_ERROR_CODE;
   constructor(readonly reason: SupervisorAutostartReason, message: string) {
     super(`${SUPERVISOR_AUTOSTART_ERROR_CODE}: ${message}`);
@@ -631,14 +633,15 @@ async function registerMacos({ ip, tools, serveScript, projectDir, port, service
   // Unload before the definition is touched (AbandonProcessGroup keeps running sprints
   // alive). bootout returns while the old process still shuts down, and launchd refuses
   // to load the same label again until it is gone.
-  if (launchctlOk(['bootout', service])) {
-    const end = Date.now() + (opts.unloadWaitMs ?? 45_000);
-    while (launchctlOk(['print', service])) {
-      if (Date.now() >= end) {
-        throw new SupervisorAutostartError('register-failed', `the running supervisor did not stop in time, so its registration was not changed; launchd loads it again at the next login. Run the command again to change it now.`);
-      }
-      await new Promise(r => setTimeout(r, 200));
+  // Its result says nothing: it also fails while the process is stopping (36, "Operation
+  // now in progress"). When nothing is loaded, print fails and the wait ends at once.
+  launchctlOk(['bootout', service]);
+  const end = Date.now() + (opts.unloadWaitMs ?? 45_000);
+  while (launchctlOk(['print', service])) {
+    if (Date.now() >= end) {
+      throw new SupervisorAutostartError('register-failed', `the running supervisor did not stop in time, so its registration was not changed; launchd loads it again at the next login. Run the command again to change it now.`);
     }
+    await new Promise(r => setTimeout(r, 200));
   }
   fs.writeFileSync(ip.definitionPath, plist, 'utf8');
   try {
@@ -655,7 +658,10 @@ async function registerMacos({ ip, tools, serveScript, projectDir, port, service
         : '. The previous registration is back in place; launchd loads it at the next login';
     }
     const why = err instanceof SupervisorAutostartError ? err.message : `launchctl bootstrap ${domain} ${ip.definitionPath} failed: ${errText(err)}`;
-    throw err instanceof SupervisorAutostartError && !kept ? err : new SupervisorAutostartError('register-failed', `${why}${kept}`);
+    if (err instanceof SupervisorAutostartError && !kept) throw err;
+    const failure = new SupervisorAutostartError('register-failed', `${why}${kept}`);
+    failure.previousRestored = kept !== '';
+    throw failure;
   }
 }
 

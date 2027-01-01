@@ -260,6 +260,13 @@ describe('installSupervisorAutostart', () => {
     expect(m.register).toHaveBeenCalledWith(PROJECT, { port: 8790, running: true });
   });
 
+  it('a refused change with the previous registration put back is not called "not registered"', async () => {
+    const r = await installSupervisorAutostart(flags, machine({ register: async () => { throw Object.assign(new Error('refused'), { previousRestored: true }); } }).deps);
+    expect(r.ok).toBe(false);
+    expect(r.line).toMatch(/NOT changed for .*the previous registration is back in place/);
+    expect(r.line).not.toMatch(/NOT registered/);
+  });
+
   it('awaits-login: says it loads at next login, starts it now and succeeds when it answers', async () => {
     const m = machine();
     m.register.mockImplementation(async () => okResult({ status: 'awaits-login' }) as any);

@@ -255,7 +255,11 @@ export async function installSupervisorAutostart(
     }
     result = await deps.register(dir, { port: flags.port, ...(before.who === 'ours' ? { running: true } : {}) });
   } catch (err) {
-    return notRegistered((err as Error).message);
+    const failed = notRegistered((err as Error).message);
+    if ((err as { previousRestored?: boolean }).previousRestored) {
+      failed.line = `\n  Supervisor:  NOT changed for ${dir}: the previous registration is back in place (see the error above)`;
+    }
+    return failed;
   }
   const who = `${dir} (instance ${result.instance}, port ${result.port})`;
   if (result.status === 'awaits-login') {

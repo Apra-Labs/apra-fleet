@@ -155,7 +155,7 @@ describe('macOS launchd LaunchAgent', () => {
   const home = '/Users/u';
   const opts = { platform: 'darwin' as const, home, binDir: `${home}/.apra-fleet/bin`, dataDir: `${home}/.apra-fleet/data`, envPath: '/usr/bin:/bin', now: NOW, ...posixTools };
   const project = "/Users/u/My Proj & <x>'s";
-  beforeEach(() => { onExec((_c, args) => { if (args[0] === 'bootout') throw new Error('No such process'); return undefined; }); });
+  beforeEach(() => { onExec((_c, args) => { if (args[0] === 'bootout' || args[0] === 'print') throw new Error('No such process'); return undefined; }); });
 
   it('writes a plist whose ProgramArguments carry the path as one element, escaped, with no respawn', async () => {
     mem.dirs.add(project);
@@ -192,12 +192,12 @@ describe('macOS launchd LaunchAgent', () => {
   });
 
   /** launchd as it behaves: a booted-out label stays known for two more polls, and cannot be loaded until it is gone. */
-  function launchd(refuse: (plist: string) => boolean = () => false) {
+  function launchd(refuse: (plist: string) => boolean = () => false, slow = false) {
     let loaded = false, leaving = 0;
     onExec((cmd, args) => {
       if (cmd !== 'launchctl') return undefined;
       const fail = (m: string, status: number) => { throw Object.assign(new Error(m), { status }); };
-      if (args[0] === 'bootout') { if (!loaded) fail('Boot-out failed: 3: No such process', 3); loaded = false; leaving = 2; }
+      if (args[0] === 'bootout') { if (!loaded) fail('Boot-out failed: 3: No such process', 3); loaded = false; leaving = 2; if (slow) fail('Boot-out failed: 36: Operation now in progress', 36); }
       if (args[0] === 'print') { if (loaded) return 'pid = 42'; if (leaving > 0) { leaving--; return 'state = SIGTERMed'; } fail('Could not find service', 113); }
       if (args[0] === 'bootstrap') { if (loaded || leaving > 0 || refuse(fileText(args[2]))) fail('Bootstrap failed: 5: Input/output error', 5); loaded = true; }
       return undefined;
@@ -205,9 +205,9 @@ describe('macOS launchd LaunchAgent', () => {
     return { isLoaded: () => loaded };
   }
 
-  it('a changed registration is loaded only after launchd has let the old one go', async () => {
+  it.each([[0, false], [36, true]])('a changed registration is loaded only after launchd has let the old one go (bootout exits %i)', async (_code, slow) => {
     mem.dirs.add(project);
-    const l = launchd();
+    const l = launchd(undefined, slow);
     expect((await registerSupervisorService(project, {}, opts)).restarted).toBe(false);
     const r = await registerSupervisorService(project, { port: 8799 }, opts);
     expect(r).toMatchObject({ status: 'created', restarted: true });
@@ -221,6 +221,7 @@ describe('macOS launchd LaunchAgent', () => {
     const a = await registerSupervisorService(project, {}, opts);
     const before = new Map(mem.files);
     const err = await registerSupervisorService(project, { port: 8799 }, opts).catch(e => e);
+    expect(err.previousRestored).toBe(true);
     expect(err.message).toMatch(/Input\/output error.*previous registration is back in place and was started again/);
     expect(new Map(mem.files)).toEqual(before);
     expect(fileText(a.definitionPath)).toContain('<string>8787</string>');
@@ -290,7 +291,7 @@ describe('Linux systemd --user unit', () => {
     expect(fileText(plain.definitionPath)).not.toContain('APRA_FLEET_DATA_DIR');
     const custom = await registerSupervisorService(project, {}, { ...opts, env: { APRA_FLEET_DATA_DIR: '/data/my fleet' } });
     expect(fileText(custom.definitionPath)).toContain('Environment="APRA_FLEET_DATA_DIR=/data/my fleet"');
-    onExec((_c, args) => { if (args[0] === 'bootout') throw new Error('not loaded'); return undefined; });
+    onExec((_c, args) => { if (args[0] === 'bootout' || args[0] === 'print') throw new Error('not loaded'); return undefined; });
     const mac = await registerSupervisorService(project, {}, { ...opts, platform: 'darwin', dataDir: '/m', env: { APRA_FLEET_DATA_DIR: '/data/a & b' } });
     expect(fileText(mac.definitionPath)).toMatch(/<key>APRA_FLEET_DATA_DIR<\/key>\s*<string>\/data\/a &amp; b<\/string>/);
   });
