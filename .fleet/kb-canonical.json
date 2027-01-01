@@ -222,6 +222,26 @@
       }
     },
     {
+      "id": "52984dfb-e8cc-4e46-8a42-47110b714062",
+      "type": "knowledge",
+      "title": "Sprint notices: claim on disk, then release, then an unawaited send",
+      "summary": "The supervisor's stalled, crashed and could-not-start messages are at most once per sprint. claimEnd() writes a record to sprint-notices.json before the ledger release; the send starts after the release and nothing waits for it.",
+      "symbols": [
+        "createSprintNotices",
+        "classifySprintEnd"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/src/supervisor/sprint-notices.mjs",
+        "packages/apra-fleet-se/src/supervisor/api.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T12:59:10.727Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/src/supervisor/api.mjs": "bce4cb8b9ea4ab25b62410f381018f9e36e211ed",
+        "packages/apra-fleet-se/src/supervisor/sprint-notices.mjs": "1e47db6bd4c875f7618b2ce8be021556cbcbf16b"
+      }
+    },
+    {
       "id": "52cf9b39-5851-41e1-b0eb-198f900bd769",
       "type": "knowledge",
       "title": "Member .claude.json writers treat only a missing file as {} and move only if the file is unchanged",
@@ -787,6 +807,23 @@
       }
     },
     {
+      "id": "d2e4c003-e9b2-4bef-af88-13f3568ba506",
+      "type": "learning",
+      "title": "A failed child_process spawn needs an 'error' listener before the pid check",
+      "summary": "When a program cannot be started, Node's spawn() returns a child without a pid and emits 'error' later. Throwing on the missing pid without first attaching an 'error' listener lets that later event end the whole supervisor process.",
+      "symbols": [
+        "createSpawner"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/src/supervisor/spawner.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T12:59:10.214Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/src/supervisor/spawner.mjs": "4acc9bf12701d42816c349c8e784f32f60e0ab89"
+      }
+    },
+    {
       "id": "dd912ec8-958c-49d0-9926-636ee3a17f95",
       "type": "knowledge",
       "title": "Only the doer and harvester dispatches push code (pushCode:true); every other role is read-side",
@@ -835,6 +872,28 @@
         "packages/apra-fleet-se/fleet-sprint/phases/deploy.mjs": "298a3568f2d7abe37ac8fa1f9c24b2b5758cbae8",
         "packages/apra-fleet-se/fleet-sprint/phases/final-review.mjs": "5384a926b49fb422ca83a2940d0ab7052d1ea037",
         "packages/apra-fleet-se/fleet-sprint/runner.js": "d76de74e5ad065c60a643951b1009d76559eb8b7"
+      }
+    },
+    {
+      "id": "e1426156-f372-4165-9752-1154f3724b56",
+      "type": "knowledge",
+      "title": "Supervisor start-up: the watchdog's first pass runs before reconcile()",
+      "summary": "In bin/serve.mjs, supervisor.start() starts the watchdog, whose first pass classifies every reserved sprint at once. reconciler.reconcile() runs only later, so a sprint that died while no supervisor ran is normally handled by the watchdog, not by reconcile().",
+      "symbols": [
+        "createWatchdog",
+        "createReconciler"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/bin/serve.mjs",
+        "packages/apra-fleet-se/src/supervisor/watchdog.mjs",
+        "packages/apra-fleet-se/src/supervisor/reconcile.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T12:59:11.305Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/bin/serve.mjs": "51bc220f5ed7691ae639bedb113ea627931f74e8",
+        "packages/apra-fleet-se/src/supervisor/reconcile.mjs": "7de248bd587351848f353196aa1c087cf503c192",
+        "packages/apra-fleet-se/src/supervisor/watchdog.mjs": "d35896d2b3e2d5dfa08e77887a588e2ec64395df"
       }
     },
     {
