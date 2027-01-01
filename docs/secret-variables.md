@@ -441,6 +441,10 @@ Before installing such a release:
 2. `apra-fleet secret --delete NAME` for each. The secrets bound to them stay.
 3. Check `credentials.json` now says `"version": "1.0"`, then downgrade.
 
+A member's SSH password and a GitHub App key that come from a live secret are unknown to a
+release that takes only static ones there (0.4.7 and earlier): give each a static one first, with
+`update_member` and `setup_git_app`.
+
 Static secrets, their policy, members and expiry survive the downgrade unchanged. A release
 that finds a `credentials.json` version newer than it knows (`3.0` and up for this one)
 refuses it with an error naming the file instead of reading it partly.
