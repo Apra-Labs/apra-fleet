@@ -145,7 +145,7 @@ function execedArgv(argv: string[]): string[] {
 
 const SERVE = '/opt/fleet/serve.mjs';
 const TOOLS = { nodePath: '/opt/node 22/bin/node', bdPath: '/opt/bd/bd' };
-const posixTools = { serveScript: SERVE, toolchain: () => TOOLS };
+const posixTools = { serveScript: SERVE, schemasDir: '/opt/fleet/my schemas', toolchain: () => TOOLS };
 beforeEach(() => { mem.files.set(SERVE, ''); });
 
 const NOW = () => new Date('2027-01-01T00:00:00Z');
@@ -164,6 +164,7 @@ describe('macOS launchd LaunchAgent', () => {
     const xml = fileText(r.definitionPath);
     expect(r.definitionPath).toBe(`${home}/Library/LaunchAgents/${r.name}.plist`);
     expect(execedArgv(plistArgv(xml))).toEqual([TOOLS.nodePath, SERVE, '--foreground', '--beads-dir', project, '--port', '8787']);
+    expect(xml).toMatch(/<key>APRA_FLEET_SE_SCHEMAS_DIR<\/key>\s*<string>\/opt\/fleet\/my schemas<\/string>/);
     expect(xml).toContain('<string>/opt/bd:/opt/node 22/bin:/usr/bin:/bin');
     expect(xml).toContain('My Proj &amp; &lt;x&gt;&apos;s');
     expect(xml).not.toMatch(/<string>[^<]*&(?!amp;|lt;|gt;|quot;|apos;)/);
@@ -225,6 +226,7 @@ describe('Linux systemd --user unit', () => {
     expect(unit).toMatch(/^KillMode=process$/m);
     expect(unit).toContain("WorkingDirectory=/home/u/My Proj & <x>'s $HOME %%h\n");
     expect(unit.split('\n')[0]).toBe('# apra-fleet-supervisor-port=8790');
+    expect(unit).toContain('Environment="APRA_FLEET_SE_SCHEMAS_DIR=/opt/fleet/my schemas"');
     expect(unit).toMatch(/^Environment="PATH=\/opt\/bd:\/opt\/node 22\/bin:\/usr\/bin:\/bin[:"]/m);
     expect(calls()).toEqual([
       ['systemctl', '--user', 'show-environment'],
@@ -360,7 +362,7 @@ describe('Windows logon scheduled task', () => {
   const opts = {
     platform: 'win32' as const, home, binDir, dataDir: `${home}\\.apra-fleet\\data`, now: NOW,
     whoami: () => 'HOST\\u', probeWsh: () => true, env: { SystemRoot: 'C:\\Windows' },
-    serveScript: SERVE, toolchain: () => ({ nodePath: 'C:\\Program Files (x86)\\node & co\\node.exe', bdPath: 'C:\\bd 100%\\bd.cmd' }),
+    serveScript: SERVE, schemasDir: 'C:\\fleet 100%\\schemas', toolchain: () => ({ nodePath: 'C:\\Program Files (x86)\\node & co\\node.exe', bdPath: 'C:\\bd 100%\\bd.cmd' }),
     stopRunning: async () => 'not-running' as const,
   };
   const project = "C:\\Users\\u\\My Proj & <x>'s 100%";
@@ -375,6 +377,7 @@ describe('Windows logon scheduled task', () => {
     const run = bat.find(l => l.startsWith('"'))!;
     const [cmdPart] = run.split(' >> ');
     expect(batchArgv(cmdPart)).toEqual(['C:\\Program Files (x86)\\node & co\\node.exe', SERVE, '--foreground', '--beads-dir', project, '--port', '8787']);
+    expect(bat).toContain('set "APRA_FLEET_SE_SCHEMAS_DIR=C:\\fleet 100%%\\schemas"');
     expect(bat).toContain('set "PATH=C:\\bd 100%%;C:\\Program Files (x86)\\node & co;%PATH%"');
     expect(run).toContain('100%%');
     expect(bat).toContain(`cd /d "C:\\Users\\u\\My Proj & <x>'s 100%%"`);

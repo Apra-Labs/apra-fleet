@@ -21,6 +21,7 @@ import { runInstall, _setSeaOverride, _setManifestOverride } from '../src/cli/in
 import { runUninstall } from '../src/cli/uninstall.js';
 import { runStatus } from '../src/cli/status.js';
 import { readSupervisorRegistry, supervisorRegistryPath } from '../src/services/service-manager/supervisor-registry.js';
+import { extractWorkflowSubsystemAssets } from '../src/cli/workflow-assets.js';
 import { serverVersion } from '../src/version.js';
 import { BEADS_VERSION } from '../src/cli/beads-pin.js';
 
@@ -117,11 +118,12 @@ beforeAll(async () => {
   shimLog = path.join(scratch, 'shim.log');
   failFile = path.join(scratch, 'shim.fail');
   installShims();
-  // The test manifest carries no workflow assets: what a real install leaves there.
-  const workflows = path.join(os.homedir(), '.apra-fleet', 'workflows');
-  fs.mkdirSync(path.join(workflows, 'fleet-sprint', 'bin'), { recursive: true });
-  fs.writeFileSync(path.join(workflows, 'fleet-sprint', 'bin', 'serve.mjs'), '');
-  fs.writeFileSync(path.join(workflows, '.installed.json'), JSON.stringify({ version: serverVersion, builtin: ['fleet-sprint'] }));
+  // The test manifest carries no workflow assets: the installer's own writer puts
+  // the tree and its version stamp there.
+  extractWorkflowSubsystemAssets({
+    manifest: { workflowRuntime: { 'p/index.js': 'x' }, agentSchemas: { 'agentSchemas/a.json': 'x' }, builtinWorkflows: { 'fleet-sprint/bin/serve.mjs': 'x' } },
+    extractAssetBuffer: () => Buffer.from(''), version: serverVersion, warn: () => {},
+  });
   watcher = setInterval(startServices, 50);
 });
 

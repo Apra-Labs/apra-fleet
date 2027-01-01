@@ -20,7 +20,7 @@ import { missingSupervisorTools } from '../services/service-manager/supervisor-t
 import { processCommandLine } from '../utils/process-utils.js';
 import {
   registerSupervisorService, unregisterSupervisorService, querySupervisorService, resolveProjectDir,
-  SUPERVISOR_DEFAULT_PORT, type SupervisorRegisterResult, type SupervisorPlatform,
+  SCHEMAS_ENV, SUPERVISOR_DEFAULT_PORT, type SupervisorRegisterResult, type SupervisorPlatform,
 } from '../services/service-manager/supervisor-service.js';
 import { readSupervisorRegistry, type SupervisorServiceRecord } from '../services/service-manager/supervisor-registry.js';
 
@@ -165,7 +165,7 @@ export async function startSupervisorDirect(reg: SupervisorRegisterResult): Prom
     await new Promise<void>((resolve, reject) => {
       const child = spawn(reg.argv[0], reg.argv.slice(1), {
         cwd: reg.projectDir, detached: true, stdio: ['ignore', log, log], windowsHide: true,
-        env: { ...process.env, PATH: reg.servicePath },
+        env: { ...process.env, PATH: reg.servicePath, [SCHEMAS_ENV]: process.env[SCHEMAS_ENV] || reg.schemasDir },
       });
       child.once('error', reject);
       child.once('spawn', () => { child.unref(); resolve(); });

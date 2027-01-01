@@ -38,7 +38,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BIN_DIR } from '../../cli/config.js';
+import { BIN_DIR, SCHEMAS_DIR } from '../../cli/config.js';
 import { FLEET_DIR } from '../../paths.js';
 import { windowsExecutable } from '../../os/windows-executable.js';
 import { computeServicePath, systemdEnvironmentLine } from './service-path.js';
@@ -81,6 +81,8 @@ export interface SupervisorServiceOptions {
   binDir?: string;
   /** The installed supervisor script (default: SUPERVISOR_SERVE_SCRIPT). */
   serveScript?: string;
+  /** The installed role schemas the supervisor and its sprints read (default: SCHEMAS_DIR). */
+  schemasDir?: string;
   /** Resolves the Node and bd to record (default: from PATH). */
   toolchain?: () => SupervisorToolchain;
   /** Windows: stops the running supervisor before its definition is replaced. */
@@ -236,7 +238,10 @@ function xmlEscape(s: string): string {
     .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
-export interface PlistParams { label: string; argv: string[]; workingDir: string; servicePath: string; logPath: string }
+/** The installed fleet-sprint tree does not carry the role schemas: the definitions say where they are. */
+export const SCHEMAS_ENV = 'APRA_FLEET_SE_SCHEMAS_DIR';
+
+export interface PlistParams { label: string; argv: string[]; workingDir: string; servicePath: string; logPath: string; schemasDir?: string }
 
 /** The launchd LaunchAgent plist: every string XML-escaped. */
 export function buildSupervisorPlist(p: PlistParams): string {
@@ -257,6 +262,7 @@ export function buildSupervisorPlist(p: PlistParams): string {
     '    <dict>',
     '        <key>PATH</key>',
     `        <string>${xmlEscape(p.servicePath)}</string>`,
+    ...(p.schemasDir ? [`        <key>${SCHEMAS_ENV}</key>`, `        <string>${xmlEscape(p.schemasDir)}</string>`] : []),
     '    </dict>',
     // Start at login; never respawn (an explicit shutdown stays down).
     '    <key>RunAtLoad</key>',
@@ -285,7 +291,7 @@ export function systemdQuoteArg(arg: string): string {
   return `"${arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\$/g, '$$$$')}"`;
 }
 
-export interface UnitParams { argv: string[]; workingDir: string; servicePath: string; port: number }
+export interface UnitParams { argv: string[]; workingDir: string; servicePath: string; port: number; schemasDir?: string }
 
 /** The systemd --user unit. */
 export function buildSupervisorUnit(p: UnitParams): string {
@@ -304,6 +310,7 @@ export function buildSupervisorUnit(p: UnitParams): string {
     // A stop ends only the supervisor, never the sprints it launched.
     'KillMode=process',
     systemdEnvironmentLine('PATH', p.servicePath),
+    ...(p.schemasDir ? [systemdEnvironmentLine(SCHEMAS_ENV, p.schemasDir)] : []),
     '',
     '[Install]',
     'WantedBy=default.target',
@@ -321,7 +328,7 @@ export function batchQuoteArg(arg: string): string {
   return `"${arg.replace(/%/g, '%%').replace(/(\\+)$/, '$1$1')}"`;
 }
 
-export interface WrapperParams { tools: SupervisorToolchain; serveScript: string; projectDir: string; port: number; logPath: string }
+export interface WrapperParams { tools: SupervisorToolchain; serveScript: string; projectDir: string; port: number; logPath: string; schemasDir?: string }
 
 /** The Windows wrapper .bat: cd to the project, run the supervisor with output appended to its log. */
 export function buildSupervisorWrapperBat(p: WrapperParams): string {
@@ -341,6 +348,7 @@ export function buildSupervisorWrapperBat(p: WrapperParams): string {
       `if not exist "${pct(t)}" exit /b 78`,
     ]),
     `set "PATH=${[p.tools.bdPath, p.tools.nodePath].map(t => pct(path.win32.dirname(t))).join(';')};%PATH%"`,
+    ...(p.schemasDir ? [`set "${SCHEMAS_ENV}=${pct(p.schemasDir)}"`] : []),
     `${argv.map(batchQuoteArg).join(' ')} ${log} 2>&1`,
     '',
   ].join('\r\n');
@@ -514,6 +522,7 @@ export interface SupervisorRegisterResult {
   /** The supervisor's argv and PATH, for a direct start. */
   argv: string[];
   servicePath: string;
+  schemasDir: string;
   logPath: string;
 }
 
@@ -560,20 +569,21 @@ export async function registerSupervisorService(
   if (!fs.existsSync(serveScript)) {
     throw new SupervisorAutostartError('not-installed', `the fleet-sprint supervisor is not installed (${serveScript} does not exist). Run 'apra-fleet install' first.`);
   }
+  const schemasDir = opts.schemasDir ?? SCHEMAS_DIR;
   let tools: SupervisorToolchain;
   try { tools = (opts.toolchain ?? (() => resolveSupervisorToolchain({ envPath: opts.envPath, binDir: opts.binDir })))(); } catch (err) {
     throw new SupervisorAutostartError('toolchain', (err as Error).message);
   }
-  for (const [p, what] of [[serveScript, 'supervisor script path'], [tools.nodePath, 'Node.js path'], [tools.bdPath, 'bd path']]) assertRepresentablePath(p, platform, what);
+  for (const [p, what] of [[serveScript, 'supervisor script path'], [schemasDir, 'schemas path'], [tools.nodePath, 'Node.js path'], [tools.bdPath, 'bd path']]) assertRepresentablePath(p, platform, what);
   const servicePath = platform === 'win32'
     ? [tools.bdPath, tools.nodePath].map(p => path.win32.dirname(p)).concat(opts.envPath ?? process.env.PATH ?? '').join(';')
     : posixServicePath(tools, platform, opts.envPath);
   const base = {
     instance: id, name: ip.name, port, projectDir, definitionPath: ip.definitionPath,
-    argv: supervisorServiceArgv(tools.nodePath, serveScript, projectDir, port), servicePath, logPath: ip.logPath,
+    argv: supervisorServiceArgv(tools.nodePath, serveScript, projectDir, port), servicePath, schemasDir, logPath: ip.logPath,
   };
   const running = !!existing && (params.running || (await querySupervisorService(projectDir, opts)).running);
-  const job: RegisterJob = { ip, tools, serveScript, projectDir, port, servicePath, existing, running };
+  const job: RegisterJob = { ip, tools, serveScript, projectDir, port, servicePath, schemasDir, existing, running };
 
   let status: SupervisorRegisterStatus;
   if (platform === 'darwin') status = registerMacos(job);
@@ -592,15 +602,15 @@ export async function registerSupervisorService(
 }
 
 interface RegisterJob {
-  ip: InstancePaths; tools: SupervisorToolchain; serveScript: string; projectDir: string; port: number; servicePath: string;
+  ip: InstancePaths; tools: SupervisorToolchain; serveScript: string; projectDir: string; port: number; servicePath: string; schemasDir: string;
   existing?: SupervisorServiceRecord;
   /** The registered supervisor is up, so an identical definition needs nothing. */
   running: boolean;
 }
 
-function registerMacos({ ip, tools, serveScript, projectDir, port, servicePath, running }: RegisterJob): SupervisorRegisterStatus {
+function registerMacos({ ip, tools, serveScript, projectDir, port, servicePath, schemasDir, running }: RegisterJob): SupervisorRegisterStatus {
   const plist = buildSupervisorPlist({
-    label: ip.name, argv: posixDefinitionArgv(tools, serveScript, projectDir, port), workingDir: projectDir, logPath: ip.logPath, servicePath,
+    label: ip.name, argv: posixDefinitionArgv(tools, serveScript, projectDir, port), workingDir: projectDir, logPath: ip.logPath, servicePath, schemasDir,
   });
   if (running && readOrNull(ip.definitionPath) === plist) return 'unchanged';
   fs.mkdirSync(path.posix.dirname(ip.definitionPath), { recursive: true });
@@ -622,10 +632,10 @@ function registerMacos({ ip, tools, serveScript, projectDir, port, servicePath, 
   }
 }
 
-function registerLinux({ ip, tools, serveScript, projectDir, port, servicePath, existing, running }: RegisterJob): SupervisorRegisterStatus {
+function registerLinux({ ip, tools, serveScript, projectDir, port, servicePath, schemasDir, existing, running }: RegisterJob): SupervisorRegisterStatus {
   assertSystemdUser();
   const unit = buildSupervisorUnit({
-    argv: posixDefinitionArgv(tools, serveScript, projectDir, port), workingDir: projectDir, port, servicePath,
+    argv: posixDefinitionArgv(tools, serveScript, projectDir, port), workingDir: projectDir, port, servicePath, schemasDir,
   });
   if (running && readOrNull(ip.definitionPath) === unit) return 'unchanged';
   fs.mkdirSync(path.posix.dirname(ip.definitionPath), { recursive: true });
@@ -644,12 +654,12 @@ function registerLinux({ ip, tools, serveScript, projectDir, port, servicePath, 
   return 'created';
 }
 
-async function registerWindows({ ip, tools, serveScript, projectDir, port, existing, running }: RegisterJob, opts: SupervisorServiceOptions): Promise<SupervisorRegisterStatus> {
+async function registerWindows({ ip, tools, serveScript, projectDir, port, schemasDir, existing, running }: RegisterJob, opts: SupervisorServiceOptions): Promise<SupervisorRegisterStatus> {
   const exe = schtasksExe();
   const env = opts.env ?? process.env;
   const wrapper = ip.definitionPath;
   const launcher = ip.launcherPath!;
-  const bat = buildSupervisorWrapperBat({ tools, serveScript, projectDir, port, logPath: ip.logPath });
+  const bat = buildSupervisorWrapperBat({ tools, serveScript, projectDir, port, schemasDir, logPath: ip.logPath });
   const taskExists = (): boolean => {
     try { runSchtasks(exe, ['/Query', '/TN', ip.name]); return true; } catch (err) {
       if (err instanceof SupervisorAutostartError) throw err;
