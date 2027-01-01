@@ -230,6 +230,34 @@ reason. The sprint carries on in every case. A supervisor-launched
 sprint can set it per launch with the `decisionNotify` field of
 `POST /api/sprints` (see `packages/apra-fleet-se/docs/supervisor-api.md`).
 
+## Messages when a sprint stalls, crashes or cannot start
+
+A sprint started directly with the CLI sends one message when it ends in one
+of these ways, over the channels of `--decision-notify` (the message target,
+and email when configured; same timeout and result checks as for decisions):
+
+- stalled: the run ends with a stall, or returns FAIL on a no-progress or
+  set-aside carry-over with at least one at-goal bead carried over;
+- could not start: it fails before the sprint work starts;
+- crashed: any other failure that ends the run.
+
+The message holds the sprint id, branch, issue roots, what happened, the last
+error line (one line, secrets masked, capped), the log path and the dashboard
+link; a field that is not known says `unknown`.
+
+Nothing is sent: without an explicit `--decision-notify` (or
+`FLEET_SPRINT_DECISION_NOTIFY`), for PASS or any other FAIL, for a stop an
+operator asked for (a stop or Ctrl-C), for a run blocked on an operator (the
+decision message was already sent), or by a sprint the supervisor started
+(`--supervised`: one sender per run). An error the process survives is not a
+crash; only the end of the run decides. A failed send is one log line and
+changes nothing else.
+
+The saved run state says how every run ended, under `extensions["run-end"]`:
+`outcome` (`stalled`, `could-not-start`, `crashed`, `operator-stop`,
+`blocked-on-operator` or `finished`), `exitReason`, `atGoalCarriedOver`,
+`initFailure`, `lastError` and `endedAt`.
+
 ## Late decision answers
 
 A decision answered while the run waits at Cycle Evaluation of its last

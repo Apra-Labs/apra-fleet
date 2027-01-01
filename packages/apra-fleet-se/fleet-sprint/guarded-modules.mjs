@@ -58,6 +58,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
  */
 export const GUARDED_MODULES = [
     'runner.js',
+    // The stalled / crashed / could-not-start message and the run-end record:
+    // no command() or agent() site.
+    'sprint-events.mjs',
     // deploy.md Teardown (the engine runs it), the per-cycle record of the
     // Final Review and the Plan skip test. teardown.mjs holds the exec
     // adapter's one command() call site.

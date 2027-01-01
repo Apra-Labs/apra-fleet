@@ -231,6 +231,9 @@ export function buildSprintArgv(opts = {}) {
         '--branch', branch,
         '--base', base,
         '--viewer-port', String(viewerPort),
+        // The supervisor reports how its sprint ends: the child sends no
+        // stalled / crashed message of its own.
+        '--supervised',
     ];
     if (goal !== undefined) args.push('--goal', goal);
     if (maxCycles !== undefined) args.push('--max-cycles', String(maxCycles));

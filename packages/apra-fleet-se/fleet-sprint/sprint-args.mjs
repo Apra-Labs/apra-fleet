@@ -188,6 +188,10 @@ const KNOWN_ARG_KEYS = new Set([
     // dashboard_url, timeout_s }. Absent: each decision logs a loud
     // 'no channel configured' notification failure; the sprint is unaffected.
     'decision_notify',
+    // sprintEvents (optional, live object): the run's one sender of the
+    // stalled / crashed / could-not-start message (./sprint-events.mjs).
+    // bin/cli.mjs passes it; absent, the runner builds its own.
+    'sprintEvents',
     // Optional human-readable sprint name (bin/cli.mjs --sprint-name, set by
     // the supervisor from POST /api/sprints `name`). Shown in the viewer's run
     // title and used in the PR title; absent, both read as before.

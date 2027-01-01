@@ -52,7 +52,10 @@ export function isBrokenOutputPipeError(err) {
 
 /**
  * @param {{ log?: (msg: string) => void, publishState?: (namespace: string, data: any) => void, phaseOf?: () => string|null, kbWorkOf?: () => ({ warnPending?: () => void }|null|undefined) }} deps
- * @returns {() => void} uninstall() -- removes both listeners.
+ * @returns {(() => void) & { survivedError: () => ({ message: string }|null) }}
+ *   uninstall() -- removes both listeners. uninstall.survivedError() is the
+ *   last error the handlers logged while the run went on, or null. The
+ *   handlers send no notification: the code that ends the run does.
  */
 export function installFatalDiagnosticsGuard(deps = {}) {
     const log = typeof deps.log === 'function' ? deps.log : () => {};
@@ -60,6 +63,7 @@ export function installFatalDiagnosticsGuard(deps = {}) {
     const phaseOf = typeof deps.phaseOf === 'function' ? deps.phaseOf : () => null;
     const kbWorkOf = typeof deps.kbWorkOf === 'function' ? deps.kbWorkOf : () => null;
     let brokenOutputReported = false;
+    let survived = null;
 
     const handle = (kind) => (err) => {
         // A dead output channel: report it once, never again (each report is a
@@ -74,6 +78,7 @@ export function installFatalDiagnosticsGuard(deps = {}) {
         }
         const message = (err && err.message) || String(err);
         const stack = (err && err.stack) || null;
+        survived = { message };
         const phase = phaseOf();
         log(`[FATAL] ${kind} (last known phase: ${phase ?? 'unknown'}): ${message}${stack ? `\n${stack}` : ''}`);
         // Held KB writes would otherwise vanish with the process: list them
@@ -105,10 +110,12 @@ export function installFatalDiagnosticsGuard(deps = {}) {
     process.on('unhandledRejection', onUnhandledRejection);
     process.on('uncaughtException', onUncaughtException);
 
-    return function uninstall() {
+    const uninstall = () => {
         process.off('unhandledRejection', onUnhandledRejection);
         process.off('uncaughtException', onUncaughtException);
     };
+    uninstall.survivedError = () => survived;
+    return uninstall;
 }
 
 // ---------------------------------------------------------------------------
