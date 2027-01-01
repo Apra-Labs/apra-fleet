@@ -219,7 +219,7 @@ describe('install --member', () => {
       expect(process.exitCode).toBe(1);
       const err = said('error');
       expect(err).toContain('launchctl failed with 125');
-      expect(err).toContain('apra-fleet start');
+      expect(err).toMatch(/then start it with:\n\s+\S.* start$/m);
       expect(err).toContain('.log');
       expect(said('log')).not.toContain('installed successfully');
       expect(mockSvcMgr.unregister).not.toHaveBeenCalled();

@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isFleetSprintCommandLine, listSprintLocks, realFleetSeProbes, resolveSupervisorDataDir, type FleetSeProbes } from './fleet-se-guard.js';
 
-export interface DependentSprint { pid: number; /** Its sprint id, or the key of its lock file. */ id: string }
+export interface DependentSprint { pid: number; /** Its sprint id, or the key of its lock file. */ id: string; /** The running supervisor lists it, so it can stop it. */ listed: boolean }
 
 /** The port in the --service-url of a sprint's command line, or null. */
 export function sprintServicePort(cmd: string): number | null {
@@ -28,6 +28,7 @@ export async function sprintsOfSupervisor(
     try { return probes.readFile(file); } catch (err) { if (gone(err)) return null; throw err; }
   };
   const ids = new Map<number, string>();
+  const listed = new Set<number>();
   for (const { key, lockFile, pid } of listSprintLocks(probes.lockDir(), probes.readDir, (err) => { if (!gone(err)) throw err; })) {
     const p = pid ?? parseInt(read(lockFile) ?? '', 10);
     if (Number.isInteger(p)) ids.set(p, key);
@@ -45,7 +46,7 @@ export async function sprintsOfSupervisor(
   if (health?.status === 'ok') {
     const list = await probes.getJson(`http://127.0.0.1:${port}/api/sprints`) as { sprints?: { sprintId?: unknown; childPid?: unknown }[] } | null;
     if (!Array.isArray(list?.sprints)) throw new Error(`the supervisor on port ${port} did not list its sprints`);
-    for (const s of list.sprints) if (typeof s.childPid === 'number') ids.set(s.childPid, String(s.sprintId));
+    for (const s of list.sprints) if (typeof s.childPid === 'number') { ids.set(s.childPid, String(s.sprintId)); listed.add(s.childPid); }
   }
   const found: DependentSprint[] = [];
   for (const [pid, id] of ids) {
@@ -55,7 +56,7 @@ export async function sprintsOfSupervisor(
       if (!probes.isPidAlive(pid)) continue;
       throw new Error(`the command line of process ${pid} (${id}) cannot be read`);
     }
-    if (isFleetSprintCommandLine(cmd) && sprintServicePort(cmd) === port) found.push({ pid, id });
+    if (isFleetSprintCommandLine(cmd) && sprintServicePort(cmd) === port) found.push({ pid, id, listed: listed.has(pid) });
   }
   return found;
 }

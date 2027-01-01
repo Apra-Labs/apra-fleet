@@ -144,8 +144,8 @@ export interface AutostartDeps {
   /** The recorded registration for a project, if any. */
   findRecord(beadsDir: string): Promise<SupervisorServiceRecord | undefined>;
   records(): SupervisorServiceRecord[];
-  /** The port in the project's service definition, also when no record says it. */
-  definedPort(beadsDir: string): Promise<number | undefined>;
+  /** The port of the project's service when no record says it; null: it runs, but on which port cannot be told. */
+  definedPort(beadsDir: string): Promise<number | null | undefined>;
   /** The live sprints that use the supervisor on the port; throws when that cannot be told. */
   liveSprints(port: number): Promise<DependentSprint[]>;
   /** What answers GET /api/health on the port, or null. */
@@ -198,7 +198,7 @@ export function defaultAutostartDeps(): AutostartDeps {
     unregister: (d) => unregisterSupervisorService(d),
     findRecord: async (d) => (await querySupervisorService(d)).record,
     records: () => readSupervisorRegistry(),
-    definedPort: async (d) => (await querySupervisorService(d)).definedPort,
+    definedPort: async (d) => { const q = await querySupervisorService(d); return q.definedPort ?? (q.running ? null : undefined); },
     liveSprints: (port) => sprintsOfSupervisor(port),
     health: (port) => readSupervisorHealth(port),
     portOpen: (port) => portIsOpen(port),
@@ -213,7 +213,7 @@ export function defaultAutostartDeps(): AutostartDeps {
 }
 
 /** Who answers on the port: 'ours' is the registered supervisor itself. */
-async function whoAnswers(dir: string, port: number, deps: AutostartDeps): Promise<{ who: 'nobody' | 'ours' | 'other'; health?: SupervisorHealth }> {
+async function whoAnswers(dir: string, port: number, deps: AutostartDeps): Promise<{ who: 'nobody' | 'ours' | 'other'; health?: SupervisorHealth; /** It is the service manager's own process. */ service?: boolean }> {
   const health = await deps.health(port);
   if (!health) return { who: 'nobody' };
   const slot = { projectDir: dir, port };
@@ -221,7 +221,7 @@ async function whoAnswers(dir: string, port: number, deps: AutostartDeps): Promi
   const servicePid = await deps.servicePid(dir).catch(() => undefined);
   const ours = (servicePid !== undefined && isRegisteredSupervisor(health, { ...slot, servicePid }))
     || (servicePid === undefined && isRegisteredSupervisor(health, slot, { commandLine: deps.commandLine }));
-  return { who: ours ? 'ours' : 'other', health };
+  return { who: ours ? 'ours' : 'other', health, service: ours && servicePid !== undefined };
 }
 
 function otherSupervisorText(port: number, h: SupervisorHealth | undefined): string {
@@ -231,7 +231,7 @@ function otherSupervisorText(port: number, h: SupervisorHealth | undefined): str
 }
 
 /** The port the project's supervisor is registered on now, if it is registered. */
-async function registeredPort(dir: string, record: SupervisorServiceRecord | undefined, deps: AutostartDeps): Promise<number | undefined> {
+async function registeredPort(dir: string, record: SupervisorServiceRecord | undefined, deps: AutostartDeps): Promise<number | null | undefined> {
   return record?.port ?? await deps.definedPort(dir).catch(() => undefined);
 }
 
@@ -247,13 +247,19 @@ export async function supervisorPortChangeRefusal(
   const dir = flags.beadsDir!;
   const record = await deps.findRecord(dir).catch(() => undefined);
   const from = await registeredPort(dir, record, deps);
+  if (from === null) {
+    return {
+      error: `Error: the supervisor of ${dir} runs without a registration, and its port cannot be read, so a new registration could take it away from its running sprints. Nothing was changed. Stop it once its sprints are done, then run the command again.`,
+      line: `\n  Supervisor:  NOT registered for ${dir} (see the error above)`,
+    };
+  }
   if (flags.port === undefined || from === undefined || flags.port === from) return null;
   const { who } = await whoAnswers(record?.beadsDir ?? dir, from, deps);
   // Another supervisor has the old address: the sprints that use it are not affected.
   if (who === 'other') return null;
   const refused = (why: string) => ({
     error: `Error: the supervisor port of ${dir} was not changed from ${from} to ${flags.port}: ${why}\nNothing was changed. To keep port ${from}, leave out ${SUPERVISOR_PORT_FLAG}.`,
-    line: `\n  Supervisor:  NOT changed for ${dir}: still registered on port ${from} (see the error above)`,
+    line: `\n  Supervisor:  NOT changed for ${dir}: ${record ? 'still registered' : 'its service is still'} on port ${from} (see the error above)`,
   });
   let live: DependentSprint[];
   try { live = await deps.liveSprints(from); } catch (err) {
@@ -264,7 +270,8 @@ export async function supervisorPortChangeRefusal(
     'its running sprints use the supervisor at the old port and would fail at their next beads push:',
     ...live.map(s => `  - ${s.id} (pid ${s.pid})`),
     'Let them finish or stop them, then run the command again. A sprint that has ended counts until its process exits, up to 5 minutes later.',
-    ...(who === 'ours' ? ['To stop them:', ...live.map(s => `  ${postCommand(from, `sprints/${encodeURIComponent(s.id)}/stop`)}`)]
+    ...(who === 'ours' ? ['To stop them:', ...live.map(s => (s.listed ? `  ${postCommand(from, `sprints/${encodeURIComponent(s.id)}/stop`)}`
+      : `  ${s.id}: the supervisor does not list it, so end its process (pid ${s.pid})`))]
       : [`The supervisor is not running. To stop them, start it first: ${registerCommand(dir)}`]),
   ].join('\n'));
 }
@@ -303,16 +310,17 @@ export async function installSupervisorAutostart(
     // has registered is refused by register itself, which names that project.
     const before = await whoAnswers(record?.beadsDir ?? dir, wanted, deps);
     const claimed = deps.records().some(r => r.port === wanted && r.instance !== record?.instance);
-    // Without a record nothing of ours can run yet: one started by hand also holds the port.
-    if (!record && before.who === 'ours') before.who = 'other';
+    // Without a record, one started by hand holds the port. One that the service
+    // manager still runs after a de-registration is replaced by the registration.
+    if (!record && before.who === 'ours' && !before.service) before.who = 'other';
     if (!claimed && (before.who === 'other' || (before.who === 'nobody' && await deps.portOpen(wanted)))) {
       return notRegistered(`${otherSupervisorText(wanted, before.health)}, then run the command again.`);
     }
     const refusal = await supervisorPortChangeRefusal(flags, deps);
     if (refusal) return { ok: false, line: refusal.line, errors: [refusal.error], notes };
-    moved = from !== undefined && from !== wanted;
+    moved = typeof from === 'number' && from !== wanted;
     // A lost record must not move the supervisor to the default port.
-    result = await deps.register(dir, { port: flags.port ?? (record ? undefined : from), ...(before.who === 'ours' ? { running: true } : {}) });
+    result = await deps.register(dir, { port: flags.port ?? (record ? undefined : from ?? undefined), ...(before.who === 'ours' ? { running: true } : {}) });
   } catch (err) {
     const failed = notRegistered((err as Error).message);
     if ((err as { previousRestored?: boolean }).previousRestored) {

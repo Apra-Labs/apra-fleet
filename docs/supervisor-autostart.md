@@ -62,8 +62,8 @@ The older fixed names (one supervisor per machine) are still recognised by clean
   refused before anything is written while the project has live sprints, or when that cannot
   be told; the refusal names them and how to stop them. `--ignore-running-sprints` does not
   override it. An upgrade and the repair command keep the registered port, which is read from
-  the service definition (on macOS also from the job launchd still has loaded) when there is
-  no record.
+  the service definition when there is no record. After a de-registration launchd and systemd
+  still run the old supervisor, so its port is read from them and the same rule holds.
 - **Printed commands run as printed.** Commands for the user (service log, `status`, install
   output) name the installed binary by its full path, quoted for the OS's shells, because
   `apra-fleet` may not be on PATH.

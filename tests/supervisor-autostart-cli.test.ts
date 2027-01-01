@@ -296,7 +296,7 @@ describe('installSupervisorAutostart', () => {
 });
 
 describe('a port change while sprints run', () => {
-  const sprint = { pid: 41, id: 'one-1-abc' };
+  const sprint = { pid: 41, id: 'one-1-abc', listed: true };
   /** The project is registered on 8787 (pid 77 answers there); the flags ask for 8790. */
   const registered = (over: Record<string, unknown> = {}) => {
     registry.records = [rec(PROJECT, 8787, 'abc123def456')];
@@ -316,6 +316,13 @@ describe('a port change while sprints run', () => {
     expect(liveSprints).toHaveBeenCalledWith(8787);
     expect(r.errors.join('\n')).toMatch(/not changed from 8787 to 8790[\s\S]*one-1-abc \(pid 41\)[\s\S]*:8787\/api\/sprints\/one-1-abc\/stop[\s\S]*leave out --supervisor-port/);
     expect(r.line).toMatch(/NOT changed .*still registered on port 8787/);
+  });
+
+  it('a sprint that the supervisor does not list gets its pid, not a stop command that answers 404', async () => {
+    const m = registered({ liveSprints: async () => [{ pid: 42, id: 'b__m', listed: false }] });
+    const text = (await installSupervisorAutostart(flags, m.deps)).errors.join('\n');
+    expect(text).toMatch(/b__m: the supervisor does not list it, so end its process \(pid 42\)/);
+    expect(text).not.toMatch(/\/stop/);
   });
 
   it('is refused when it cannot be told whether sprints run', async () => {

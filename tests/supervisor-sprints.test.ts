@@ -24,13 +24,13 @@ const find = (p: FleetSeProbes) => sprintsOfSupervisor(8787, p, ['/se']);
 describe('sprintsOfSupervisor', () => {
   it('a sprint of this supervisor counts, also when the supervisor is down; others do not', async () => {
     const files = ledger({ mine: 10, 'other-supervisor': 11, ended: 12, 'pid-reused': 13, starting: null });
-    expect(await find(probes({ files, cmd: { 10: cli(8787), 11: cli(8788), 13: 'vim --service-url http://127.0.0.1:8787' } }))).toEqual([{ pid: 10, id: 'mine' }]);
+    expect(await find(probes({ files, cmd: { 10: cli(8787), 11: cli(8788), 13: 'vim --service-url http://127.0.0.1:8787' } }))).toEqual([{ pid: 10, id: 'mine', listed: false }]);
   });
 
   it('finds one that only its lock or only the supervisor knows', async () => {
-    expect(await find(probes({ locks: ['b__m.lock'], files: { [path.join('/locks', 'b__m.lock')]: '20' }, cmd: { 20: cli(8787) } }))).toEqual([{ pid: 20, id: 'b__m' }]);
+    expect(await find(probes({ locks: ['b__m.lock'], files: { [path.join('/locks', 'b__m.lock')]: '20' }, cmd: { 20: cli(8787) } }))).toEqual([{ pid: 20, id: 'b__m', listed: false }]);
     const json = { health: { status: 'ok' }, sprints: { sprints: [{ sprintId: 's', childPid: 21 }] } };
-    expect(await find(probes({ json, cmd: { 21: cli(8787) } }))).toEqual([{ pid: 21, id: 's' }]);
+    expect(await find(probes({ json, cmd: { 21: cli(8787) } }))).toEqual([{ pid: 21, id: 's', listed: true }]);
   });
 
   it('nothing recorded: none', async () => {

@@ -42,6 +42,7 @@ import { BIN_DIR, SCHEMAS_DIR } from '../../cli/config.js';
 import { fleetCommand } from '../../cli/install-guard.js';
 import { FLEET_DIR } from '../../paths.js';
 import { windowsExecutable } from '../../os/windows-executable.js';
+import { processCommandLine } from '../../utils/process-utils.js';
 import { computeServicePath, systemdEnvironmentLine } from './service-path.js';
 import { SUPERVISOR_SERVE_SCRIPT, stopRegisteredSupervisor, supervisorServeArgs, type StopSupervisorOutcome, type SupervisorSlot } from './supervisor-identity.js';
 import { resolveSupervisorToolchain, type SupervisorToolchain } from './supervisor-toolchain.js';
@@ -100,6 +101,8 @@ export interface SupervisorServiceOptions {
   now?: () => Date;
   /** Windows: DOMAIN\user of the current account (default: whoami). */
   whoami?: () => string;
+  /** Linux: the command line of a process (default: processCommandLine). */
+  commandLine?: (pid: number) => string | null;
   /** Windows: whether Windows Script Host runs (default: a probe script). */
   probeWsh?: (env: Record<string, string | undefined>, dir: string) => boolean;
   /** Windows: environment used for SystemRoot (default: process.env). */
@@ -608,7 +611,8 @@ export async function registerSupervisorService(
     instance: id, name: ip.name, port, projectDir, definitionPath: ip.definitionPath,
     argv: supervisorServiceArgv(tools.nodePath, serveScript, projectDir, port), servicePath, schemasDir, logPath: ip.logPath,
   };
-  const running = !!existing && (params.running || (await querySupervisorService(projectDir, opts)).running);
+  // Not recorded, it can still run after a de-registration: launchd and systemd keep its job.
+  const running = (!!existing || platform !== 'win32') && (params.running || (await querySupervisorService(projectDir, opts)).running);
   const job: RegisterJob = { ip, tools, serveScript, projectDir, port, servicePath, env, existing, running };
 
   let status: SupervisorRegisterStatus;
@@ -699,7 +703,7 @@ function registerLinux({ ip, tools, serveScript, projectDir, port, servicePath, 
     execFileSync('systemctl', ['--user', 'daemon-reload'], QUIET);
     execFileSync('systemctl', ['--user', 'enable', ip.name], QUIET);
     // A changed definition restarts; KillMode=process keeps running sprints alive.
-    execFileSync('systemctl', ['--user', existing ? 'restart' : 'start', ip.name], QUIET);
+    execFileSync('systemctl', ['--user', existing || running ? 'restart' : 'start', ip.name], QUIET);
   } catch (err) {
     try { execFileSync('systemctl', ['--user', 'disable', ip.name], QUIET); } catch { /* best-effort */ }
     unlinkQuiet(ip.definitionPath);
@@ -827,7 +831,7 @@ export interface SupervisorQueryResult {
   pid?: number;
   /** The recorded registration, when there is one. */
   record?: SupervisorServiceRecord;
-  /** The port its definition (macOS: also the loaded job) starts it on: known also when the record is lost. */
+  /** The port its definition starts it on, or, after a de-registration, the one its running process has. */
   definedPort?: number;
 }
 
@@ -848,9 +852,11 @@ export async function querySupervisorService(beadsDir: string, opts: SupervisorS
   if (platform === 'darwin') {
     if (!fs.existsSync(ip.definitionPath)) {
       // De-registered, but launchd keeps the job until the supervisor ends, and a new registration unloads it.
-      let loaded: RegExpExecArray | null = null;
-      try { loaded = /--port\s+(\d+)/.exec(String(execFileSync('launchctl', ['print', `gui/${uid()}/${ip.name}`], { ...QUIET, encoding: 'utf8' }) ?? '')); } catch { /* not loaded */ }
-      return { ...out, installed: false, running: false, ...(loaded ? { definedPort: Number(loaded[1]) } : {}) };
+      let job = '';
+      try { job = String(execFileSync('launchctl', ['print', `gui/${uid()}/${ip.name}`], { ...QUIET, encoding: 'utf8' }) ?? ''); } catch { /* not loaded */ }
+      const loaded = /--port\s+(\d+)/.exec(job);
+      const n = Number(/\bpid\s*=\s*(\d+)/.exec(job)?.[1] ?? 0);
+      return { ...out, installed: false, running: n > 0, ...(n > 0 ? { pid: n } : {}), ...(loaded ? { definedPort: Number(loaded[1]) } : {}) };
     }
     try {
       const text = String(execFileSync('launchctl', ['print', `gui/${uid()}/${ip.name}`], { ...QUIET, encoding: 'utf8' }) ?? '');
@@ -862,15 +868,17 @@ export async function querySupervisorService(beadsDir: string, opts: SupervisorS
     }
   }
   if (platform === 'linux') {
-    if (!fs.existsSync(ip.definitionPath)) return { ...out, installed: false, running: false };
+    const installed = fs.existsSync(ip.definitionPath);
     try {
       const active = String(execFileSync('systemctl', ['--user', 'is-active', ip.name], { ...QUIET, encoding: 'utf8' }) ?? '').trim();
-      if (active !== 'active') return { ...out, installed: true, running: false };
+      if (active !== 'active') return { ...out, installed, running: false };
       const main = /\d+/.exec(String(execFileSync('systemctl', ['--user', 'show', '-p', 'MainPID', ip.name], { ...QUIET, encoding: 'utf8' }) ?? ''));
       const n = main ? Number(main[0]) : 0;
-      return { ...out, installed: true, running: true, ...(n > 0 ? { pid: n } : {}) };
+      // De-registered, but systemd keeps the unit until the supervisor ends; without its file only the process shows the port.
+      const own = installed || n === 0 ? null : / --port (\d+)(?: |$)/.exec((opts.commandLine ?? processCommandLine)(n) ?? '');
+      return { ...out, installed, running: true, ...(n > 0 ? { pid: n } : {}), ...(own ? { definedPort: Number(own[1]) } : {}) };
     } catch {
-      return { ...out, installed: true, running: false };
+      return { ...out, installed, running: false };
     }
   }
   const exe = schtasksExe();

@@ -965,8 +965,8 @@ describe('uninstall', () => {
       await runUninstall(['--yes']);
 
       const out = logged(consoleSpy);
-      expect(out).toMatch(/still running and was left alone: pid 41, port 18790\.\n.*curl(\.exe)? -X POST http:\/\/127\.0\.0\.1:18790\/api\/shutdown/);
-      expect(out).not.toMatch(/pid 4[23]/);
+      expect(out).toMatch(/supervisor of this install is still running: pid 41, port 18790\.\n.*curl(\.exe)? -X POST http:\/\/127\.0\.0\.1:18790\/api\/shutdown/);
+      expect(out).not.toMatch(/pid 4[23]|not registered for auto-start/);
       expect(mutatingCalls()).toEqual([]);
     });
 

@@ -50,6 +50,7 @@ import {
   registerSupervisorService, unregisterSupervisorService, querySupervisorService,
   supervisorInstanceId, SupervisorAutostartError, SUPERVISOR_AUTOSTART_ERROR_CODE,
 } from '../src/services/service-manager/supervisor-service.js';
+import { defaultAutostartDeps, installSupervisorAutostart, type AutostartDeps } from '../src/cli/supervisor-autostart.js';
 import { readSupervisorRegistry } from '../src/services/service-manager/supervisor-registry.js';
 import {
   MACOS_PLIST_LABEL, LINUX_UNIT_NAME, WINDOWS_TASK_NAME,
@@ -160,6 +161,8 @@ describe('macOS launchd LaunchAgent', () => {
   it('a de-registered supervisor that launchd still has loaded: its port is known, so a new registration cannot move it unseen', async () => {
     onExec((_c, args) => (args[0] === 'print' ? 'state = running\n\targuments = {\n\t\t--beads-dir\n\t\t/p\n\t\t--port\n\t\t18787\n\t}' : undefined));
     expect(await querySupervisorService(project, opts)).toMatchObject({ installed: false, running: false, definedPort: 18787 });
+    onExec((_c, args) => (args[0] === 'print' ? 'state = running\n\tpid = 812\n\t\t--port\n\t\t18787' : undefined));
+    expect(await querySupervisorService(project, opts)).toMatchObject({ installed: false, running: true, pid: 812, definedPort: 18787 });
   });
 
   it('writes a plist whose ProgramArguments carry the path as one element, escaped, with no respawn', async () => {
@@ -283,6 +286,7 @@ describe('Linux systemd --user unit', () => {
     expect(unit).toContain('Environment="APRA_FLEET_SE_SCHEMAS_DIR=/opt/fleet/my schemas"');
     expect(unit).toMatch(/^Environment="PATH=\/opt\/bd:\/opt\/node 22\/bin:\/usr\/bin:\/bin[:"]/m);
     expect(calls()).toEqual([
+      ['systemctl', '--user', 'is-active', r.name],
       ['systemctl', '--user', 'show-environment'],
       ['systemctl', '--user', 'daemon-reload'],
       ['systemctl', '--user', 'enable', r.name],
@@ -416,7 +420,75 @@ describe('Linux systemd --user unit', () => {
     onExec((cmd, args) => (cmd === 'systemctl' && args[1] === 'is-active' ? 'active\n' : args[1] === 'show' ? 'MainPID=4711\n' : undefined));
     expect(await querySupervisorService(project, opts)).toMatchObject({ instance: a.instance, installed: true, running: true, pid: 4711, definedPort: a.port });
     await unregisterSupervisorService(project, opts);
+    onExec(() => { throw new Error('inactive'); });
     expect(await querySupervisorService(project, opts)).toMatchObject({ installed: false, running: false });
+  });
+
+  describe('register, de-register, register again while systemd still runs the supervisor', () => {
+    /** systemd as it behaves: start does nothing on an active unit, and disable does not stop it. */
+    async function deregistered(live: { pid: number; id: string; listed: boolean }[], cmdline?: string | null) {
+      mem.dirs.add(project);
+      let port = 0; // of the running process; 0: none
+      let pid = 100;
+      const launch = () => { port = Number(/supervisor-port=(\d+)/.exec([...mem.files.entries()].find(([f]) => f.endsWith('.service'))![1].toString())![1]); pid++; };
+      onExec((_c, args) => {
+        if (args[1] === 'is-active') { if (!port) throw new Error('inactive'); return 'active\n'; }
+        if (args[1] === 'show') return `MainPID=${port ? pid : 0}\n`;
+        if (args[1] === 'restart' || (args[1] === 'start' && !port)) launch();
+        return undefined;
+      });
+      const o = { ...opts, commandLine: () => (cmdline !== undefined ? cmdline : `node serve.mjs --foreground --beads-dir ${project} --port ${port}`) };
+      const query = () => querySupervisorService(project, o);
+      const deps: AutostartDeps = {
+        ...defaultAutostartDeps(),
+        register: (d, p) => registerSupervisorService(d, p, o),
+        findRecord: async () => (await query()).record,
+        records: () => readSupervisorRegistry(opts.dataDir),
+        definedPort: async () => { const q = await query(); return q.definedPort ?? (q.running ? null : undefined); },
+        servicePid: async () => (await query()).pid,
+        liveSprints: async (p) => (p === 18788 ? live : []),
+        health: async (p) => (p === port ? { pid, beadsDir: project } : null),
+        portOpen: async () => false,
+      };
+      const register = (p?: number) => installSupervisorAutostart({ enabled: true, beadsDir: project, ...(p ? { port: p } : {}) }, deps);
+      expect((await register(18788)).ok).toBe(true);
+      await unregisterSupervisorService(project, opts);
+      return { register, state: () => ({ port, pid }), records: () => readSupervisorRegistry(opts.dataDir).map(r => r.port) };
+    }
+
+    it('on another port with a live sprint: refused, naming it and the old port; the supervisor runs on', async () => {
+      const s = await deregistered([{ pid: 41, id: 'one-1-abc', listed: true }]);
+      const r = await s.register(18789);
+      expect(r.ok).toBe(false);
+      expect(r.line).toMatch(/NOT changed .*its service is still on port 18788/);
+      expect(r.errors.join('\n')).toMatch(/not changed from 18788 to 18789[\s\S]*one-1-abc \(pid 41\)[\s\S]*:18788\/api\/sprints\/one-1-abc\/stop/);
+      expect(s.state()).toEqual({ port: 18788, pid: 101 });
+      expect(s.records()).toEqual([]);
+    });
+
+    it('on another port without a live sprint: restarted there', async () => {
+      const s = await deregistered([]);
+      expect(await s.register(18789)).toMatchObject({ ok: true, moved: true });
+      expect(s.state()).toEqual({ port: 18789, pid: 102 });
+      expect(s.records()).toEqual([18789]);
+    });
+
+    it('without a port, or on its own port: keeps the port, also with a live sprint', async () => {
+      for (const p of [undefined, 18788]) {
+        const s = await deregistered([{ pid: 41, id: 'one-1-abc', listed: true }]);
+        expect((await s.register(p)).ok).toBe(true);
+        expect(s.state().port).toBe(18788);
+        expect(s.records()).toEqual([18788]);
+        await unregisterSupervisorService(project, opts);
+      }
+    });
+
+    it('its port cannot be read: refused', async () => {
+      const s = await deregistered([], null);
+      const r = await s.register(18789);
+      expect(r.errors.join('\n')).toMatch(/runs without a registration, and its port cannot be read/);
+      expect(s.state()).toEqual({ port: 18788, pid: 101 });
+    });
   });
 });
 

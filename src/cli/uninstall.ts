@@ -1137,7 +1137,7 @@ Options:
   }
 
   for (const s of stillRunning) {
-    console.log(`\nA fleet-sprint supervisor that is not registered for auto-start ${dryRun ? 'is running and would be' : 'is still running and was'} left alone: pid ${s.pid}, port ${s.port}.`);
+    console.log(`\nA fleet-sprint supervisor of this install ${dryRun ? 'is running and would keep running' : 'is still running'}: pid ${s.pid}, port ${s.port}.`);
     console.log(`  Its files ${dryRun ? 'would be' : 'are'} removed, so stop it once its sprints are done: ${shutdownCommand(s.port)}`);
   }
 
