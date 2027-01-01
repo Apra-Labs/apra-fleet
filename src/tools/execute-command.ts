@@ -8,7 +8,8 @@ import { getAgentOS, getAgentShell, isPosixShell, touchAgent } from '../utils/ag
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { maskResult, stageAuthEnv, removeMemberSecretFile, SecretDeliveryError, type StagedAuthEnv } from '../services/member-secret-env.js';
 import { markBusy, noteDetachedTask } from '../services/member-busy.js';
-import { beginLiveVcsDispatch, renewLiveVcsSignIns } from '../services/live-vcs-renewal.js';
+import { beginLiveVcsDispatch, beginLiveVcsTask, renewLiveVcsSignIns } from '../services/live-vcs-renewal.js';
+import { taskAliveCommand } from './monitor-task.js';
 import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { generateTaskWrapper, generateTaskWrapperWindows } from '../services/cloud/task-wrapper.js';
 import { escapeShellArg, escapePowerShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
@@ -668,6 +669,10 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
           detail,
         );
       }
+      // A running task keeps its member's live-secret git sign-ins renewed by a timer
+      // until monitor_task sees it end, or the timer finds the wrapper gone.
+      const aliveCmd = taskAliveCommand(taskId, agentOsVal === 'windows');
+      beginLiveVcsTask(agent.id, taskId, async () => (await strategy.execCommand(aliveCmd, 10000)).stdout.trim() !== 'dead');
       const legacySuffix = legacyWarnings.length > 0 ? `\n${legacyWarnings.join('\n')}` : '';
       return `${longRunningOsWarning}Task launched: task_id=${taskId}\nUse monitor_task to track progress.${legacySuffix}`;
     } catch (err: any) {

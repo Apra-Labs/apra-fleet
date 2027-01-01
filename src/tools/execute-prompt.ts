@@ -2034,8 +2034,11 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
   }
   if (preStaged.path) stagedEnvPaths.push(preStaged.path);
   // A git sign-in whose token came from a live secret is written again when it is due
-  // (a failure only logs), and kept fresh by a timer while this dispatch runs.
-  await renewLiveVcsSignIns(agent);
+  // (a failure is logged and carried as a warning on the result), and kept fresh by a
+  // timer while this dispatch runs.
+  for (const line of await renewLiveVcsSignIns(agent)) {
+    (resolution.warnings ??= []).push(line.replace(/^\[WARN\] /, ''));
+  }
   const endLiveVcs = beginLiveVcsDispatch(agent.id);
 
   try {

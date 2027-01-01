@@ -189,9 +189,11 @@ No command, tool or channel returns the value.
 >    provider credential mints per send. A token is never saved on the orchestrator,
 >    never logged and never returned by a tool. A member password cannot contain
 >    whitespace when it comes from a live secret (the helper contract forbids it in
->    a token). A failed mint at dispatch start does not block the dispatch: the result
->    carries a `VCS sign-in <label> could not be renewed` warning. A `long_running`
->    task gets its renewal at its start only.
+>    a token). A failed mint at dispatch start does not block the dispatch: the
+>    `execute_command`, `execute_prompt` and `vcs_credential_exec` result carries a
+>    `VCS sign-in <label> could not be renewed` warning. A `long_running` task is
+>    renewed like any dispatch while it runs: a timer keeps the sign-in fresh until
+>    `monitor_task` reports the task finished or the timer finds its wrapper gone.
 >
 > 2. **A live secret registered on a remote member serves only that member.** On a
 >    member's install (one with `data/member-install.json`) `secret --live` registers

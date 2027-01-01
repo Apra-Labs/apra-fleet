@@ -184,7 +184,9 @@
  * @property {string} [fallbackModel] - On an 'invalid_model' failure: the fallback also refused.
  * @property {string[]} [availableModels] - On an 'invalid_model' failure: the models the CLI accepts.
  * @property {string[]} [warnings] - Warnings raised while preparing the dispatch (e.g. the member's
- *   agent project re-created on a fallback model). Also in the text as [WARN] lines.
+ *   agent project re-created on a fallback model, or `VCS sign-in <label> could not be renewed:
+ *   ...` when a live-secret git sign-in failed to renew at dispatch start). Also in the text as
+ *   [WARN] lines.
  * @property {PermissionDenied} [permissionWarning] - Present on a SUCCESSFUL dispatch whose
  *   session refused tool calls without failing it: a healable:false refusal (never grant it),
  *   or any Claude refusal when `fail_on_permission_denial` was not set. A logged warning.
@@ -285,6 +287,9 @@
  *   `Task launched: task_id=...` text only after the task wrapper started on the member;
  *   otherwise it is a failure with `structuredContent.reason: 'launch_failed'` and no task_id.
  *   Poll the task with the monitor_task tool (result shape: {@link MonitorTaskResult}).
+ *   While the task runs, the member's live-secret git sign-ins are renewed by a timer, as
+ *   during any dispatch; that stops once monitor_task reports the task finished or the
+ *   timer finds its wrapper gone.
  * @property {number} [max_retries] - Max crash retries (long_running only)
  * @property {string} [member_id] - UUID of the member
  * @property {string} [member_name] - Friendly name of the member
@@ -853,6 +858,9 @@
  *   credential for the URL when chosen by url; null otherwise.
  * @property {string|null} memberId - Registry id of the resolved member, or null.
  * @property {string|null} memberName - Friendly name of the resolved member, or null.
+ * @property {string[]} [warnings] - Present when a live-secret git sign-in of the member could
+ *   not be renewed before the command ran (`VCS sign-in <label> could not be renewed: ...`).
+ *   The command still ran; the same lines end the text as [WARN] lines.
  *
  * Mirrors src/tools/vcs-credential-exec.ts's VcsCredentialExecStructured field-for-field
  * (apra-fleet-3swo.7.3). The plaintext credential appears in NO field of this payload.

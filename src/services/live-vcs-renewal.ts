@@ -5,7 +5,8 @@
  * The helper file on a member holds a short-lived token, and a remote member cannot
  * ask the orchestrator for a value, so the fleet server writes a new one before the old
  * one runs out: at the start of every dispatch (renewLiveVcsSignIns) and, while a
- * dispatch runs, from a timer armed at refreshAt (beginLiveVcsDispatch). An idle member
+ * dispatch runs, from a timer armed at refreshAt (beginLiveVcsDispatch; for a
+ * long_running task, beginLiveVcsTask). An idle member
  * is never written to. The member never runs the helper and never sees its script.
  */
 import type { Agent } from '../types.js';
@@ -140,6 +141,9 @@ function arm(agentId: string, label: string, delayOverrideMs?: number): void {
 
 async function fire(agentId: string, label: string): Promise<void> {
   if ((running.get(agentId) ?? 0) <= 0) return;
+  // A long_running task leaves nothing here when it ends: ask the member first.
+  await pruneEndedTasks(agentId);
+  if ((running.get(agentId) ?? 0) <= 0) return;
   const agent = getAgent(agentId);
   const live = agent ? getVcsCredentials(agent)[label]?.liveSecret : undefined;
   if (!agent || !live) return;
@@ -177,11 +181,56 @@ export function beginLiveVcsDispatch(agentId: string): () => void {
   };
 }
 
+// --- long_running tasks ---
+
+interface LiveVcsTask { agentId: string; end: () => void; stillRunning: () => Promise<boolean> }
+const tasks = new Map<string, LiveVcsTask>();
+
+/**
+ * A long_running task was launched on this member: it counts as a running dispatch
+ * until endLiveVcsTask, or until a timer finds through stillRunning that it ended
+ * (nothing reports the end of a detached task by itself). A member with no
+ * live-secret sign-in registers nothing.
+ */
+export function beginLiveVcsTask(agentId: string, taskId: string, stillRunning: () => Promise<boolean>): void {
+  try {
+    const agent = getAgent(agentId);
+    if (!agent || !Object.values(getVcsCredentials(agent)).some((r) => r.liveSecret)) return;
+  } catch { return; }
+  endLiveVcsTask(taskId);
+  tasks.set(taskId, { agentId, end: beginLiveVcsDispatch(agentId), stillRunning });
+}
+
+/** The task ended (monitor_task saw it finish, or its launch failed). */
+export function endLiveVcsTask(taskId: string): void {
+  const task = tasks.get(taskId);
+  if (!task) return;
+  tasks.delete(taskId);
+  task.end();
+}
+
+/** Registered long_running tasks of a member (tests and diagnostics). */
+export function liveVcsTasksOf(agentId: string): string[] {
+  return [...tasks].filter(([, t]) => t.agentId === agentId).map(([id]) => id);
+}
+
+/** End each task of the member that the member says is over. A probe that fails keeps the task. */
+async function pruneEndedTasks(agentId: string): Promise<void> {
+  for (const [taskId, task] of [...tasks]) {
+    if (task.agentId !== agentId) continue;
+    let alive = true;
+    try { alive = await task.stillRunning(); } catch { alive = true; }
+    if (!alive) endLiveVcsTask(taskId);
+  }
+}
+
 /** Stop a label's timer (revoke, remove_member, or a new sign-in of the label). */
 export function stopLiveVcsRenewal(agentId: string, label?: string): void {
   for (const key of [...timers.keys()]) {
     if (label === undefined ? key.startsWith(`${agentId}|`) : key === timerKey(agentId, label)) disarm(key);
   }
+  // The member is gone: its long_running tasks no longer hold a dispatch open.
+  if (label === undefined) for (const taskId of liveVcsTasksOf(agentId)) endLiveVcsTask(taskId);
 }
 
 /** Test helper: forget every timer and count. */
@@ -189,5 +238,6 @@ export function resetLiveVcsRenewal(): void {
   for (const key of [...timers.keys()]) disarm(key);
   running.clear();
   chains.clear();
+  tasks.clear();
 }
 
