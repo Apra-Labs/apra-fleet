@@ -12,9 +12,9 @@
  * --force does NOT bypass this: --force only means "stop the running fleet
  * server", and `apra-fleet update` always passes it.
  *
- * The supervisor is not restarted automatically: this release never registers
- * a supervisor OS service (see services/supervisor-service-cleanup.ts), and the
- * supervisor writes no server.json, so there is nothing install could restart.
+ * A supervisor registered for auto-start (supervisor-registry.ts) is started
+ * again at the end of the install that made the user stop it; one started by
+ * hand is the user's to restart. The refusal says which is which.
  *
  * Signals:
  *   - sprints: every fleet-sprint engine run (supervisor-launched or a direct
@@ -35,8 +35,8 @@
  *     refused; one that cannot be attributed (an in-process
  *     `apra-fleet workflow fleet-sprint` run not from the target prefix, or a
  *     command line naming no install path) is refused as unverified.
- *   - supervisor: GET /api/health on the default port 8787 and on the port the
- *     supervisor last logged in <FLEET_SE_DATA_DIR or ~/.apra-fleet-se>/logs/
+ *   - supervisor: GET /api/health on the default port 8787, on every port
+ *     registered for auto-start, and on the port the supervisor last logged in <FLEET_SE_DATA_DIR or ~/.apra-fleet-se>/logs/
  *     supervisor.log; a 200 with status ok + seams + a live pid is the
  *     supervisor. GET /api/sprints then names its sprints for the stop steps.
  */
@@ -45,6 +45,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { isPidAlive, processCommandLine } from '../utils/process-utils.js';
 import { WORKFLOWS_DIR, BIN_DIR } from './config.js';
+import { readSupervisorRegistry } from '../services/service-manager/supervisor-registry.js';
 
 /** Installed supervisor entry point, resolved here (no shell ~ expansion). */
 export const INSTALLED_SERVE_SCRIPT = path.join(WORKFLOWS_DIR, 'fleet-sprint', 'bin', 'serve.mjs');
@@ -56,6 +57,8 @@ export interface RunningSupervisor {
   pid: number; port: number;
   /** Command line of the supervisor pid could not be read: refused, not proven to belong to the target. */
   unverified?: boolean;
+  /** Project folder, when this port is registered for auto-start. */
+  registeredFor?: string;
 }
 
 /**
@@ -136,6 +139,8 @@ export function commandLineOwner(cmd: string, target: FleetSeTarget): 'target' |
 }
 export interface RunningSprint {
   pid: number; sprintId?: string; lockFile?: string;
+  /** Port of the supervisor that runs it, when that is not the first one found. */
+  supervisorPort?: number;
   /** Live lock pid whose command line could not be read: refused, not proven a sprint. */
   unverified?: boolean;
   /**
@@ -147,6 +152,8 @@ export interface RunningSprint {
 }
 export interface RunningFleetSe {
   supervisor: RunningSupervisor | null;
+  /** Further running supervisors: only ports registered for auto-start are looked at. */
+  moreSupervisors?: RunningSupervisor[];
   sprints: RunningSprint[];
   /** Detection caveats the caller prints as WARNINGs. */
   warnings?: string[];
@@ -171,6 +178,8 @@ export interface FleetSeProbes {
   commandLine: (pid: number) => string | null;
   /** Parsed JSON body of a 200 response, or null (refused, timeout, non-200, bad JSON). */
   getJson: (url: string) => Promise<unknown>;
+  /** Supervisors registered for auto-start. */
+  registered?: () => { port: number; beadsDir: string }[];
   /** This process's own pid; a lock holding it is never a running sprint. */
   selfPid: () => number;
 }
@@ -202,6 +211,7 @@ export const realFleetSeProbes: FleetSeProbes = {
   isPidAlive,
   commandLine: processCommandLine,
   getJson: getJsonWithTimeout,
+  registered: () => readSupervisorRegistry(),
   selfPid: () => process.pid,
 };
 
@@ -307,10 +317,12 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
   }
 
   let supervisor: RunningSupervisor | null = null;
-  const ports = [DEFAULT_SUPERVISOR_PORT];
+  const moreSupervisors: RunningSupervisor[] = [];
+  const registered = new Map((probes.registered?.() ?? []).map(r => [r.port, r.beadsDir]));
   const logged = loggedSupervisorPort(probes);
-  if (logged !== null && logged !== DEFAULT_SUPERVISOR_PORT) ports.push(logged);
+  const ports = new Set([DEFAULT_SUPERVISOR_PORT, ...(logged !== null ? [logged] : []), ...registered.keys()]);
   for (const port of ports) {
+    if (supervisor && !registered.has(port)) continue;
     const health = await probes.getJson(`http://127.0.0.1:${port}/api/health`) as
       { status?: unknown; seams?: unknown; pid?: unknown } | null;
     if (!health || health.status !== 'ok' || typeof health.seams !== 'object' || health.seams === null) continue;
@@ -325,7 +337,10 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
         if (owner === 'unknown') unverifiedSup = true; // names no install path: fail closed
       }
     }
-    supervisor = unverifiedSup ? { pid: health.pid, port, unverified: true } : { pid: health.pid, port };
+    const registeredFor = registered.get(port);
+    const sup: RunningSupervisor = { pid: health.pid, port, ...(unverifiedSup ? { unverified: true } : {}), ...(registeredFor !== undefined ? { registeredFor } : {}) };
+    const first = supervisor === null;
+    if (first) supervisor = sup; else moreSupervisors.push(sup);
     const list = await probes.getJson(`http://127.0.0.1:${port}/api/sprints`) as
       { sprints?: Array<{ sprintId?: unknown; childPid?: unknown }> } | null;
     for (const s of list?.sprints ?? []) {
@@ -333,12 +348,11 @@ export async function detectRunningFleetSe(probes: FleetSeProbes = realFleetSePr
       const sprintId = typeof s.sprintId === 'string' ? s.sprintId : undefined;
       // The supervisor naming this pid as its child verifies it as a sprint.
       const { unverified: _unverified, unattributed: _unattributed, ...prev } = sprints.get(s.childPid) ?? { pid: s.childPid };
-      sprints.set(s.childPid, { ...prev, pid: s.childPid, sprintId });
+      sprints.set(s.childPid, { ...prev, pid: s.childPid, sprintId, ...(first ? {} : { supervisorPort: port }) });
     }
-    break;
   }
 
-  return { supervisor, sprints: [...sprints.values()], warnings };
+  return { supervisor, ...(moreSupervisors.length > 0 ? { moreSupervisors } : {}), sprints: [...sprints.values()], warnings };
 }
 
 /**
@@ -363,9 +377,11 @@ export function fleetSeRefusalText(found: RunningFleetSe, opts: {
   // cmd.exe, PowerShell and POSIX shells.
   const jsonHeader = '-H "Content-Type: application/json"';
   const sup = found.supervisor;
+  const sups = [...(sup ? [sup] : []), ...(found.moreSupervisors ?? [])];
+  const byHand = sups.filter(s => s.registeredFor === undefined);
   const base = sup ? `http://localhost:${sup.port}` : `http://localhost:${DEFAULT_SUPERVISOR_PORT}`;
   const running: string[] = [];
-  if (sup) running.push(`  - fleet-sprint supervisor: pid ${sup.pid}, ${base}`);
+  for (const s of sups) running.push(`  - fleet-sprint supervisor${s.registeredFor === undefined ? '' : ` for ${s.registeredFor} (registered for auto-start)`}: pid ${s.pid}, http://localhost:${s.port}`);
   for (const s of found.sprints) {
     const what = s.sprintId ? `sprint ${s.sprintId}` : s.unverified ? 'possible fleet-sprint run' : 'fleet-sprint run';
     running.push(`  - ${what}: pid ${s.pid}${s.lockFile ? ` (${lockFilesText(s.lockFile)})` : ''}`);
@@ -383,7 +399,7 @@ export function fleetSeRefusalText(found: RunningFleetSe, opts: {
   if (found.sprints.length > 0) {
     steps.push('  1. Stop the running sprints or let them finish.');
     for (const s of found.sprints) {
-      if (sup && s.sprintId) steps.push(`       ${curl} -X POST ${base}/api/sprints/${s.sprintId}/stop ${jsonHeader}`);
+      if (sup && s.sprintId) steps.push(`       ${curl} -X POST ${s.supervisorPort === undefined ? base : `http://localhost:${s.supervisorPort}`}/api/sprints/${s.sprintId}/stop ${jsonHeader}`);
     }
     if (found.sprints.some(s => !(sup && s.sprintId))) {
       steps.push('     A sprint started directly (apra-fleet workflow fleet-sprint) is stopped with Ctrl-C in its');
@@ -397,13 +413,17 @@ export function fleetSeRefusalText(found: RunningFleetSe, opts: {
     steps.push('  1. No sprint is running.');
   }
   steps.push(sup
-    ? `  2. Stop the supervisor:\n       ${curl} -X POST ${base}/api/shutdown ${jsonHeader}`
+    ? [`  2. Stop the supervisor${sups.length > 1 ? 's' : ''}:`, ...sups.map(s => `       ${curl} -X POST http://localhost:${s.port}/api/shutdown ${jsonHeader}`)].join('\n')
     : '  2. No supervisor is running.');
   steps.push('  3. Upgrade:');
   for (const l of opts.rerunLines) steps.push(`       ${l}`);
-  steps.push(sup
+  if (byHand.length < sups.length) {
+    steps.push('  4. Nothing to do for a supervisor registered for auto-start: the upgrade starts it again');
+    steps.push("     on the new version. Check it with 'apra-fleet status', then relaunch sprints.");
+  }
+  if (byHand.length > 0 || !sup) steps.push(sup
     ? [
-      '  4. Restart the supervisor from your project folder (the one holding .beads), or add',
+      `  ${byHand.length < sups.length ? '5. Restart the other supervisor' : '4. Restart the supervisor'} from your project folder (the one holding .beads), or add`,
       '     --beads-dir <project folder>, then relaunch sprints:',
       `       node "${serveScript}"`,
     ].join('\n')

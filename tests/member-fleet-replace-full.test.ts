@@ -120,6 +120,16 @@ function harness(p: Platform, opts: { marker?: MarkerMode; failStep?: Step; serv
 
 const destructive = (events: string[]) => events.filter(e => !e.startsWith('transfer:') && e !== 'stop' && e !== 'stop-check' && e !== 'supervisor-check' && e !== 'exe-check');
 
+describe('replace-full: several supervisors on the member', () => {
+  it('refuses before anything is stopped and gives the stop command of each', async () => {
+    const h = harness(LINUX, { supervisorLine: 'FLEET_SE supervisor pid=5 port=8787\nFLEET_SE supervisor pid=6 port=8790\n' });
+    const r = await ensureMemberFleetInstall(agentFor(LINUX), h.deps, { replaceFull: true });
+    expect(JSON.stringify(r)).toMatch(/several fleet-sprint supervisors run on the member/);
+    expect(JSON.stringify(r)).toMatch(/8787[\s\S]*8790/);
+    expect(h.events.filter(e => !e.startsWith('transfer:'))).toEqual(['supervisor-check']);
+  });
+});
+
 describe('replace-full: full command sequence per OS', () => {
   it('linux: stage, backup (data + fleet.key), uninstall, supervisor stop/disable, move data, member install', async () => {
     const h = harness(LINUX);

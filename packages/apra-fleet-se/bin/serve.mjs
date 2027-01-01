@@ -20,7 +20,7 @@
 import { parseArgs } from 'node:util';
 import path from 'node:path';
 import fs from 'node:fs';
-import { pathToFileURL, fileURLToPath } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { createSupervisor, DEFAULT_SERVICE_PORT, DEFAULT_SERVICE_HOST, SUPERVISOR_ALLOWED_HOSTS_ENV, readJsonBody, sendJson } from '../src/supervisor/server.mjs';
 import { createLedger, defaultDataDir as defaultSupervisorDataDir } from '../src/supervisor/ledger.mjs';
 import { detachSupervisor as realDetachSupervisor, resolveLaunchMode } from '../src/supervisor/detach.mjs';
@@ -954,7 +954,8 @@ function readServeVersion() {
 
 function isMainModule() {
     try {
-        return process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+        // Real paths: under a home folder that is a link, node resolves import.meta.url but not argv[1].
+        return process.argv[1] !== undefined && fs.realpathSync(fileURLToPath(import.meta.url)) === fs.realpathSync(process.argv[1]);
     } catch {
         return false;
     }

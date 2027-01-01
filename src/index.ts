@@ -226,9 +226,8 @@ ${m.KB_SERVER_USAGE}`);
     .then(code => { if (code !== 0) process.exit(code); })
     .catch(err => { logError('cli', `Workflow failed: ${err.message}`); process.exit(1); });
 } else if (arg === 'supervisor') {
-  // Foreground launcher for the installed fleet-sprint supervisor, on this binary's
-  // own runtime. Everything after 'supervisor' is passed to it verbatim. Always exits
-  // explicitly so POST /api/shutdown ends the process instead of hanging on handles.
+  // Foreground launcher for the installed fleet-sprint supervisor, as a child on a real
+  // Node. Everything after 'supervisor' is passed to it.
   import('./cli/supervisor.js')
     .then(m => m.runSupervisor(process.argv.slice(3)))
     .then(code => process.exit(code))

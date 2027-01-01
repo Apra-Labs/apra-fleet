@@ -1,10 +1,9 @@
 /**
  * Uninstall-side cleanup of the fleet-sprint supervisor OS service.
  *
- * This line never registers a supervisor service itself, but one can be left
- * on a machine by a v0.5 install (src/services/supervisor-service.ts there,
- * SERVICE_DESCRIPTORS['fleet-supervisor']) or by an operator following the
- * fleet-supervisor SKILL.md "Auto-start on login/boot" recipe. Uninstall
+ * A supervisor is registered per project by `install --supervisor-autostart`
+ * (service-manager/supervisor-service.ts). One fixed-name registration can also
+ * be left on a machine by another install or by an operator. Uninstall
  * deletes the installed workflows/fleet-sprint tree that such a unit runs, so
  * a unit left behind keeps a dead (or still-running, now orphaned) supervisor
  * registered across reboots.
@@ -28,12 +27,13 @@
  * removed ONLY when its target references the installed tree:
  *   - the v0.5 shape  BIN_DIR/apra-fleet supervisor (Windows: via the wrapper
  *     or launcher in BIN_DIR), or
- *   - the older shape FLEET_BASE/workflows/fleet-sprint/bin/serve.mjs.
+ *   - FLEET_BASE/workflows/fleet-sprint/bin/serve.mjs, run by a Node.
  * Anything else (including a target that cannot be read) is kept and reported.
  *
  * The supervisor writes no server.json, so the MCP server's graceful
- * HTTP-shutdown stop path cannot stop it; it is stopped through the platform
- * manager directly. Every command is an argv array -- no shell interpolation.
+ * HTTP-shutdown stop path cannot stop it. A per-project one is asked to shut
+ * down on its recorded port first (stopOwnedSupervisors), which also reaches one
+ * the platform manager did not start; then the platform manager stops it. Every command is an argv array -- no shell interpolation.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,6 +47,7 @@ import {
   supervisorInstanceNames,
 } from './service-manager/supervisor-names.js';
 import { forgetSupervisorRecord, readSupervisorRegistry } from './service-manager/supervisor-registry.js';
+import { stopRegisteredSupervisor } from './service-manager/supervisor-identity.js';
 
 export { SUPERVISOR_LINUX_UNIT_NAMES, SUPERVISOR_MACOS_LABEL, SUPERVISOR_WINDOWS_TASK_NAME, SUPERVISOR_WINDOWS_WRAPPER_FILE };
 
@@ -307,13 +308,15 @@ function removeMacos(reg: SupervisorRegistration, failures: string[]): void {
  * tree-kill another user's supervisor.
  */
 function findWindowsSupervisorPids(instance?: string): number[] {
-  // A per-project instance matches only its own wrapper and launcher, so
-  // removing one instance never kills another project's supervisor.
-  const needles = (instance
-    ? [windowsWrapperPath(instance), windowsLauncherPath(instance)]
-    : [windowsWrapperPath(), windowsLauncherPath(), path.join(WORKFLOWS_DIR, 'fleet-sprint', 'bin', 'serve.mjs')]
-  ).map(n => n.toLowerCase().replace(/'/g, "''"));
-  const cond = needles.map(n => `$_.CommandLine.ToLower().Contains('${n}')`).join(' -or ');
+  // A per-project instance matches only its own wrapper, its launcher and the
+  // serve.mjs on its recorded port, so removing one instance never kills
+  // another project's supervisor.
+  const serveMjs = path.join(WORKFLOWS_DIR, 'fleet-sprint', 'bin', 'serve.mjs');
+  const port = instance && readSupervisorRegistry().find(r => r.instance === instance)?.port;
+  const needles: string[][] = instance
+    ? [[windowsWrapperPath(instance)], [windowsLauncherPath(instance)], ...(port ? [[serveMjs, `"--port" "${port}"`]] : [])]
+    : [[windowsWrapperPath()], [windowsLauncherPath()], [serveMjs]];
+  const cond = needles.map(all => `(${all.map(n => `$_.CommandLine.ToLower().Contains('${n.toLowerCase().replace(/'/g, "''")}')`).join(' -and ')})`).join(' -or ');
   const script = [
     'Get-CimInstance Win32_Process',
     `Where-Object { $_.CommandLine -and (${cond}) }`,
@@ -330,9 +333,11 @@ function findWindowsSupervisorPids(instance?: string): number[] {
 }
 
 function removeWindows(reg: SupervisorRegistration, failures: string[]): void {
-  // Discover and tree-kill BEFORE deleting the task: deleting the task does not
+  // Discover and kill BEFORE deleting the task: deleting the task does not
   // stop a running wrapper, and its child (the process holding the port) would
-  // survive as an orphan.
+  // survive as an orphan. A per-project instance is ended process by process:
+  // the sprints are children of the supervisor, and a tree kill would end them.
+  const tree = reg.instance ? [] : ['/T'];
   let pids: number[] = [];
   try {
     pids = findWindowsSupervisorPids(reg.instance);
@@ -341,12 +346,12 @@ function removeWindows(reg: SupervisorRegistration, failures: string[]): void {
   }
   for (const pid of pids) {
     try {
-      execFileSync(windowsExecutable('taskkill'), ['/F', '/T', '/PID', String(pid)], QUIET);
+      execFileSync(windowsExecutable('taskkill'), ['/F', ...tree, '/PID', String(pid)], QUIET);
     } catch (err) {
       const status = (err as { status?: number }).status;
       const text = errText(err);
       if (status === 128 || /not found/i.test(text)) continue; // already gone
-      failures.push(`taskkill /F /T /PID ${pid} failed: ${text}`);
+      failures.push(`taskkill /F ${tree.length > 0 ? '/T ' : ''}/PID ${pid} failed: ${text}`);
     }
   }
   try {
@@ -373,6 +378,25 @@ export function removeSupervisorRegistration(reg: SupervisorRegistration): void 
   }
 }
 
+/**
+ * Ask every registered supervisor that runs the installed tree to shut down,
+ * and wait for it, before its definition is removed. This also ends one the
+ * service manager does not know, such as one started directly on a Mac with
+ * nobody logged in. A process on the port that is not that supervisor is left
+ * alone; so are the sprints.
+ */
+export async function stopOwnedSupervisors(stop: typeof stopRegisteredSupervisor = stopRegisteredSupervisor): Promise<void> {
+  const records = readSupervisorRegistry();
+  if (records.length === 0) return;
+  const owned = new Set(findSupervisorRegistrations().filter(r => r.installedByFleet).map(r => r.instance));
+  for (const r of records) {
+    if (!owned.has(r.instance)) continue;
+    const outcome = await stop({ projectDir: r.beadsDir, port: r.port });
+    if (outcome === 'stopped') console.log(`  - Stopped the supervisor for ${r.beadsDir} (port ${r.port})`);
+    if (outcome === 'failed') console.error(`  [FAIL] The supervisor for ${r.beadsDir} (port ${r.port}) did not stop. Stop it by hand.`);
+  }
+}
+
 export interface SupervisorCleanupResult {
   /** Registrations removed (or, under dry-run, that would be removed). */
   removed: SupervisorRegistration[];
@@ -390,6 +414,12 @@ export interface SupervisorCleanupResult {
 export function cleanupSupervisorService(dryRun: boolean): SupervisorCleanupResult {
   const result: SupervisorCleanupResult = { removed: [], kept: [], failed: [] };
   const regs = findSupervisorRegistrations();
+  if (!dryRun) {
+    // A record whose definition is gone already: nothing is left to remove but the record.
+    for (const r of readSupervisorRegistry()) {
+      if (!regs.some(reg => reg.instance === r.instance)) { try { forgetSupervisorRecord(r.instance); } catch { /* harmless */ } }
+    }
+  }
   if (regs.length === 0) return result;
   const ours = regs.filter(r => r.installedByFleet);
   result.kept = regs.filter(r => !r.installedByFleet);

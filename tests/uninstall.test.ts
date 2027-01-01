@@ -10,6 +10,9 @@ import * as config from '../src/cli/config.js';
 import * as install from '../src/cli/install.js';
 import { RETIRED_PM_PERMISSIONS, retiredPmAssetPaths } from '../src/cli/retired-pm-assets.js';
 import { serverVersion } from '../src/version.js';
+import { posixDefinitionArgv } from '../src/services/service-manager/supervisor-service.js';
+import { supervisorRegistryPath } from '../src/services/service-manager/supervisor-registry.js';
+import { stopOwnedSupervisors } from '../src/services/supervisor-service-cleanup.js';
 import {
   normalizeCommandSurfaceOutput,
   readCommandSurfaceFixture,
@@ -762,7 +765,8 @@ describe('uninstall', () => {
     describe('per-project supervisor instances', () => {
       const ID_OURS = '0123456789ab';
       const ID_OTHER = 'fedcba987654';
-      const installedArgv = (dir: string) => [path.join(config.BIN_DIR, 'apra-fleet'), 'supervisor', '--beads-dir', dir, '--port', '8787'];
+      const tools = { nodePath: '/usr/bin/node', bdPath: '/usr/bin/bd' };
+      const installedArgv = (dir: string) => posixDefinitionArgv(tools, installedServeMjs, dir, 8787);
       const quoted = (argv: string[]) => argv.map(a => `"${a}"`).join(' ');
 
       it('linux: removes a per-project unit that runs the installed binary and keeps one that does not', async () => {
@@ -806,7 +810,7 @@ describe('uninstall', () => {
         expect(removed.has(other)).toBe(false);
       });
 
-      it('win32: deletes a per-project task whose launcher is in BIN_DIR, tree-killing only its own wrapper', async () => {
+      it('win32: deletes a per-project task whose launcher is in BIN_DIR, ending only its own processes and no tree (sprints are children)', async () => {
         setPlatform('win32');
         const bat = path.join(config.BIN_DIR, `apra-fleet-supervisor-${ID_OURS}.bat`);
         const js = path.join(config.BIN_DIR, `apra-fleet-supervisor-${ID_OURS}.js`);
@@ -824,7 +828,8 @@ describe('uninstall', () => {
 
         expect(execCalls()).toContainEqual(['schtasks', '/Delete', '/TN', `ApraFleetSupervisor-${ID_OURS}`, '/F']);
         expect(execCalls()).not.toContainEqual(['schtasks', '/Delete', '/TN', 'ApraFleetSupervisor', '/F']);
-        expect(execCalls()).toContainEqual(['taskkill', '/F', '/T', '/PID', '5151']);
+        expect(execCalls()).toContainEqual(['taskkill', '/F', '/PID', '5151']);
+        expect(execCalls().some(c => c[0] === 'taskkill' && c.includes('/T'))).toBe(false);
         expect(removed.has(bat)).toBe(true);
         expect(removed.has(js)).toBe(true);
         // The process search names only this instance's wrapper and launcher.
@@ -833,6 +838,31 @@ describe('uninstall', () => {
         expect(script).toContain(path.basename(bat).toLowerCase());
         expect(script).not.toContain('apra-fleet-supervisor-service');
         expect(script).not.toContain('serve.mjs');
+      });
+
+      it.each(['linux', 'darwin'] as const)('%s: a running supervisor is asked to stop before its definition goes; one that is not ours is not asked', async (platform) => {
+        setPlatform(platform);
+        const dirOf = platform === 'linux' ? unitDir : path.join(home, 'Library', 'LaunchAgents');
+        const file = (id: string) => path.join(dirOf, platform === 'linux' ? `apra-fleet-supervisor-${id}.service` : `com.apra-fleet.supervisor.${id}.plist`);
+        const text = (argv: string[]) => (platform === 'linux' ? unitText(quoted(argv)) : plistText(argv.map(a => a.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'))));
+        const rec = (id: string, beadsDir: string, port: number) => ({ beadsDir, instance: id, port, createdAt: 'x' });
+        const removed = mockFs({
+          [file(ID_OURS)]: text(installedArgv('/p/ours')), [file(ID_OTHER)]: text(['/usr/bin/node', devServeMjs]),
+          [supervisorRegistryPath()]: JSON.stringify({ version: 1, services: [rec(ID_OURS, '/p/ours', 8790), rec(ID_OTHER, '/p/other', 8791), rec('aaaaaaaaaaaa', '/p/stale', 8792)] }),
+        }, { listings: { [dirOf]: [path.basename(file(ID_OURS)), path.basename(file(ID_OTHER))] } });
+        mockExec(() => undefined);
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        const stop = vi.fn(async () => { expect(removed.has(file(ID_OURS))).toBe(false); return 'stopped' as const; });
+        await stopOwnedSupervisors(stop);
+        expect(stop.mock.calls).toEqual([[{ projectDir: '/p/ours', port: 8790 }]]);
+
+        const asked: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (u: string) => { if (!removed.has(file(ID_OURS))) asked.push(String(u)); throw new Error('ECONNREFUSED'); }));
+        try { await runUninstall(['--yes']); } finally { vi.unstubAllGlobals(); }
+        expect(asked).toContain('http://127.0.0.1:8790/api/health');
+        expect(asked).not.toContain('http://127.0.0.1:8791/api/health');
+        expect(removed.has(file(ID_OURS))).toBe(true);
+        expect(removed.has(file(ID_OTHER))).toBe(false);
       });
     });
 

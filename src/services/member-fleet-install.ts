@@ -1482,7 +1482,12 @@ async function replaceFullInstall(
         });
         return failedAt(step.name, `fleet-sprint work is running on the member (${found.join('; ')})${stale.length > 0 ? `. ${stale.join('. ')}` : ''}`);
       }
-      const idle = found.find(l => l.startsWith('FLEET_SE supervisor '));
+      const supervisors = found.filter(l => l.startsWith('FLEET_SE supervisor '));
+      // Only one can be stopped and brought back by the steps below.
+      if (supervisors.length > 1) {
+        return failedAt(step.name, `several fleet-sprint supervisors run on the member (${supervisors.join('; ')}); stop them (${supervisors.map(supervisorStopHint).join(' ; ')}), then run replace-full again`);
+      }
+      const idle = supervisors[0];
       if (idle) {
         supervisorLine = idle;
         supervisor = { port: supervisorPortOf(idle) };

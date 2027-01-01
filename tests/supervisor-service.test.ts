@@ -47,7 +47,7 @@ vi.mock('../src/os/windows-executable.js', () => ({
 
 import { execFileSync } from 'node:child_process';
 import {
-  registerSupervisorService, unregisterSupervisorService, querySupervisorService, unregisterAllSupervisorServices,
+  registerSupervisorService, unregisterSupervisorService, querySupervisorService,
   supervisorInstanceId, SupervisorAutostartError, SUPERVISOR_AUTOSTART_ERROR_CODE,
 } from '../src/services/service-manager/supervisor-service.js';
 import { readSupervisorRegistry } from '../src/services/service-manager/supervisor-registry.js';
@@ -136,12 +136,24 @@ beforeEach(() => {
   onExec(() => undefined);
 });
 
+/** The argv behind the sh check of a POSIX definition: what `exec` runs. */
+function execedArgv(argv: string[]): string[] {
+  expect(argv.slice(0, 2)).toEqual(['/bin/sh', '-c']);
+  const [node, , , , ...rest] = argv.slice(4);
+  return [node, ...rest];
+}
+
+const SERVE = '/opt/fleet/serve.mjs';
+const TOOLS = { nodePath: '/opt/node 22/bin/node', bdPath: '/opt/bd/bd' };
+const posixTools = { serveScript: SERVE, toolchain: () => TOOLS };
+beforeEach(() => { mem.files.set(SERVE, ''); });
+
 const NOW = () => new Date('2027-01-01T00:00:00Z');
 
 // ---------------------------------------------------------------------------
 describe('macOS launchd LaunchAgent', () => {
   const home = '/Users/u';
-  const opts = { platform: 'darwin' as const, home, binDir: `${home}/.apra-fleet/bin`, dataDir: `${home}/.apra-fleet/data`, envPath: '/usr/bin:/bin', now: NOW };
+  const opts = { platform: 'darwin' as const, home, binDir: `${home}/.apra-fleet/bin`, dataDir: `${home}/.apra-fleet/data`, envPath: '/usr/bin:/bin', now: NOW, ...posixTools };
   const project = "/Users/u/My Proj & <x>'s";
 
   it('writes a plist whose ProgramArguments carry the path as one element, escaped, with no respawn', async () => {
@@ -151,7 +163,8 @@ describe('macOS launchd LaunchAgent', () => {
     expect(r.name).toBe(`com.apra-fleet.supervisor.${r.instance}`);
     const xml = fileText(r.definitionPath);
     expect(r.definitionPath).toBe(`${home}/Library/LaunchAgents/${r.name}.plist`);
-    expect(plistArgv(xml)).toEqual([`${home}/.apra-fleet/bin/apra-fleet`, 'supervisor', '--beads-dir', project, '--port', '8787']);
+    expect(execedArgv(plistArgv(xml))).toEqual([TOOLS.nodePath, SERVE, '--foreground', '--beads-dir', project, '--port', '8787']);
+    expect(xml).toContain('<string>/opt/bd:/opt/node 22/bin:/usr/bin:/bin');
     expect(xml).toContain('My Proj &amp; &lt;x&gt;&apos;s');
     expect(xml).not.toMatch(/<string>[^<]*&(?!amp;|lt;|gt;|quot;|apos;)/);
     expect(xml).toMatch(/<key>KeepAlive<\/key>\s*<false\/>/);
@@ -195,7 +208,7 @@ describe('macOS launchd LaunchAgent', () => {
 // ---------------------------------------------------------------------------
 describe('Linux systemd --user unit', () => {
   const home = '/home/u';
-  const opts = { platform: 'linux' as const, home, binDir: `${home}/.apra-fleet/bin`, dataDir: `${home}/.apra-fleet/data`, envPath: '/usr/bin:/bin', now: NOW };
+  const opts = { platform: 'linux' as const, home, binDir: `${home}/.apra-fleet/bin`, dataDir: `${home}/.apra-fleet/data`, envPath: '/usr/bin:/bin', now: NOW, ...posixTools };
   const project = "/home/u/My Proj & <x>'s $HOME %h";
 
   it('quotes ExecStart per systemd rules: the path is one argv element; Restart=no, KillMode=process', async () => {
@@ -206,13 +219,13 @@ describe('Linux systemd --user unit', () => {
     expect(r.definitionPath).toBe(`${home}/.config/systemd/user/${r.name}`);
     const unit = fileText(r.definitionPath);
     const exec = /^ExecStart=(.*)$/m.exec(unit)![1];
-    expect(systemdArgv(exec)).toEqual([`${home}/.apra-fleet/bin/apra-fleet`, 'supervisor', '--beads-dir', project, '--port', '8790']);
+    expect(execedArgv(systemdArgv(exec))).toEqual([TOOLS.nodePath, SERVE, '--foreground', '--beads-dir', project, '--port', '8790']);
     expect(exec).toContain('$$HOME %%h');
     expect(unit).toMatch(/^Restart=no$/m);
     expect(unit).toMatch(/^KillMode=process$/m);
     expect(unit).toContain("WorkingDirectory=/home/u/My Proj & <x>'s $HOME %%h\n");
     expect(unit.split('\n')[0]).toBe('# apra-fleet-supervisor-port=8790');
-    expect(unit).toMatch(/^Environment="PATH=\/usr\/bin:\/bin[:"]/m);
+    expect(unit).toMatch(/^Environment="PATH=\/opt\/bd:\/opt\/node 22\/bin:\/usr\/bin:\/bin[:"]/m);
     expect(calls()).toEqual([
       ['systemctl', '--user', 'show-environment'],
       ['systemctl', '--user', 'daemon-reload'],
@@ -228,7 +241,7 @@ describe('Linux systemd --user unit', () => {
     expect(err).toBeInstanceOf(SupervisorAutostartError);
     expect(err.reason).toBe('no-service-manager');
     expect(err.message).toMatch(/^E-SUPERVISOR-AUTOSTART: systemctl was not found/);
-    expect(mem.files.size).toBe(0);
+    expect([...mem.files.keys()].filter(f => !f.endsWith('serve.mjs'))).toEqual([]);
   });
 
   it('no user bus -> typed error naming the cause; nothing written', async () => {
@@ -242,7 +255,7 @@ describe('Linux systemd --user unit', () => {
     expect(err.reason).toBe('no-user-bus');
     expect(err.message).toContain('Failed to connect to bus');
     expect(err.message).toContain('systemd user manager is not reachable');
-    expect(mem.files.size).toBe(0);
+    expect([...mem.files.keys()].filter(f => !f.endsWith('serve.mjs'))).toEqual([]);
   });
 
   it('same dir twice -> one registration, second call changes nothing; two dirs -> two names', async () => {
@@ -251,10 +264,11 @@ describe('Linux systemd --user unit', () => {
     mem.dirs.add(other);
     const a = await registerSupervisorService(project, {}, opts);
     execMock.mockClear();
+    onExec((_c, args) => (args[1] === 'is-active' ? 'active\n' : args[1] === 'show' ? 'MainPID=77\n' : undefined));
     const again = await registerSupervisorService(`${project}/.beads`, {}, opts);
     expect(again.status).toBe('unchanged');
     expect(again.instance).toBe(a.instance);
-    expect(calls()).toEqual([['systemctl', '--user', 'show-environment']]);
+    expect(calls().filter(c => /^(start|restart|enable|daemon-reload)$/.test(c[2]))).toEqual([]);
     const b = await registerSupervisorService(other, { port: 8788 }, opts);
     expect(b.name).not.toBe(a.name);
     const recs = readSupervisorRegistry(opts.dataDir);
@@ -296,13 +310,45 @@ describe('Linux systemd --user unit', () => {
     expect(readSupervisorRegistry(opts.dataDir).map(r => r.instance)).toEqual([b.instance]);
   });
 
-  it('query(dir) reports installed and running; unregisterAll removes every record', async () => {
+  it('registered but not running: registering again starts it', async () => {
     mem.dirs.add(project);
     const a = await registerSupervisorService(project, {}, opts);
-    onExec((cmd, args) => (cmd === 'systemctl' && args[1] === 'is-active' ? 'active\n' : undefined));
-    expect(await querySupervisorService(project, opts)).toMatchObject({ instance: a.instance, installed: true, running: true });
-    await unregisterAllSupervisorServices(opts);
-    expect(readSupervisorRegistry(opts.dataDir)).toEqual([]);
+    execMock.mockClear();
+    expect((await registerSupervisorService(project, {}, opts)).status).toBe('created');
+    expect(calls()).toContainEqual(['systemctl', '--user', 'restart', a.name]);
+  });
+
+  it('records node and bd, and a changed node path replaces the definition of a running supervisor', async () => {
+    mem.dirs.add(project);
+    await registerSupervisorService(project, { port: 8790 }, opts);
+    expect(readSupervisorRegistry(opts.dataDir)[0]).toMatchObject(TOOLS);
+    onExec((_c, args) => (args[1] === 'is-active' ? 'active\n' : undefined));
+    const moved = { ...TOOLS, nodePath: '/opt/node 24/bin/node' };
+    const r = await registerSupervisorService(project, {}, { ...opts, toolchain: () => moved });
+    expect(r).toMatchObject({ status: 'created', port: 8790 });
+    expect(fileText(r.definitionPath)).toContain(moved.nodePath);
+    expect(readSupervisorRegistry(opts.dataDir)[0]).toMatchObject(moved);
+  });
+
+  it('no usable node or bd, or no installed supervisor: refused with the reason, nothing written or run', async () => {
+    mem.dirs.add(project);
+    const noNode = await registerSupervisorService(project, {}, { ...opts, toolchain: () => { throw new Error('Node.js was not found on PATH'); } }).catch(e => e);
+    expect(noNode).toMatchObject({ reason: 'toolchain' });
+    expect(noNode.message).toContain('Node.js was not found on PATH');
+    mem.files.clear();
+    const noTree = await registerSupervisorService(project, {}, opts).catch(e => e);
+    expect(noTree).toMatchObject({ reason: 'not-installed' });
+    expect(noTree.message).toContain("Run 'apra-fleet install' first");
+    expect(mem.files.size).toBe(0);
+    expect(calls()).toEqual([]);
+  });
+
+  it('query(dir) reports installed, running and the main pid', async () => {
+    mem.dirs.add(project);
+    const a = await registerSupervisorService(project, {}, opts);
+    onExec((cmd, args) => (cmd === 'systemctl' && args[1] === 'is-active' ? 'active\n' : args[1] === 'show' ? 'MainPID=4711\n' : undefined));
+    expect(await querySupervisorService(project, opts)).toMatchObject({ instance: a.instance, installed: true, running: true, pid: 4711 });
+    await unregisterSupervisorService(project, opts);
     expect(await querySupervisorService(project, opts)).toMatchObject({ installed: false, running: false });
   });
 });
@@ -314,6 +360,8 @@ describe('Windows logon scheduled task', () => {
   const opts = {
     platform: 'win32' as const, home, binDir, dataDir: `${home}\\.apra-fleet\\data`, now: NOW,
     whoami: () => 'HOST\\u', probeWsh: () => true, env: { SystemRoot: 'C:\\Windows' },
+    serveScript: SERVE, toolchain: () => ({ nodePath: 'C:\\Program Files (x86)\\node & co\\node.exe', bdPath: 'C:\\bd 100%\\bd.cmd' }),
+    stopRunning: async () => 'not-running' as const,
   };
   const project = "C:\\Users\\u\\My Proj & <x>'s 100%";
 
@@ -324,9 +372,10 @@ describe('Windows logon scheduled task', () => {
     expect(r.name).toBe(`ApraFleetSupervisor-${r.instance}`);
     expect(r.definitionPath).toBe(`${binDir}\\apra-fleet-supervisor-${r.instance}.bat`);
     const bat = fileText(r.definitionPath).split('\r\n');
-    const run = bat.find(l => l.includes('supervisor') && l.includes('>>'))!;
+    const run = bat.find(l => l.startsWith('"'))!;
     const [cmdPart] = run.split(' >> ');
-    expect(batchArgv(cmdPart)).toEqual([`${binDir}\\apra-fleet.exe`, 'supervisor', '--beads-dir', project, '--port', '8787']);
+    expect(batchArgv(cmdPart)).toEqual(['C:\\Program Files (x86)\\node & co\\node.exe', SERVE, '--foreground', '--beads-dir', project, '--port', '8787']);
+    expect(bat).toContain('set "PATH=C:\\bd 100%%;C:\\Program Files (x86)\\node & co;%PATH%"');
     expect(run).toContain('100%%');
     expect(bat).toContain(`cd /d "C:\\Users\\u\\My Proj & <x>'s 100%%"`);
 
@@ -364,7 +413,7 @@ describe('Windows logon scheduled task', () => {
     expect(err).toBeInstanceOf(SupervisorAutostartError);
     expect(err.reason).toBe('unsafe-path');
     expect(err.message).toContain('double quote');
-    expect(mem.files.size).toBe(0);
+    expect([...mem.files.keys()].filter(f => !f.endsWith('serve.mjs'))).toEqual([]);
     expect(calls()).toEqual([]);
   });
 
@@ -375,8 +424,21 @@ describe('Windows logon scheduled task', () => {
     expect(err).toBeInstanceOf(SupervisorAutostartError);
     expect(err.reason).toBe('no-service-manager');
     expect(err.message).toContain('schtasks.exe was not found');
-    expect(mem.files.size).toBe(0);
+    expect([...mem.files.keys()].filter(f => !f.endsWith('serve.mjs'))).toEqual([]);
     expect(calls()).toEqual([]);
+  });
+
+  it('a changed registration stops the running supervisor on its old port before the task is run again', async () => {
+    mem.dirs.add(project);
+    await registerSupervisorService(project, {}, opts);
+    execMock.mockClear();
+    const stopRunning = vi.fn(async () => { expect(calls().some(c => c.includes('/Run'))).toBe(false); return 'not-running' as const; });
+    await registerSupervisorService(project, { port: 8799, running: true }, { ...opts, stopRunning });
+    expect(stopRunning).toHaveBeenCalledWith({ projectDir: project, port: 8787 });
+    expect(calls().some(c => c.includes('/Run'))).toBe(true);
+    const failed = await registerSupervisorService(project, { port: 8801 }, { ...opts, stopRunning: async () => 'failed' as const }).catch(e => e);
+    expect(failed.message).toContain('port 8799 could not be stopped');
+    expect(readSupervisorRegistry(opts.dataDir)[0].port).toBe(8799);
   });
 
   it('unregister deletes the task and wrapper of that instance only', async () => {
@@ -406,12 +468,12 @@ describe('unsafe paths (any OS)', () => {
   ] as const)('%s: %j is refused before anything is written or run', async (platform, dir) => {
     mem.dirs.add(dir);
     const err = await registerSupervisorService(dir, {}, {
-      platform, home: '/h', binDir: '/h/bin', dataDir: '/h/data', whoami: () => 'H\\u', probeWsh: () => true,
+      platform, home: '/h', binDir: '/h/bin', dataDir: '/h/data', whoami: () => 'H\\u', probeWsh: () => true, ...posixTools,
     }).catch(e => e);
     expect(err).toBeInstanceOf(SupervisorAutostartError);
     expect(err.reason).toBe('unsafe-path');
     expect(err.message).toContain('control character or newline');
-    expect(mem.files.size).toBe(0);
+    expect([...mem.files.keys()].filter(f => !f.endsWith('serve.mjs'))).toEqual([]);
     expect(calls()).toEqual([]);
   });
 

@@ -40,7 +40,8 @@ import {
   writeMemberInstallMarker, clearMemberInstallMarker, recordFullInstallPort, FORCE_STOP_FULL_INSTALL_FLAG,
   CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_FULL_INSTALL_CODE, readMemberInstallMarker, memberHostRefusalText,
 } from './install-guard.js';
-import { parseSupervisorAutostartFlags, installSupervisorAutostart, SUPERVISOR_AUTOSTART_FLAG, SUPERVISOR_PORT_FLAG, BEADS_DIR_FLAG } from './supervisor-autostart.js';
+import { FLEET_SE_MIN_NODE, nodeVersionSatisfies } from '../services/service-manager/supervisor-toolchain.js';
+import { parseSupervisorAutostartFlags, installSupervisorAutostart, isRegistrationOnly, runRegistrationOnly, restartRegisteredSupervisors, SUPERVISOR_AUTOSTART_FLAG, SUPERVISOR_PORT_FLAG, BEADS_DIR_FLAG } from './supervisor-autostart.js';
 import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, realFleetSeProbes, installFleetSeTarget, IGNORE_RUNNING_SPRINTS_FLAG, type FleetSeProbes } from './fleet-se-guard.js';
 import { clearKbRulesNotes, saveKbRulesNote, type KbRulesNote } from '../services/knowledge/kb-rules-notice.js';
 import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, SERVICE_NOTICE_PATH } from '../services/service-notice.js';
@@ -132,7 +133,6 @@ export interface FleetSePrereqProbes {
   nodeVersion: () => string | null;
   npmVersion: () => string | null;
 }
-const FLEET_SE_MIN_NODE: [number, number, number] = [22, 16, 0];
 
 function probeVersion(cmd: string, shell: boolean): string | null {
   try {
@@ -199,16 +199,6 @@ export function fleetSeGuardEnabled(): boolean {
 function fleetSePrereqCheckEnabled(): boolean {
   if (process.env.NODE_ENV !== 'test') return true;
   return process.env.APRA_FLEET_ENABLE_FLEET_SE_PREREQ_CHECK === '1';
-}
-
-function nodeVersionSatisfies(raw: string): boolean {
-  const m = raw.trim().replace(/^v/, '').match(/^(\d+)\.(\d+)\.(\d+)/);
-  if (!m) return false;
-  const v = [Number(m[1]), Number(m[2]), Number(m[3])];
-  for (let i = 0; i < 3; i++) {
-    if (v[i] !== FLEET_SE_MIN_NODE[i]) return v[i] > FLEET_SE_MIN_NODE[i];
-  }
-  return true;
 }
 
 export function checkFleetSePrereqs(probes: FleetSePrereqProbes): { ok: boolean; missing: string[]; message: string } {
@@ -2061,6 +2051,12 @@ Options:
     console.error(`Error: ${SUPERVISOR_AUTOSTART_FLAG} needs the installed fleet-sprint workflow, which --workflows none skips. Nothing was done.`);
     process.exit(1);
   }
+  // This version is installed already: register only. Nothing is reinstalled or
+  // stopped, so the guards against a running server or sprint do not apply.
+  if (supervisorAutostart.enabled && isRegistrationOnly(args)) {
+    process.exitCode = await runRegistrationOnly(supervisorAutostart);
+    return;
+  }
 
   if (args.includes('--path') && args.includes('--no-path')) {
     console.error('Error: give either --path or --no-path, not both.');
@@ -3172,6 +3168,16 @@ ${restartHint}
     for (const e of outcome.errors) console.error(e);
     if (!outcome.ok) process.exitCode = 1;
     supervisorLine = outcome.line;
+  }
+  // Registered supervisors had to be stopped for this install: start them again.
+  if (!memberMode) {
+    const again = await restartRegisteredSupervisors(supervisorAutostart.beadsDir);
+    supervisorLine += again.lines.join('');
+    for (const w of again.warnings) {
+      console.warn(w);
+      // apra-fleet update runs install detached with no console: persist it.
+      appendServiceNotice(w, undefined, new Date(), Boolean(process.stderr.isTTY));
+    }
   }
 
   // --- Done ---

@@ -1,10 +1,14 @@
 /**
  * Per-project fleet-sprint supervisor registration with the OS service
  * manager: one launchd LaunchAgent (macOS), systemd --user unit (Linux) or
- * logon scheduled task (Windows) per project, each running the INSTALLED
- * binary:
+ * logon scheduled task (Windows) per project, each running the installed
+ * supervisor on a real Node, exactly as a hand start does:
  *
- *   BIN_DIR/apra-fleet[.exe] supervisor --beads-dir <project dir> --port <n>
+ *   <node> WORKFLOWS_DIR/fleet-sprint/bin/serve.mjs --foreground --beads-dir <project dir> --port <n>
+ *
+ * Node and bd are absolute paths resolved and recorded at registration
+ * (supervisor-toolchain.ts). Each definition checks that both are still there
+ * before it starts the supervisor and otherwise logs what to do.
  *
  * Names come from supervisor-names.ts (instance id = short hash of the
  * resolved project directory). Registrations are recorded in
@@ -13,8 +17,8 @@
  * Lifecycle (the fleet-supervisor SKILL.md recipe): start at login, no respawn
  * on exit (launchd KeepAlive false, systemd Restart=no, a task with no revive
  * trigger), and a stop ends only the supervisor, never its running sprints
- * (systemd KillMode=process, launchd AbandonProcessGroup). PATH for POSIX
- * definitions comes from computeServicePath so bd/node/git children resolve.
+ * (systemd KillMode=process, launchd AbandonProcessGroup). PATH starts with the
+ * folders of the recorded bd and node; on POSIX computeServicePath adds the rest.
  *
  * Trust boundary: the project directory is operator input that lands in a
  * plist, a unit file and a batch file. Every command is an argv array
@@ -38,6 +42,8 @@ import { BIN_DIR } from '../../cli/config.js';
 import { FLEET_DIR } from '../../paths.js';
 import { windowsExecutable } from '../../os/windows-executable.js';
 import { computeServicePath, systemdEnvironmentLine } from './service-path.js';
+import { SUPERVISOR_SERVE_SCRIPT, stopRegisteredSupervisor, supervisorServeArgs, type StopSupervisorOutcome, type SupervisorSlot } from './supervisor-identity.js';
+import { resolveSupervisorToolchain, type SupervisorToolchain } from './supervisor-toolchain.js';
 import { supervisorInstanceNames, supervisorPortMarker } from './supervisor-names.js';
 import {
   readSupervisorRegistry, writeSupervisorRegistry, type SupervisorServiceRecord,
@@ -53,7 +59,7 @@ export const SUPERVISOR_DEFAULT_PORT = 8787;
 
 export type SupervisorAutostartReason =
   | 'unsafe-path' | 'missing-dir' | 'port-in-use' | 'bad-port' | 'unsupported-platform'
-  | 'no-service-manager' | 'no-user-bus' | 'register-failed' | 'unregister-failed';
+  | 'not-installed' | 'toolchain' | 'no-service-manager' | 'no-user-bus' | 'register-failed' | 'unregister-failed';
 
 /** The one error type every refusal and service-manager failure throws. */
 export class SupervisorAutostartError extends Error {
@@ -71,8 +77,14 @@ export interface SupervisorServiceOptions {
   platform?: NodeJS.Platform;
   /** User home (default: os.homedir()). */
   home?: string;
-  /** Installed binary dir (default: BIN_DIR). */
+  /** Folder of the Windows wrapper files (default: BIN_DIR). */
   binDir?: string;
+  /** The installed supervisor script (default: SUPERVISOR_SERVE_SCRIPT). */
+  serveScript?: string;
+  /** Resolves the Node and bd to record (default: from PATH). */
+  toolchain?: () => SupervisorToolchain;
+  /** Windows: stops the running supervisor before its definition is replaced. */
+  stopRunning?: (slot: SupervisorSlot) => Promise<StopSupervisorOutcome>;
   /** Fleet data dir holding the recorded list and logs (default: FLEET_DIR). */
   dataDir?: string;
   /** PATH the POSIX definitions are computed from (default: process.env.PATH). */
@@ -165,7 +177,6 @@ interface InstancePaths {
   /** Windows only: the hidden launcher .js beside the wrapper. */
   launcherPath?: string;
   logPath: string;
-  binary: string;
 }
 
 function instancePaths(id: string, platform: SupervisorPlatform, opts: SupervisorServiceOptions): InstancePaths {
@@ -175,20 +186,44 @@ function instancePaths(id: string, platform: SupervisorPlatform, opts: Superviso
   const dataDir = opts.dataDir ?? FLEET_DIR;
   const names = supervisorInstanceNames(id);
   const logPath = api.join(dataDir, 'logs', `supervisor-service-${id}.log`);
-  const binary = api.join(binDir, platform === 'win32' ? 'apra-fleet.exe' : 'apra-fleet');
   if (platform === 'darwin') {
-    return { id, name: names.macosLabel, definitionPath: api.join(home, 'Library', 'LaunchAgents', `${names.macosLabel}.plist`), logPath, binary };
+    return { id, name: names.macosLabel, definitionPath: api.join(home, 'Library', 'LaunchAgents', `${names.macosLabel}.plist`), logPath };
   }
   if (platform === 'linux') {
-    return { id, name: names.linuxUnit, definitionPath: api.join(home, '.config', 'systemd', 'user', names.linuxUnit), logPath, binary };
+    return { id, name: names.linuxUnit, definitionPath: api.join(home, '.config', 'systemd', 'user', names.linuxUnit), logPath };
   }
   const wrapper = api.join(binDir, names.windowsWrapperFile);
-  return { id, name: names.windowsTask, definitionPath: wrapper, launcherPath: wrapper.replace(/\.bat$/i, '.js'), logPath, binary };
+  return { id, name: names.windowsTask, definitionPath: wrapper, launcherPath: wrapper.replace(/\.bat$/i, '.js'), logPath };
 }
 
-/** The argv the service runs (argv[0] is the installed binary). */
-export function supervisorServiceArgv(binary: string, projectDir: string, port: number): string[] {
-  return [binary, 'supervisor', '--beads-dir', projectDir, '--port', String(port)];
+/** The argv of the supervisor process itself. */
+export function supervisorServiceArgv(nodePath: string, serveScript: string, projectDir: string, port: number): string[] {
+  return [nodePath, serveScript, ...supervisorServeArgs(projectDir, port)];
+}
+
+/** What a definition logs when a recorded tool has gone; `tool`, `dir` and `port` are in the form of its shell. */
+function missingToolText(tool: string, dir: string, port: number | string): string {
+  return `${SUPERVISOR_AUTOSTART_ERROR_CODE}: ${tool} is missing, so this supervisor cannot start. Install it again if needed, then run: apra-fleet install --supervisor-autostart --beads-dir ${dir} --supervisor-port ${port}`;
+}
+
+/**
+ * POSIX: the fixed sh script in front of the supervisor. Every path is a
+ * positional parameter, never script text, and `exec` makes node the service's
+ * own process. $1 node, $2 bd, $3 project, $4 port; the rest goes to node.
+ */
+const POSIX_PREFLIGHT = 'for t in "$1" "$2"; do if [ ! -x "$t" ]; then '
+  + `echo "${missingToolText('$t', "'$3'", '$4')}" >&2; exit 78; fi; done; n=$1; shift 4; exec "$n" "$@"`;
+
+/** The argv a plist or unit runs. */
+export function posixDefinitionArgv(tools: SupervisorToolchain, serveScript: string, projectDir: string, port: number): string[] {
+  const [node, ...rest] = supervisorServiceArgv(tools.nodePath, serveScript, projectDir, port);
+  return ['/bin/sh', '-c', POSIX_PREFLIGHT, 'apra-fleet-supervisor', node, tools.bdPath, projectDir, String(port), ...rest];
+}
+
+/** PATH of a POSIX definition: the recorded bd and node first, so bd is the recorded one. */
+function posixServicePath(tools: SupervisorToolchain, platform: 'darwin' | 'linux', envPath: string | undefined): string {
+  const first = [tools.bdPath, tools.nodePath].map(p => path.posix.dirname(p));
+  return [...new Set([...first, ...computeServicePath({ platform, envPath }).split(':')])].join(':');
 }
 
 // ---------------------------------------------------------------------------
@@ -286,19 +321,27 @@ export function batchQuoteArg(arg: string): string {
   return `"${arg.replace(/%/g, '%%').replace(/(\\+)$/, '$1$1')}"`;
 }
 
-export interface WrapperParams { argv: string[]; workingDir: string; logPath: string }
+export interface WrapperParams { tools: SupervisorToolchain; serveScript: string; projectDir: string; port: number; logPath: string }
 
 /** The Windows wrapper .bat: cd to the project, run the supervisor with output appended to its log. */
 export function buildSupervisorWrapperBat(p: WrapperParams): string {
   const logDir = path.win32.dirname(p.logPath);
   const pct = (s: string) => s.replace(/%/g, '%%');
+  const log = `>> "${pct(p.logPath)}"`;
+  const argv = supervisorServiceArgv(p.tools.nodePath, p.serveScript, p.projectDir, p.port);
   return [
     '@echo off',
     // UTF-8 file: read the following lines as UTF-8 (non-ASCII profile paths).
     'chcp 65001>nul',
     `if not exist "${pct(logDir)}\\" mkdir "${pct(logDir)}"`,
-    `cd /d "${pct(p.workingDir)}"`,
-    `${p.argv.map(batchQuoteArg).join(' ')} >> "${pct(p.logPath)}" 2>&1`,
+    `cd /d "${pct(p.projectDir)}"`,
+    ...[p.tools.nodePath, p.tools.bdPath].flatMap(t => [
+      // Quoted paths, so & < > | and parentheses in them are literal here too.
+      `if not exist "${pct(t)}" echo ${missingToolText(`"${pct(t)}"`, `"${pct(p.projectDir)}"`, `"${p.port}"`)} ${log}`,
+      `if not exist "${pct(t)}" exit /b 78`,
+    ]),
+    `set "PATH=${[p.tools.bdPath, p.tools.nodePath].map(t => pct(path.win32.dirname(t))).join(';')};%PATH%"`,
+    `${argv.map(batchQuoteArg).join(' ')} ${log} 2>&1`,
     '',
   ].join('\r\n');
 }
@@ -468,6 +511,10 @@ export interface SupervisorRegisterResult {
   port: number;
   projectDir: string;
   definitionPath: string;
+  /** The supervisor's argv and PATH, for a direct start. */
+  argv: string[];
+  servicePath: string;
+  logPath: string;
 }
 
 function validPort(port: number | undefined): number {
@@ -481,15 +528,16 @@ function validPort(port: number | undefined): number {
 /**
  * Register (and start) the supervisor for the project at `beadsDir`.
  * Idempotent for the same project: an identical existing registration is left
- * as is ('unchanged'). A port another recorded project already uses is
- * refused. Throws SupervisorAutostartError on every refusal and failure.
+ * as is ('unchanged') while it runs and started again when it does not. Without
+ * a port the recorded one is kept. A port another recorded project already uses
+ * is refused. Throws SupervisorAutostartError on every refusal and failure.
  */
 export async function registerSupervisorService(
-  beadsDir: string, params: { port?: number } = {}, opts: SupervisorServiceOptions = {},
+  beadsDir: string, params: { port?: number; /** This project's supervisor is known to be up. */ running?: boolean } = {}, opts: SupervisorServiceOptions = {},
 ): Promise<SupervisorRegisterResult> {
   const platform = platformOf(opts);
   const dataDir = opts.dataDir ?? FLEET_DIR;
-  const port = validPort(params.port);
+  validPort(params.port);
   // Refuse an unsafe argument before resolving it: realpath can only add safe
   // components, and nothing must be touched for a refused path.
   assertRepresentablePath(beadsDir, platform, 'project directory');
@@ -497,41 +545,64 @@ export async function registerSupervisorService(
   assertRepresentablePath(projectDir, platform, 'project directory');
   const id = supervisorInstanceId(projectDir, platform);
   const ip = instancePaths(id, platform, opts);
-  assertRepresentablePath(ip.binary, platform, 'installed binary path', { inTaskXml: false });
   assertRepresentablePath(ip.definitionPath, platform, 'service definition path', { inTaskXml: true });
   assertRepresentablePath(ip.logPath, platform, 'log path');
 
   const records = readSupervisorRegistry(dataDir);
+  const existing = records.find(r => r.instance === id);
+  const port = validPort(params.port ?? existing?.port);
   const clash = records.find(r => r.port === port && r.instance !== id);
   if (clash) {
     throw new SupervisorAutostartError('port-in-use',
       `port ${port} is already registered for the supervisor of ${clash.beadsDir}. Pass a different --port, or de-register that project first.`);
   }
-  const existing = records.find(r => r.instance === id);
-  const argv = supervisorServiceArgv(ip.binary, projectDir, port);
-  const base = { instance: id, name: ip.name, port, projectDir, definitionPath: ip.definitionPath };
+  const serveScript = opts.serveScript ?? SUPERVISOR_SERVE_SCRIPT;
+  if (!fs.existsSync(serveScript)) {
+    throw new SupervisorAutostartError('not-installed', `the fleet-sprint supervisor is not installed (${serveScript} does not exist). Run 'apra-fleet install' first.`);
+  }
+  let tools: SupervisorToolchain;
+  try { tools = (opts.toolchain ?? (() => resolveSupervisorToolchain({ envPath: opts.envPath, binDir: opts.binDir })))(); } catch (err) {
+    throw new SupervisorAutostartError('toolchain', (err as Error).message);
+  }
+  for (const [p, what] of [[serveScript, 'supervisor script path'], [tools.nodePath, 'Node.js path'], [tools.bdPath, 'bd path']]) assertRepresentablePath(p, platform, what);
+  const servicePath = platform === 'win32'
+    ? [tools.bdPath, tools.nodePath].map(p => path.win32.dirname(p)).concat(opts.envPath ?? process.env.PATH ?? '').join(';')
+    : posixServicePath(tools, platform, opts.envPath);
+  const base = {
+    instance: id, name: ip.name, port, projectDir, definitionPath: ip.definitionPath,
+    argv: supervisorServiceArgv(tools.nodePath, serveScript, projectDir, port), servicePath, logPath: ip.logPath,
+  };
+  const running = !!existing && (params.running || (await querySupervisorService(projectDir, opts)).running);
+  const job: RegisterJob = { ip, tools, serveScript, projectDir, port, servicePath, existing, running };
 
   let status: SupervisorRegisterStatus;
-  if (platform === 'darwin') status = registerMacos(ip, argv, projectDir, existing?.port === port, opts);
-  else if (platform === 'linux') status = registerLinux(ip, argv, projectDir, port, existing?.port === port, opts);
-  else status = registerWindows(ip, argv, projectDir, port, existing?.port === port, opts);
+  if (platform === 'darwin') status = registerMacos(job);
+  else if (platform === 'linux') status = registerLinux(job);
+  else status = await registerWindows(job, opts);
 
   const record: SupervisorServiceRecord = {
     beadsDir: projectDir, instance: id, port,
     createdAt: existing?.createdAt ?? (opts.now ?? (() => new Date()))().toISOString(),
+    nodePath: tools.nodePath, bdPath: tools.bdPath,
   };
-  if (!existing || existing.port !== port || existing.beadsDir !== projectDir) {
+  if (JSON.stringify(existing) !== JSON.stringify(record)) {
     writeSupervisorRegistry([...records.filter(r => r.instance !== id), record], dataDir);
   }
   return { status, ...base };
 }
 
-function registerMacos(ip: InstancePaths, argv: string[], projectDir: string, recorded: boolean, opts: SupervisorServiceOptions): SupervisorRegisterStatus {
+interface RegisterJob {
+  ip: InstancePaths; tools: SupervisorToolchain; serveScript: string; projectDir: string; port: number; servicePath: string;
+  existing?: SupervisorServiceRecord;
+  /** The registered supervisor is up, so an identical definition needs nothing. */
+  running: boolean;
+}
+
+function registerMacos({ ip, tools, serveScript, projectDir, port, servicePath, running }: RegisterJob): SupervisorRegisterStatus {
   const plist = buildSupervisorPlist({
-    label: ip.name, argv, workingDir: projectDir, logPath: ip.logPath,
-    servicePath: computeServicePath({ platform: 'darwin', envPath: opts.envPath }),
+    label: ip.name, argv: posixDefinitionArgv(tools, serveScript, projectDir, port), workingDir: projectDir, logPath: ip.logPath, servicePath,
   });
-  if (recorded && readOrNull(ip.definitionPath) === plist) return 'unchanged';
+  if (running && readOrNull(ip.definitionPath) === plist) return 'unchanged';
   fs.mkdirSync(path.posix.dirname(ip.definitionPath), { recursive: true });
   fs.mkdirSync(path.posix.dirname(ip.logPath), { recursive: true });
   fs.writeFileSync(ip.definitionPath, plist, 'utf8');
@@ -551,20 +622,19 @@ function registerMacos(ip: InstancePaths, argv: string[], projectDir: string, re
   }
 }
 
-function registerLinux(ip: InstancePaths, argv: string[], projectDir: string, port: number, recorded: boolean, opts: SupervisorServiceOptions): SupervisorRegisterStatus {
+function registerLinux({ ip, tools, serveScript, projectDir, port, servicePath, existing, running }: RegisterJob): SupervisorRegisterStatus {
   assertSystemdUser();
   const unit = buildSupervisorUnit({
-    argv, workingDir: projectDir, port,
-    servicePath: computeServicePath({ platform: 'linux', envPath: opts.envPath }),
+    argv: posixDefinitionArgv(tools, serveScript, projectDir, port), workingDir: projectDir, port, servicePath,
   });
-  if (recorded && readOrNull(ip.definitionPath) === unit) return 'unchanged';
+  if (running && readOrNull(ip.definitionPath) === unit) return 'unchanged';
   fs.mkdirSync(path.posix.dirname(ip.definitionPath), { recursive: true });
   fs.writeFileSync(ip.definitionPath, unit, 'utf8');
   try {
     execFileSync('systemctl', ['--user', 'daemon-reload'], QUIET);
     execFileSync('systemctl', ['--user', 'enable', ip.name], QUIET);
     // A changed definition restarts; KillMode=process keeps running sprints alive.
-    execFileSync('systemctl', ['--user', recorded ? 'restart' : 'start', ip.name], QUIET);
+    execFileSync('systemctl', ['--user', existing ? 'restart' : 'start', ip.name], QUIET);
   } catch (err) {
     try { execFileSync('systemctl', ['--user', 'disable', ip.name], QUIET); } catch { /* best-effort */ }
     unlinkQuiet(ip.definitionPath);
@@ -574,19 +644,27 @@ function registerLinux(ip: InstancePaths, argv: string[], projectDir: string, po
   return 'created';
 }
 
-function registerWindows(ip: InstancePaths, argv: string[], projectDir: string, port: number, recorded: boolean, opts: SupervisorServiceOptions): SupervisorRegisterStatus {
+async function registerWindows({ ip, tools, serveScript, projectDir, port, existing, running }: RegisterJob, opts: SupervisorServiceOptions): Promise<SupervisorRegisterStatus> {
   const exe = schtasksExe();
   const env = opts.env ?? process.env;
   const wrapper = ip.definitionPath;
   const launcher = ip.launcherPath!;
-  const bat = buildSupervisorWrapperBat({ argv, workingDir: projectDir, logPath: ip.logPath });
+  const bat = buildSupervisorWrapperBat({ tools, serveScript, projectDir, port, logPath: ip.logPath });
   const taskExists = (): boolean => {
     try { runSchtasks(exe, ['/Query', '/TN', ip.name]); return true; } catch (err) {
       if (err instanceof SupervisorAutostartError) throw err;
       return false;
     }
   };
-  if (recorded && readOrNull(wrapper) === bat && taskExists()) return 'unchanged';
+  if (running && readOrNull(wrapper) === bat && taskExists()) return 'unchanged';
+  // Task Scheduler starts no second instance of a running task, so a changed
+  // definition takes effect only once the old supervisor is down. Its sprints keep running.
+  const stopped = existing ? await (opts.stopRunning ?? stopRegisteredSupervisor)({ projectDir, port: existing.port }) : 'not-running';
+  // The wrapper ends right after its node; until then the task still counts as running.
+  if (stopped === 'stopped') await new Promise(res => setTimeout(res, 1500));
+  if (stopped === 'failed') {
+    throw new SupervisorAutostartError('register-failed', `the supervisor running on port ${existing!.port} could not be stopped, so its registration was not changed. Stop it, then run the command again.`);
+  }
 
   fs.mkdirSync(path.win32.dirname(wrapper), { recursive: true });
   try { fs.mkdirSync(path.win32.dirname(ip.logPath), { recursive: true }); } catch { /* the wrapper retries */ }
@@ -674,32 +752,14 @@ export async function unregisterSupervisorService(beadsDir: string, opts: Superv
   return { removed: !!record, instance: id };
 }
 
-/** De-register every recorded supervisor (full uninstall). Throws after trying all, naming each failure. */
-export async function unregisterAllSupervisorServices(opts: SupervisorServiceOptions = {}): Promise<{ removed: string[] }> {
-  const platform = platformOf(opts);
-  const dataDir = opts.dataDir ?? FLEET_DIR;
-  const removed: string[] = [];
-  const failures: string[] = [];
-  for (const r of readSupervisorRegistry(dataDir)) {
-    try {
-      removeInstance(r.instance, platform, opts);
-      removed.push(r.instance);
-    } catch (err) {
-      failures.push(`${r.beadsDir}: ${(err as Error).message}`);
-    }
-  }
-  // Nothing recorded, nothing rewritten: a full uninstall on a machine that never registered one touches no file.
-  if (removed.length > 0) writeSupervisorRegistry(readSupervisorRegistry(dataDir).filter(r => !removed.includes(r.instance)), dataDir);
-  if (failures.length > 0) throw new SupervisorAutostartError('unregister-failed', failures.join('; '));
-  return { removed };
-}
-
 export interface SupervisorQueryResult {
   instance: string;
   name: string;
   /** The OS holds a definition for this project. */
   installed: boolean;
   running: boolean;
+  /** The service's own process, when the service manager names it (not on Windows). */
+  pid?: number;
   /** The recorded registration, when there is one. */
   record?: SupervisorServiceRecord;
 }
@@ -716,7 +776,8 @@ export async function querySupervisorService(beadsDir: string, opts: SupervisorS
     try {
       const text = String(execFileSync('launchctl', ['print', `gui/${uid()}/${ip.name}`], { ...QUIET, encoding: 'utf8' }) ?? '');
       const pid = /\bpid\s*=\s*(\d+)/.exec(text);
-      return { ...out, installed: true, running: !!pid && Number(pid[1]) > 0 };
+      const n = pid ? Number(pid[1]) : 0;
+      return { ...out, installed: true, running: n > 0, ...(n > 0 ? { pid: n } : {}) };
     } catch {
       return { ...out, installed: true, running: false };
     }
@@ -725,7 +786,10 @@ export async function querySupervisorService(beadsDir: string, opts: SupervisorS
     if (!fs.existsSync(ip.definitionPath)) return { ...out, installed: false, running: false };
     try {
       const active = String(execFileSync('systemctl', ['--user', 'is-active', ip.name], { ...QUIET, encoding: 'utf8' }) ?? '').trim();
-      return { ...out, installed: true, running: active === 'active' };
+      if (active !== 'active') return { ...out, installed: true, running: false };
+      const main = /\d+/.exec(String(execFileSync('systemctl', ['--user', 'show', '-p', 'MainPID', ip.name], { ...QUIET, encoding: 'utf8' }) ?? ''));
+      const n = main ? Number(main[0]) : 0;
+      return { ...out, installed: true, running: true, ...(n > 0 ? { pid: n } : {}) };
     } catch {
       return { ...out, installed: true, running: false };
     }

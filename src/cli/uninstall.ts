@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import { parseSupervisorAutostartFlags, uninstallSupervisorAutostart, SUPERVISOR_AUTOSTART_FLAG, BEADS_DIR_FLAG } from './supervisor-autostart.js';
-import { unregisterAllSupervisorServices } from '../services/service-manager/supervisor-service.js';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, execSync, spawn } from 'node:child_process';
@@ -16,6 +15,7 @@ import { clearKbRulesNotes } from '../services/knowledge/kb-rules-notice.js';
 import {
   SUPERVISOR_WINDOWS_TASK_NAME,
   cleanupSupervisorService,
+  stopOwnedSupervisors,
   type SupervisorCleanupResult,
   type SupervisorRegistration,
 } from '../services/supervisor-service-cleanup.js';
@@ -695,7 +695,7 @@ Options:
   --supervisor-autostart --beads-dir <dir>
                      Remove only the supervisor auto-start registration of that project (the running
                      supervisor keeps running; stop it with POST /api/shutdown). Nothing else is
-                     uninstalled. A full uninstall removes every recorded registration.`);
+                     uninstalled. A full uninstall stops and removes every registered supervisor.`);
     process.exit(0);
     return;
   }
@@ -844,6 +844,7 @@ Options:
         console.error(`    - by pid:         taskkill /PID ${others.join(' /PID ')}`);
         console.error('    - the supervisor: stop its sprints, then POST /api/shutdown on its port (Content-Type application/json, body {}),');
         console.error(`                      and if it runs as the ${SUPERVISOR_WINDOWS_TASK_NAME} scheduled task: schtasks /End /TN ${SUPERVISOR_WINDOWS_TASK_NAME}`);
+        console.error(`                      (one registered per project runs as ${SUPERVISOR_WINDOWS_TASK_NAME}-<id>; apra-fleet status lists them with their ports)`);
         process.exit(1);
         return;
       }
@@ -865,6 +866,7 @@ Options:
         console.error(`    - the server:     & '${exe.replace(/'/g, "''")}' stop`);
         console.error('    - the supervisor: stop its sprints, then POST /api/shutdown on its port (Content-Type application/json, body {}),');
         console.error(`                      and if it runs as the ${SUPERVISOR_WINDOWS_TASK_NAME} scheduled task: schtasks /End /TN ${SUPERVISOR_WINDOWS_TASK_NAME}`);
+        console.error(`                      (one registered per project runs as ${SUPERVISOR_WINDOWS_TASK_NAME}-<id>; apra-fleet status lists them with their ports)`);
         process.exit(1);
         return;
       }
@@ -987,19 +989,7 @@ Options:
     // tree is deleted -- and unconditionally here, not inside
     // cleanupWorkflows(), which returns early when the tree is already gone
     // (a re-run after an uninstall that left the unit behind).
-    if (isFullUninstall && !dryRun) {
-      // Every recorded per-project registration goes first; anything it could
-      // not remove is retried and reported by cleanupSupervisorService below.
-      try {
-        const all = await unregisterAllSupervisorServices();
-        if (all.removed.length > 0) {
-          anythingRemoved = true;
-          console.log(`  - Removed ${all.removed.length} supervisor auto-start registration(s)`);
-        }
-      } catch (err) {
-        console.error(`  Warning: not every supervisor auto-start registration could be removed: ${(err as Error).message}`);
-      }
-    }
+    if (!dryRun) await stopOwnedSupervisors();
     supervisorCleanup = cleanupSupervisorService(dryRun);
     if (supervisorCleanup.removed.length > 0 || supervisorCleanup.failed.length > 0) anythingRemoved = true;
     // A full uninstall reports foreign registrations in its Kept section

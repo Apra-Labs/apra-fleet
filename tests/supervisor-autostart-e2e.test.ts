@@ -3,8 +3,9 @@
  * runUninstall / runStatus drive the real per-project service module inside
  * the test sandbox (HOME and the fleet data dir are per-file temp dirs, see
  * tests/setup.ts). The OS service manager is replaced by recording shims
- * (launchctl on darwin, systemctl on linux) placed first on PATH, and the
- * supervisor's health endpoint by a stub HTTP server on an ephemeral port.
+ * (launchctl on darwin, systemctl on linux) placed first on PATH. When a shim
+ * is told to start a service, a stub health server comes up on the port of that
+ * service; the shims give this process's pid as the service's pid.
  * Nothing touches the real user launchd / systemd.
  *
  * The Windows flow (schtasks) is covered, with child_process mocked, in
@@ -36,10 +37,10 @@ let scratch: string;       // every temp dir of this file lives under it
 let shimDir: string;
 let shimLog: string;
 let failFile: string;      // present => the service-manager shim fails as with no user bus
-let stub: http.Server;
-let stubPort: number;
-const stubPorts: number[] = [];
-const extraServers: http.Server[] = [];
+let port1: number;
+let port2: number;
+const servers = new Map<number, http.Server>();
+let watcher: NodeJS.Timeout;
 
 function writeShim(name: string, body: string): void {
   const file = path.join(shimDir, name);
@@ -50,9 +51,9 @@ function installShims(): void {
   const log = JSON.stringify(shimLog);
   const fail = JSON.stringify(failFile);
   // launchctl: log argv; on failure print the systemd-less error of a machine with no GUI domain.
-  writeShim('launchctl', `echo "launchctl $*" >> ${log}\nif [ -e ${fail} ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi\nexit 0`);
+  writeShim('launchctl', `echo "launchctl $*" >> ${log}\nif [ -e ${fail} ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi\nif [ "$1" = print ]; then grep -q "bootstrap .*\${2##*/}" ${log} || exit 113; echo "pid = ${process.pid}"; fi\nexit 0`);
   // systemctl: log argv; with the fail file, every call fails as with no user bus.
-  writeShim('systemctl', `echo "systemctl $*" >> ${log}\nif [ -e ${fail} ]; then echo "Failed to connect to bus: No medium found" >&2; exit 1; fi\nexit 0`);
+  writeShim('systemctl', `echo "systemctl $*" >> ${log}\nif [ -e ${fail} ]; then echo "Failed to connect to bus: No medium found" >&2; exit 1; fi\ncase "$2" in is-active) grep -q "start $3" ${log} || exit 3; echo active;; show) echo "MainPID=${process.pid}";; esac\nexit 0`);
   // bd: the pinned version, so the installer's Beads step finds it and never reaches npm.
   writeShim('bd', `echo "bd version ${BEADS_VERSION} (shim)"`);
 }
@@ -61,17 +62,33 @@ function shimCalls(): string[] {
   try { return fs.readFileSync(shimLog, 'utf8').split('\n').filter(Boolean); } catch { return []; }
 }
 
-function listen(server: http.Server): Promise<number> {
-  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port)));
-}
-
-async function healthServer(): Promise<{ server: http.Server; port: number }> {
+/** The stub supervisor of one service. */
+async function serve(port: number, pid = process.pid): Promise<void> {
   const server = http.createServer((req, res) => {
-    if (req.url === '/api/health') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ status: 'ok' })); }
+    if (req.url === '/api/health') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ status: 'ok', pid })); }
     else { res.writeHead(404); res.end(); }
   });
-  extraServers.push(server);
-  return { server, port: await listen(server) };
+  servers.set(port, server);
+  await new Promise<void>(resolve => server.listen(port, '127.0.0.1', () => resolve()));
+}
+
+/** What the service manager would do: each service that was started answers on its port. */
+function startServices(): void {
+  const started = shimCalls().filter(c => / (re)?start | bootstrap /.test(c)).join('\n');
+  for (const f of definitions()) {
+    if (!started.includes(f)) continue;
+    const text = fs.readFileSync(path.join(definitionDir(), f), 'utf8');
+    const port = Number(/--port(?:<\/string>\s*<string>|" ")(\d+)/.exec(text)![1]);
+    if (!servers.has(port)) void serve(port);
+  }
+}
+
+async function freePort(): Promise<number> {
+  const s = http.createServer();
+  await new Promise<void>(resolve => s.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = s.address() as AddressInfo;
+  await new Promise(resolve => s.close(resolve));
+  return port;
 }
 
 function makeProject(name: string): string {
@@ -99,17 +116,15 @@ beforeAll(async () => {
   shimLog = path.join(scratch, 'shim.log');
   failFile = path.join(scratch, 'shim.fail');
   installShims();
-  const s = await healthServer();
-  stub = s.server; stubPort = s.port;
-  stubPorts.push(stubPort);
+  watcher = setInterval(startServices, 50);
 });
 
-afterAll(async () => {
-  for (const s of extraServers) await new Promise<void>(r => s.close(() => r()));
+afterAll(() => {
+  clearInterval(watcher);
   fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   // Each case starts from a machine with no supervisor registration.
   for (const f of definitions()) fs.rmSync(path.join(definitionDir(), f), { force: true });
   fs.rmSync(supervisorRegistryPath(), { force: true });
@@ -123,8 +138,12 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
   vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
   process.exitCode = undefined;
+  port1 = await freePort();
+  port2 = await freePort();
 });
-afterEach(() => {
+afterEach(async () => {
+  for (const s of servers.values()) { s.closeAllConnections(); await new Promise(r => s.close(r)); }
+  servers.clear();
   process.env.PATH = realPath;
   _setSeaOverride(null); _setManifestOverride(null);
   vi.restoreAllMocks();
@@ -139,7 +158,7 @@ posix('supervisor auto-start round trip (shimmed service manager, stub health en
 
   it('register: definition under the temp HOME with the per-project name and path as one argument; shim saw the calls; status lists it healthy', async () => {
     const project = makeProject('one');
-    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', project, '--supervisor-port', String(stubPort)]);
+    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', project, '--supervisor-port', String(port1)]);
     expect(errs.join('\n')).not.toMatch(/supervisor auto-start was not registered|NOT answering/);
 
     const defs = definitions();
@@ -150,9 +169,12 @@ posix('supervisor auto-start round trip (shimmed service manager, stub health en
       // the project path is its own <string>, never glued to another argument
       expect(text).toMatch(new RegExp(`<string>--beads-dir</string>\\s*<string>${project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</string>`));
     } else {
-      expect(text).toMatch(new RegExp(`ExecStart=.* supervisor --beads-dir ${project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} --port ${stubPort}`));
+      // every argument is quoted, as systemd reads it
+      const exec = /^ExecStart=(.*)$/m.exec(text)![1];
+      expect(exec).toContain(`"--foreground" "--beads-dir" "${project}" "--port" "${port1}"`);
+      expect(exec).toContain(`"${fs.realpathSync(process.execPath)}"`);
     }
-    expect(text).toContain(String(stubPort));
+    expect(text).toContain(String(port1));
 
     const calls = shimCalls();
     if (IS_DARWIN) {
@@ -163,20 +185,19 @@ posix('supervisor auto-start round trip (shimmed service manager, stub health en
         expect.stringMatching(/^systemctl --user start apra-fleet-supervisor-[0-9a-f]{12}\.service$/),
       ]));
     }
-    expect(logs.join('\n')).toMatch(new RegExp(`Supervisor:\\s+${project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(instance [0-9a-f]{12}, port ${stubPort}\\)`));
+    expect(logs.join('\n')).toMatch(new RegExp(`Supervisor:\\s+${project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(instance [0-9a-f]{12}, port ${port1}\\)`));
     expect(readSupervisorRegistry().map(r => r.beadsDir)).toEqual([project]);
 
     logs.length = 0;
     await runStatus([]);
-    expect(logs.join('\n')).toMatch(new RegExp(`${project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+instance [0-9a-f]{12}\\s+port ${stubPort}\\s+health: ok`));
+    expect(logs.join('\n')).toMatch(new RegExp(`${project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+instance [0-9a-f]{12}\\s+port ${port1}\\s+health: ok`));
   });
 
   it('second project: gets a different name; reusing the first port is refused', async () => {
     const one = makeProject('one');
     const two = makeProject('two');
-    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', one, '--supervisor-port', String(stubPort)]);
-    const second = await healthServer();
-    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', two, '--supervisor-port', String(second.port)]);
+    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', one, '--supervisor-port', String(port1)]);
+    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', two, '--supervisor-port', String(port2)]);
     const recs = readSupervisorRegistry();
     expect(recs.map(r => r.beadsDir).sort()).toEqual([one, two].sort());
     expect(new Set(recs.map(r => r.instance)).size).toBe(2);
@@ -185,19 +206,45 @@ posix('supervisor auto-start round trip (shimmed service manager, stub health en
     // a third project on the first port: refused, exit code 1, no third definition
     const three = makeProject('three');
     process.exitCode = undefined; errs.length = 0;
-    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', three, '--supervisor-port', String(stubPort)]);
+    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', three, '--supervisor-port', String(port1)]);
     expect(process.exitCode).toBe(1);
     expect(errs.join('\n')).toMatch(/port \d+ is already registered for the supervisor of /);
     expect(definitions()).toHaveLength(2);
     expect(readSupervisorRegistry().map(r => r.beadsDir)).not.toContain(three);
   });
 
+  it('a second project is registered while the first supervisor and a fleet server run: neither is stopped, nothing is reinstalled', async () => {
+    const one = makeProject('one');
+    const two = makeProject('two');
+    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', one, '--supervisor-port', String(port1)]);
+    const marker = path.join(os.homedir(), '.apra-fleet', 'workflows', 'fleet-sprint', 'bin', 'serve.mjs');
+    const before = fs.statSync(marker).mtimeMs;
+    const firstName = definitions()[0].replace(/\.plist$/, '');
+    const callsBefore = shimCalls().length;
+    logs.length = 0;
+    await runInstall(['--supervisor-autostart', '--beads-dir', two, '--supervisor-port', String(port2)]);
+    expect(errs.join('\n')).not.toMatch(/Error/);
+    expect(logs.join('\n')).toMatch(/nothing was reinstalled or stopped/);
+    expect(readSupervisorRegistry().map(r => r.beadsDir).sort()).toEqual([one, two].sort());
+    expect(shimCalls().slice(callsBefore).filter(c => c.includes(firstName) && /stop|restart|bootout|disable/.test(c))).toEqual([]);
+    expect(fs.statSync(marker).mtimeMs).toBe(before);
+    expect(servers.has(port1)).toBe(true);
+  });
+
+  it('another supervisor already on the port: refused, nothing registered', async () => {
+    const project = makeProject('taken');
+    await serve(port1, 1);
+    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', project, '--supervisor-port', String(port1)]);
+    expect(process.exitCode).toBe(1);
+    expect(errs.join('\n')).toMatch(/another supervisor \(pid 1\) answers on port/);
+    expect(definitions()).toEqual([]);
+  });
+
   it('de-register: removes that definition only; status no longer lists it', async () => {
     const one = makeProject('one');
     const two = makeProject('two');
-    const second = await healthServer();
-    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', one, '--supervisor-port', String(stubPort)]);
-    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', two, '--supervisor-port', String(second.port)]);
+    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', one, '--supervisor-port', String(port1)]);
+    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', two, '--supervisor-port', String(port2)]);
     expect(definitions()).toHaveLength(2);
 
     logs.length = 0;
@@ -217,7 +264,7 @@ posix('supervisor auto-start round trip (shimmed service manager, stub health en
   it('loud failure: a service manager with no user bus -> non-zero, the cause named, no registration recorded', async () => {
     fs.writeFileSync(failFile, '');
     const project = makeProject('nobus');
-    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', project, '--supervisor-port', String(stubPort)]);
+    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', project, '--supervisor-port', String(port1)]);
     expect(process.exitCode).toBe(1);
     const all = errs.join('\n');
     if (IS_LINUX) expect(all).toMatch(/Failed to connect to bus|user manager is not reachable/);
@@ -230,7 +277,7 @@ posix('supervisor auto-start round trip (shimmed service manager, stub health en
   it('unsafe path: a beads dir whose path contains a newline is refused and nothing is written', async () => {
     const dir = path.join(scratch, 'projects', 'bad\nname');
     fs.mkdirSync(path.join(dir, '.beads'), { recursive: true });
-    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', dir, '--supervisor-port', String(stubPort)]);
+    await runInstall([...INSTALL_BASE, '--supervisor-autostart', '--beads-dir', dir, '--supervisor-port', String(port1)]);
     expect(process.exitCode).toBe(1);
     expect(errs.join('\n')).toMatch(/control character or newline/);
     expect(readSupervisorRegistry()).toEqual([]);

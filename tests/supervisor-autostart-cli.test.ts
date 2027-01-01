@@ -1,7 +1,6 @@
 /**
  * CLI wiring of supervisor auto-start: install --supervisor-autostart,
- * uninstall --supervisor-autostart, the full-uninstall unregisterAll and the
- * status listing. The per-project service module is mocked; nothing here
+ * uninstall --supervisor-autostart, and the status listing. The per-project service module is mocked; nothing here
  * touches a real service manager, file or port.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -11,9 +10,10 @@ import path from 'node:path';
 import * as readline from 'node:readline/promises';
 import { runInstall, _setSeaOverride, _setManifestOverride, _setServiceHealthWaitOverride } from '../src/cli/install.js';
 import { runUninstall } from '../src/cli/uninstall.js';
-import * as install from '../src/cli/install.js';
+import { serverVersion } from '../src/version.js';
 import {
   parseSupervisorAutostartFlags, installSupervisorAutostart, uninstallSupervisorAutostart, supervisorAutostartStatusLines,
+  isRegistrationOnly, runRegistrationOnly, restartRegisteredSupervisors, supervisorStartWaitMs,
 } from '../src/cli/supervisor-autostart.js';
 
 const { svc, registry, mockGetSvcMgr, mockSvcMgr } = vi.hoisted(() => {
@@ -27,7 +27,7 @@ const { svc, registry, mockGetSvcMgr, mockSvcMgr } = vi.hoisted(() => {
     mockSvcMgr,
     mockGetSvcMgr: vi.fn().mockResolvedValue(mockSvcMgr),
     svc: {
-      register: vi.fn(), unregister: vi.fn(), unregisterAll: vi.fn(), query: vi.fn(),
+      register: vi.fn(), unregister: vi.fn(), query: vi.fn(),
     },
     registry: { records: [] as any[] },
   };
@@ -44,10 +44,13 @@ vi.mock('../src/services/service-manager/supervisor-service.js', async (importOr
     ...orig,
     registerSupervisorService: svc.register,
     unregisterSupervisorService: svc.unregister,
-    unregisterAllSupervisorServices: svc.unregisterAll,
     querySupervisorService: svc.query,
   };
 });
+// The default port may really be in use on the machine that runs the tests.
+vi.mock('../src/services/service-manager/supervisor-identity.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/services/service-manager/supervisor-identity.js')>(), portIsOpen: async () => false,
+}));
 vi.mock('../src/services/service-manager/supervisor-registry.js', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../src/services/service-manager/supervisor-registry.js')>();
   return { ...orig, readSupervisorRegistry: () => registry.records };
@@ -86,7 +89,7 @@ function makeFsMock(opts: { beads?: boolean } = { beads: true }) {
 
 const okResult = (over: object = {}) => ({
   status: 'created', instance: 'abc123def456', name: 'apra-fleet-supervisor-abc123def456.service',
-  port: 8790, projectDir: PROJECT, definitionPath: '/x/unit', ...over,
+  port: 8790, projectDir: PROJECT, definitionPath: '/x/unit', logPath: '/x/log', argv: ['/n', '/s'], servicePath: '/b', ...over,
 });
 
 let logs: string[];
@@ -105,8 +108,11 @@ beforeEach(() => {
   process.exitCode = undefined;
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: 'ok' }) }));
   svc.register.mockResolvedValue(okResult());
+  // Port free, then the registered service answers on it once it was registered.
+  const up = () => svc.register.mock.calls.length > 0;
+  vi.mocked(fetch).mockImplementation((async () => { if (!up()) throw new Error('ECONNREFUSED'); return { ok: true, json: async () => ({ status: 'ok', pid: 77 }) }; }) as any);
+  svc.query.mockImplementation(async () => (up() ? { pid: 77 } : {}));
   svc.unregister.mockResolvedValue({ removed: true, instance: 'abc123def456' });
-  svc.unregisterAll.mockResolvedValue({ removed: [] });
 });
 afterEach(() => {
   _setSeaOverride(null); _setManifestOverride(null); _setServiceHealthWaitOverride(null);
@@ -115,7 +121,7 @@ afterEach(() => {
 });
 
 describe('parseSupervisorAutostartFlags', () => {
-  const deps = { hasBeadsDir: (d: string) => d === PROJECT, cwd: () => '/work', platform: 'linux' as const };
+  const deps = { hasBeadsDir: (d: string) => d === PROJECT, cwd: () => path.resolve('/work'), platform: process.platform };
   it('no flag: disabled', () => {
     expect(parseSupervisorAutostartFlags(['--skill', 'none'], 'install', true, deps)).toEqual({ flags: { enabled: false } });
   });
@@ -164,7 +170,6 @@ describe('install --supervisor-autostart', () => {
     await runInstall(base);
     expect(svc.register).not.toHaveBeenCalled();
     expect(svc.unregister).not.toHaveBeenCalled();
-    expect(svc.unregisterAll).not.toHaveBeenCalled();
     expect(logs.join('\n')).not.toMatch(/Supervisor:/);
   });
 
@@ -190,37 +195,158 @@ describe('install --supervisor-autostart', () => {
   });
 });
 
-describe('installSupervisorAutostart (health and macOS no-GUI case)', () => {
-  const flags = { enabled: true, beadsDir: PROJECT, port: 8790 };
-  const clock = () => { let t = 0; return { now: () => t, sleep: async (ms: number) => { t += ms; } }; };
+const flags = { enabled: true, beadsDir: PROJECT, port: 8790 };
+/** A machine where registering makes the service (pid 77) answer, `delay` polls later. */
+function machine(over: Record<string, unknown> = {}, delay = 0) {
+  let t = 0, registered = false, polls = 0;
+  const register = vi.fn(async (_d: string, _p: object) => { registered = true; return okResult() as any; });
+  const deps = {
+    register, records: () => registry.records, findRecord: async (d: string) => registry.records.find((r: any) => r.beadsDir === d),
+    health: async () => (registered && polls++ >= delay ? { pid: 77 } : null), portOpen: async () => false,
+    servicePid: async () => (registered ? 77 : undefined), commandLine: () => null,
+    startDirect: vi.fn(async () => {}), now: () => t, sleep: async (ms: number) => { t += ms; }, healthWaitMs: 10_000, pollMs: 500, ...over,
+  };
+  return { deps, register, elapsed: () => t };
+}
+const rec = (dir: string, port: number, id: string) => ({ beadsDir: dir, instance: id, port, createdAt: 'x' });
 
-  it('waits for /api/health within the bound, then reports ok', async () => {
-    const c = clock(); let calls = 0;
-    const r = await installSupervisorAutostart(flags, { register: async () => okResult() as any, healthOk: async () => ++calls >= 3, ...c, healthWaitMs: 10_000, pollMs: 500 });
+describe('installSupervisorAutostart', () => {
+  it('waits for the registered supervisor within the bound, then reports ok', async () => {
+    const m = machine({}, 2);
+    const r = await installSupervisorAutostart(flags, m.deps);
     expect(r.ok).toBe(true);
-    expect(calls).toBe(3);
+    expect(m.elapsed()).toBe(1000);
   });
 
-  it('never answering within the bound fails loudly', async () => {
-    const c = clock();
-    const r = await installSupervisorAutostart(flags, { register: async () => okResult() as any, healthOk: async () => false, ...c, healthWaitMs: 2_000, pollMs: 500 });
+  it('never answering within the bound fails loudly and names the log', async () => {
+    const r = await installSupervisorAutostart(flags, machine({ health: async () => null }).deps);
     expect(r.ok).toBe(false);
-    expect(r.errors.join('\n')).toMatch(/did not answer GET http:\/\/127\.0\.0\.1:8790\/api\/health/);
+    expect(r.errors.join('\n')).toMatch(/did not answer GET http:\/\/127\.0\.0\.1:8790\/api\/health within 10s/);
+    expect(r.errors.join('\n')).toMatch(process.platform === 'linux' ? /journalctl --user -u/ : /\/x\/log/);
+  });
+
+  it('another supervisor on the port: refused before anything is registered, naming it', async () => {
+    const m = machine({ health: async () => ({ pid: 5, beadsDir: '/other/.beads' }) });
+    const r = await installSupervisorAutostart(flags, m.deps);
+    expect(r.ok).toBe(false);
+    expect(m.register).not.toHaveBeenCalled();
+    expect(r.errors.join('\n')).toMatch(/another supervisor \(pid 5\) for \/other\/\.beads answers on port 8790/);
+  });
+
+  it('another program on the port: refused before anything is registered', async () => {
+    const m = machine({ portOpen: async () => true });
+    const r = await installSupervisorAutostart(flags, m.deps);
+    expect(r.ok).toBe(false);
+    expect(m.register).not.toHaveBeenCalled();
+    expect(r.errors.join('\n')).toMatch(/another program uses port 8790/);
+  });
+
+  it('registered, but the answer comes from another process than the service: fails and names it', async () => {
+    let up = false;
+    const m = machine({
+      register: async () => { up = true; return okResult() as any; },
+      health: async () => (up ? { pid: 5, beadsDir: PROJECT } : null),
+    });
+    m.deps.servicePid = async () => 77;
+    const r = await installSupervisorAutostart(flags, m.deps);
+    expect(r.ok).toBe(false);
+    expect(r.errors.join('\n')).toMatch(/is registered but is not the one running: another supervisor \(pid 5\)/);
+  });
+
+  it('this project already running under its registration: register is told so', async () => {
+    registry.records = [rec(PROJECT, 8790, 'abc123def456')];
+    const m = machine({ health: async () => ({ pid: 77 }), servicePid: async () => 77 });
+    expect((await installSupervisorAutostart(flags, m.deps)).ok).toBe(true);
+    expect(m.register).toHaveBeenCalledWith(PROJECT, { port: 8790, running: true });
   });
 
   it('awaits-login: says it loads at next login, starts it now and succeeds when it answers', async () => {
-    const startDirect = vi.fn().mockResolvedValue(undefined);
-    const r = await installSupervisorAutostart(flags, { register: async () => okResult({ status: 'awaits-login' }) as any, healthOk: async () => true, startDirect });
-    expect(startDirect).toHaveBeenCalledWith(PROJECT, 8790);
+    const m = machine();
+    m.register.mockImplementation(async () => okResult({ status: 'awaits-login' }) as any);
+    let started = false;
+    m.deps.startDirect = vi.fn(async () => { started = true; });
+    m.deps.health = async () => (started ? { pid: 9, beadsDir: PROJECT } : null);
+    m.deps.servicePid = async () => undefined;
+    const r = await installSupervisorAutostart(flags, m.deps);
+    expect(m.deps.startDirect).toHaveBeenCalledWith(expect.objectContaining({ argv: ['/n', '/s'], servicePath: '/b' }));
     expect(r.ok).toBe(true);
     expect(r.notes.join('\n')).toMatch(/next login/);
-    expect(r.notes.join('\n')).toMatch(/apra-fleet supervisor --beads-dir/);
+    expect(r.notes.join('\n')).toMatch(/apra-fleet install --supervisor-autostart --beads-dir/);
   });
 
-  it('awaits-login: non-zero only when the immediate start also fails', async () => {
-    const r = await installSupervisorAutostart(flags, { register: async () => okResult({ status: 'awaits-login' }) as any, startDirect: async () => { throw new Error('spawn ENOENT'); } });
+  it('awaits-login: non-zero when the immediate start fails', async () => {
+    const m = machine({ startDirect: async () => { throw new Error('spawn ENOENT'); } });
+    m.register.mockImplementation(async () => okResult({ status: 'awaits-login' }) as any);
+    const r = await installSupervisorAutostart(flags, m.deps);
     expect(r.ok).toBe(false);
     expect(r.errors.join('\n')).toContain('spawn ENOENT');
+  });
+
+  it('waits at least as long as the supervisor waits for the fleet server', () => {
+    expect(supervisorStartWaitMs({})).toBe(75_000);
+    expect(supervisorStartWaitMs({ APRA_FLEET_AUTOSTART_TIMEOUT_MS: '90000' })).toBe(120_000);
+  });
+});
+
+describe('registration only', () => {
+  const only = ['--supervisor-autostart', '--beads-dir', PROJECT];
+  it('needs just the auto-start flags and this very version installed', () => {
+    const same = () => serverVersion;
+    expect(isRegistrationOnly([...only, '--supervisor-port', '9'], same)).toBe(true);
+    expect(isRegistrationOnly(['--supervisor-autostart', `--beads-dir=${PROJECT}`, '--supervisor-port=9'], same)).toBe(true);
+    expect(isRegistrationOnly([...only, '--force'], same)).toBe(false);
+    expect(isRegistrationOnly([...only, '--skill', 'none'], same)).toBe(false);
+    expect(isRegistrationOnly(only, () => 'v0.0.1')).toBe(false);
+    expect(isRegistrationOnly(only, () => null)).toBe(false);
+  });
+
+  it('install registers a second project without stopping or writing anything, whatever is running', async () => {
+    const serve = path.join('workflows', 'fleet-sprint', 'bin', 'serve.mjs');
+    const exists = vi.mocked(fs.existsSync).getMockImplementation()!;
+    const read = vi.mocked(fs.readFileSync).getMockImplementation()!;
+    vi.mocked(fs.existsSync).mockImplementation((p: any) => p.toString().endsWith(serve) || exists(p));
+    vi.mocked(fs.readFileSync).mockImplementation(((p: any, o: any) => (p.toString().endsWith('.installed.json') ? JSON.stringify({ version: serverVersion }) : read(p, o))) as any);
+    _setSeaOverride(true);
+    await runInstall([...only, '--supervisor-port', '8790']);
+    expect(svc.register).toHaveBeenCalledWith(PROJECT, { port: 8790 });
+    expect(logs.join('\n')).toMatch(/nothing was reinstalled or stopped/);
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(vi.mocked(fs.writeFileSync)).not.toHaveBeenCalled();
+    expect(vi.mocked(fs.copyFileSync)).not.toHaveBeenCalled();
+    expect(mockSvcMgr.stop).not.toHaveBeenCalled();
+    expect(vi.mocked(fetch).mock.calls.some(c => /shutdown/.test(String(c[0])))).toBe(false);
+  });
+
+  it('a failed registration exits 1', async () => {
+    expect(await runRegistrationOnly(flags, machine({ portOpen: async () => true }).deps)).toBe(1);
+  });
+});
+
+describe('registered supervisors after an install', () => {
+  it('a stopped one is registered and started again; one left running is reported, not touched', async () => {
+    registry.records = [rec('/p/one', 8790, 'aaaaaaaaaaaa'), rec('/p/two', 8791, 'bbbbbbbbbbbb'), rec(PROJECT, 8792, 'abc123def456')];
+    const m = machine();
+    const started = m.deps.health;
+    m.deps.health = (async (port: number) => (port === 8791 ? { pid: 5, beadsDir: '/p/two' } : started())) as any;
+    m.deps.servicePid = (async (d: string) => (d === '/p/two' ? 5 : m.register.mock.calls.length > 0 ? 77 : undefined)) as any;
+    const r = await restartRegisteredSupervisors(PROJECT, m.deps);
+    expect(m.register.mock.calls).toEqual([['/p/one', { port: 8790 }]]);
+    expect(r.lines.join('\n')).toMatch(/\/p\/one .*registered and running/);
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]).toMatch(/\/p\/two was left running.*previous version[\s\S]*8791\/api\/shutdown[\s\S]*--beads-dir "\/p\/two"/);
+  });
+
+  it('one that cannot start is a warning with its cause', async () => {
+    registry.records = [rec('/p/one', 8790, 'aaaaaaaaaaaa')];
+    const r = await restartRegisteredSupervisors(undefined, machine({ register: async () => { throw new Error('Node.js was not found on PATH'); } }).deps);
+    expect(r.warnings.join('\n')).toMatch(/Node\.js was not found on PATH[\s\S]*apra-fleet uninstall --supervisor-autostart/);
+  });
+
+  it('a full install starts them again', async () => {
+    registry.records = [rec('/p/one', 8790, 'aaaaaaaaaaaa')];
+    await runInstall(['--transport', 'http', '--skill', 'none']);
+    expect(svc.register).toHaveBeenCalledWith('/p/one', { port: 8790 });
+    expect(logs.join('\n')).toMatch(/Supervisor:\s+\/p\/one/);
   });
 });
 
@@ -234,7 +360,6 @@ describe('uninstall --supervisor-autostart', () => {
     await runUninstall(['--supervisor-autostart', '--beads-dir', PROJECT]);
     expect(svc.unregister).toHaveBeenCalledTimes(1);
     expect(svc.unregister).toHaveBeenCalledWith(PROJECT);
-    expect(svc.unregisterAll).not.toHaveBeenCalled();
     expect(mockSvcMgr.unregister).not.toHaveBeenCalled();
     expect(mockSvcMgr.stop).not.toHaveBeenCalled();
     expect(logs.join('\n')).toMatch(/POST http:\/\/127\.0\.0\.1:8790\/api\/shutdown/);
@@ -273,34 +398,25 @@ describe('uninstall --supervisor-autostart', () => {
     expect(errs.join('\n')).toMatch(re);
     expect(svc.unregister).not.toHaveBeenCalled();
   });
-
-  it('a full uninstall calls unregisterAll; a partial one does not', async () => {
-    vi.mocked(fs.existsSync).mockReturnValue(true);
-    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ providers: { claude: { skill: 'all' } } }));
-    svc.unregisterAll.mockResolvedValue({ removed: ['abc123def456'] });
-    await runUninstall(['--yes']);
-    expect(svc.unregisterAll).toHaveBeenCalledTimes(1);
-    expect(logs.join('\n')).toMatch(/Removed 1 supervisor auto-start registration/);
-    svc.unregisterAll.mockClear();
-    await runUninstall(['--yes', '--skill', 'fleet']);
-    expect(svc.unregisterAll).not.toHaveBeenCalled();
-  });
 });
 
 describe('status', () => {
-  it('lists every recorded registration with its health result', async () => {
+  it('lists every recorded registration with who answers and which tools are missing', async () => {
     registry.records = [
-      { beadsDir: '/p/one', instance: 'aaaaaaaaaaaa', port: 8790, createdAt: 'x' },
-      { beadsDir: '/p/two', instance: 'bbbbbbbbbbbb', port: 8791, createdAt: 'x' },
+      rec('/p/one', 8790, 'aaaaaaaaaaaa'), { ...rec('/p/two', 8791, 'bbbbbbbbbbbb'), nodePath: '/gone/node', bdPath: '/gone/bd' }, rec('/p/three', 8792, 'cccccccccccc'),
     ];
-    const lines = await supervisorAutostartStatusLines({ records: () => registry.records, healthOk: async (p) => p === 8790 });
+    const lines = await supervisorAutostartStatusLines({
+      records: () => registry.records, commandLine: () => null, servicePid: async () => 7,
+      health: async (p) => (p === 8790 ? { pid: 7 } : p === 8792 ? { pid: 8 } : null),
+    });
     const text = lines.join('\n');
     expect(text).toMatch(/\/p\/one\s+instance aaaaaaaaaaaa\s+port 8790\s+health: ok/);
-    expect(text).toMatch(/\/p\/two\s+instance bbbbbbbbbbbb\s+port 8791\s+health: not answering/);
+    expect(text).toMatch(/\/p\/two\s+instance bbbbbbbbbbbb\s+port 8791\s+health: not answering\n\s+\/gone\/node and \/gone\/bd are missing.*apra-fleet install --supervisor-autostart --beads-dir "\/p\/two"/);
+    expect(text).toMatch(/\/p\/three .*health: another process answers/);
   });
 
   it('prints nothing when no registration is recorded', async () => {
-    expect(await supervisorAutostartStatusLines({ records: () => [], healthOk: async () => true })).toEqual([]);
+    expect(await supervisorAutostartStatusLines({ records: () => [], health: async () => null })).toEqual([]);
   });
 });
 

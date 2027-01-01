@@ -41,12 +41,16 @@ const onWindows = process.platform === 'win32';
     });
   });
 
-  const opts = { whoami: () => 'HOST\\user', probeWsh: () => true };
+  const opts = { whoami: () => 'HOST\\user', probeWsh: () => true, serveScript: process.execPath, toolchain: () => ({ nodePath: process.execPath, bdPath: process.execPath }) };
+  let registered = false;
+  const live = {
+    register: async (d: string, p: object) => { const r = await registerSupervisorService(d, p, opts); registered = true; return r; },
+    health: async () => (registered ? { pid: 5, beadsDir: path.join(project, '.beads') } : null), commandLine: () => null, portOpen: async () => false,
+  };
+  beforeEach(() => { registered = false; });
 
   it('register creates one per-project task and runs it; status sees it; de-register deletes only it', async () => {
-    const r = await installSupervisorAutostart({ enabled: true, beadsDir: project, port: 8790 }, {
-      register: (d, p) => registerSupervisorService(d, p, opts), healthOk: async () => true,
-    });
+    const r = await installSupervisorAutostart({ enabled: true, beadsDir: project, port: 8790 }, live);
     expect(r.ok).toBe(true);
     const calls = execFileSync.mock.calls.map(c => (c[1] as string[]).join(' '));
     expect(calls.some(c => /^\/Create \/TN ApraFleetSupervisor-[0-9a-f]{12} /.test(c))).toBe(true);
@@ -67,9 +71,7 @@ const onWindows = process.platform === 'win32';
       if ((args ?? [])[0] === '/Create') throw Object.assign(new Error('ERROR: Access is denied.'), { stderr: 'ERROR: Access is denied.' });
       return '';
     });
-    const r = await installSupervisorAutostart({ enabled: true, beadsDir: project, port: 8791 }, {
-      register: (d, p) => registerSupervisorService(d, p, opts), healthOk: async () => true,
-    });
+    const r = await installSupervisorAutostart({ enabled: true, beadsDir: project, port: 8791 }, live);
     expect(r.ok).toBe(false);
     expect(r.errors.join('\n')).toMatch(/Access is denied/);
     expect(readSupervisorRegistry()).toHaveLength(0);

@@ -27,6 +27,9 @@ export interface SupervisorServiceRecord {
   port: number;
   /** ISO time of the first registration. */
   createdAt: string;
+  /** Absolute Node and bd the definition runs with (supervisor-toolchain.ts). */
+  nodePath?: string;
+  bdPath?: string;
 }
 
 interface RegistryFile {
@@ -42,7 +45,8 @@ function isRecord(x: unknown): x is SupervisorServiceRecord {
   const r = x as Partial<SupervisorServiceRecord> | null;
   return !!r && typeof r.beadsDir === 'string' && typeof r.instance === 'string' && isSupervisorInstanceId(r.instance)
     && typeof r.port === 'number' && Number.isInteger(r.port) && r.port > 0 && r.port < 65536
-    && typeof r.createdAt === 'string';
+    && typeof r.createdAt === 'string'
+    && [r.nodePath, r.bdPath].every(p => p === undefined || typeof p === 'string');
 }
 
 /**

@@ -104,7 +104,7 @@ export const COMMAND_GROUPS: readonly Group[] = [
         name: 'workflow', summary: 'Run an installed workflow, such as fleet-sprint',
         forms: [['workflow <name> [args...]', "Run an installed workflow (see 'workflow --help')"], ['workflow --list', 'List installed workflows']],
       },
-      { name: 'supervisor', summary: 'Run the installed sprint supervisor in the foreground', forms: [['supervisor [--beads-dir <dir>] [--port <n>]', "Run the installed fleet-sprint supervisor; arguments go to it verbatim"]], help: { firstOnly: true } },
+      { name: 'supervisor', summary: 'Run the installed sprint supervisor in the foreground', forms: [['supervisor [--beads-dir <dir>] [--port <n>]', "Run the installed fleet-sprint supervisor; arguments go to it"]], help: { firstOnly: true } },
       { name: 'gateway', summary: 'Run the sign-in front for the sprint supervisor', forms: [['gateway <run|keys|check> --config <file>', "Run the installed fleet-gateway, the sign-in front for the supervisor (see 'gateway --help')"]] },
     ],
   },
