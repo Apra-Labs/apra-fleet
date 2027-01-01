@@ -336,19 +336,6 @@ describe('execute_command: output redaction', () => {
 // Network egress policy (allow / deny)
 // ---------------------------------------------------------------------------
 
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobPassword: vi.fn(),
-  collectOobApiKey: vi.fn(),
-  ensureAuthSocket: vi.fn(),
-  createPendingAuth: vi.fn(),
-  hasPendingAuth: vi.fn().mockReturnValue(false),
-  getPendingPassword: vi.fn().mockReturnValue(null),
-  waitForPassword: vi.fn(),
-  cleanupAuthSocket: vi.fn(),
-  getSocketPath: vi.fn().mockReturnValue('/tmp/test.sock'),
-  launchAuthTerminal: vi.fn(),
-}));
-
 describe('execute_command: network egress policy', () => {
   beforeEach(() => {
     backupAndResetRegistry();

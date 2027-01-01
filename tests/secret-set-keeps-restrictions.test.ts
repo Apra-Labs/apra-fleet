@@ -98,7 +98,7 @@ describe('secret --set --persist re-set keeps restrictions', () => {
     expect(out).not.toContain('Network policy: allow');
   });
 
-  it('A+B: OOB-delivered + persist branch keeps restrictions', async () => {
+  it('A+B: --persist branch keeps restrictions', async () => {
     const exp = seed(3600);
     feedStdin('new-value-2');
     mockNetConnect.mockImplementation((_p: string, cb: () => void) => {

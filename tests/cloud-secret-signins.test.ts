@@ -82,8 +82,6 @@ vi.mock('../src/services/strategy.js', () => ({
     transferFiles: vi.fn(), close: vi.fn(),
   }),
 }));
-vi.mock('../src/services/auth-socket.js', () => ({ collectOobApiKey: vi.fn().mockResolvedValue({ fallback: '[FAIL] cancelled in test' }) }));
-
 const MARK = crypto.randomBytes(8).toString('hex');
 const JOIN = { workspaceId: 'ws-1', deviceId: 'dev-1' };
 let dir: string;

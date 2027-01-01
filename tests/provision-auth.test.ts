@@ -6,12 +6,6 @@ import { decryptPassword, encryptPassword } from '../src/utils/crypto.js';
 import { provisionAuth } from '../src/tools/provision-auth.js';
 import type { SSHExecResult } from '../src/types.js';
 
-const mockCollectOobApiKey = vi.fn<(memberName: string, toolName: string, opts?: any) => Promise<{ password?: string; fallback?: string }>>();
-
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobApiKey: (memberName: string, toolName: string, opts?: any) => mockCollectOobApiKey(memberName, toolName, opts),
-}));
-
 const mockExecCommand = vi.fn<(cmd: string, timeout?: number) => Promise<SSHExecResult>>();
 const mockTestConnection = vi.fn<() => Promise<{ ok: boolean; latencyMs: number; error?: string }>>();
 const mockWriteSecretFile = vi.fn(async (name: string) => `/home/testuser/${name}`);
