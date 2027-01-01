@@ -5,22 +5,26 @@ registers the fleet-sprint supervisor with the user's OS service manager so it
 starts at login/boot. It is off unless the flag is passed. Usage is in the README
 and the fleet-supervisor skill; this page records the design and its invariants.
 
-## The `apra-fleet supervisor` subcommand
+## What the service runs
 
-The service runs `<BIN_DIR>/apra-fleet supervisor --beads-dir <dir> --port <n>`, so a
-machine with only the single-executable binary needs no separate Node on PATH. The
-subcommand imports the installed `serve.mjs` on the binary's embedded runtime and calls
-its exported `serveMain(argv)` exactly once.
+    <node> <WORKFLOWS_DIR>/fleet-sprint/bin/serve.mjs --foreground --beads-dir <dir> --port <n>
 
-- It must not rewrite `process.argv`. `serve.mjs` self-boots behind an `isMainModule()`
-  check on `argv[1]`; rewriting argv and also calling `serveMain` would boot twice and
-  the second listener would fail on the port. Calling `serveMain` directly also returns
-  `{ exitCode }` to the caller.
-- The supervisor data directory default is set in-process, because a service has no
-  shell environment to inherit.
-- Because `isMainModule()` is false, `serve.mjs` does not install its exit logging
-  or process-level fatal/signal handlers in this mode. A supervisor run as a service
-  therefore writes no final exit-cause line. Known gap.
+This is what a hand start runs, so exit logging and the fatal-error handlers are the
+same. The supervisor starts every sprint, and a `bd` that is an npm script, with its own
+`process.execPath`; that is why it runs on a real Node and never inside the
+single-executable binary. `--foreground` is there because `serve.mjs` detaches on a console.
+
+- **Node and bd are recorded.** Registration resolves both from PATH to absolute paths
+  (Node 22.16+; a version manager's shim is followed to the real Node, a Homebrew Cellar
+  path is replaced by its stable `opt` path), stores them in the record and puts their
+  folders first on the service's PATH. Without them registration is refused.
+- **A tool that has gone is reported.** Each definition checks both paths before it starts
+  the supervisor. If one is missing it exits with code 78 and writes
+  `E-SUPERVISOR-AUTOSTART`, the path and the command to run to the service log;
+  `apra-fleet status` says the same.
+
+`apra-fleet supervisor [args]` starts the same script in the foreground by hand, as a child
+on Node, and passes its arguments, signals and exit code through.
 
 ## Service definitions
 
@@ -28,60 +32,49 @@ One registration per project, named from a 12-hex instance id derived from the
 project's beads directory (names are centralised in `supervisor-names.ts`, because
 registration, uninstall cleanup and member replace-full must agree on them):
 
-| OS | Mechanism |
-|----|-----------|
-| macOS | launchd LaunchAgent, label `com.apra-fleet.supervisor.<id>` |
-| Linux | systemd `--user` unit `apra-fleet-supervisor-<id>.service` |
-| Windows | logon scheduled task `ApraFleetSupervisor-<id>` plus a wrapper in BIN_DIR |
+| OS | Mechanism | Service log |
+|----|-----------|-------------|
+| macOS | launchd LaunchAgent, label `com.apra-fleet.supervisor.<id>` | `logs/supervisor-service-<id>.log` in the fleet data dir |
+| Linux | systemd `--user` unit `apra-fleet-supervisor-<id>.service` | `journalctl --user -u <unit>` |
+| Windows | logon scheduled task `ApraFleetSupervisor-<id>` plus a wrapper in BIN_DIR | as on macOS |
 
 The older fixed names (one supervisor per machine) are still recognised by cleanup.
 
-Invariants:
+## Invariants
 
-- **No shell, no respawn.** Every service-manager command runs as an argv array.
-  Definitions never restart the supervisor (launchd KeepAlive false, systemd
-  `Restart=no`, no revive trigger): a supervisor that was stopped on purpose stays stopped.
-- **A stop ends only the supervisor, not its sprints.** systemd uses `KillMode=process`
-  with `AbandonProcessGroup`; on Windows cleanup kills only the process tree of that
-  instance's own wrapper.
+- **Registering stops nothing else.** When the auto-start flags are the only ones and this
+  version is installed already, install only registers: no file is reinstalled and no server,
+  other supervisor or sprint is stopped. Any other flag, or another version, is a full install.
+- **The registered supervisor is the one that answers.** A port on which something else
+  answers is refused before anything is written. After the start, install waits until the
+  process behind `/api/health` is the service's own (its pid, or, where the service manager
+  gives none, its exact command line), otherwise it fails and names the other one.
+- **Registering again is safe.** An identical registration that runs is left alone, one that
+  does not run is started, and a changed one replaces the running supervisor. A port another
+  project has recorded is refused. The record list is `supervisor-services.json` in the fleet
+  data dir (atomic, owner-only).
+- **No shell text from paths, no respawn.** Every service-manager command runs as an argv
+  array; the check in front of the supervisor is a fixed script that gets the paths as
+  parameters. Definitions never restart the supervisor (launchd KeepAlive false, systemd
+  `Restart=no`, no revive trigger): one that was stopped on purpose stays stopped.
+- **A stop ends only the supervisor, not its sprints:** systemd `KillMode=process`, launchd
+  `AbandonProcessGroup`, and on Windows its processes are ended one by one, not as a tree.
 - **Each format is escaped by its own rules:** XML for plist and task, systemd quoting
   (`%` and `$` doubled), batch quoting (`%` doubled, trailing backslashes handled).
 - **Unsafe paths are refused before anything is written**, with the typed
   `E-SUPERVISOR-AUTOSTART` error: control characters anywhere; a double quote or `%`
   on Windows; a backslash or leading/trailing whitespace on Linux.
-- **Idempotent and unambiguous.** Registering a project twice yields one registration;
-  a second project asking for a port another project already recorded is refused.
-  The record list is `supervisor-services.json` in the fleet data dir (atomic, owner-only).
 - **Loud failure.** A missing `systemctl`, user bus, `schtasks` or `launchctl` fails the
-  install. On macOS, `launchctl` exit 125 (no GUI domain, e.g. over SSH) keeps the plist
-  and reports that it awaits the next login.
-- **Flags are validated first.** Install and uninstall validate every flag before writing.
-  After registering, install confirms that something answers `/api/health` on the port;
-  it does not prove the registered instance is the one answering (a hand-started
-  supervisor on the same port would satisfy it). Known gap.
-- `apra-fleet status` lists every recorded registration with port and health; a full
-  uninstall finds instances from definition files and from the record list.
+  install. On macOS, `launchctl` exit 125 (no GUI domain, e.g. over SSH) keeps the plist,
+  starts the supervisor directly and reports that launchd loads it at the next login.
 
-## macOS SSH member install
+## Upgrade and uninstall
 
-When a member install over SSH gets `launchctl` 125, the install keeps the plist, starts
-the server directly (`directSpawn`, exported from `start.ts`) and polls `/health`. If
-health never answers it exits 1 with `E-MEMBER-AUTOSTART`, naming the 125 cause and
-`apra-fleet start`.
+An upgrade is refused while any supervisor or sprint runs, and names every registered
+supervisor with its port. After the install every registered supervisor is registered and
+started again on the new version. With `--ignore-running-sprints` one that still runs is left
+alone, and the install prints how to restart it.
 
-## Release gate
-
-A stable release tag publishes only if the newest `regression.yml` run for the exact
-release commit completed successfully. `scripts/ci/check-release-regression.mjs` does
-the check and every refusal names the commit, the run and its status, and how to
-proceed. In `ci.yml` the `release-regression-gate` job carries the same `if` as the
-release job and only the release and npm-publish jobs depend on it;
-`npm-publish-tag.yml` runs the same check on the tag commit. Pull-request and main
-CI are unchanged. Procedure: [release-playbook.md](release-playbook.md).
-
-## Sandbox teardown record
-
-`scripts/sandbox-deploy.mjs up` writes `.fleet-sandbox-current` (gitignored) only after
-a successful start. `teardown --recorded` (the level-2 Teardown section in deploy.md)
-stops the recorded sandbox, is a no-op when nothing is recorded, and on failure keeps
-the record and exits 1 so it can be retried.
+A full uninstall asks each registered supervisor that runs the installed tree to shut down,
+waits for it, then removes its definition and its record. A registration that runs something
+else is kept and reported. `apra-fleet status` lists every registration.

@@ -222,7 +222,8 @@ restart command exists:
 
 **Upgrading apra-fleet.** A running supervisor keeps the code it started
 with. Before upgrading, let running sprints finish (or stop them) and stop
-the supervisor; start it again afterwards. A
+the supervisor; start it again afterwards (the install starts one registered
+for auto-start again by itself). A
 supervisor started under 0.4.3 does not send the install's access secret, so
 a 0.4.4 fleet server refuses its requests with HTTP 401. If a sprint was
 still running during the upgrade, the first launch may 409 on its stale
@@ -242,10 +243,13 @@ apra-fleet install --supervisor-autostart --beads-dir /path/to/project [--superv
 ```
 `--beads-dir` is required with the flag and must be the project folder (or its
 `.beads` directory) of an existing beads project; `--supervisor-port` defaults
-to 8787 and must differ for every registered project. The OS runs the installed
-binary's own `apra-fleet supervisor` subcommand, so no separate `node` is
-needed. The installer waits for `GET /api/health` on the port and prints a
-`Supervisor:` line naming the project, instance and port. It fails loudly (non-
+to 8787 and must differ for every registered project. It needs Node.js 22.16+
+and `bd` on PATH and records both paths; if one is removed later (for example
+by a Node version manager), the supervisor does not start, its log and
+`apra-fleet status` say so, and the same command records the new paths. When
+this version is already installed the command only registers: no server,
+supervisor or sprint is stopped. The installer waits until the registered
+supervisor itself answers `GET /api/health` and prints a `Supervisor:` line naming the project, instance and port. It fails loudly (non-
 zero exit and the reason) when the OS has no usable service manager, for
 example no systemd user session in a container: start the supervisor by hand
 there. On macOS with nobody logged in at the screen, launchd loads it at the
@@ -266,7 +270,8 @@ De-register one project (the running supervisor keeps running; stop it with
 ```bash
 apra-fleet uninstall --supervisor-autostart --beads-dir /path/to/project
 ```
-A full `apra-fleet uninstall` removes every recorded registration. A project
+A full `apra-fleet uninstall` stops and removes every registered supervisor;
+its running sprints are not stopped. A project
 with no registration exits 0 and says so.
 
 The unit does not respawn the supervisor on exit and a stop ends only the
