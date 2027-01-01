@@ -86,7 +86,7 @@ Watch progress there rather than tailing raw stdout.
 | Flag | Short | Required | Default | Description |
 |---|---|---|---|---|
 | `--issue <ids>` | `-i` | yes | -- | Target issue ID(s), comma separated (e.g. `epic-1,epic-2`). Scope resolves to each id's full descendant subtree -- see the epics section below. |
-| `--members <ids>` | `-m` | yes | -- | Member IDs/names to use, comma separated. Members act as repo targets for parallelism. |
+| `--members <ids>` | `-m` | yes | -- | Member IDs/names to use, comma separated. Members are the repo targets the sprint may use; doer turns still run one at a time within a sprint, so run more sprints for more throughput. |
 | `--branch <name>` | `-b` | yes | -- | Sprint branch to develop on. Created from `--base` if it does not exist; reused as-is if it does. Must differ from `--base`: the comparison ignores case and `refs/heads/`, `origin/` and `refs/remotes/origin/` prefixes, and an equal pair is rejected at launch. |
 | `--base <name>` | `-B` | yes | -- | Base branch the sprint branch is created from, and the branch the eventual PR targets. |
 | `--goal <goal>` | `-g` | no | `P1/P2` | Sprint goal constraint. One of `P1`, `P1/P2`, `P1/P2/P3`. |
