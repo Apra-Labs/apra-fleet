@@ -10,6 +10,7 @@ import { getOsCommands } from '../os/index.js';
 import { shouldProbeShell, probeWindowsShell } from '../services/shell-probe.js';
 import { getProvider } from '../providers/index.js';
 import { addAgent, getAgent, getAllAgents, hasDuplicateFolder, updateAgent } from '../services/registry.js';
+import { resolveCommandSecret } from '../services/live-secret-cache.js';
 import { credentialResolve, isLiveSecret, type CredentialMeta } from '../services/credential-store.js';
 import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { toolRefusal } from './credential-store-set.js';
@@ -49,7 +50,7 @@ export const registerMemberSchema = z.object({
   port: z.number().default(22).describe('SSH port (default: 22, remote members only)'),
   username: z.string().optional().describe('SSH username (required for remote members). Spaces are allowed (e.g. "tester tester" on Windows) — passed directly to SSH, never shell-interpolated.'),
   auth_type: z.enum(['password', 'key']).optional().describe('Authentication method (required for non-cloud remote members; cloud members default to "key")'),
-  password: z.string().optional().describe('SSH password. Pass it as {{secret.NAME}} (store it first with apra-fleet secret --set NAME): omitting it for password auth fails at once with that instruction. Supports {{secret.NAME}} token — value is resolved from the credential store before use. A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
+  password: z.string().optional().describe('SSH password. Pass it as {{secret.NAME}} (store it first with apra-fleet secret --set NAME): omitting it for password auth fails at once with that instruction. Supports {{secret.NAME}} token — value is resolved from the credential store before use. A live secret is accepted when it is the whole value: only its name is stored and a token is minted at each connect (a password with whitespace cannot come from one). A copy of a static secret stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
   key_path: z.string().optional().describe('Path to SSH private key. Used for both regular SSH connections and cloud instance lifecycle.'),
   work_folder: z.string().regex(/^[^<>\n\r]+$/, 'work_folder must not contain angle brackets or newlines').describe('Working directory on the target machine. For remote members, must be a fully-qualified/absolute path (e.g. "/home/bella/repo" or "C:\\Users\\bella\\repo") -- "~" and relative paths are rejected, since they are never resolved for a remote member. A folder may hold at most one LLM member and one LLM-less (llm_provider none) member.'),
   git_access: z.enum(['read', 'push', 'admin', 'issues', 'security', 'full']).optional().describe('Git access level for this member'),
@@ -289,6 +290,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
   let resolvedPassword = input.password;
   let passwordLegacyNames: string[] = [];
   let passwordFromCloud: CredentialMeta['cloud'];
+  let livePasswordSecret: string | undefined;
   if (resolvedPassword) {
     const tokens = findSecretTokens(resolvedPassword);
     let resolved = resolvedPassword;
@@ -296,7 +298,15 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     passwordLegacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
     for (const name of tokenNames) {
       if (isLiveSecret(name)) {
-        return toolRefusal(`[FAIL] '${name}' is a live secret, not a static secret, and cannot be used in the password field. Member was NOT registered.`);
+        // Resolved per use: only the NAME is stored, and every connect mints.
+        if (tokens.length !== 1 || tokens[0].raw !== input.password) {
+          return toolRefusal(`[FAIL] '${name}' is a live secret: in the password field it must be the whole value, {{secret.${name}}} and nothing else, because only its name is stored. Member was NOT registered.`);
+        }
+        const live = await resolveCommandSecret(name, input.friendly_name);
+        if (live && 'failed' in live) return toolRefusal(`[FAIL] E-LIVE-SECRET: ${live.failed} Member was NOT registered.`);
+        if (live && 'denied' in live) return toolRefusal(`[FAIL] E-SECRET-MEMBER-NOT-ALLOWED: ${live.denied} Member was NOT registered.`);
+        livePasswordSecret = name;
+        continue;
       }
       const entry = credentialResolve(name, input.friendly_name);
       if (entry && 'denied' in entry) return toolRefusal(`[FAIL] ${entry.unavailable ? 'E-SECRET-UNAVAILABLE' : 'E-SECRET-MEMBER-NOT-ALLOWED'}: ${entry.denied} Member was NOT registered.`);
@@ -310,7 +320,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
       // Credential not stored: nothing is collected or awaited.
       return toolRefusal(`[FAIL] ${secretInstruction(name)} Member was NOT registered.`);
     }
-    resolvedPassword = resolved;
+    resolvedPassword = livePasswordSecret ? undefined : resolved;
     if (passwordLegacyNames.length > 0) {
       logWarn('register_member', legacyTokenWarning(passwordLegacyNames), { id: input.friendly_name, friendlyName: input.friendly_name });
       warnings.push(legacyTokenWarning(passwordLegacyNames));
@@ -404,6 +414,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     username: isLocal ? undefined : input.username,
     authType: isLocal ? undefined : (input.auth_type ?? (isCloud ? 'key' : undefined)),
     encryptedPassword: preEncryptedPassword ?? ((!isLocal && resolvedPassword) ? encryptPassword(resolvedPassword) : undefined),
+    ...(!isLocal && livePasswordSecret ? { passwordSecret: livePasswordSecret } : {}),
     keyPath: isLocal ? undefined : input.key_path,
     workFolder: input.work_folder,
     createdAt: new Date().toISOString(),

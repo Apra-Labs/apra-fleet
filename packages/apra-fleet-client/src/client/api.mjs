@@ -545,7 +545,7 @@
  * @property {string} [username] - SSH username
  * @property {number} [port] - SSH port (default: 22)
  * @property {"password" | "key"} [auth_type] - Authentication method
- * @property {string} [password] - SSH password
+ * @property {string} [password] - SSH password; a {{secret.NAME}} naming a live secret must be the whole value (stored by name, minted at each connect)
  * @property {string} [key_path] - Path to SSH private key
  * @property {"read" | "push" | "admin" | "issues" | "security" | "full"} [git_access] - Git access level for this member
  * @property {string[]} [git_repos] - Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"])
@@ -906,7 +906,7 @@
  * @property {boolean} ok - True when the credential was actually deployed onto the member.
  * @property {"ok" | "deployed_unverified" | "deployed_verification_skipped" |
  *   "member_not_found" | "member_offline" | "secret_variable_not_found" |
- *   "secret_variable_denied" | "secret_variable_expired" |
+ *   "secret_variable_denied" | "secret_variable_expired" | "live_secret_failed" |
  *   "credential_missing" | "credential_assembly_unsupported" | "credential_assembly_failed" |
  *   "deploy_threw" | "deploy_failed" | "app_not_configured" | "scope_url_invalid"} reason - Machine-readable outcome
  *   code. Branch on this, never on the text. "credential_missing": the secret field is absent
@@ -1824,7 +1824,10 @@ export class ApraFleet {
 
     /**
      * Add a machine to the fleet. A `{{secret.NAME}}` password naming a live
-     * secret, or one the secret's policy refuses, is an MCP error (isError).
+     * secret is accepted when it is the whole value: only its name is stored and a
+     * token is minted at each SSH connect (a failed mint refuses the registration with
+     * `E-LIVE-SECRET`; text around the placeholder is refused). One the secret's policy
+     * refuses is an MCP error (isError).
      * A password (or {{secret.NAME}} naming a secret that is not stored) that is
      * missing fails at once with the store-it instruction (`apra-fleet secret
      * --set NAME`); nothing is registered.
@@ -1841,8 +1844,10 @@ export class ApraFleet {
      * docs/api-reference.md).
      * The MCP result has `isError: true` (and the reason in its text and
      * structuredContent) when a requested `fleet_install` did not happen, or
-     * when a `{{secret.NAME}}` password is a live secret or refused by the
-     * secret's policy (structuredContent.error 'secret_variable_denied').
+     * when a `{{secret.NAME}}` password is refused by the secret's policy
+     * (structuredContent.error 'secret_variable_denied'), is a live secret with text
+     * around it, or its live helper fails (structuredContent.error 'E-LIVE-SECRET').
+     * A live secret as the whole password is stored by name and minted at each connect.
      * @param {UpdateMemberOptions} options
      */
     async updateMember(options) {
@@ -1899,6 +1904,13 @@ export class ApraFleet {
     /**
      * Provision VCS (git host) auth -- GitHub App token / PAT, Bitbucket API
      * token, or Azure DevOps PAT -- onto a member.
+     *
+     * A `{{secret.NAME}}` token (`token`, `api_token`, `pat`) may name a live secret
+     * when it is the whole value of the field: the token is minted, deployed, and the
+     * fleet server writes a new one to the member before it expires (at the start of
+     * each dispatch, and from a timer while one runs). The token is never returned
+     * or logged; `structuredContent.expiresAt` is the token's expiry. A failed helper
+     * returns reason "live_secret_failed".
      *
      * Same two-halves result shape as provisionLlmAuth: read
      * `structuredContent.ok`/`.reason` for the outcome and

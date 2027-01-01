@@ -6,6 +6,7 @@ import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { PROVIDER_HOSTS } from '../services/vcs/constants.js';
 import { logLine } from '../utils/log-helpers.js';
 import { cancelCredentialCleanup } from '../services/credential-cleanup.js';
+import { stopLiveVcsRenewal } from '../services/live-vcs-renewal.js';
 import { getAgent } from '../services/registry.js';
 import { listVcsCredentials, forgetVcsCredential, forgetExpiredAppSignIns, type VcsCredentialEntry } from '../services/vcs-credential-record.js';
 import { removeCloudSignInFile, revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
@@ -89,6 +90,7 @@ export async function revokeVcsAuth(input: RevokeVcsAuthInput): Promise<string> 
     }
     if (!result.success) return `[FAIL] ${result.message}`;
     cancelCredentialCleanup(agent.id, target.label);
+    if (target.label !== undefined) stopLiveVcsRenewal(agent.id, target.label);
     const left = result.legacyLeftForSharer
       ? `; the shared legacy helper file and global git config key were left in place because member "${result.legacyLeftForSharer.friendlyName}" runs as the same user on the same host`
       : '';

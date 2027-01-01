@@ -68,6 +68,8 @@ export interface CredentialMeta {
   expiresAt?: string;
   /** Present on a live secret: its value is minted on demand, so scope and expiresAt do not describe a stored value. */
   kind?: 'live';
+  /** On a live secret's mint: the time from which a caller that saved the token should replace it. */
+  refreshAt?: string;
   /**
    * The record was stored with the removed network policy confirm and now
    * reads as allow. Kept on the record across saves until the network policy
@@ -1632,7 +1634,7 @@ function credentialResolveLocal(
   const file = loadCredentialFile();
   const stored = file.credentials[name];
   if (isLiveRecord(stored)) {
-    return { denied: `Credential '${name}' is a live secret: only execute_command and the KB provider can use it, because its value must never be kept in a file.` };
+    return { denied: `Credential '${name}' is a live secret, and this field does not take one: the value would be kept where a short-lived token expires with no way to renew it. Use a static secret here, or see docs/secret-variables.md for the fields that take a live secret.` };
   }
   const persistent = stored;
   if (persistent) {

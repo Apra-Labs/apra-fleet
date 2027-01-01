@@ -11,6 +11,7 @@ const { mockLogLine, mockCredentialResolve, MockSendGridProvider, MockSmtpProvid
 
 vi.mock('../src/services/credential-store.js', () => ({
   credentialResolve: mockCredentialResolve,
+  lookupLiveSecret: () => null,
 }));
 
 vi.mock('../src/services/session-registry.js', () => ({

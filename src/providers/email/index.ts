@@ -1,4 +1,5 @@
-import { credentialResolve } from '../../services/credential-store.js';
+import { credentialResolve, lookupLiveSecret } from '../../services/credential-store.js';
+import { resolveCommandSecret } from '../../services/live-secret-cache.js';
 import { SendGridProvider } from './sendgrid.js';
 import { SmtpProvider } from './smtp.js';
 import type { EmailConfig, EmailProvider } from './provider.js';
@@ -41,6 +42,21 @@ export function createEmailProvider(config: EmailConfig): EmailProvider {
  * instead of "not found".
  */
 export async function resolveSecret(credentialName: string, callingMember: string): Promise<string | undefined> {
+  // A live secret: its policy is checked before any mint, so a denied secret never runs its helper.
+  const live = lookupLiveSecret(credentialName);
+  if (live) {
+    if (live.network_policy === 'deny') {
+      throw new Error(
+        `Credential '${credentialName}' has network_policy=deny and cannot be used for network egress.`,
+      );
+    }
+    const minted = await resolveCommandSecret(credentialName, callingMember);
+    if (!minted) return undefined;
+    if ('denied' in minted) throw new Error(minted.denied);
+    if ('expired' in minted) throw new Error(minted.expired);
+    if ('failed' in minted) throw new Error(`E-LIVE-SECRET: ${minted.failed}`);
+    return minted.plaintext;
+  }
   const resolved = credentialResolve(credentialName, callingMember);
   if (!resolved) return undefined;
   if ('denied' in resolved) throw new Error(resolved.denied);

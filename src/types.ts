@@ -4,8 +4,22 @@ import type { CloudConfig } from './services/cloud/types.js';
 export type LlmProvider = 'claude' | 'codex' | 'copilot' | 'agy' | 'opencode' | 'none';
 
 /** One VCS credential a member holds under one label (Agent.vcsCredentials). */
+/** A git sign-in whose token comes from a live secret: renewed by the fleet server before it expires. Names, times and non-secret fields only. */
+export interface LiveVcsSecret {
+  /** The live secret NAME. */
+  name: string;
+  /** The field of provision_vcs_auth that held it. */
+  field: 'token' | 'api_token' | 'pat';
+  /** ISO time from which the token is replaced. */
+  refreshAt: string;
+  /** The non-secret inputs of the provision, so a renewal deploys the same way. */
+  inputs: Record<string, unknown>;
+}
+
 export interface VcsCredentialRecord {
   provider: 'github' | 'bitbucket' | 'azure-devops';
+  /** Set when the token came from a live secret (see LiveVcsSecret). */
+  liveSecret?: LiveVcsSecret;
   /** The git credential scope URL the helper was registered for. */
   scopeUrl: string;
   /** ISO 8601 expiry of the deployed token, when known. */
@@ -96,6 +110,8 @@ export interface Agent {
   username?: string;
   authType?: 'password' | 'key';
   encryptedPassword?: string;
+  /** Name of a live secret that supplies the SSH password: minted at each connect, never stored. Never set together with encryptedPassword. */
+  passwordSecret?: string;
   keyPath?: string;
   workFolder: string;
   sessionId?: string;
@@ -262,7 +278,10 @@ export interface FleetMcpStatus {
 
 export interface GitHubAppConfig {
   appId: string;
+  /** The stored PEM file; empty when the key comes from a live secret (privateKeySecret). */
   privateKeyPath: string;
+  /** Name of a live secret whose token is the base64 of the PEM: minted at each use, never saved. */
+  privateKeySecret?: string;
   installationId: number;
   createdAt: string;
 }

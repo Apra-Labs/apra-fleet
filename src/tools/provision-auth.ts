@@ -10,7 +10,7 @@ import { escapeDoubleQuoted } from '../utils/shell-escape.js';
 import { getAgentOS, getAgentShell, isPosixShellMember, touchAgent } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { validateCredentials, credentialStatusNote } from '../utils/credential-validation.js';
-import { credentialResolve, type CredentialMeta } from '../services/credential-store.js';
+import { credentialResolve, isLiveSecret, type CredentialMeta } from '../services/credential-store.js';
 import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { encryptPassword, decryptPassword } from '../utils/crypto.js';
 import { updateAgent, getAgent } from '../services/registry.js';
@@ -704,8 +704,12 @@ export async function provisionAuth(input: ProvisionAuthInput): Promise<Provisio
     let resolvedKey = input.api_key;
     let keyFromCloud: CredentialMeta['cloud'];
     for (const name of tokenNames) {
-      const entry = credentialResolve(name, agent.friendlyName);
       const secretFailure = { ...who, provider: provider.name };
+      if (isLiveSecret(name)) {
+        return authResult(`[FAIL] '${name}' is a live secret: provision_llm_auth stores the key on the member, where a short-lived token would expire. Live secrets are not supported for LLM credentials through this tool. Use a static secret. Nothing was changed.`,
+          { ...secretFailure, reason: 'secret_variable_denied' });
+      }
+      const entry = credentialResolve(name, agent.friendlyName);
       if (!entry) {
         return authResult(`[FAIL] ${secretInstruction(name)}`,
           { ...secretFailure, reason: 'secret_variable_not_found' });

@@ -13,6 +13,7 @@ import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { removeKnownHost } from '../services/known-hosts.js';
 import { writeStatusline, readMemberStatus } from '../services/statusline.js';
 import { cancelCredentialCleanup } from '../services/credential-cleanup.js';
+import { stopLiveVcsRenewal } from '../services/live-vcs-renewal.js';
 import { listVcsCredentials } from '../services/vcs-credential-record.js';
 import { authorizedKeysOwner, memberSharingHostUser } from '../services/member-host-user.js';
 import { revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
@@ -80,6 +81,7 @@ export async function removeMember(input: RemoveMemberInput): Promise<string> {
 
   // Cancel any pending credential cleanup timer
   cancelCredentialCleanup(agent.id);
+  stopLiveVcsRenewal(agent.id);
 
   // Probe a remote member once. Every member-side step below needs it, and the
   // ORDER matters: all member-side cleanup (composed config, own-install

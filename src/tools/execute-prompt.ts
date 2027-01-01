@@ -1,4 +1,5 @@
 import { escapePowerShellArgInner } from '../utils/shell-escape.js';
+import { beginLiveVcsDispatch, renewLiveVcsSignIns } from '../services/live-vcs-renewal.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -2032,6 +2033,10 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     };
   }
   if (preStaged.path) stagedEnvPaths.push(preStaged.path);
+  // A git sign-in whose token came from a live secret is written again when it is due
+  // (a failure only logs), and kept fresh by a timer while this dispatch runs.
+  await renewLiveVcsSignIns(agent);
+  const endLiveVcs = beginLiveVcsDispatch(agent.id);
 
   try {
     refuseIfEnded();
@@ -3001,6 +3006,7 @@ session: ${repliedSid}`;
     if (_epExitCode === 'error') scope.abort(`${_epError ?? 'exception'}${_epTok}`);
     else if (_epExitCode !== 0) scope.fail(`exit=${_epExitCode}${_epTok}`);
     else scope.ok(`exit=0${_epTok}`);
+    endLiveVcs();
     // Before the release: the next run writes the same prompt file.
     await deletePromptFile(agent, strategy, promptFilePath, [...(durablePath ? [durablePath] : []), ...stagedEnvPaths, ...sessionMcpCleanup], heldByNewerRun());
     // A stall already released the lock and wrote its own status.

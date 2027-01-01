@@ -79,6 +79,8 @@ interface CacheEntry {
 export interface LiveTokenDetail {
   token: string;
   expiresAt: string;
+  /** ISO time from which a caller that saved the token should replace it (expires_at minus T); absent when unknown. */
+  refreshAt?: string;
 }
 
 const _entries = new Map<string, CacheEntry>();
@@ -119,7 +121,11 @@ function hasUnexpiredToken(entry: CacheEntry, nowMs: number): boolean {
 }
 
 function cachedDetail(entry: CacheEntry): LiveTokenDetail {
-  return { token: entry.token as string, expiresAt: entry.expiresAt as string };
+  return {
+    token: entry.token as string,
+    expiresAt: entry.expiresAt as string,
+    ...(entry.refreshAtMs !== undefined ? { refreshAt: new Date(entry.refreshAtMs).toISOString() } : {}),
+  };
 }
 
 function backoffError(name: string, entry: CacheEntry): LiveSecretError {
@@ -213,7 +219,7 @@ function startMint(name: string, record: LiveSecretRecord, entry: CacheEntry): P
       entry.consecutiveFailures = 0;
       entry.backoffUntilMs = undefined;
       secretStored();
-      return { token: minted.token, expiresAt: minted.expiresAt };
+      return cachedDetail(entry);
     }, (err: unknown) => {
       const failedAtMs = Date.now();
       // A non-runner error is not quoted: only the runner's reasons are known leak-free.
@@ -418,12 +424,13 @@ export async function resolveCommandSecret(name: string, callingMember: string):
   try {
     // The token's own expiry, from the same mint, so a long_running task that
     // keeps it can be told when it expires.
-    const { token: plaintext, expiresAt } = await getLiveTokenDetail(name, live);
+    const { token: plaintext, expiresAt, refreshAt } = await getLiveTokenDetail(name, live);
     return {
       plaintext,
       meta: {
         name, scope: 'persistent', kind: 'live', network_policy: live.network_policy,
         created_at: live.created_at, allowedMembers, expiresAt,
+        ...(refreshAt ? { refreshAt } : {}),
         ...(live.migratedFrom ? { migratedFrom: live.migratedFrom } : {}),
       },
     };

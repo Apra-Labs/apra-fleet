@@ -8,6 +8,7 @@ import { getAgentOS, getAgentShell, isPosixShell, touchAgent } from '../utils/ag
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { maskResult, stageAuthEnv, removeMemberSecretFile, SecretDeliveryError, type StagedAuthEnv } from '../services/member-secret-env.js';
 import { markBusy, noteDetachedTask } from '../services/member-busy.js';
+import { beginLiveVcsDispatch, renewLiveVcsSignIns } from '../services/live-vcs-renewal.js';
 import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { generateTaskWrapper, generateTaskWrapperWindows } from '../services/cloud/task-wrapper.js';
 import { escapeShellArg, escapePowerShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
@@ -506,6 +507,9 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     // task.log (the server-side task credentials do not survive a restart).
     const redactForms = knownSecretForms(credentials.map((c) => c.plaintext));
 
+    // A live-secret git sign-in whose token is due is written again first.
+    legacyWarnings.push(...await renewLiveVcsSignIns(agent));
+
     // The member's git credential helpers (src/services/vcs-git-env.ts),
     // inside the wrapper so the detached task inherits them, in the syntax
     // of the shell that runs the command (resolveCommandShell).
@@ -694,8 +698,14 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
   // processes. PowerShell members are unchanged.
   const wrapped = cmds.wrapPidCapture(commandInWorkFolder(memberShell, folder, resolvedCommand));
 
+  // A git sign-in whose token came from a live secret is written again before the
+  // command builds its git environment, and while it runs (a failure only warns).
+  legacyWarnings.push(...await renewLiveVcsSignIns(agent));
+  const endLiveVcs = beginLiveVcsDispatch(agent.id);
+
   // Mark agent as busy in statusline; released on every exit path below.
-  const releaseBusy = markBusy(agent.id);
+  const releasePlainBusy = markBusy(agent.id);
+  const releaseBusy = (status?: string) => { releasePlainBusy(status); endLiveVcs(); };
 
   // Stored auth env vars travel in an owner-only file the command loads and
   // deletes -- never as inline values on the member's command line.

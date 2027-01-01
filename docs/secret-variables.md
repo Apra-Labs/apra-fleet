@@ -124,11 +124,11 @@ Three limits:
 
 | Tool | Parameter | Notes |
 |------|-----------|-------|
-| `register_member` | `password` | SSH password for remote member registration |
-| `update_member` | `password` | SSH password update |
-| `provision_llm_auth` | `api_key` | Provider API key |
-| `provision_vcs_auth` | `token`, `api_token` | GitHub PAT / Azure DevOps PAT, Bitbucket API token |
-| `setup_git_app` | `private_key_path` | If the resolved value starts with `-----BEGIN`, it is used as PEM content directly |
+| `register_member` | `password` | SSH password for remote member registration. A live secret is accepted as the whole value: only its name is stored and a token is minted at each connect |
+| `update_member` | `password` | SSH password update. A live secret as the whole value, as in `register_member` |
+| `provision_llm_auth` | `api_key` | Provider API key. A live secret is refused: the key is stored on the member, where a short-lived token would expire |
+| `provision_vcs_auth` | `token`, `api_token`, `pat` | GitHub PAT / Azure DevOps PAT, Bitbucket API token. A live secret is accepted as the whole value: the fleet server writes a new token to the member's helper file at the start of a dispatch when it is due, and from a timer while a dispatch runs; an idle member is not written to |
+| `setup_git_app` | `private_key_path` | If the resolved value starts with `-----BEGIN`, it is used as PEM content directly. A live secret is accepted as the whole value when its token is the base64 of the PEM text: only its name is stored, no key file is written, and the key is minted at each use |
 | `execute_command` | `command`, `restart_command` | Resolved server-side, then replaced by `[REDACTED]` in the output (the secret name is never shown). An error of a shell can repeat a part of the command: PowerShell cuts or wraps it, and after a quoting mistake bash names a piece of the value as a command it cannot find. So in the output of a failed command, and in any output with stderr or such an error, pieces (8 characters or more) of a secret of 16 characters or more are replaced too. So a file name that shares 8 characters with the secret can lose them there. Of a secret of 8 to 15 characters, only the start or end next to a cut ("...") or a wrap is replaced besides the whole value; a secret under 8 characters is replaced only as a whole. The log of a `long_running` task is masked by the same rules, in every line, as it is written; on a POSIX member that needs `awk`, without which the output is left out of the log. Masking only guards against accidents: a command that may use a secret can always print it in another form, or test guesses against the mask. In other output any secret is replaced only as a whole: a program that prints half of a secret, or wraps it, shows it |
 
 The keys and tokens stored for a member (`provision_llm_auth`) are in the environment of its
@@ -180,10 +180,19 @@ No command, tool or channel returns the value.
 
 > **LIMITS.**
 >
-> 1. **Live secrets work only in `execute_command` and the KB.** Every other
->    `{{secret.NAME}}` field in the table above gives a clear error, because it
->    would keep the value in a file, where a short-lived token expires with no way to
->    renew it.
+> 1. **A live secret must be the whole value where only its name is stored or
+>    renewed.** In `register_member` / `update_member` `password`, `provision_vcs_auth`
+>    `token` / `api_token` / `pat` and `setup_git_app` `private_key_path`, text around
+>    `{{secret.NAME}}` is refused. `provision_llm_auth` `api_key` and
+>    `apra-fleet auth` refuse a live secret (they write the value into a file on the
+>    member or this machine, where a short-lived token would expire). The e-mail
+>    provider credential mints per send. A token is never saved on the orchestrator,
+>    never logged and never returned by a tool. A member password cannot contain
+>    whitespace when it comes from a live secret (the helper contract forbids it in
+>    a token). A failed mint at dispatch start does not block the dispatch: the result
+>    carries a `VCS sign-in <label> could not be renewed` warning. A `long_running`
+>    task gets its renewal at its start only.
+>
 > 2. **A live secret registered on a remote member serves only that member.** On a
 >    member's install (one with `data/member-install.json`) `secret --live` registers
 >    as on the orchestrator and prints one extra `NOTE: member install: ...` line. The

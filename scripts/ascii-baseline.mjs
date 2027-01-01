@@ -60,7 +60,7 @@ export default {
     "src/tools/receive-files.ts": 8,
     "src/tools/register-member.ts": 28,
     "src/tools/remove-member.ts": 6,
-    "src/tools/setup-git-app.ts": 7,
+    "src/tools/setup-git-app.ts": 6,
     "src/tools/setup-ssh-key.ts": 7,
     "src/tools/stop-prompt.ts": 2,
     "src/tools/update-agent-cli.ts": 5,

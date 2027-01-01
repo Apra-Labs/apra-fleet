@@ -10,15 +10,15 @@ import { removeCloudSignInFile, revokeVcsCredential, describeLegacyGlobalKey } f
 import type { VcsCredentialRevokeResult } from '../services/vcs-credential-revoke.js';
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import { GIT_HELPER_EARLIER_KEPT, GIT_HELPER_UNRESTRICTED, isSafeGitCredentialScope } from '../os/os-commands.js';
-import { credentialResolve, tryRememberGitSecretNames, type CredentialMeta } from '../services/credential-store.js';
+import { resolveCommandSecret } from '../services/live-secret-cache.js';
+import { stopLiveVcsRenewal } from '../services/live-vcs-renewal.js';
+import { tryRememberGitSecretNames, type CredentialMeta } from '../services/credential-store.js';
 import { cutLineEnd } from '../os/git-sign-in-value.js';
 import { cloudSecretsInUse, cloudSignInsChanged } from '../services/cloud-secret-gate.js';
 import { asPersonsVcsChange } from '../services/vcs-sign-in-guard.js';
 import { encryptPassword, sha256Hex } from '../utils/crypto.js';
-import { githubProvider } from '../services/vcs/github.js';
+import { vcsProviders as providers } from '../services/vcs/providers.js';
 import { mapAccessLevel } from '../services/github-app.js';
-import { bitbucketProvider } from '../services/vcs/bitbucket.js';
-import { azureDevOpsProvider } from '../services/vcs/azure-devops.js';
 import { scheduleCredentialCleanup, cancelCredentialCleanup } from '../services/credential-cleanup.js';
 import { PROVIDER_HOSTS } from '../services/vcs/constants.js';
 import { logLine, logWarn } from '../utils/log-helpers.js';
@@ -33,21 +33,31 @@ import type { VcsProviderService, VcsDeployResult } from '../services/vcs/types.
  * "no such credential" from "this member may not use it" from "it expired"
  * without matching the wording (apra-fleet-3swo.7.2).
  */
-type SecretFieldFailure = 'secret_variable_not_found' | 'secret_variable_denied' | 'secret_variable_expired';
+type SecretFieldFailure = 'secret_variable_not_found' | 'secret_variable_denied' | 'secret_variable_expired' | 'live_secret_failed';
 
-function resolveSecretField(value: string, callingMember: string): { resolved: string; legacyNames: string[]; names: string[]; cloud?: NonNullable<CredentialMeta['cloud']> } | { error: string; code: SecretFieldFailure } {
+type LiveField = { name: string; refreshAt: string; expiresAt?: string };
+
+async function resolveSecretField(value: string, callingMember: string): Promise<{ resolved: string; legacyNames: string[]; names: string[]; cloud?: NonNullable<CredentialMeta['cloud']>; live?: LiveField } | { error: string; code: SecretFieldFailure }> {
   const tokens = findSecretTokens(value);
   const tokenNames = new Set(tokens.map((t) => t.name));
   const legacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
   let resolved = value;
   let cloud: CredentialMeta['cloud'];
   const localNames: string[] = [];
+  let live: LiveField | undefined;
   for (const name of tokenNames) {
-    const entry = credentialResolve(name, callingMember);
+    const entry = await resolveCommandSecret(name, callingMember);
     if (!entry) return { error: `${secretInstruction(name)}${cloudSecretsInUse() ? ' Or give this computer the secret in the cloud console.' : ''}`, code: 'secret_variable_not_found' };
     if ('denied' in entry) return { error: entry.denied, code: 'secret_variable_denied' };
     if ('expired' in entry) return { error: entry.expired, code: 'secret_variable_expired' };
-    if (entry.meta.cloud) {
+    if ('failed' in entry) return { error: `E-LIVE-SECRET: ${entry.failed} Nothing was deployed.`, code: 'live_secret_failed' };
+    if (entry.meta.kind === 'live') {
+      // Only a whole value can be written again when the token is renewed.
+      if (tokens[0].raw !== value || tokenNames.size !== 1) {
+        return { error: `Credential '${name}' is a live secret: it must be the whole value of the field, {{secret.${name}}} and nothing else, so that the sign-in can be renewed with it. Nothing was deployed.`, code: 'secret_variable_denied' };
+      }
+      live = { name, refreshAt: entry.meta.refreshAt ?? new Date(Date.now() + 60_000).toISOString(), ...(entry.meta.expiresAt ? { expiresAt: entry.meta.expiresAt } : {}) };
+    } else if (entry.meta.cloud) {
       // Only a whole value can be written again when the secret gets a new one.
       if (tokens[0].raw !== value) {
         return { error: `Credential '${name}' is a cloud secret: it must be the whole value of the field, {{secret.${name}}} and nothing else, so that the sign-in can be renewed with it. Nothing was deployed.`, code: 'secret_variable_denied' };
@@ -57,7 +67,7 @@ function resolveSecretField(value: string, callingMember: string): { resolved: s
     resolved = resolved.replaceAll(`{{secret.${name}}}`, () => entry.plaintext);
     resolved = resolved.replaceAll(`{{secure.${name}}}`, () => entry.plaintext); // legacy spelling
   }
-  return { resolved, legacyNames, names: localNames, ...(cloud ? { cloud } : {}) };
+  return { resolved, legacyNames, names: localNames, ...(cloud ? { cloud } : {}), ...(live ? { live } : {}) };
 }
 
 /** What each GitHub App git_access level lets a member do, in plain words (grants: mapAccessLevel). */
@@ -84,11 +94,6 @@ const GIT_ACCESS_DESCRIPTION =
   Object.entries(GIT_ACCESS_ACTIONS).map(([level, actions]) => `${level} (${gitAccessGrants(level)}): ${actions}.`).join(' ') +
   ' The GitHub App itself must hold these permissions, or minting fails.';
 
-const providers: Record<string, VcsProviderService> = {
-  'github': githubProvider,
-  'bitbucket': bitbucketProvider,
-  'azure-devops': azureDevOpsProvider,
-};
 
 /**
  * Every key a built-in provider's deploy() metadata may legitimately carry,
@@ -196,6 +201,8 @@ export type ProvisionVcsAuthReason =
   | 'secret_variable_denied'
   /** A {{secret.NAME}} token resolved to an expired credential. */
   | 'secret_variable_expired'
+  /** A {{secret.NAME}} token names a live secret whose helper failed (leak-free text). */
+  | 'live_secret_failed'
   /** The secret field is absent; the result carries the store-it instruction and nothing was prompted. */
   | 'credential_missing'
   /** The resolved provider implements no buildCredentials hook (a wiring bug). */
@@ -401,9 +408,10 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
   const secretNames = new Set<string>();
   const cloudFields = new Map<string, NonNullable<CredentialMeta['cloud']>>();
   const secretsOf = new Map<string, string[]>();
+  const liveFields = new Map<string, LiveField>();
   for (const field of ['token', 'api_token', 'pat'] as const) {
     if (resolvedInput[field]) {
-      const r = resolveSecretField(resolvedInput[field]!, agent.friendlyName);
+      const r = await resolveSecretField(resolvedInput[field]!, agent.friendlyName);
       if ('error' in r) return vcsResult(`[FAIL] ${r.error}`, { ...who, reason: r.code });
       resolvedInput[field] = cutLineEnd(r.resolved);
       if (resolvedInput[field]) knownSecrets.push(resolvedInput[field]!);
@@ -411,6 +419,7 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
       legacyNames.push(...r.legacyNames);
       for (const n of r.names) secretNames.add(n);
       if (r.cloud) cloudFields.set(field, r.cloud);
+      if (r.live) liveFields.set(field, r.live);
     }
   }
   if (legacyNames.length > 0) {
@@ -615,7 +624,13 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
   // The record is per label: every other label this member holds is kept.
   // memberScoped: the helper is this member's own file, registered for git
   // through the dispatch environment rather than any git config file.
-  const expiresAt = deployResult.metadata?.expiresAt;
+  // A token from a live secret: the record keeps the NAME and when to replace it (never the value).
+  const liveField = ([...liveFields.keys()] as ('token' | 'api_token' | 'pat')[])
+    .find((f) => Object.values(creds as object).includes(resolvedInput[f]));
+  const live = liveField ? liveFields.get(liveField) : undefined;
+  const expiresAt = deployResult.metadata?.expiresAt ?? live?.expiresAt;
+  const liveInputs: Record<string, unknown> = { ...input };
+  for (const k of ['token', 'api_token', 'pat', 'member_id', 'member_name', 'non_interactive']) delete liveInputs[k];
   const fresh = recordVcsCredential(agent.id, label, {
     provider: input.provider,
     scopeUrl,
@@ -624,7 +639,9 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
     // Names only (never values): which secrets back this git credential.
     ...(secretNames.size > 0 ? { secretNames: [...secretNames].sort() } : {}),
     ...(cloudSecret ? { cloudSecret } : {}),
+    ...(live && liveField ? { liveSecret: { name: live.name, field: liveField, refreshAt: live.refreshAt, inputs: liveInputs } } : {}),
   }) ?? agent;
+  if (!live) stopLiveVcsRenewal(agent.id, label);
   // The device-level git-backing set outlives this label (revoke, member removal).
   // Never fails provisioning; silent unless cloud device sync runs here.
   tryRememberGitSecretNames([...secretNames], (msg) => logWarn('provision_vcs_auth', msg, agent));

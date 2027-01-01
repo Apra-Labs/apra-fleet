@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { renewLiveVcsSignIns } from '../services/live-vcs-renewal.js';
 import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell, isPosixShell } from '../utils/agent-helpers.js';
@@ -382,6 +383,9 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
   // username_empty failure.
   const needsUsername = input.command.includes(VCS_USERNAME_PLACEHOLDER)
     || input.command.includes(VCS_USERNAME_INLINE_PLACEHOLDER);
+
+  // A sign-in whose token came from a live secret is written again first when it is due.
+  await renewLiveVcsSignIns(agent);
 
   // STEP 1 -- read the credential SERVER-SIDE. This result is consumed
   // in-process and is never placed in the payload returned below.

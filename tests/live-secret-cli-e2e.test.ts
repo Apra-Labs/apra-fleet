@@ -620,12 +620,12 @@ describe('secret --live (real CLI)', { timeout: REAL_CLI_TEST_TIMEOUT_MS }, () =
     expect(text).not.toContain(okScript);
   });
 
-  it('register_member with a live secret token refuses and leaves credentials.json byte-identical', async () => {
+  it('register_member with text around a live secret placeholder refuses and leaves credentials.json byte-identical', async () => {
     register('rmlive');
     const before = fs.readFileSync(credentialsPath());
     const out = await registerMember({
       friendly_name: 'rm-target', member_type: 'remote', host: '10.0.0.9', port: 22,
-      username: 'u', auth_type: 'password', password: '{{secret.rmlive}}',
+      username: 'u', auth_type: 'password', password: 'x{{secret.rmlive}}',
       work_folder: '/home/u/work', llm_provider: 'claude', fleet_install: 'skip',
       cloud_region: 'us-east-1', cloud_idle_timeout_min: 30,
     } as any);
@@ -633,6 +633,7 @@ describe('secret --live (real CLI)', { timeout: REAL_CLI_TEST_TIMEOUT_MS }, () =
     expect(out).toMatchObject({ isError: true });
     const text = typeof out === 'string' ? out : out.text;
     expect(text).toContain('live secret');
+    expect(text).toContain('whole value');
     expect(text).toContain('NOT registered');
     expect(fs.readFileSync(credentialsPath()).equals(before)).toBe(true);
   });
@@ -644,13 +645,14 @@ describe('secret --live (real CLI)', { timeout: REAL_CLI_TEST_TIMEOUT_MS }, () =
     expect(typeof out === 'string' ? out : out.text).toContain('live secret');
   });
 
-  it('update_member with a live secret as the password is an MCP error', async () => {
+  it('update_member with text around a live secret placeholder is an MCP error', async () => {
     register('umlive');
     const member = makeTestAgent({ friendlyName: 'um-target' });
     addAgent(member);
-    const out = await updateMember({ member_id: member.id, password: '{{secret.umlive}}' } as any);
+    const out = await updateMember({ member_id: member.id, password: 'x{{secret.umlive}}' } as any);
     expect(out).toMatchObject({ isError: true });
     expect(typeof out === 'string' ? out : out.text).toContain('live secret');
+    expect(typeof out === 'string' ? out : out.text).toContain('whole value');
     expect(typeof out === 'string' ? out : out.text).toContain('NOT updated');
   });
 
