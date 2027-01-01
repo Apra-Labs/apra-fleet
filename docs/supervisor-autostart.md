@@ -26,6 +26,9 @@ single-executable binary. `--foreground` is there because `serve.mjs` detaches o
 `apra-fleet supervisor [args]` starts the same script in the foreground by hand, as a child
 on Node, and passes its arguments, signals and exit code through.
 
+A service starts without the user's environment, so the definition also sets
+`APRA_FLEET_SE_SCHEMAS_DIR` and, when it was set at registration, `APRA_FLEET_DATA_DIR`.
+
 ## Service definitions
 
 One registration per project, named from a 12-hex instance id derived from the
@@ -50,13 +53,15 @@ The older fixed names (one supervisor per machine) are still recognised by clean
   process behind `/api/health` is the service's own (its pid, or, where the service manager
   gives none, its exact command line), otherwise it fails and names the other one.
 - **Registering again is safe.** An identical registration that runs is left alone, one that
-  does not run is started, and a changed one replaces the running supervisor. A port another
+  does not run is started, and a changed one replaces the running supervisor (its sprints go
+  on, and install says so). If launchd refuses the change, the previous registration is put back. A port another
   project has recorded is refused. The record list is `supervisor-services.json` in the fleet
   data dir (atomic, owner-only).
 - **No shell text from paths, no respawn.** Every service-manager command runs as an argv
   array; the check in front of the supervisor is a fixed script that gets the paths as
   parameters. Definitions never restart the supervisor (launchd KeepAlive false, systemd
-  `Restart=no`, no revive trigger): one that was stopped on purpose stays stopped.
+  `Restart=no`, no revive trigger): one that was stopped on purpose stays
+  stopped until the next login or the next install or upgrade, which start every registered one.
 - **A stop ends only the supervisor, not its sprints:** systemd `KillMode=process`, launchd
   `AbandonProcessGroup`, and on Windows its processes are ended one by one, not as a tree.
 - **Each format is escaped by its own rules:** XML for plist and task, systemd quoting

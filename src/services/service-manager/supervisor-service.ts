@@ -85,6 +85,8 @@ export interface SupervisorServiceOptions {
   schemasDir?: string;
   /** Resolves the Node and bd to record (default: from PATH). */
   toolchain?: () => SupervisorToolchain;
+  /** macOS: how long a stopped service may take to leave launchd. */
+  unloadWaitMs?: number;
   /** Windows: stops the running supervisor before its definition is replaced. */
   stopRunning?: (slot: SupervisorSlot) => Promise<StopSupervisorOutcome>;
   /** Fleet data dir holding the recorded list and logs (default: FLEET_DIR). */
@@ -241,7 +243,7 @@ function xmlEscape(s: string): string {
 /** The installed fleet-sprint tree does not carry the role schemas: the definitions say where they are. */
 export const SCHEMAS_ENV = 'APRA_FLEET_SE_SCHEMAS_DIR';
 
-export interface PlistParams { label: string; argv: string[]; workingDir: string; servicePath: string; logPath: string; schemasDir?: string }
+export interface PlistParams { label: string; argv: string[]; workingDir: string; servicePath: string; logPath: string; env?: Record<string, string> }
 
 /** The launchd LaunchAgent plist: every string XML-escaped. */
 export function buildSupervisorPlist(p: PlistParams): string {
@@ -262,7 +264,7 @@ export function buildSupervisorPlist(p: PlistParams): string {
     '    <dict>',
     '        <key>PATH</key>',
     `        <string>${xmlEscape(p.servicePath)}</string>`,
-    ...(p.schemasDir ? [`        <key>${SCHEMAS_ENV}</key>`, `        <string>${xmlEscape(p.schemasDir)}</string>`] : []),
+    ...Object.entries(p.env ?? {}).flatMap(([k, v]) => [`        <key>${k}</key>`, `        <string>${xmlEscape(v)}</string>`]),
     '    </dict>',
     // Start at login; never respawn (an explicit shutdown stays down).
     '    <key>RunAtLoad</key>',
@@ -291,7 +293,7 @@ export function systemdQuoteArg(arg: string): string {
   return `"${arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\$/g, '$$$$')}"`;
 }
 
-export interface UnitParams { argv: string[]; workingDir: string; servicePath: string; port: number; schemasDir?: string }
+export interface UnitParams { argv: string[]; workingDir: string; servicePath: string; port: number; env?: Record<string, string> }
 
 /** The systemd --user unit. */
 export function buildSupervisorUnit(p: UnitParams): string {
@@ -310,7 +312,7 @@ export function buildSupervisorUnit(p: UnitParams): string {
     // A stop ends only the supervisor, never the sprints it launched.
     'KillMode=process',
     systemdEnvironmentLine('PATH', p.servicePath),
-    ...(p.schemasDir ? [systemdEnvironmentLine(SCHEMAS_ENV, p.schemasDir)] : []),
+    ...Object.entries(p.env ?? {}).map(([k, v]) => systemdEnvironmentLine(k, v)),
     '',
     '[Install]',
     'WantedBy=default.target',
@@ -328,7 +330,7 @@ export function batchQuoteArg(arg: string): string {
   return `"${arg.replace(/%/g, '%%').replace(/(\\+)$/, '$1$1')}"`;
 }
 
-export interface WrapperParams { tools: SupervisorToolchain; serveScript: string; projectDir: string; port: number; logPath: string; schemasDir?: string }
+export interface WrapperParams { tools: SupervisorToolchain; serveScript: string; projectDir: string; port: number; logPath: string; env?: Record<string, string> }
 
 /** The Windows wrapper .bat: cd to the project, run the supervisor with output appended to its log. */
 export function buildSupervisorWrapperBat(p: WrapperParams): string {
@@ -348,7 +350,7 @@ export function buildSupervisorWrapperBat(p: WrapperParams): string {
       `if not exist "${pct(t)}" exit /b 78`,
     ]),
     `set "PATH=${[p.tools.bdPath, p.tools.nodePath].map(t => pct(path.win32.dirname(t))).join(';')};%PATH%"`,
-    ...(p.schemasDir ? [`set "${SCHEMAS_ENV}=${pct(p.schemasDir)}"`] : []),
+    ...Object.entries(p.env ?? {}).map(([k, v]) => `set "${k}=${pct(v)}"`),
     `${argv.map(batchQuoteArg).join(' ')} ${log} 2>&1`,
     '',
   ].join('\r\n');
@@ -519,6 +521,8 @@ export interface SupervisorRegisterResult {
   port: number;
   projectDir: string;
   definitionPath: string;
+  /** This project's supervisor was running and was replaced, because its registration changed. */
+  restarted?: boolean;
   /** The supervisor's argv and PATH, for a direct start. */
   argv: string[];
   servicePath: string;
@@ -570,6 +574,12 @@ export async function registerSupervisorService(
     throw new SupervisorAutostartError('not-installed', `the fleet-sprint supervisor is not installed (${serveScript} does not exist). Run 'apra-fleet install' first.`);
   }
   const schemasDir = opts.schemasDir ?? SCHEMAS_DIR;
+  // A service starts without the user's environment: with a custom data folder the
+  // supervisor would look for the fleet server in the default one.
+  const customData = (opts.env ?? process.env).APRA_FLEET_DATA_DIR;
+  const customDataDir = customData ? (platform === 'win32' ? path.win32 : path.posix).resolve(customData) : undefined;
+  if (customDataDir) assertRepresentablePath(customDataDir, platform, 'APRA_FLEET_DATA_DIR');
+  const env = { [SCHEMAS_ENV]: schemasDir, ...(customDataDir ? { APRA_FLEET_DATA_DIR: customDataDir } : {}) };
   let tools: SupervisorToolchain;
   try { tools = (opts.toolchain ?? (() => resolveSupervisorToolchain({ envPath: opts.envPath, binDir: opts.binDir })))(); } catch (err) {
     throw new SupervisorAutostartError('toolchain', (err as Error).message);
@@ -583,10 +593,10 @@ export async function registerSupervisorService(
     argv: supervisorServiceArgv(tools.nodePath, serveScript, projectDir, port), servicePath, schemasDir, logPath: ip.logPath,
   };
   const running = !!existing && (params.running || (await querySupervisorService(projectDir, opts)).running);
-  const job: RegisterJob = { ip, tools, serveScript, projectDir, port, servicePath, schemasDir, existing, running };
+  const job: RegisterJob = { ip, tools, serveScript, projectDir, port, servicePath, env, existing, running };
 
   let status: SupervisorRegisterStatus;
-  if (platform === 'darwin') status = registerMacos(job);
+  if (platform === 'darwin') status = await registerMacos(job, opts);
   else if (platform === 'linux') status = registerLinux(job);
   else status = await registerWindows(job, opts);
 
@@ -598,44 +608,69 @@ export async function registerSupervisorService(
   if (JSON.stringify(existing) !== JSON.stringify(record)) {
     writeSupervisorRegistry([...records.filter(r => r.instance !== id), record], dataDir);
   }
-  return { status, ...base };
+  return { status, restarted: running && status !== 'unchanged', ...base };
 }
 
 interface RegisterJob {
-  ip: InstancePaths; tools: SupervisorToolchain; serveScript: string; projectDir: string; port: number; servicePath: string; schemasDir: string;
+  ip: InstancePaths; tools: SupervisorToolchain; serveScript: string; projectDir: string; port: number; servicePath: string; env: Record<string, string>;
   existing?: SupervisorServiceRecord;
   /** The registered supervisor is up, so an identical definition needs nothing. */
   running: boolean;
 }
 
-function registerMacos({ ip, tools, serveScript, projectDir, port, servicePath, schemasDir, running }: RegisterJob): SupervisorRegisterStatus {
+async function registerMacos({ ip, tools, serveScript, projectDir, port, servicePath, env, running }: RegisterJob, opts: SupervisorServiceOptions): Promise<SupervisorRegisterStatus> {
   const plist = buildSupervisorPlist({
-    label: ip.name, argv: posixDefinitionArgv(tools, serveScript, projectDir, port), workingDir: projectDir, logPath: ip.logPath, servicePath, schemasDir,
+    label: ip.name, argv: posixDefinitionArgv(tools, serveScript, projectDir, port), workingDir: projectDir, logPath: ip.logPath, servicePath, env,
   });
-  if (running && readOrNull(ip.definitionPath) === plist) return 'unchanged';
+  const previous = readOrNull(ip.definitionPath);
+  if (running && previous === plist) return 'unchanged';
   fs.mkdirSync(path.posix.dirname(ip.definitionPath), { recursive: true });
   fs.mkdirSync(path.posix.dirname(ip.logPath), { recursive: true });
-  fs.writeFileSync(ip.definitionPath, plist, 'utf8');
   const domain = `gui/${uid()}`;
-  // Reload a changed definition (AbandonProcessGroup keeps running sprints alive).
-  try { launchctl(['bootout', `${domain}/${ip.name}`]); } catch (err) {
-    if (err instanceof SupervisorAutostartError) { unlinkQuiet(ip.definitionPath); throw err; }
+  const service = `${domain}/${ip.name}`;
+  // Unload before the definition is touched (AbandonProcessGroup keeps running sprints
+  // alive). bootout returns while the old process still shuts down, and launchd refuses
+  // to load the same label again until it is gone.
+  if (launchctlOk(['bootout', service])) {
+    const end = Date.now() + (opts.unloadWaitMs ?? 45_000);
+    while (launchctlOk(['print', service])) {
+      if (Date.now() >= end) {
+        throw new SupervisorAutostartError('register-failed', `the running supervisor did not stop in time, so its registration was not changed; launchd loads it again at the next login. Run the command again to change it now.`);
+      }
+      await new Promise(r => setTimeout(r, 200));
+    }
   }
+  fs.writeFileSync(ip.definitionPath, plist, 'utf8');
   try {
     launchctl(['bootstrap', domain, ip.definitionPath]);
     return 'created';
   } catch (err) {
     if (isNoGuiDomainError(err)) return 'awaits-login';
-    unlinkQuiet(ip.definitionPath);
-    if (err instanceof SupervisorAutostartError) throw err;
-    throw new SupervisorAutostartError('register-failed', `launchctl bootstrap ${domain} ${ip.definitionPath} failed: ${errText(err)}`);
+    let kept = '';
+    if (previous === null) unlinkQuiet(ip.definitionPath);
+    else {
+      fs.writeFileSync(ip.definitionPath, previous, 'utf8');
+      kept = launchctlOk(['bootstrap', domain, ip.definitionPath])
+        ? '. The previous registration is back in place and was started again'
+        : '. The previous registration is back in place; launchd loads it at the next login';
+    }
+    const why = err instanceof SupervisorAutostartError ? err.message : `launchctl bootstrap ${domain} ${ip.definitionPath} failed: ${errText(err)}`;
+    throw err instanceof SupervisorAutostartError && !kept ? err : new SupervisorAutostartError('register-failed', `${why}${kept}`);
   }
 }
 
-function registerLinux({ ip, tools, serveScript, projectDir, port, servicePath, schemasDir, existing, running }: RegisterJob): SupervisorRegisterStatus {
+/** Runs launchctl; false when it reports a failure. A missing launchctl still throws. */
+function launchctlOk(args: string[]): boolean {
+  try { launchctl(args); return true; } catch (err) {
+    if (err instanceof SupervisorAutostartError) throw err;
+    return false;
+  }
+}
+
+function registerLinux({ ip, tools, serveScript, projectDir, port, servicePath, env, existing, running }: RegisterJob): SupervisorRegisterStatus {
   assertSystemdUser();
   const unit = buildSupervisorUnit({
-    argv: posixDefinitionArgv(tools, serveScript, projectDir, port), workingDir: projectDir, port, servicePath, schemasDir,
+    argv: posixDefinitionArgv(tools, serveScript, projectDir, port), workingDir: projectDir, port, servicePath, env,
   });
   if (running && readOrNull(ip.definitionPath) === unit) return 'unchanged';
   fs.mkdirSync(path.posix.dirname(ip.definitionPath), { recursive: true });
@@ -654,12 +689,12 @@ function registerLinux({ ip, tools, serveScript, projectDir, port, servicePath, 
   return 'created';
 }
 
-async function registerWindows({ ip, tools, serveScript, projectDir, port, schemasDir, existing, running }: RegisterJob, opts: SupervisorServiceOptions): Promise<SupervisorRegisterStatus> {
+async function registerWindows({ ip, tools, serveScript, projectDir, port, env: definitionEnv, existing, running }: RegisterJob, opts: SupervisorServiceOptions): Promise<SupervisorRegisterStatus> {
   const exe = schtasksExe();
   const env = opts.env ?? process.env;
   const wrapper = ip.definitionPath;
   const launcher = ip.launcherPath!;
-  const bat = buildSupervisorWrapperBat({ tools, serveScript, projectDir, port, schemasDir, logPath: ip.logPath });
+  const bat = buildSupervisorWrapperBat({ tools, serveScript, projectDir, port, env: definitionEnv, logPath: ip.logPath });
   const taskExists = (): boolean => {
     try { runSchtasks(exe, ['/Query', '/TN', ip.name]); return true; } catch (err) {
       if (err instanceof SupervisorAutostartError) throw err;

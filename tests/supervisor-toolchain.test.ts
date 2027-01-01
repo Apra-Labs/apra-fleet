@@ -10,7 +10,13 @@ beforeEach(() => { dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), '
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
 const bdName = process.platform === 'win32' ? 'bd.cmd' : 'bd';
-const nodeDir = path.dirname(process.execPath);
+/** A folder with nothing but node: the real one can also hold a bd (npm's global folder). */
+const nodeOnly = () => {
+  const d = path.join(dir, 'node-only'); fs.mkdirSync(d);
+  const node = path.join(d, path.basename(process.execPath));
+  if (process.platform === 'win32') { try { fs.linkSync(process.execPath, node); } catch { fs.copyFileSync(process.execPath, node); } } else fs.symlinkSync(process.execPath, node);
+  return d;
+};
 const addBd = (d: string) => { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, bdName), '', { mode: 0o755 }); return path.join(d, bdName); };
 const sh = process.platform === 'win32' ? it.skip : it;   // these need sh scripts as node
 const fakeNode = (file: string, version: string, execPath: string) => {
@@ -21,8 +27,9 @@ const fakeNode = (file: string, version: string, execPath: string) => {
 describe('resolveSupervisorToolchain', () => {
   it('gives the real absolute node and bd; bd is also found in the installer folder', () => {
     const bd = addBd(path.join(dir, 'a'));
+    const nodeDir = nodeOnly();
     const t = resolveSupervisorToolchain({ envPath: [nodeDir, path.join(dir, 'a')].join(path.delimiter) });
-    expect(t.nodePath).toBe(fs.realpathSync.native(process.execPath));
+    expect(t.nodePath.toLowerCase()).toBe(fs.realpathSync.native(path.join(nodeDir, path.basename(process.execPath))).toLowerCase());
     expect(t.bdPath.toLowerCase()).toBe(bd.toLowerCase());
     expect(resolveSupervisorToolchain({ envPath: nodeDir, binDir: path.join(dir, 'a') }).bdPath.toLowerCase()).toBe(bd.toLowerCase());
   });
@@ -31,10 +38,7 @@ describe('resolveSupervisorToolchain', () => {
     addBd(dir);
     expect(() => resolveSupervisorToolchain({ envPath: dir })).toThrow(/Node\.js was not found on PATH.*Install Node\.js 22\.16\.0\+/);
     const empty = path.join(dir, 'empty'); fs.mkdirSync(empty);
-    const onlyNode = path.join(dir, 'n'); fs.mkdirSync(onlyNode);
-    const node = path.join(onlyNode, path.basename(process.execPath));
-    try { fs.linkSync(process.execPath, node); } catch { fs.copyFileSync(process.execPath, node); }
-    expect(() => resolveSupervisorToolchain({ envPath: onlyNode, binDir: empty })).toThrow(/bd was not found on PATH.*apra-fleet install/);
+    expect(() => resolveSupervisorToolchain({ envPath: nodeOnly(), binDir: empty })).toThrow(/bd was not found on PATH.*apra-fleet install/);
   });
 
   sh('follows a version manager shim to the node it runs, and refuses one that is too old', () => {

@@ -53,7 +53,7 @@ function installShims(): void {
   const log = JSON.stringify(shimLog);
   const fail = JSON.stringify(failFile);
   // launchctl: log argv; on failure print the systemd-less error of a machine with no GUI domain.
-  writeShim('launchctl', `echo "launchctl $*" >> ${log}\nif [ -e ${fail} ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi\nif [ "$1" = print ]; then grep -q "bootstrap .*\${2##*/}" ${log} || exit 113; echo "pid = ${process.pid}"; fi\nexit 0`);
+  writeShim('launchctl', `echo "launchctl $*" >> ${log}\nif [ -e ${fail} ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi\nif [ "$1" = print ]; then grep -E "(bootstrap|bootout) .*\${2##*/}" ${log} | tail -1 | grep -q bootstrap || exit 113; echo "pid = ${process.pid}"; fi\nexit 0`);
   // systemctl: log argv; with the fail file, every call fails as with no user bus.
   writeShim('systemctl', `echo "systemctl $*" >> ${log}\nif [ -e ${fail} ]; then echo "Failed to connect to bus: No medium found" >&2; exit 1; fi\ncase "$2" in is-active) grep -q "start $3" ${log} || exit 3; echo active;; show) echo "MainPID=${process.pid}";; esac\nexit 0`);
   // bd: the pinned version, so the installer's Beads step finds it and never reaches npm.

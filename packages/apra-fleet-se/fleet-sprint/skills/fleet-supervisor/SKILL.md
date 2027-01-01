@@ -248,7 +248,8 @@ and `bd` on PATH and records both paths; if one is removed later (for example
 by a Node version manager), the supervisor does not start, its log and
 `apra-fleet status` say so, and the same command records the new paths. When
 this version is already installed the command only registers: no server,
-supervisor or sprint is stopped. The installer waits until the registered
+other supervisor or sprint is stopped (this project's own supervisor is
+restarted when its registration changed). The installer waits until the registered
 supervisor itself answers `GET /api/health` and prints a `Supervisor:` line naming the project, instance and port. It fails loudly (non-
 zero exit and the reason) when the OS has no usable service manager, for
 example no systemd user session in a container: start the supervisor by hand

@@ -220,6 +220,8 @@ function otherSupervisorText(port: number, h: SupervisorHealth | undefined): str
 
 export interface InstallAutostartOutcome {
   ok: boolean;
+  /** The project's running supervisor was replaced, because its registration changed. */
+  restarted?: boolean;
   /** The `Supervisor:` summary line (leading newline and indentation included). */
   line: string;
   /** Messages for stderr: the typed error text or the health failure. */
@@ -284,7 +286,7 @@ export async function installSupervisorAutostart(
   }
   if (answer.health?.beadsWarning) notes.push(`Note: the supervisor for ${dir} reports: ${answer.health.beadsWarning}`);
   const state = result.status === 'unchanged' ? 'already registered' : result.status === 'awaits-login' ? 'started now, loads at next login' : 'registered and running';
-  return { ok: true, line: `\n  Supervisor:  ${who} -- ${state}`, errors: [], notes };
+  return { ok: true, restarted: result.restarted, line: `\n  Supervisor:  ${who} -- ${state}`, errors: [], notes };
 }
 
 /** install with only the auto-start flags, on a machine where this version is installed. Returns the exit code. */
@@ -292,7 +294,10 @@ export async function runRegistrationOnly(flags: SupervisorAutostartFlags, depsO
   const outcome = await installSupervisorAutostart(flags, depsOverride);
   for (const n of outcome.notes) console.log(n);
   for (const e of outcome.errors) console.error(e);
-  console.log(`Apra Fleet ${serverVersion} is already installed; nothing was reinstalled or stopped.${outcome.line}\n`);
+  const done = !outcome.ok ? 'nothing was reinstalled.'
+    : outcome.restarted ? "nothing was reinstalled. This project's supervisor was restarted, because its registration changed; its running sprints go on."
+      : 'nothing was reinstalled or stopped.';
+  console.log(`Apra Fleet ${serverVersion} is already installed; ${done}${outcome.line}\n`);
   return outcome.ok ? 0 : 1;
 }
 

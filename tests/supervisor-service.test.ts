@@ -145,7 +145,7 @@ function execedArgv(argv: string[]): string[] {
 
 const SERVE = '/opt/fleet/serve.mjs';
 const TOOLS = { nodePath: '/opt/node 22/bin/node', bdPath: '/opt/bd/bd' };
-const posixTools = { serveScript: SERVE, schemasDir: '/opt/fleet/my schemas', toolchain: () => TOOLS };
+const posixTools = { env: {} as Record<string, string | undefined>, serveScript: SERVE, schemasDir: '/opt/fleet/my schemas', toolchain: () => TOOLS };
 beforeEach(() => { mem.files.set(SERVE, ''); });
 
 const NOW = () => new Date('2027-01-01T00:00:00Z');
@@ -155,6 +155,7 @@ describe('macOS launchd LaunchAgent', () => {
   const home = '/Users/u';
   const opts = { platform: 'darwin' as const, home, binDir: `${home}/.apra-fleet/bin`, dataDir: `${home}/.apra-fleet/data`, envPath: '/usr/bin:/bin', now: NOW, ...posixTools };
   const project = "/Users/u/My Proj & <x>'s";
+  beforeEach(() => { onExec((_c, args) => { if (args[0] === 'bootout') throw new Error('No such process'); return undefined; }); });
 
   it('writes a plist whose ProgramArguments carry the path as one element, escaped, with no respawn', async () => {
     mem.dirs.add(project);
@@ -178,6 +179,7 @@ describe('macOS launchd LaunchAgent', () => {
   it('launchctl 125 (no GUI domain) keeps the plist and the record and reports awaits-login', async () => {
     mem.dirs.add(project);
     onExec((cmd, args) => {
+      if (cmd === 'launchctl' && args[0] !== 'bootstrap') throw new Error('Could not find domain');
       if (cmd === 'launchctl' && args[0] === 'bootstrap') {
         throw Object.assign(new Error('Bootstrap failed: 125: Domain does not support specified action'), { status: 125 });
       }
@@ -187,6 +189,52 @@ describe('macOS launchd LaunchAgent', () => {
     expect(r.status).toBe('awaits-login');
     expect(mem.files.has(r.definitionPath)).toBe(true);
     expect(readSupervisorRegistry(opts.dataDir).map(x => x.instance)).toEqual([r.instance]);
+  });
+
+  /** launchd as it behaves: a booted-out label stays known for two more polls, and cannot be loaded until it is gone. */
+  function launchd(refuse: (plist: string) => boolean = () => false) {
+    let loaded = false, leaving = 0;
+    onExec((cmd, args) => {
+      if (cmd !== 'launchctl') return undefined;
+      const fail = (m: string, status: number) => { throw Object.assign(new Error(m), { status }); };
+      if (args[0] === 'bootout') { if (!loaded) fail('Boot-out failed: 3: No such process', 3); loaded = false; leaving = 2; }
+      if (args[0] === 'print') { if (loaded) return 'pid = 42'; if (leaving > 0) { leaving--; return 'state = SIGTERMed'; } fail('Could not find service', 113); }
+      if (args[0] === 'bootstrap') { if (loaded || leaving > 0 || refuse(fileText(args[2]))) fail('Bootstrap failed: 5: Input/output error', 5); loaded = true; }
+      return undefined;
+    });
+    return { isLoaded: () => loaded };
+  }
+
+  it('a changed registration is loaded only after launchd has let the old one go', async () => {
+    mem.dirs.add(project);
+    const l = launchd();
+    expect((await registerSupervisorService(project, {}, opts)).restarted).toBe(false);
+    const r = await registerSupervisorService(project, { port: 8799 }, opts);
+    expect(r).toMatchObject({ status: 'created', restarted: true });
+    expect(l.isLoaded()).toBe(true);
+    expect(fileText(r.definitionPath)).toContain('<string>8799</string>');
+  });
+
+  it('when launchd refuses the change, the previous registration is put back and started, and the record is unchanged', async () => {
+    mem.dirs.add(project);
+    const l = launchd(text => text.includes('8799'));
+    const a = await registerSupervisorService(project, {}, opts);
+    const before = new Map(mem.files);
+    const err = await registerSupervisorService(project, { port: 8799 }, opts).catch(e => e);
+    expect(err.message).toMatch(/Input\/output error.*previous registration is back in place and was started again/);
+    expect(new Map(mem.files)).toEqual(before);
+    expect(fileText(a.definitionPath)).toContain('<string>8787</string>');
+    expect(l.isLoaded()).toBe(true);
+  });
+
+  it('an old supervisor that does not stop in time: refused, definition and record untouched', async () => {
+    mem.dirs.add(project);
+    launchd();
+    await registerSupervisorService(project, {}, opts);
+    const before = new Map(mem.files);
+    const err = await registerSupervisorService(project, { port: 8799 }, { ...opts, unloadWaitMs: 0 }).catch(e => e);
+    expect(err.message).toContain('did not stop in time, so its registration was not changed');
+    expect(new Map(mem.files)).toEqual(before);
   });
 
   it('a missing launchctl throws the typed error and leaves no plist behind', async () => {
@@ -234,6 +282,17 @@ describe('Linux systemd --user unit', () => {
       ['systemctl', '--user', 'enable', r.name],
       ['systemctl', '--user', 'start', r.name],
     ]);
+  });
+
+  it('a custom data folder is in the definition; without one there is no such line', async () => {
+    mem.dirs.add(project);
+    const plain = await registerSupervisorService(project, {}, opts);
+    expect(fileText(plain.definitionPath)).not.toContain('APRA_FLEET_DATA_DIR');
+    const custom = await registerSupervisorService(project, {}, { ...opts, env: { APRA_FLEET_DATA_DIR: '/data/my fleet' } });
+    expect(fileText(custom.definitionPath)).toContain('Environment="APRA_FLEET_DATA_DIR=/data/my fleet"');
+    onExec((_c, args) => { if (args[0] === 'bootout') throw new Error('not loaded'); return undefined; });
+    const mac = await registerSupervisorService(project, {}, { ...opts, platform: 'darwin', dataDir: '/m', env: { APRA_FLEET_DATA_DIR: '/data/a & b' } });
+    expect(fileText(mac.definitionPath)).toMatch(/<key>APRA_FLEET_DATA_DIR<\/key>\s*<string>\/data\/a &amp; b<\/string>/);
   });
 
   it('no systemctl -> typed error naming it; nothing written', async () => {
@@ -429,6 +488,12 @@ describe('Windows logon scheduled task', () => {
     expect(err.message).toContain('schtasks.exe was not found');
     expect([...mem.files.keys()].filter(f => !f.endsWith('serve.mjs'))).toEqual([]);
     expect(calls()).toEqual([]);
+  });
+
+  it('a custom data folder is set in the wrapper', async () => {
+    mem.dirs.add(project);
+    const r = await registerSupervisorService(project, {}, { ...opts, env: { ...opts.env, APRA_FLEET_DATA_DIR: 'D:\\fleet 100%' } });
+    expect(fileText(r.definitionPath)).toContain('set "APRA_FLEET_DATA_DIR=D:\\fleet 100%%"');
   });
 
   it('a changed registration stops the running supervisor on its old port before the task is run again', async () => {

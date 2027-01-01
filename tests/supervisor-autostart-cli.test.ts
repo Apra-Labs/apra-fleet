@@ -317,6 +317,16 @@ describe('registration only', () => {
     expect(vi.mocked(fetch).mock.calls.some(c => /shutdown/.test(String(c[0])))).toBe(false);
   });
 
+  it('says so when this project\'s own supervisor was restarted, and claims nothing after a failure', async () => {
+    const m = machine();
+    const register = m.register.getMockImplementation()!;
+    m.register.mockImplementation(async (d, p) => ({ ...await register(d, p), restarted: true }));
+    expect(await runRegistrationOnly(flags, m.deps)).toBe(0);
+    expect(logs.join('\n')).toMatch(/nothing was reinstalled\. This project's supervisor was restarted/);
+    await runRegistrationOnly(flags, machine({ portOpen: async () => true }).deps);
+    expect(logs.join('\n')).not.toMatch(/or stopped/);
+  });
+
   it('a failed registration exits 1', async () => {
     expect(await runRegistrationOnly(flags, machine({ portOpen: async () => true }).deps)).toBe(1);
   });
