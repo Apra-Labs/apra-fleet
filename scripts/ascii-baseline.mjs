@@ -34,7 +34,6 @@ export default {
     "src/os/os-commands.ts": 2,
     "src/os/windows.ts": 5,
     "src/providers/copilot.ts": 2,
-    "src/services/auth-socket.ts": 2,
     "src/services/cloud/activity.ts": 10,
     "src/services/cloud/cost.ts": 12,
     "src/services/cloud/idle-manager.ts": 3,

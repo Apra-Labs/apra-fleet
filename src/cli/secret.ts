@@ -36,8 +36,8 @@ export async function runSecret(args: string[]): Promise<void> {
     console.error('  apra-fleet secret --set <name> [--expires-at <ISO 8601 time>|none] [--allow|--deny] [--members <list>|*] [-y]');
     console.error('  apra-fleet secret --set <name> --persist:false [-y]');
     console.error('    Value: hidden prompt in a terminal, or stdin with -y (stdin not a terminal and no -y exits 1).');
-    console.error('    --persist:false hands the value to the running fleet server, which keeps it in memory only;');
-    console.error('    with no server listening it exits 1 and stores nothing.');
+    console.error('    --persist:false hands the value to the running fleet HTTP server (apra-fleet start), which keeps');
+    console.error('    it in memory only; a stdio server cannot receive it. With no server listening it exits 1 and stores nothing.');
     console.error(LIVE_USAGE_INLINE);
     console.error(LIVE_USAGE_FILE);
     console.error('  apra-fleet secret --list');

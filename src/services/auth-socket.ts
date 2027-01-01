@@ -19,6 +19,13 @@ export interface SessionStoreResult {
 
 const activeSockets = new Set<net.Socket>();
 let socketServer: net.Server | null = null;
+/**
+ * Identity (dev, ino) of the socket file this process bound, POSIX only. Only a
+ * process that bound the socket removes the path, and only while it still names
+ * that file, so a process that never listened (a stdio server, the CLI, a test)
+ * can never delete the running HTTP server's socket.
+ */
+let ownedSocketFile: { dev: number; ino: number } | null = null;
 let closingPromise: Promise<void> | null = null;
 let testPipeGeneration = 0;
 
@@ -47,6 +54,17 @@ export function storeSessionSecret(name: string, value: string): SessionStoreRes
   }
 }
 
+/** True when something accepts a connection on `sockPath` within a short bound. */
+function socketAnswers(sockPath: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const conn = net.connect(sockPath);
+    const done = (answered: boolean) => { clearTimeout(timer); conn.destroy(); resolve(answered); };
+    const timer = setTimeout(() => done(false), 500);
+    conn.once('connect', () => done(true));
+    conn.once('error', () => done(false));
+  });
+}
+
 export async function ensureAuthSocket(): Promise<void> {
   // If already closing, wait for it to finish before trying to start again
   if (closingPromise) {
@@ -63,8 +81,12 @@ export async function ensureAuthSocket(): Promise<void> {
     fs.mkdirSync(sockDir, { recursive: true, mode: 0o700 });
   }
 
-  // Unlink stale socket (Unix only — named pipes don't leave stale files)
-  if (process.platform !== 'win32') {
+  // Unlink a stale socket file (Unix only -- named pipes leave none), but never
+  // one a live server still answers on: that would cut it off from the CLI.
+  if (process.platform !== 'win32' && fs.existsSync(sockPath)) {
+    if (await socketAnswers(sockPath)) {
+      throw new Error(`another fleet server is already listening on ${sockPath}`);
+    }
     try { fs.unlinkSync(sockPath); } catch { /* not present */ }
   }
 
@@ -107,7 +129,7 @@ export async function ensureAuthSocket(): Promise<void> {
       // On Windows, named pipes may not be released immediately after close.
       // Retry a few times with increasing delays before giving up.
       if (err.code === 'EADDRINUSE' && process.platform === 'win32' && retriesLeft > 0) {
-        // Increase delay for later retries — earlier retries happen faster
+        // Increase delay for later retries -- earlier retries happen faster
         const totalRetries = process.env.NODE_ENV === 'test' ? 15 : 5;
         const delayBase = process.env.NODE_ENV === 'test' ? 100 : 250;
         const delay = delayBase * (totalRetries - retriesLeft + 1);
@@ -120,6 +142,10 @@ export async function ensureAuthSocket(): Promise<void> {
       // Set socket file permissions (Unix only)
       if (process.platform !== 'win32') {
         try { fs.chmodSync(sockPath, 0o600); } catch { /* best effort */ }
+        try {
+          const st = fs.statSync(sockPath);
+          ownedSocketFile = { dev: st.dev, ino: st.ino };
+        } catch { ownedSocketFile = null; }
       }
       socketServer = server;
       resolve();
@@ -132,6 +158,23 @@ export async function ensureAuthSocket(): Promise<void> {
   return tryListen(maxRetries);
 }
 
+/** Remove the socket file only if it is still the one this process bound. */
+function unlinkOwnedSocketFile(): void {
+  const owned = ownedSocketFile;
+  ownedSocketFile = null;
+  if (process.platform === 'win32' || !owned) return;
+  const sockPath = getSocketPath();
+  try {
+    const st = fs.statSync(sockPath);
+    if (st.dev !== owned.dev || st.ino !== owned.ino) return; // another server rebound it
+    fs.unlinkSync(sockPath);
+  } catch { /* already gone */ }
+}
+
+/**
+ * Close this process's socket server, if it has one, and remove the socket file
+ * it bound. A process that never listened changes nothing on disk.
+ */
 export function cleanupAuthSocket(): Promise<void> {
   // If already closing, wait for it to finish.
   // This ensures that we don't start a new server while the old one is still releasing the pipe.
@@ -145,12 +188,7 @@ export function cleanupAuthSocket(): Promise<void> {
   }
   activeSockets.clear();
 
-  if (!socketServer) {
-    if (process.platform !== 'win32') {
-      try { fs.unlinkSync(getSocketPath()); } catch { /* ignore */ }
-    }
-    return Promise.resolve();
-  }
+  if (!socketServer) return Promise.resolve();
 
   const server = socketServer;
   socketServer = null; // Clear immediately so ensureAuthSocket knows we are closing
@@ -158,9 +196,7 @@ export function cleanupAuthSocket(): Promise<void> {
   closingPromise = new Promise((resolve) => {
     server.close(() => {
       const onComplete = () => {
-        if (process.platform !== 'win32') {
-          try { fs.unlinkSync(getSocketPath()); } catch { /* ignore */ }
-        }
+        unlinkOwnedSocketFile();
         if (process.platform === 'win32' && process.env.NODE_ENV === 'test') {
           testPipeGeneration++;
         }

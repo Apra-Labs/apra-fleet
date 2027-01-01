@@ -426,7 +426,8 @@ async function startStdioServer() {
   const { getActiveLogFile } = await import('./utils/log-helpers.js');
   const watchdog = startEventLoopWatchdog({ logFile: getActiveLogFile() });
 
-  const { cleanupAuthSocket } = await import('./services/auth-socket.js');
+  // A stdio server never opens the auth socket (only the HTTP server serves
+  // secret --set --persist:false), so it has none to clean up on exit.
   // GitHub #585: every exit path (SIGINT/SIGTERM/SIGHUP/SIGBREAK, crashes)
   // writes one synchronous shutdown record before the process exits.
   const { installShutdownHandlers } = await import('./services/server-lifecycle.js');
@@ -435,7 +436,9 @@ async function startStdioServer() {
     if (stdioStopping) return;
     stdioStopping = true;
     void watchdog.stop();
-    cleanupAuthSocket().then(() => { closeAllConnections(); stallDetector.stop(); process.exit(0); });
+    closeAllConnections();
+    stallDetector.stop();
+    process.exit(0);
   });
 }
 
