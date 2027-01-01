@@ -67,7 +67,8 @@ Options:
   --supervisor-autostart  Register (and start now) a per-project fleet-sprint supervisor with the OS
                           service manager (launchd, systemd --user or Task Scheduler). Opt-in: a plain
                           install registers nothing. Needs --beads-dir <dir>, a project folder that
-                          holds .beads; --supervisor-port <n> picks its port (default 8787). Remove it
+                          holds .beads; --supervisor-port <n> picks its port (default 8787;
+                          a change is refused while its sprints run). Remove it
                           with: apra-fleet uninstall --supervisor-autostart --beads-dir <dir>
   --convert-member-host   Without --member: install a full install over a fleet member host (one
                           whose data dir holds member-install.json), removing the member install.
