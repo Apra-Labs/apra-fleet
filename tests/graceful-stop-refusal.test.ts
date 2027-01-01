@@ -31,7 +31,7 @@ describe('gracefulStopByServerJson result', () => {
 
   async function run(fallback?: (pid: number) => void): Promise<boolean> {
     const p = gracefulStopByServerJson(fallback);
-    await vi.advanceTimersByTimeAsync(6000);
+    await vi.advanceTimersByTimeAsync(20_000);
     return p;
   }
 
@@ -48,6 +48,18 @@ describe('gracefulStopByServerJson result', () => {
     expect(await run(fallback)).toBe(false);
     expect(fallback).not.toHaveBeenCalled();
     expect(fs.unlinkSync).not.toHaveBeenCalled();
+  });
+
+  it('a pid that could not be verified because it was just ending: stopped, and not killed', async () => {
+    let checked = false;
+    let polls = 0;
+    mockAlive.mockImplementation(() => !checked || ++polls < 4);
+    mockIsFleet.mockImplementation(() => { checked = true; return null; });
+    const fallback = vi.fn();
+    expect(await run(fallback)).toBe(true);
+    expect(fallback).not.toHaveBeenCalled();
+    expect(console.error).not.toHaveBeenCalled();
+    expect(fs.unlinkSync).toHaveBeenCalled();
   });
 
   it('returns false for a surviving pid that is verifiably not apra-fleet', async () => {

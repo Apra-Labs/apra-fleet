@@ -34,7 +34,7 @@ const POLL_MS = 500;
 
 export const AUTOSTART_LEDGER_FILE = 'client-autostart.json';
 export const AUTOSTART_LOCK_FILE = 'client-autostart.lock';
-/** Written by `apra-fleet stop` (src/services/stopped-marker.ts); keep the name and fields in sync. */
+/** Written by `apra-fleet stop` and a full `apra-fleet uninstall` (src/services/stopped-marker.ts); keep the name and fields in sync. */
 export const STOPPED_BY_USER_FILE = 'stopped-by-user.json';
 
 /**
@@ -56,7 +56,8 @@ export function readStoppedByUser(dataDir) {
 export function stoppedByUserError(marker) {
     return new FleetAutoStartError(
         `apra-fleet was stopped by the user at ${marker.stoppedAt}${marker.user ? ` (${marker.user}, via '${marker.by || 'apra-fleet stop'}')` : ''}; ` +
-            "run 'apra-fleet start' to start it again. Clients do not restart a server that was stopped on purpose.",
+            `run '${marker.by === 'apra-fleet uninstall' ? 'apra-fleet install' : 'apra-fleet start'}' to start it again. ` +
+            "Clients do not restart a server that was stopped on purpose.",
         { code: 'SERVER_STOPPED_BY_USER', details: marker },
     );
 }

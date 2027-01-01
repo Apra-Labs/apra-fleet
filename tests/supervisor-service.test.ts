@@ -47,7 +47,7 @@ vi.mock('../src/os/windows-executable.js', () => ({
 
 import { execFileSync } from 'node:child_process';
 import {
-  registerSupervisorService, unregisterSupervisorService, querySupervisorService,
+  registerSupervisorService, unregisterSupervisorService, querySupervisorService, serviceStopCommand,
   supervisorInstanceId, SupervisorAutostartError, SUPERVISOR_AUTOSTART_ERROR_CODE,
 } from '../src/services/service-manager/supervisor-service.js';
 import { defaultAutostartDeps, installSupervisorAutostart, type AutostartDeps } from '../src/cli/supervisor-autostart.js';
@@ -486,7 +486,7 @@ describe('Linux systemd --user unit', () => {
     it('its port cannot be read: refused', async () => {
       const s = await deregistered([], null);
       const r = await s.register(18789);
-      expect(r.errors.join('\n')).toMatch(/runs without a registration, and its port cannot be read/);
+      expect(r.errors.join('\n')).toMatch(process.platform === 'win32' ? /\(pid 101\), and its port cannot be read[\s\S]*To stop it:\n {2}\S/ : /\(pid 101\), and its port cannot be read[\s\S]*To stop it:\n {2}kill 101$/);
       expect(s.state()).toEqual({ port: 18788, pid: 101 });
     });
   });
@@ -585,6 +585,23 @@ describe('Windows logon scheduled task', () => {
     const failed = await registerSupervisorService(project, { port: 8801 }, { ...opts, stopRunning: async () => 'failed' as const }).catch(e => e);
     expect(failed.message).toContain('port 8799 could not be stopped');
     expect(readSupervisorRegistry(opts.dataDir)[0].port).toBe(8799);
+  });
+
+  it('a log that another process holds: refused naming it, nothing written or run; one that is given free is waited for', async () => {
+    mem.dirs.add(project);
+    const err = await registerSupervisorService(project, {}, { ...opts, logHeld: () => true, logWaitMs: 0 }).catch(e => e);
+    expect(err).toBeInstanceOf(SupervisorAutostartError);
+    expect(err.message).toMatch(/supervisor-service-\w+\.log is held by another process.*Nothing was registered/);
+    expect([...mem.files.keys()].filter(f => !f.endsWith('serve.mjs'))).toEqual([]);
+    expect(calls().some(c => c.includes('/Create') || c.includes('/Run'))).toBe(false);
+    let polls = 0;
+    expect((await registerSupervisorService(project, {}, { ...opts, logHeld: () => ++polls < 3 })).status).toBe('created');
+  });
+
+  it('the command that stops a service, per OS', () => {
+    expect(serviceStopCommand(project, opts)).toMatch(/^schtasks \/End \/TN ApraFleetSupervisor-[0-9a-f]{12}$/);
+    expect(serviceStopCommand('/p', { ...opts, platform: 'linux' })).toMatch(/^systemctl --user stop apra-fleet-supervisor-[0-9a-f]{12}\.service$/);
+    expect(serviceStopCommand('/p', { ...opts, platform: 'darwin' })).toMatch(/^launchctl bootout gui\/\d+\/com\.apra-fleet\.supervisor\.[0-9a-f]{12}$/);
   });
 
   it('unregister deletes the task and wrapper of that instance only', async () => {

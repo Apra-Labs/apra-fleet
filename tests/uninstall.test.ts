@@ -12,6 +12,7 @@ import { RETIRED_PM_PERMISSIONS, retiredPmAssetPaths } from '../src/cli/retired-
 import { serverVersion } from '../src/version.js';
 import { posixDefinitionArgv } from '../src/services/service-manager/supervisor-service.js';
 import { supervisorRegistryPath } from '../src/services/service-manager/supervisor-registry.js';
+import { STOPPED_MARKER_PATH } from '../src/services/stopped-marker.js';
 import { stopOwnedSupervisors } from '../src/services/supervisor-service-cleanup.js';
 import {
   normalizeCommandSurfaceOutput,
@@ -305,7 +306,7 @@ describe('uninstall', () => {
     await runUninstall(['--yes']);
 
     expect(writeSpy).toHaveBeenCalled();
-    const saved = JSON.parse(writeSpy.mock.calls[0][1] as string);
+    const saved = JSON.parse(writeSpy.mock.calls.find(c => c[0] !== STOPPED_MARKER_PATH)![1] as string);
     expect(saved.mcpServers['apra-fleet']).toBeUndefined();
     expect(saved.permissions.allow).toEqual(['other']);
     expect(saved.hooks.PostToolUse).toEqual([{ matcher: 'other' }]);
@@ -340,7 +341,7 @@ describe('uninstall', () => {
     });
     writeSpy = vi.spyOn(fs, 'writeFileSync');
     await runUninstall(['--yes']);
-    saved = JSON.parse(writeSpy.mock.calls[0][1] as string);
+    saved = JSON.parse(writeSpy.mock.calls.find(c => c[0] !== STOPPED_MARKER_PATH)![1] as string);
     expect(saved.defaultModel).toBe('custom-model');
   });
 
@@ -866,6 +867,39 @@ describe('uninstall', () => {
         expect(asked).not.toContain('http://127.0.0.1:8791/api/health');
         expect(removed.has(file(ID_OURS))).toBe(true);
         expect(removed.has(file(ID_OTHER))).toBe(false);
+      });
+
+      it.each([false, true])('full uninstall: the stopped mark, then the supervisors, then the server; a refusal (%s) takes the mark back', async (refused) => {
+        setPlatform('linux');
+        vi.mocked(install.isApraFleetRunning).mockReturnValueOnce(true);
+        const unit = path.join(unitDir, `apra-fleet-supervisor-${ID_OURS}.service`);
+        const exe = path.join(config.BIN_DIR, 'apra-fleet.exe');
+        const removed = mockFs({
+          [unit]: unitText(quoted(installedArgv('/p/ours'))), ...(refused ? { [exe]: '' } : {}),
+          [supervisorRegistryPath()]: JSON.stringify({ version: 1, services: [{ beadsDir: '/p/ours', instance: ID_OURS, port: 8790, createdAt: 'x' }] }),
+        }, { listings: { [unitDir]: [path.basename(unit)] } });
+        const steps: string[] = [];
+        vi.mocked(fs.writeFileSync).mockImplementation(((f: string, t: string) => { if (f === STOPPED_MARKER_PATH) steps.push(`mark by ${JSON.parse(t).by}`); }) as any);
+        mcpSvcMgr.stop.mockImplementationOnce(async () => { steps.push('server'); });
+        mcpSvcMgr.unregister.mockImplementationOnce(async () => { steps.push('unregister'); });
+        mockExec((_c, args) => (args.includes('command=') ? `/usr/bin/node ${installedServeMjs} --foreground --beads-dir /p/ours --port 8790` : undefined));
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        let alive = true;
+        vi.spyOn(process, 'kill').mockImplementation(((pid: number) => { if (pid === 4711 && !alive) throw new Error('ESRCH'); return true; }) as any);
+        vi.stubGlobal('fetch', vi.fn(async (u: string) => {
+          if (!alive) throw new Error('ECONNREFUSED');
+          if (String(u).endsWith('/shutdown')) { steps.push('supervisor'); alive = false; }
+          return { ok: true, json: async () => ({ status: 'ok', pid: 4711 }) };
+        }));
+        try {
+          const run = runUninstall(['--yes', '--force'], refused ? { platform: 'win32', probeLocked: () => Object.assign(new Error('x'), { code: 'EBUSY' }), sleep: () => {} } : {});
+          if (refused) await expect(run).rejects.toThrow('exit'); else await run;
+        } finally { vi.unstubAllGlobals(); }
+        expect(steps).toEqual(['mark by apra-fleet uninstall', 'supervisor', 'server', ...(refused ? [] : ['unregister'])]);
+        expect(removed.has(STOPPED_MARKER_PATH) || vi.mocked(fs.unlinkSync).mock.calls.some(c => c[0] === STOPPED_MARKER_PATH)).toBe(refused);
+        const err = errSpy.mock.calls.map(c => c.join(' ')).join('\n');
+        if (refused) expect(err).toMatch(/supervisor for \/p\/ours was stopped above; start it again with: .*--beads-dir .*\/p\/ours/);
       });
     });
 
@@ -1479,8 +1513,9 @@ describe('uninstall', () => {
       function assertNothingRemoved(remove: ReturnType<typeof vi.fn>) {
         expect(remove).not.toHaveBeenCalled();
         expect(vi.mocked(fs.rmSync)).not.toHaveBeenCalled();
-        expect(vi.mocked(fs.unlinkSync)).not.toHaveBeenCalled();
-        expect(vi.mocked(fs.writeFileSync)).not.toHaveBeenCalled();
+        // Only the stopped mark was written, and it was taken back.
+        expect(vi.mocked(fs.writeFileSync).mock.calls.map(c => c[0])).toEqual([STOPPED_MARKER_PATH]);
+        expect(vi.mocked(fs.unlinkSync).mock.calls).toEqual([[STOPPED_MARKER_PATH]]);
         // No supervisor service command (schtasks/taskkill/systemctl/launchctl), no claude CLI call.
         expect(vi.mocked(execFileSync)).not.toHaveBeenCalled();
         expect(vi.mocked(execSync)).not.toHaveBeenCalled();

@@ -32,6 +32,7 @@ vi.mock('node:os', () => ({
   default: {
     homedir: vi.fn(() => '/mock/home'),
     platform: vi.fn(() => 'linux'),
+    hostname: vi.fn(() => 'host'),
   },
 }));
 vi.mock('node:fs');

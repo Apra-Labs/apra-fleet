@@ -235,7 +235,7 @@ logon.
 - `apra-fleet status` shows `installed (enabled)`, or for a disabled task
   `installed (disabled -- stopped by user -- 'apra-fleet start' re-enables it)` (only when the
   stopped-by-user marker below exists; otherwise `task disabled outside apra-fleet`).
-- On every OS `apra-fleet stop` writes `<data dir>/stopped-by-user.json` (time, command, user)
+- On every OS `apra-fleet stop` (and a full uninstall) writes `<data dir>/stopped-by-user.json` (time, command, user)
   and the stop sticks across logon and boot until `apra-fleet start` or `apra-fleet install`
   (the only two things that clear it): any service-manager launch (macOS LaunchAgent RunAtLoad,
   the enabled systemd user unit at boot, the Windows HKCU Run fallback, a task that could not be

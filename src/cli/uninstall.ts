@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { shutdownCommand, parseSupervisorAutostartFlags, uninstallSupervisorAutostart, SUPERVISOR_AUTOSTART_FLAG, BEADS_DIR_FLAG } from './supervisor-autostart.js';
+import { registerCommand, shutdownCommand, parseSupervisorAutostartFlags, uninstallSupervisorAutostart, SUPERVISOR_AUTOSTART_FLAG, BEADS_DIR_FLAG } from './supervisor-autostart.js';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, execSync, spawn } from 'node:child_process';
@@ -11,6 +11,7 @@ import type { LlmProvider } from '../types.js';
 import { agentInstallRecordPath, isApraFleetRunning, loadAgentAssets } from './install.js';
 import { installedAgentRelPath } from './agent-transform.js';
 import { readSupervisorRegistry } from '../services/service-manager/supervisor-registry.js';
+import { clearStoppedMarker, readStoppedMarker, writeStoppedMarker, UNINSTALL } from '../services/stopped-marker.js';
 import { getServiceManager } from '../services/service-manager/index.js';
 import { clearKbRulesNotes } from '../services/knowledge/kb-rules-notice.js';
 import {
@@ -805,13 +806,27 @@ Options:
     }
   }
 
-  // (3) --force server stop.
+  // (3) Full uninstall: the mark comes first, so that no supervisor or sprint
+  // starts the server again while it is being removed; the next install clears
+  // it. Then the registered supervisors, which use the server, then the server.
+  const markIsOurs = isFullUninstall && !dryRun && readStoppedMarker() === null;
+  if (markIsOurs) writeStoppedMarker(UNINSTALL);
+  const stoppedSupervisors = isFullUninstall && !dryRun ? await stopOwnedSupervisors() : [];
+  // A refusal below leaves everything installed: take the mark back and say what was stopped.
+  const undoStop = (): void => {
+    if (markIsOurs) clearStoppedMarker();
+    if (serverRunning) console.error('  The apra-fleet server was stopped above; bring it back with: apra-fleet start');
+    for (const s of stoppedSupervisors) console.error(`  The supervisor for ${s.beadsDir} was stopped above; start it again with: ${registerCommand(s.beadsDir)}`);
+  };
+
+  // --force server stop.
   if (serverRunning) {
     if (dryRun) {
       console.log('  Note: apra-fleet server is currently running (would be stopped by --force).');
     } else {
-      try { await svcMgr.stop(); } catch {}
-      console.log('  Stopped running server.');
+      let left = false;
+      try { left = (await svcMgr.stop()) === false; } catch {}
+      if (!left) console.log('  Stopped running server.');
     }
   }
 
@@ -841,7 +856,7 @@ Options:
       if (others.length > 0) {
         console.error(`\nError E-UNINSTALL-EXE-IN-USE: ${exe} is also run by another process (pid ${others.join(', pid ')}), so it cannot be removed.`);
         console.error('  Nothing was uninstalled: no service, workflow, skill, hook or setting was touched.');
-        if (serverRunning) console.error('  The apra-fleet server was stopped above; bring it back with: apra-fleet start');
+        undoStop();
         console.error('  The likely holder is an apra-fleet server or fleet-sprint supervisor started from that exe. Stop it, then re-run the uninstall:');
         console.error(`    - by pid:         taskkill /PID ${others.join(' /PID ')}`);
         console.error('    - the supervisor: stop its sprints, then POST /api/shutdown on its port (Content-Type application/json, body {}),');
@@ -863,7 +878,7 @@ Options:
       if (locked) {
         console.error(`\nError: ${exe} is in use by another process (${locked.code ?? 'locked'}), so it cannot be removed.`);
         console.error('  Nothing was uninstalled: no service, workflow, skill, hook or setting was touched.');
-        if (serverRunning) console.error('  The apra-fleet server was stopped above; bring it back with: apra-fleet start');
+        undoStop();
         console.error('  The likely holder is a running apra-fleet server or fleet-sprint supervisor started from that exe. Stop it, then re-run the uninstall:');
         console.error(`    - the server:     & '${exe.replace(/'/g, "''")}' stop`);
         console.error('    - the supervisor: stop its sprints, then POST /api/shutdown on its port (Content-Type application/json, body {}),');
@@ -992,7 +1007,7 @@ Options:
     // tree is deleted -- and unconditionally here, not inside
     // cleanupWorkflows(), which returns early when the tree is already gone
     // (a re-run after an uninstall that left the unit behind).
-    if (!dryRun) await stopOwnedSupervisors();
+    if (!dryRun && !isFullUninstall) await stopOwnedSupervisors(); // a full one did it above
     const registeredPorts = dryRun ? readSupervisorRegistry().map(r => r.port) : [];
     supervisorCleanup = cleanupSupervisorService(dryRun);
     // One that is not registered any more (or was started by hand) is not ours to stop.

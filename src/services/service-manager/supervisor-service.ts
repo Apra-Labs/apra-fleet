@@ -103,6 +103,9 @@ export interface SupervisorServiceOptions {
   whoami?: () => string;
   /** Linux: the command line of a process (default: processCommandLine). */
   commandLine?: (pid: number) => string | null;
+  /** Windows: whether another process holds the service log, and how long to wait for it. */
+  logHeld?: (logPath: string) => boolean;
+  logWaitMs?: number;
   /** Windows: whether Windows Script Host runs (default: a probe script). */
   probeWsh?: (env: Record<string, string | undefined>, dir: string) => boolean;
   /** Windows: environment used for SystemRoot (default: process.env). */
@@ -349,6 +352,37 @@ function batchEchoText(s: string): string {
   }).join('');
 }
 
+function lockedLogText(log: string): string {
+  return `${SUPERVISOR_AUTOSTART_ERROR_CODE}: ${log} is held by another process, most likely an earlier supervisor of this project that still runs, so this supervisor cannot start`;
+}
+
+/** Where the Windows wrapper writes when its log is held by another process; absent after a start that got the log. */
+export function blockedLogPath(logPath: string): string {
+  return logPath.replace(/\.log$/i, '') + '.blocked.log';
+}
+
+/** Windows: whether another process has the log open so that nobody else can write to it, as cmd.exe does for `>>`. */
+function isLogHeld(logPath: string): boolean {
+  try { fs.closeSync(fs.openSync(logPath, 'r+')); return false; } catch (err) { return (err as { code?: string })?.code === 'EBUSY'; }
+}
+
+/** Windows: the project's service log when a supervisor started by its wrapper still holds it, registered or not. */
+export function heldSupervisorLog(projectDir: string, opts: SupervisorServiceOptions = {}): string | null {
+  const platform = platformOf(opts);
+  if (platform !== 'win32') return null;
+  const { id } = findRecord(projectDir, platform, opts.dataDir ?? FLEET_DIR);
+  const { logPath } = instancePaths(id, platform, opts);
+  return (opts.logHeld ?? isLogHeld)(logPath) ? logPath : null;
+}
+
+/** The service manager's command that stops the project's supervisor, whatever its port. */
+export function serviceStopCommand(projectDir: string, opts: SupervisorServiceOptions = {}): string {
+  const platform = platformOf(opts);
+  const { name } = instancePaths(findRecord(projectDir, platform, opts.dataDir ?? FLEET_DIR).id, platform, opts);
+  return platform === 'linux' ? `systemctl --user stop ${name}`
+    : platform === 'darwin' ? `launchctl bootout gui/${uid()}/${name}` : `schtasks /End /TN ${name}`;
+}
+
 export interface WrapperParams { tools: SupervisorToolchain; serveScript: string; projectDir: string; port: number; logPath: string; env?: Record<string, string> }
 
 /** The Windows wrapper .bat: cd to the project, run the supervisor with output appended to its log. */
@@ -356,6 +390,7 @@ export function buildSupervisorWrapperBat(p: WrapperParams): string {
   const logDir = path.win32.dirname(p.logPath);
   const pct = (s: string) => s.replace(/%/g, '%%');
   const log = `>> "${pct(p.logPath)}"`;
+  const blocked = `"${pct(blockedLogPath(p.logPath))}"`;
   const argv = supervisorServiceArgv(p.tools.nodePath, p.serveScript, p.projectDir, p.port);
   return [
     '@echo off',
@@ -363,6 +398,13 @@ export function buildSupervisorWrapperBat(p: WrapperParams): string {
     'chcp 65001>nul',
     `if not exist "${pct(logDir)}\\" mkdir "${pct(logDir)}"`,
     `cd /d "${pct(p.projectDir)}"`,
+    // cmd runs nothing on a line whose log it cannot open, and says so only on the
+    // hidden console. A supervisor that just stopped gives the log free in a moment.
+    'set "APRA_FLEET_LOG_FREE="',
+    `for /L %%i in (1,1,5) do if not defined APRA_FLEET_LOG_FREE ((call )${log} && set "APRA_FLEET_LOG_FREE=1" || "%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul) 2>nul`,
+    `if not defined APRA_FLEET_LOG_FREE echo ${batchEchoText(`${lockedLogText(`"${p.logPath}"`)}. Stop it, then run: ${repairCommand(p.projectDir, p.port, 'win32')}`)} > ${blocked}`,
+    'if not defined APRA_FLEET_LOG_FREE exit /b 79',
+    `if exist ${blocked} del ${blocked}`,
     ...[p.tools.nodePath, p.tools.bdPath].flatMap(t => [
       // Quoted paths, so & < > | and parentheses in them are literal here too.
       `if not exist "${pct(t)}" echo ${batchEchoText(missingToolText(`"${t}"`, repairCommand(p.projectDir, p.port, 'win32')))} ${log}`,
@@ -733,6 +775,14 @@ async function registerWindows({ ip, tools, serveScript, projectDir, port, env: 
   if (stopped === 'stopped') await new Promise(res => setTimeout(res, 1500));
   if (stopped === 'failed') {
     throw new SupervisorAutostartError('register-failed', `the supervisor running on port ${existing!.port} could not be stopped, so its registration was not changed. Stop it, then run the command again.`);
+  }
+
+  const held = opts.logHeld ?? isLogHeld;
+  for (const end = Date.now() + (opts.logWaitMs ?? 10_000); held(ip.logPath);) {
+    if (Date.now() >= end) {
+      throw new SupervisorAutostartError('register-failed', `${lockedLogText(ip.logPath).slice(SUPERVISOR_AUTOSTART_ERROR_CODE.length + 2)}. Nothing was registered. Stop it, then run the command again.`);
+    }
+    await new Promise(res => setTimeout(res, 200));
   }
 
   fs.mkdirSync(path.win32.dirname(wrapper), { recursive: true });

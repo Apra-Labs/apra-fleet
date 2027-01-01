@@ -46,8 +46,8 @@ import {
   SUPERVISOR_LINUX_INSTANCE_UNIT_RE, SUPERVISOR_MACOS_INSTANCE_PLIST_RE, SUPERVISOR_WINDOWS_INSTANCE_WRAPPER_RE,
   supervisorInstanceNames,
 } from './service-manager/supervisor-names.js';
-import { forgetSupervisorRecord, readSupervisorRegistry } from './service-manager/supervisor-registry.js';
-import { stopRegisteredSupervisor, SUPERVISOR_SERVE_SCRIPT } from './service-manager/supervisor-identity.js';
+import { forgetSupervisorRecord, readSupervisorRegistry, type SupervisorServiceRecord } from './service-manager/supervisor-registry.js';
+import { isRegisteredSupervisor, stopRegisteredSupervisor, SUPERVISOR_SERVE_SCRIPT } from './service-manager/supervisor-identity.js';
 
 export { SUPERVISOR_LINUX_UNIT_NAMES, SUPERVISOR_MACOS_LABEL, SUPERVISOR_WINDOWS_TASK_NAME, SUPERVISOR_WINDOWS_WRAPPER_FILE };
 
@@ -383,18 +383,23 @@ export function removeSupervisorRegistration(reg: SupervisorRegistration): void 
  * and wait for it, before its definition is removed. This also ends one the
  * service manager does not know, such as one started directly on a Mac with
  * nobody logged in. A process on the port that is not that supervisor is left
- * alone; so are the sprints.
+ * alone; so are the sprints. Resolves the ones it stopped.
  */
-export async function stopOwnedSupervisors(stop: typeof stopRegisteredSupervisor = stopRegisteredSupervisor): Promise<void> {
+export async function stopOwnedSupervisors(stop: typeof stopRegisteredSupervisor = stopRegisteredSupervisor): Promise<SupervisorServiceRecord[]> {
+  const stopped: SupervisorServiceRecord[] = [];
   const records = readSupervisorRegistry();
-  if (records.length === 0) return;
+  if (records.length === 0) return stopped;
   const owned = new Set(findSupervisorRegistrations().filter(r => r.installedByFleet).map(r => r.instance));
   for (const r of records) {
     if (!owned.has(r.instance)) continue;
     const outcome = await stop({ projectDir: r.beadsDir, port: r.port });
-    if (outcome === 'stopped') console.log(`  - Stopped the supervisor for ${r.beadsDir} (port ${r.port})`);
+    if (outcome === 'stopped') {
+      stopped.push(r);
+      console.log(`  - Stopped the supervisor for ${r.beadsDir} (port ${r.port})`);
+    }
     if (outcome === 'failed') console.error(`  [FAIL] The supervisor for ${r.beadsDir} (port ${r.port}) did not stop. Stop it by hand.`);
   }
+  return stopped;
 }
 
 /** A `node <installed serve.mjs> ...` command line: its port, or null for any other process. */
@@ -407,6 +412,17 @@ export function supervisorPortOf(cmd: string, serveScript: string = SUPERVISOR_S
 
 /** Every running supervisor of the installed tree, registered or not. Throws when processes cannot be listed. */
 export function runningInstalledSupervisors(): { pid: number; port: number }[] {
+  return listInstalledSupervisors().map(({ pid, port }) => ({ pid, port }));
+}
+
+/** The running supervisors that a service definition of this project started, registered or not. Throws as above. */
+export function runningSupervisorsOf(projectDir: string): { pid: number; port: number }[] {
+  return listInstalledSupervisors()
+    .filter(({ pid, port, cmd }) => isRegisteredSupervisor({ pid }, { projectDir, port }, { commandLine: () => cmd }))
+    .map(({ pid, port }) => ({ pid, port }));
+}
+
+function listInstalledSupervisors(): { pid: number; port: number; cmd: string }[] {
   const out = process.platform === 'win32'
     ? execFileSync(windowsExecutable('powershell.exe'), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(
       `Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction Stop | Where-Object { $_.CommandLine } | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`, 'utf16le').toString('base64')], { encoding: 'utf8', ...QUIET })
@@ -414,7 +430,7 @@ export function runningInstalledSupervisors(): { pid: number; port: number }[] {
   return String(out ?? '').split(/\r?\n/).flatMap((line) => {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
     const port = m ? supervisorPortOf(m[2]) : null;
-    return port === null ? [] : [{ pid: Number(m![1]), port }];
+    return port === null ? [] : [{ pid: Number(m![1]), port, cmd: m![2] }];
   });
 }
 

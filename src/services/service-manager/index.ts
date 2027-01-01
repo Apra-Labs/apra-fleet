@@ -32,11 +32,20 @@ export async function gracefulStopByServerJson(fallbackKill?: (pid: number) => v
   if (isPidAlive(pid)) {
     // GitHub #584 review: never force-kill a reused pid that is no longer an
     // apra-fleet server; leave server.json for the operator to inspect.
-    if (isApraFleetProcess(pid) !== true) {
+    const identity = isApraFleetProcess(pid);
+    const verified = identity === true;
+    // A process that is just ending has no readable command line any more.
+    const gone = Date.now() + 10_000;
+    while (identity === null && isPidAlive(pid) && Date.now() < gone) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    if (!verified && isPidAlive(pid)) {
       console.error(`Server pid ${pid} did not exit after /shutdown and could not be verified as an apra-fleet process -- not force-killing it.`);
       return false;
     }
-    if (fallbackKill) {
+    if (!verified) {
+      // It ended by itself meanwhile.
+    } else if (fallbackKill) {
       fallbackKill(pid);
     } else {
       try { process.kill(pid, 'SIGTERM'); } catch {}

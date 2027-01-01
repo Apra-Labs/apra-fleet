@@ -1,7 +1,8 @@
 /**
  * "Stopped by user" marker (GitHub #585 recovery). `apra-fleet stop` writes
- * <data dir>/stopped-by-user.json; ONLY `apra-fleet start` and `apra-fleet
- * install` clear it. While it is present a service-manager launch (launchd
+ * <data dir>/stopped-by-user.json; a full `apra-fleet uninstall`
+ * writes it too, so that a sprint it leaves running does not start the server
+ * again. ONLY `apra-fleet start` and `apra-fleet install` clear it. While it is present a service-manager launch (launchd
  * RunAtLoad, systemd at boot, the Windows HKCU Run fallback or task) exits 0
  * without starting (src/index.ts startHttpServer), and clients
  * (packages/apra-fleet-client auto-start, including a reconnecting
@@ -17,6 +18,9 @@ import { FLEET_DIR } from '../paths.js';
 
 export const STOPPED_BY_USER_FILE = 'stopped-by-user.json';
 export const STOPPED_MARKER_PATH = path.join(FLEET_DIR, STOPPED_BY_USER_FILE);
+
+/** `by` of a marker that a full uninstall wrote. */
+export const UNINSTALL = 'apra-fleet uninstall';
 
 export interface StoppedMarker {
   stoppedAt: string;
@@ -55,5 +59,5 @@ export function clearStoppedMarker(file = STOPPED_MARKER_PATH): void {
 
 /** One-line description for status output. */
 export function describeStoppedMarker(m: StoppedMarker): string {
-  return `stopped by ${m.user} at ${m.stoppedAt} via '${m.by}' -- run 'apra-fleet start'`;
+  return `stopped by ${m.user} at ${m.stoppedAt} via '${m.by}' -- run '${m.by === UNINSTALL ? 'apra-fleet install' : 'apra-fleet start'}'`;
 }

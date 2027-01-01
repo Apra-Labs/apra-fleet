@@ -12,7 +12,7 @@ import { runInstall, _setSeaOverride, _setManifestOverride, _setServiceHealthWai
 import { runUninstall } from '../src/cli/uninstall.js';
 import { serverVersion } from '../src/version.js';
 import {
-  parseSupervisorAutostartFlags, installSupervisorAutostart, uninstallSupervisorAutostart, supervisorAutostartStatusLines,
+  parseSupervisorAutostartFlags, supervisorPortChangeRefusal, installSupervisorAutostart, uninstallSupervisorAutostart, supervisorAutostartStatusLines,
   isRegistrationOnly, runRegistrationOnly, restartRegisteredSupervisors, supervisorStartWaitMs,
 } from '../src/cli/supervisor-autostart.js';
 
@@ -323,6 +323,25 @@ describe('a port change while sprints run', () => {
     const text = (await installSupervisorAutostart(flags, m.deps)).errors.join('\n');
     expect(text).toMatch(/b__m: the supervisor does not list it, so end its process \(pid 42\)/);
     expect(text).not.toMatch(/\/stop/);
+  });
+
+  it('a de-registered supervisor that still holds the log: refused first, with its pid, port and stop command', async () => {
+    const m = machine({ logHolders: async () => ({ log: 'C:\\x.log', runs: [{ pid: 51, port: 8787 }] }) });
+    for (const port of [8790, 8787, undefined]) {
+      const r = await installSupervisorAutostart({ ...flags, port }, m.deps);
+      expect(r.errors.join('\n')).toMatch(/still runs \(pid 51, port 8787\)[\s\S]*Nothing was changed[\s\S]*:8787\/api\/shutdown/);
+      expect(r.line).toMatch(/NOT registered/);
+    }
+    expect(m.register).not.toHaveBeenCalled();
+    expect((await supervisorPortChangeRefusal(flags, m.deps))?.error).toMatch(/pid 51/);
+    const unknown = await installSupervisorAutostart(flags, machine({ logHolders: async () => ({ log: 'C:\\x.log', runs: [] }) }).deps);
+    expect(unknown.errors.join('\n')).toMatch(/something holds C:\\x\.log/);
+  });
+
+  it('runs on a port that cannot be read: says how to stop it', async () => {
+    const m = machine({ definedPort: async () => null, stopCommand: () => 'STOP-IT' });
+    expect((await installSupervisorAutostart(flags, m.deps)).errors.join('\n')).toMatch(/port cannot be read[\s\S]*To stop it:\n {2}STOP-IT$/);
+    expect(m.register).not.toHaveBeenCalled();
   });
 
   it('is refused when it cannot be told whether sprints run', async () => {

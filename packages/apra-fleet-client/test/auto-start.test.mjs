@@ -347,6 +347,17 @@ describe("a deliberate 'apra-fleet stop' is never undone by a client", () => {
         assert.strictEqual(starts, 0);
     });
 
+    test('marked by a full uninstall -> no start, and the error says to install', async () => {
+        fs.writeFileSync(path.join(dataDir, 'stopped-by-user.json'),
+            JSON.stringify({ stoppedAt: '2026-10-03T10:00:00.000Z', by: 'apra-fleet uninstall', user: 'alice' }));
+        let starts = 0;
+        await assert.rejects(
+            resolveFleetServerConnection({ env, checkRunningInstance: gone, autoStartFleetServer: async () => { starts++; return { url: URL_, pid: 1 }; } }),
+            (err) => err.code === 'SERVER_STOPPED_BY_USER' && /via 'apra-fleet uninstall'\); run 'apra-fleet install'/.test(err.message),
+        );
+        assert.strictEqual(starts, 0);
+    });
+
     test('unmarked + gone -> still auto-starts', async () => {
         let starts = 0;
         const r = await resolveFleetServerConnection({ env, checkRunningInstance: gone, autoStartFleetServer: async () => { starts++; return { url: URL_, pid: 1 }; } });

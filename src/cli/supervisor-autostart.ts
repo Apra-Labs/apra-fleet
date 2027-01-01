@@ -19,9 +19,10 @@ import {
   isRegisteredSupervisor, portIsOpen, readSupervisorHealth, SUPERVISOR_SERVE_SCRIPT, type SupervisorHealth,
 } from '../services/service-manager/supervisor-identity.js';
 import { missingSupervisorTools } from '../services/service-manager/supervisor-toolchain.js';
+import { runningSupervisorsOf } from '../services/supervisor-service-cleanup.js';
 import { processCommandLine } from '../utils/process-utils.js';
 import {
-  registerSupervisorService, unregisterSupervisorService, querySupervisorService, resolveProjectDir,
+  blockedLogPath, heldSupervisorLog, serviceStopCommand, registerSupervisorService, unregisterSupervisorService, querySupervisorService, resolveProjectDir,
   SCHEMAS_ENV, SUPERVISOR_DEFAULT_PORT, type SupervisorRegisterResult, type SupervisorPlatform,
 } from '../services/service-manager/supervisor-service.js';
 import { readSupervisorRegistry, type SupervisorServiceRecord } from '../services/service-manager/supervisor-registry.js';
@@ -106,7 +107,7 @@ export function parseSupervisorAutostartFlags(
 }
 
 /** The command that registers (or starts again) one project's supervisor. */
-function registerCommand(dir: string, port?: number): string {
+export function registerCommand(dir: string, port?: number): string {
   return fleetCommand(['install', SUPERVISOR_AUTOSTART_FLAG, BEADS_DIR_FLAG, dir, ...(port === undefined ? [] : [SUPERVISOR_PORT_FLAG, String(port)])]);
 }
 
@@ -146,6 +147,10 @@ export interface AutostartDeps {
   records(): SupervisorServiceRecord[];
   /** The port of the project's service when no record says it; null: it runs, but on which port cannot be told. */
   definedPort(beadsDir: string): Promise<number | null | undefined>;
+  /** Windows: the supervisors that still hold the project's service log (none found: runs is empty), or null. */
+  logHolders(beadsDir: string): Promise<{ log: string; runs: { pid: number; port: number }[] } | null>;
+  /** The service manager's command that stops the project's supervisor. */
+  stopCommand(beadsDir: string): string;
   /** The live sprints that use the supervisor on the port; throws when that cannot be told. */
   liveSprints(port: number): Promise<DependentSprint[]>;
   /** What answers GET /api/health on the port, or null. */
@@ -199,6 +204,18 @@ export function defaultAutostartDeps(): AutostartDeps {
     findRecord: async (d) => (await querySupervisorService(d)).record,
     records: () => readSupervisorRegistry(),
     definedPort: async (d) => { const q = await querySupervisorService(d); return q.definedPort ?? (q.running ? null : undefined); },
+    logHolders: async (d) => {
+      // One that was just stopped gives the log free in a moment.
+      for (const end = Date.now() + 5_000; ;) {
+        const log = heldSupervisorLog(d);
+        if (log === null) return null;
+        let runs: { pid: number; port: number }[] = [];
+        try { runs = runningSupervisorsOf(d); } catch { /* the text then names the log */ }
+        if (runs.length > 0 || Date.now() >= end) return { log, runs };
+        await new Promise(r => setTimeout(r, 300));
+      }
+    },
+    stopCommand: (d) => serviceStopCommand(d),
     liveSprints: (port) => sprintsOfSupervisor(port),
     health: (port) => readSupervisorHealth(port),
     portOpen: (port) => portIsOpen(port),
@@ -235,6 +252,21 @@ async function registeredPort(dir: string, record: SupervisorServiceRecord | und
   return record?.port ?? await deps.definedPort(dir).catch(() => undefined);
 }
 
+const notRegisteredRefusal = (dir: string, why: string) => (
+  { error: `Error: ${why}`, line: `\n  Supervisor:  NOT registered for ${dir} (see the error above)` });
+
+/** Windows: a de-registered supervisor runs on outside Task Scheduler, and a second one could not open the log they share. */
+async function heldLogRefusal(dir: string, record: SupervisorServiceRecord | undefined, deps: AutostartDeps): Promise<{ error: string; line: string } | null> {
+  const held = record ? null : await deps.logHolders(dir);
+  if (!held) return null;
+  return notRegisteredRefusal(dir, [
+    `a supervisor of ${dir} that was registered before still runs${held.runs.map(r => ` (pid ${r.pid}, port ${r.port})`).join(',')}, so another one cannot be registered. Nothing was changed.`,
+    ...(held.runs.length > 0
+      ? ['Once its sprints are done, stop it, then run the command again. To stop it:', ...held.runs.map(r => `  ${shutdownCommand(r.port)}`)]
+      : [`Its process was not found, but something holds ${held.log}. End the process that has this file open, then run the command again.`]),
+  ].join('\n'));
+}
+
 /**
  * Why the project's supervisor may not move to the port asked for, or null. A
  * running sprint keeps the supervisor address it got at launch, so a move would
@@ -246,12 +278,16 @@ export async function supervisorPortChangeRefusal(
   const deps = { ...defaultAutostartDeps(), ...depsOverride };
   const dir = flags.beadsDir!;
   const record = await deps.findRecord(dir).catch(() => undefined);
+  const held = await heldLogRefusal(dir, record, deps);
+  if (held) return held;
   const from = await registeredPort(dir, record, deps);
   if (from === null) {
-    return {
-      error: `Error: the supervisor of ${dir} runs without a registration, and its port cannot be read, so a new registration could take it away from its running sprints. Nothing was changed. Stop it once its sprints are done, then run the command again.`,
-      line: `\n  Supervisor:  NOT registered for ${dir} (see the error above)`,
-    };
+    const pid = await deps.servicePid(dir).catch(() => undefined);
+    return notRegisteredRefusal(dir, [
+      `the supervisor of ${dir} runs without a registration${pid === undefined ? '' : ` (pid ${pid})`}, and its port cannot be read, so a new registration could take it away from its running sprints. Nothing was changed.`,
+      'Once its sprints are done, stop it, then run the command again. To stop it:',
+      `  ${pid === undefined || process.platform === 'win32' ? deps.stopCommand(dir) : `kill ${pid}`}`,
+    ].join('\n'));
   }
   if (flags.port === undefined || from === undefined || flags.port === from) return null;
   const { who } = await whoAnswers(record?.beadsDir ?? dir, from, deps);
@@ -305,6 +341,9 @@ export async function installSupervisorAutostart(
     const record = await deps.findRecord(dir).catch(() => undefined);
     const from = await registeredPort(dir, record, deps);
     const wanted = flags.port ?? from ?? SUPERVISOR_DEFAULT_PORT;
+    // Said first: the process on the port may be the one that was de-registered.
+    const held = await heldLogRefusal(dir, record, deps);
+    if (held) return { ok: false, line: held.line, errors: [held.error], notes };
     // The supervisor has no fallback port: with the port taken it would exit at
     // once while the other program keeps answering. A port that another project
     // has registered is refused by register itself, which names that project.
@@ -351,7 +390,9 @@ export async function installSupervisorAutostart(
       errors: [`Error: the supervisor for ${dir} is registered but is not the one running: ${otherSupervisorText(result.port, answer.health)}, then run: ${registerCommand(dir)}`], notes };
   }
   if (answer.who === 'nobody') {
-    const log = process.platform === 'linux' ? `journalctl --user -u ${result.name}` : result.logPath;
+    const blocked = blockedLogPath(result.logPath);
+    const log = process.platform === 'linux' ? `journalctl --user -u ${result.name}`
+      : process.platform === 'win32' && fs.existsSync(blocked) ? blocked : result.logPath;
     return { ok: false, line: `\n  Supervisor:  registered for ${who}, but NOT answering /api/health`,
       errors: [`Error: the supervisor for ${dir} was registered but did not answer GET http://127.0.0.1:${result.port}/api/health within ${Math.round(deps.healthWaitMs / 1000)}s. Check its log (${log}, and logs/supervisor.log in the supervisor data directory), then run: ${registerCommand(dir)}`], notes };
   }

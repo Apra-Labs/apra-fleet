@@ -63,7 +63,14 @@ The older fixed names (one supervisor per machine) are still recognised by clean
   be told; the refusal names them and how to stop them. `--ignore-running-sprints` does not
   override it. An upgrade and the repair command keep the registered port, which is read from
   the service definition when there is no record. After a de-registration launchd and systemd
-  still run the old supervisor, so its port is read from them and the same rule holds.
+  still run the old supervisor, so its port is read from them and the same rule holds; when it
+  cannot be read, the registration is refused with the command that stops that supervisor.
+- **One supervisor per project on Windows.** The wrapper keeps its log open and cmd.exe lets
+  nobody else write to it. A de-registered supervisor runs on outside Task Scheduler, so a new
+  registration, on any port, is refused before anything is written while it holds the log; the
+  refusal gives its pid, its port and the command that stops it. A registration and the wrapper
+  both wait a few seconds for a log that is about to be free. A wrapper that still cannot open
+  it exits with code 79 and says so in `supervisor-service-<id>.blocked.log` beside it.
 - **Printed commands run as printed.** Commands for the user (service log, `status`, install
   output) name the installed binary by its full path, quoted for the OS's shells, because
   `apra-fleet` may not be on PATH.
@@ -90,7 +97,11 @@ supervisor with its port. After the install every registered supervisor is regis
 started again on the new version. With `--ignore-running-sprints` one that still runs is left
 alone, and the install prints how to restart it.
 
-A full uninstall asks each registered supervisor that runs the installed tree to shut down,
-waits for it, then removes its definition and its record. A registration that runs something
+A full uninstall first writes the same mark as `apra-fleet stop` (`stopped-by-user.json` in the
+fleet data dir), so a supervisor or sprint that it leaves running fails its next server call
+with a clear message and does not start the server again. The next install clears the mark. Then
+it asks each registered supervisor that runs the installed tree to shut down and waits for it,
+stops the server, and removes each definition and record. If it has to refuse because
+`apra-fleet.exe` is in use, it takes the mark back and prints how to start again what it stopped. A registration that runs something
 else is kept and reported. A supervisor of the installed tree that is not registered (any
 more) is left running; uninstall names its pid and port and how to stop it. `apra-fleet status` lists every registration.
