@@ -916,6 +916,25 @@
       }
     },
     {
+      "id": "e47d1798-2248-48cd-9f0a-4ef41665aab4",
+      "type": "learning",
+      "title": "Recording one new mock-sprint scenario: filter by test name to avoid re-minting",
+      "summary": "npm run test:record passes extra arguments to node --test, so --test-name-pattern records only the new scenarios. Recording a whole test file rewrites the fixtures of every scenario in it.",
+      "symbols": [
+        "runDevelopLoopScenario"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/scripts/run-tests.mjs",
+        "packages/apra-fleet-se/test/helpers/mock-sprint-harness.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T13:56:54.905Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/scripts/run-tests.mjs": "36550030a0057e43863be59ad5937d5aa22a9aab",
+        "packages/apra-fleet-se/test/helpers/mock-sprint-harness.mjs": "0506f94c265efc7954272095751ae6b19d3b35f2"
+      }
+    },
+    {
       "id": "e77fea70-27f2-4176-bd54-e28792efb2a8",
       "type": "learning",
       "title": "Git Bash rewrites Windows /Switch args into paths; double the slash or use powershell -EncodedCommand",
