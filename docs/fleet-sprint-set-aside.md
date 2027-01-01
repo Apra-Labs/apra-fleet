@@ -253,6 +253,15 @@ decision message was already sent), or by a sprint the supervisor started
 crash; only the end of the run decides. A failed send is one log line and
 changes nothing else.
 
+The message also lists the sprint's warnings, when there are any: a damaged
+or unreadable knowledge file or a failed knowledge import, an import skipped
+because a member's fleet server is too old, a failed knowledge prime, and
+knowledge writes not saved by the end of the run. At most 10 are listed, each
+one line with secrets masked, repeated text once, with a count of those left
+out. A repository without a knowledge file is not a warning, and warnings
+alone send nothing. The saved record holds them as `sprintWarnings` and
+`sprintWarningsOmitted`.
+
 The saved run state says how every run ended, under `extensions["run-end"]`:
 `outcome` (`stalled`, `could-not-start`, `crashed`, `operator-stop`,
 `blocked-on-operator` or `finished`), `exitReason`, `atGoalCarriedOver`,

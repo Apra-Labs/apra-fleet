@@ -150,7 +150,7 @@ import { policyFor, USAGE_LIMIT_BUDGET_DEFAULTS, agentTypeAppliesKbCaptures } fr
 import { createUsageLimitPauseController } from './usage-limit-controller.mjs';
 import { createDecisionWait } from './decision-wait.mjs';
 import { notifyDecision, prepareDecisionNotify, validateDecisionNotify } from './decision-notify.mjs';
-import { classifyRunEnd, createSprintEventSender, reportRunEnd } from './sprint-events.mjs';
+import { classifyRunEnd, createSprintEventSender, createRunWarnings, reportRunEnd } from './sprint-events.mjs';
 // apra-fleet-3swo.6.2: the first two of runSprintCycle's twelve phase()
 // boundaries, sliced into their own modules under ./phases/. Each takes ONE
 // explicit state argument instead of closing over runSprintCycle's locals; the
@@ -1565,6 +1565,8 @@ async function runSprintCycle(context) {
         callTool: (args && typeof args.callTool === 'function') ? args.callTool : undefined,
         log,
         publishState: typeof publishState === 'function' ? publishState : undefined,
+        // main()'s list, which outlives this function when it throws.
+        warnings: context.runWarnings,
     });
     // One-step tier escalations (tier-escalation.mjs), held on the run
     // context like the tier policy so a resume never escalates a bead twice.
@@ -1963,6 +1965,7 @@ async function runSprintCycle(context) {
         // A remote maintainer's kb_import must advertise `ref` (version gate).
         listTools: kbListTools,
         log,
+        addWarning: sprintState.warnings.add,
     });
     await kbPriming.primeAll();
 
@@ -2026,6 +2029,7 @@ async function runSprintCycle(context) {
     });
     const currentFileHashes = context.currentFileHashes ?? createCurrentFileHashes({ command, log });
     const kbWork = context.kbWork ?? createKbWorkClient({
+        addWarning: sprintState.warnings.add,
         memberCall: kbMemberCall,
         maintainers: () => context.kbMaintainers,
         gPull: (maintainerName, options) => gitSync.pullGitBefore(maintainerName, options),
@@ -6064,7 +6068,9 @@ export async function main(context) {
     const phase = typeof rawPhase === 'function'
         ? (title) => { lastPhaseTitle = title; return rawPhase(title); }
         : rawPhase;
-    const runContext = { ...context, phase };
+    // Warnings of this run, for the end-of-run message and the saved state.
+    const runWarnings = createRunWarnings();
+    const runContext = { ...context, phase, runWarnings };
 
     const uninstallFatalGuard = installFatalDiagnosticsGuard({
         log,
@@ -6122,6 +6128,9 @@ export async function main(context) {
     // How the run ended: saved, and one message when it stalled, crashed or
     // could not start. Never throws.
     const concludeRun = async ({ result, err, failed }) => {
+        // Before the warnings are read: held KB writes are one of them
+        // (idempotent; the finally below calls it again).
+        try { runContext.kbWork?.warnPending?.(); } catch { /* reported by the finally */ }
         const survivedError = uninstallFatalGuard.survivedError();
         const signal = typeof context.stopSignal === 'function' ? context.stopSignal() : undefined;
         await reportRunEnd({
@@ -6141,6 +6150,7 @@ export async function main(context) {
                 branch: validatedForLock.branch,
                 issueRoots: validatedForLock.targetIssues,
             },
+            warnings: runWarnings,
             publishState,
             log,
         });

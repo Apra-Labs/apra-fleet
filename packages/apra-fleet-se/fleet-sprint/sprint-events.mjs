@@ -63,6 +63,30 @@ export function lastErrorLine(text) {
     return line.length > LAST_ERROR_MAX ? `${line.slice(0, LAST_ERROR_MAX)} [...]` : line;
 }
 
+/** Most warnings kept for the end-of-run message and state. */
+export const MAX_RUN_WARNINGS = 10;
+
+/**
+ * The run's explicit list of warnings: add() is called where a warning is
+ * logged. Each is one line, masked and capped like the last error line; the
+ * same text is kept once; those past MAX_RUN_WARNINGS are only counted.
+ * @returns {{ add: (text: unknown) => void, list: () => string[], omitted: () => number }}
+ */
+export function createRunWarnings() {
+    const seen = new Set();
+    const kept = [];
+    return {
+        add(text) {
+            const line = lastErrorLine(text);
+            if (!line || seen.has(line)) return;
+            seen.add(line);
+            if (kept.length < MAX_RUN_WARNINGS) kept.push(line);
+        },
+        list: () => [...kept],
+        omitted: () => seen.size - kept.length,
+    };
+}
+
 const errorText = (err) => {
     if (typeof err === 'string') return err;
     return err && typeof err.message === 'string' ? err.message : '';
@@ -104,10 +128,11 @@ export function classifyRunEnd({ result, err, failed = err !== undefined, stoppe
 /**
  * The plain-text message of one event. An unknown field says so.
  * @param {{ event: string, sprintId?: string, branch?: string, issueRoots?: string[],
- *   lastError?: string, logPath?: string, dashboardUrl?: string }} o
+ *   lastError?: string, logPath?: string, dashboardUrl?: string,
+ *   warnings?: string[], warningsOmitted?: number }} o
  * @returns {{ subject: string, body: string }}
  */
-export function formatSprintEventMessage({ event, sprintId, branch, issueRoots, lastError, logPath, dashboardUrl }) {
+export function formatSprintEventMessage({ event, sprintId, branch, issueRoots, lastError, logPath, dashboardUrl, warnings = [], warningsOmitted = 0 }) {
     const known = (v) => (v ? String(v) : 'unknown');
     const subject = `${EVENT_TITLES[event]}: ${known(sprintId)}`;
     const body = [
@@ -118,6 +143,8 @@ export function formatSprintEventMessage({ event, sprintId, branch, issueRoots, 
         `Last error: ${known(lastError)}`,
         `Log: ${logPath ? logPath : 'unknown (a directly started sprint has no log file; see its console output)'}`,
         `Dashboard: ${dashboardUrl ? redactUrlUserinfo(dashboardUrl) : 'unknown'}`,
+        ...(warnings.length > 0 ? ['Warnings:', ...warnings.map((w) => `- ${w}`)] : []),
+        ...(warningsOmitted > 0 ? [`(${warningsOmitted} more warning(s) left out)`] : []),
     ].join('\n');
     return { subject, body };
 }
@@ -181,19 +208,30 @@ export function createSprintEventSender({ config, supervised = false, getFleetAp
  * ABORTED while the run went on; that leftover is emptied here (a typed abort
  * publishes its own record afterwards).
  *
+ * `warnings` (createRunWarnings()) go into the record, under fields of their
+ * own, and into the message; an empty list adds neither.
+ *
  * @param {{ end: ReturnType<typeof classifyRunEnd>, survivedError?: unknown,
  *   sender: ReturnType<typeof createSprintEventSender>, facts?: object,
+ *   warnings?: ReturnType<typeof createRunWarnings>,
  *   publishState?: Function, log?: Function, now?: () => Date }} o
  */
-export async function reportRunEnd({ end, survivedError, sender, facts = {}, publishState, log = () => {}, now = () => new Date() }) {
+export async function reportRunEnd({ end, survivedError, sender, facts = {}, warnings, publishState, log = () => {}, now = () => new Date() }) {
+    const list = warnings ? warnings.list() : [];
+    const omitted = warnings ? warnings.omitted() : 0;
     try {
         if (typeof publishState === 'function') {
             if (survivedError) publishState('terminal', {});
             const { event, ...record } = end;
-            publishState(RUN_END_NAMESPACE, { ...record, lastError: record.lastError || null, endedAt: now().toISOString() });
+            publishState(RUN_END_NAMESPACE, {
+                ...record,
+                lastError: record.lastError || null,
+                endedAt: now().toISOString(),
+                ...(list.length > 0 ? { sprintWarnings: list, sprintWarningsOmitted: omitted } : {}),
+            });
         }
     } catch (err) {
         log(`[run-end] could not save how the run ended (continuing): ${err && err.message ? err.message : err}`);
     }
-    await sender.settle(end.event, { ...facts, lastError: end.lastError });
+    await sender.settle(end.event, { ...facts, lastError: end.lastError, warnings: list, warningsOmitted: omitted });
 }
