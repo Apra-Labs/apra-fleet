@@ -303,10 +303,20 @@ export function createSprintNotices(deps = {}) {
             warnings: end.warnings,
             warningsOmitted: end.warningsOmitted,
         });
+        await finish(entry.sprintId, ok);
+    }
+
+    /** Send under a record of its own, unless that record exists. Never rejects. */
+    async function sendOnce(key, event, send) {
+        if (await take(key, event, 'claimed')) await finish(key, await send());
+    }
+
+    /** Record whether a claimed message went out. Never rejects. */
+    async function finish(key, ok) {
         await change((draft) => {
-            const rec = draft.get(entry.sprintId);
-            if (rec) draft.set(entry.sprintId, { ...rec, state: ok ? 'sent' : 'failed' });
-        }, entry.sprintId).catch((err) => loud(`the record for sprint '${entry.sprintId}' could not be updated: ${why(err)}`));
+            const rec = draft.get(key);
+            if (rec) draft.set(key, { ...rec, state: ok ? 'sent' : 'failed' });
+        }, key).catch((err) => loud(`the record for sprint '${key}' could not be updated: ${why(err)}`));
     }
 
     return {
@@ -367,25 +377,30 @@ export function createSprintNotices(deps = {}) {
 
         /**
          * A requested launch that was refused, or whose process could not be
-         * started. At most once per request, by the caller; no record is kept.
-         * Returns at once and never throws. `request` is the raw body.
+         * started. Returns at once and never throws. `request` is the raw body.
+         * One message per call, without a record; with `orderSprintId` (a cloud
+         * order, which may be asked again with the same sprint id) one per id.
+         * That record has a key of its own: the order may still start later,
+         * and the end of its sprint is then reported as any other.
          */
-        launchFailed({ request, sprintId, error, logPath } = {}) {
+        launchFailed({ request, sprintId, orderSprintId, error, logPath } = {}) {
             try {
                 const body = request && typeof request === 'object' ? request : {};
                 const config = validateDecisionNotify(this.launchConfig(body.decisionNotify));
                 if (!config) return;
                 const issue = body.issue ?? body.target_issue;
                 const issues = typeof issue === 'string' ? lastErrorLine(issue.split(',').map((s) => s.trim()).filter(Boolean).join(', ')) : '';
-                track(deliver(config, RUN_END.COULD_NOT_START, {
-                    sprintId: sprintId ?? 'none yet (the launch was refused)',
+                const facts = {
+                    sprintId: sprintId ?? orderSprintId ?? 'none yet (the launch was refused)',
                     branch: typeof body.branch === 'string' ? lastErrorLine(body.branch) : undefined,
                     issueRoots: issues ? [issues] : [],
                     lastError: why(error),
                     logPath,
                     noLog: 'none (no sprint process was started)',
                     dashboardUrl: deps.serviceUrl,
-                }));
+                };
+                const send = () => deliver(config, RUN_END.COULD_NOT_START, facts);
+                track(orderSprintId ? sendOnce(`${orderSprintId}#launch`, RUN_END.COULD_NOT_START, send) : send());
             } catch (err) {
                 loud(`WARNING: a failed launch could not be reported: ${why(err)}`);
             }

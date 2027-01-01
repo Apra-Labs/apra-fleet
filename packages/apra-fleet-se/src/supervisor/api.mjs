@@ -1369,7 +1369,7 @@ export function createSprintController(deps = {}) {
         try {
             prepared = await prepareLaunch(body, { apply: true, order: opts?.order === true });
         } catch (err) {
-            notices?.launchFailed({ request: body, error: err });
+            notices?.launchFailed({ request: body, orderSprintId: opts?.sprintId, error: err });
             throw err;
         }
         const {
@@ -1442,7 +1442,7 @@ export function createSprintController(deps = {}) {
         try {
             spawned = await spawner.spawnSprint(spawnOpts);
         } catch (err) {
-            notices?.launchFailed({ request: body, sprintId, error: err, logPath: err && err.logPath });
+            notices?.launchFailed({ request: body, sprintId, orderSprintId: opts?.sprintId, error: err, logPath: err && err.logPath });
             if (err instanceof ApiError) throw err;
             // Name the failing step and the underlying cause (code + message,
             // e.g. an ENOENT on the log path) instead of letting the generic

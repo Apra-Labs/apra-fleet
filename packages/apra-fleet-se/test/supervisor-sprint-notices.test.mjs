@@ -230,6 +230,23 @@ test('a launch whose process cannot be started sends one message with the sprint
     assert.ok(!JSON.stringify(rig.sent()).includes(TOKEN_PART));
 });
 
+test('a cloud order that is asked again after a refusal sends one message, and its sprint is still reported when it starts later', async (t) => {
+    const rig = await createNoticesRig(t);
+    const first = await rig.boot();
+    const order = { order: true, sprintId: 'order-1' };
+    for (let i = 0; i < 2; i += 1) await assert.rejects(first.controller.launch({ ...LAUNCH, branch: 'main' }, order));
+    await first.notices.stop();
+    const alive = new Set([7000]);
+    const second = await rig.boot({ alive });
+    await assert.rejects(second.controller.launch({ ...LAUNCH, branch: 'main' }, order));
+    await second.notices.stop();
+    assertBoth(rig.sent(), ['Sprint could not start: order-1\n', 'Branch: main\n']);
+    await second.controller.launch(LAUNCH, order);
+    alive.clear();
+    await second.pass();
+    assert.deepEqual(rig.sent().filter(([c]) => c === 'message').map(([, o]) => o.content.split('\n')[0]), ['Sprint could not start: order-1', 'Sprint crashed: order-1']);
+});
+
 test('a launch stores the mark and the setting, and no answer of the API shows the setting', async (t) => {
     const rig = await createNoticesRig(t);
     const s = await rig.boot({ alive: new Set([7000]) });

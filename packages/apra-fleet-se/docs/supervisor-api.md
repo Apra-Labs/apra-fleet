@@ -578,7 +578,8 @@ sprint:
 Nothing is sent for PASS or any other FAIL, for a sprint an operator stopped
 (also by force-release), for one blocked on an operator, or for
 `POST /api/sprints/check`. The sprint process sends nothing itself: one sender
-per sprint. A refused launch sends one message per request.
+per sprint. A refused launch sends one message per request; a cloud order that
+is asked again after a refusal sends only the first.
 
 **Configuration.** The `decisionNotify` of the request, else
 `FLEET_SPRINT_DECISION_NOTIFY` in the supervisor's environment. Without one
