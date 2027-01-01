@@ -1,9 +1,11 @@
 // =============================================================================
-// ONE-STEP TIER ESCALATION -- a bead the reviewer reopened, or whose doer
-// session ended with the bead still open after a real attempt (a verify
-// failure), is redone ONE tier up: cheap -> standard -> premium; premium stays
-// premium. Only under a tier policy with escalation on (balanced, economy);
-// quality never escalates (tier-policy.mjs reproducesPrePolicyTiers).
+// ONE-STEP TIER ESCALATION -- a bead the reviewer reopened, whose doer session
+// ended with the bead still open after a real attempt (a verify failure), or
+// whose doer ran out of its total time for the first time (a doer timeout), is
+// redone ONE tier up: cheap -> standard -> premium; premium stays premium. A
+// tier no doer serves is passed over (planEscalations servedTiers). Only under
+// a tier policy with escalation on (balanced, economy); quality never
+// escalates (tier-policy.mjs reproducesPrePolicyTiers).
 //
 // ONCE PER BEAD PER SPRINT. An escalation is recorded twice:
 //   - on the bead, as metadata tierEscalatedFrom=<the planner's tier>. The
@@ -15,15 +17,17 @@
 //     its tier policy, so a resume over the same context sees it even before
 //     the bead metadata is read back.
 //
-// WHAT NEVER ESCALATES. Only a reviewer reopen or a verify failure does. A
-// verify failure is a doer streak outcome 'failed' with failureReason
-// 'left-open' and no dispatch error: the doer's session ran and returned, and
-// the engine's own read-back still shows the bead open. Every dispatch error
-// -- a usage-limit stop, an empty response, an inactivity timeout, a
+// WHAT NEVER ESCALATES. Only a reviewer reopen, a verify failure or a doer
+// timeout does. A doer timeout is a dispatch stopped at max_total_time; a
+// second one in a row without progress sets the bead aside instead
+// (phases/develop.mjs). A verify failure is a doer streak outcome 'failed'
+// with failureReason 'left-open' and no dispatch error: the doer's session ran and returned, and
+// the engine's own read-back still shows the bead open. Every other dispatch
+// error -- a usage-limit stop, an empty response, an inactivity timeout, a
 // transport error, a sync failure, a claim held elsewhere, a permission
 // denial -- carries its own failureReason (and an error), and BLOCKED,
-// NEEDS-DECISION and VERIFY-no-change carry theirs, so none of them is a
-// verify failure.
+// NEEDS-DECISION and VERIFY-no-change carry theirs, so none of them
+// escalates.
 //
 // Pure apart from applyEscalations(), whose only I/O is the injected
 // command(); callers run it inside their own gitSync bracket and D-push.

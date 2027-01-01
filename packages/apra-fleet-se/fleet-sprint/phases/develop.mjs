@@ -1625,7 +1625,7 @@ export async function runDevelopPhase({
         const applied = await gitSync.withOpenSyncBracket(() => applyEscalations({
             beads: currentReady.filter((b) => timedOutFirstIds.has(String(b.id)) && !verifyFailedIds.has(String(b.id))),
             policy: tierPolicy, escalations, reason: ESCALATION_REASONS.DOER_TIMEOUT,
-            command, member: backlogMember, log,
+            command, member: backlogMember, log, servedTiers: sprintState.doerServedTiers || null,
         }));
         if (applied.length > 0) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
     }
