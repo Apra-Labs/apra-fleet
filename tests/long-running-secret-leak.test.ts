@@ -209,15 +209,17 @@ describe('monitor_task logTail', () => {
     const member = makeTestAgent({ os: 'windows', shell: 'gitbash' } as any);
     addAgent(member);
     const taskId = `task-piece-${status}`;
-    registerTaskCredentials(taskId, [{ name: 'X', plaintext: MARK }]);
+    // Fixed: a random value can have a plain number or word of 8 at the edge of the piece, which is not masked.
+    const value = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    registerTaskCredentials(taskId, [{ name: 'X', plaintext: value }]);
     mockExecCommand.mockImplementation(async (cmd: string) => {
       const s = decodeLaunch(cmd);
-      if (s.includes('task.log')) return { stdout: `id ${MARK.slice(2, 16)}`, stderr: '', code: 0 };
+      if (s.includes('task.log')) return { stdout: `id ${value.slice(2, 16)}`, stderr: '', code: 0 };
       if (s.includes('status.json')) return { stdout: JSON.stringify({ status, exitCode }), stderr: '', code: 0 };
       return { stdout: 'alive', stderr: '', code: 0 };
     });
     const out = JSON.parse(await monitorTask({ member_id: member.id, task_id: taskId } as any));
-    expect(out.logTail).toBe(masked ? 'id [REDACTED]' : `id ${MARK.slice(2, 16)}`);
+    expect(out.logTail).toBe(masked ? 'id [REDACTED]' : `id ${value.slice(2, 16)}`);
   });
 });
 
