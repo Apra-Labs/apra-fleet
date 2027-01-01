@@ -50,7 +50,8 @@ describe('the stopped mark of a full uninstall', () => {
         contents: `import fs from 'node:fs';
 import { holdUninstallMarker } from ${JSON.stringify(SRC)};
 const [file, mode] = process.argv.slice(2);
-const mark = holdUninstallMarker(file);
+const mark = holdUninstallMarker('/full/path/apra-fleet status', file);
+const say = console.error; console.error = (t) => { fs.writeFileSync(file + '.said', t); say(t); };
 if (mode === 'throw') throw new Error('failed early');
 if (mode === 'keep') await mark.keep();
 if (mode === 'done') { await mark.keep(); process.exit(0); }
@@ -67,7 +68,7 @@ setInterval(() => {}, 1000);`,
   const readBy = (f: string): string | null => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')).by : null);
 
   /** Runs the child and, when it is ready, interrupts it. `during` is the mark at that moment, `by` the one left at the end. */
-  async function run(mode: string, how?: Interruption, before?: object): Promise<{ code: number | null; during: string | null; by: string | null }> {
+  async function run(mode: string, how?: Interruption, before?: object): Promise<{ code: number | null; during: string | null; by: string | null; said: string }> {
     const file = path.join(dir, `mark-${++seq}.json`);
     const ready = `${file}.ready`;
     if (before) fs.writeFileSync(file, JSON.stringify({ stoppedAt: 'x', ...before }));
@@ -82,13 +83,14 @@ setInterval(() => {}, 1000);`,
       }
       code = await ended;
     }
-    return { code, during: readBy(ready), by: readBy(file) };
+    const said = fs.existsSync(`${file}.said`) ? fs.readFileSync(`${file}.said`, 'utf8') : '';
+    return { code, during: readBy(ready), by: readBy(file), said };
   }
 
   const interruptions: [string, number, Interruption][] = win ? [['Ctrl-C', 130, 0], ['Ctrl-Break', 149, 1]] : [['SIGINT', 130, 'SIGINT'], ['SIGTERM', 143, 'SIGTERM']];
 
   it.each(interruptions)('%s before the first removal: taken back', async (_n, code, end) => {
-    expect(await run('wait', end)).toMatchObject({ code, by: null, during: 'apra-fleet uninstall' });
+    expect(await run('wait', end)).toMatchObject({ code, by: null, during: 'apra-fleet uninstall', said: expect.stringContaining('run: /full/path/apra-fleet status') });
   }, 60_000);
 
   it.each(interruptions)('%s after the first removal: stays, and ends the process as usual', async (_n, _code, end) => {

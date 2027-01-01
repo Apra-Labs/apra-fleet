@@ -743,7 +743,7 @@ Options:
     if (knownFlagExact.has(a)) continue;
     if (knownFlagPrefixes.some(p => a.startsWith(p))) continue;
     if (!a.startsWith('-')) continue; // positional value (e.g. provider name after --llm)
-    console.error(`Error: Unknown option "${a}". Run 'apra-fleet uninstall --help' for usage.`);
+    console.error(`Error: Unknown option "${a}". For usage, run: ${fleetCommand(['uninstall', '--help'])}`);
     process.exit(1);
   }
 
@@ -775,7 +775,7 @@ Options:
   // (1) Refuse while the server runs, unless --force.
   const serverRunning = isApraFleetRunning();
   if (serverRunning && !force) {
-    console.error('Error: apra-fleet server is currently running.\n\n  Run with --force to stop it automatically:\n    apra-fleet uninstall --force\n');
+    console.error(`Error: apra-fleet server is currently running.\n\n  Run with --force to stop it automatically:\n    ${fleetCommand(['uninstall', '--force'])}\n`);
     process.exit(1);
     return;
   }
@@ -811,12 +811,12 @@ Options:
   // it. Then the registered supervisors, which use the server, then the server.
   // An end before the first removal takes it back.
   const installed = serverRunning || recordedProviders.length > 0 || fs.existsSync(BIN_DIR) || fs.existsSync(WORKFLOWS_DIR);
-  const mark = isFullUninstall && !dryRun && installed ? holdUninstallMarker() : null;
+  const mark = isFullUninstall && !dryRun && installed ? holdUninstallMarker(fleetCommand(['status'])) : null;
   const stoppedSupervisors = isFullUninstall && !dryRun ? await stopOwnedSupervisors() : [];
   // A refusal below leaves everything installed: take the mark back and say what was stopped.
   const undoStop = (): void => {
     mark?.release();
-    if (serverRunning) console.error('  The apra-fleet server was stopped above; bring it back with: apra-fleet start');
+    if (serverRunning) console.error(`  The apra-fleet server was stopped above; bring it back with: ${fleetCommand(['start'])}`);
     for (const s of stoppedSupervisors) console.error(`  The supervisor for ${s.beadsDir} was stopped above; start it again with: ${registerCommand(s.beadsDir)}`);
   };
 

@@ -12,6 +12,7 @@ import { RETIRED_PM_PERMISSIONS, retiredPmAssetPaths } from '../src/cli/retired-
 import { serverVersion } from '../src/version.js';
 import { posixDefinitionArgv } from '../src/services/service-manager/supervisor-service.js';
 import { supervisorRegistryPath } from '../src/services/service-manager/supervisor-registry.js';
+import { fleetCommand } from '../src/cli/install-guard.js';
 import { STOPPED_MARKER_PATH } from '../src/services/stopped-marker.js';
 import { stopOwnedSupervisors } from '../src/services/supervisor-service-cleanup.js';
 import {
@@ -1207,6 +1208,14 @@ describe('uninstall', () => {
     
     await expect(runUninstall(['--yes'])).rejects.toThrow('exit');
     expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('server is currently running'));
+    expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining(`    ${fleetCommand(['uninstall', '--force'])}\n`));
+  });
+
+  it('an unknown option names a help command that runs without PATH', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(runUninstall(['--nope'])).rejects.toThrow('exit');
+    expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining(`run: ${fleetCommand(['uninstall', '--help'])}`));
   });
 
   describe('confirmation precedes every side effect', () => {
@@ -1571,7 +1580,7 @@ describe('uninstall', () => {
         expect(mcpSvcMgr.stop.mock.invocationCallOrder[0]).toBeLessThan(probeLocked.mock.invocationCallOrder[0]);
         expect(process.exit).toHaveBeenCalledWith(1);
         assertNothingRemoved(remove);
-        expect(errSpy.mock.calls.map(c => c.join(' ')).join('\n')).toContain('apra-fleet start');
+        expect(errSpy.mock.calls.map(c => c.join(' ')).join('\n')).toContain(`bring it back with: ${fleetCommand(['start'])}`);
       });
 
       it('win32: a lock released while the stopped server exits is not a refusal -- the uninstall proceeds', async () => {
