@@ -263,7 +263,7 @@ for (const [name, fail] of [
         await assert.rejects(s.controller.launch(LAUNCH, fail(s, err)), (e) => e === err);
         await s.notices.stop();
         assertBoth(rig.sent(), ['Sprint could not start: PROJ-1-', 'Branch: feat/x', 'Issues: PROJ-1, PROJ-2',
-            'Last error: the sprint process (pid 7000) was started and may still run, but it has no reservation: no space left', `Log: ${rig.dir}`]);
+            'Last error: the sprint process (pid 7000) was started and may still run, but this supervisor has no reservation for it: no space left', `Log: ${rig.dir}`]);
         assert.deepEqual([s.killed, s.ledger.list()], [[], []], 'the process is left alone');
         alive.clear();
         await s.pass();

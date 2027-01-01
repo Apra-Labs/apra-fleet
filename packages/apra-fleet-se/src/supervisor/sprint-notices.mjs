@@ -399,7 +399,7 @@ export function createSprintNotices(deps = {}) {
                     branch: typeof body.branch === 'string' ? lastErrorLine(body.branch) : undefined,
                     issueRoots: issues ? [issues] : [],
                     lastError: startedPid === undefined ? why(error)
-                        : lastErrorLine(`the sprint process (pid ${startedPid}) was started and may still run, but it has no reservation: ${why(error)}`),
+                        : lastErrorLine(`the sprint process (pid ${startedPid}) was started and may still run, but this supervisor has no reservation for it: ${why(error)}`),
                     logPath,
                     noLog: 'none (no sprint process was started)',
                     dashboardUrl: deps.serviceUrl,

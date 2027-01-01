@@ -575,8 +575,8 @@ sprint:
   died within the launch window (60 seconds), its process could not be
   started, the launch request was refused (also by a cloud order's last check
   before the start), or its process was started but could not be reserved. In
-  that last case the message names the pid: the process may still run, holds no
-  member or issue, and is not stopped by the supervisor.
+  that last case the message names the pid: the process may still run, and this
+  supervisor neither lists it, guards its issues nor stops it.
 
 Nothing is sent for PASS or any other FAIL, for a sprint an operator stopped
 (also by force-release), for one blocked on an operator, or for
