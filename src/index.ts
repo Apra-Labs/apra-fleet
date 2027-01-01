@@ -225,6 +225,14 @@ ${m.KB_SERVER_USAGE}`);
     .then(m => m.runWorkflow(process.argv.slice(3)))
     .then(code => { if (code !== 0) process.exit(code); })
     .catch(err => { logError('cli', `Workflow failed: ${err.message}`); process.exit(1); });
+} else if (arg === 'supervisor') {
+  // Foreground launcher for the installed fleet-sprint supervisor, on this binary's
+  // own runtime. Everything after 'supervisor' is passed to it verbatim. Always exits
+  // explicitly so POST /api/shutdown ends the process instead of hanging on handles.
+  import('./cli/supervisor.js')
+    .then(m => m.runSupervisor(process.argv.slice(3)))
+    .then(code => process.exit(code))
+    .catch(err => { logError('cli', `Supervisor failed: ${err.message}`); process.exit(1); });
 } else if (arg === 'gateway') {
   // fleet-gateway (identity-aware front for the supervisor): imports the installed
   // ~/.apra-fleet/gateway/bin/fleet-gateway.mjs and calls its main() with the args after 'gateway'.
