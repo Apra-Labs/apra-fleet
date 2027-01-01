@@ -380,3 +380,179 @@ short `expires_at`, and the existing test sandbox.
 
 A and B are independent of each other; C closes after both.
 
+---
+
+## 2. `secret --live` on a remote member's install
+
+### 2.1 Today
+
+`handleLive` in `src/cli/secret.ts:124-130` exits with
+`FAILED: member-install: ...` when `hasMemberInstallMarker()`
+(`src/cli/install-guard.ts:273`) finds `data/member-install.json`. That marker is
+written by `install --member` and cleared by a full install
+(`memberInstallMarkerPathFor`, `src/services/member-fleet-install.ts:1588-1594`).
+The stated reason is that renewal comes only from the orchestrator.
+
+What a remote member's own fleet install does with secrets today:
+
+- Its fleet server has its own `credentials.json` in its own data dir. The only
+  reader of `{{secret.NAME}}` there is that server itself, mainly its KB provider
+  (`src/services/knowledge/http-provider.ts:648`, which already mints a live
+  secret on use).
+- The orchestrator never reads that store. `execute_command` on the orchestrator
+  resolves `{{secret.NAME}}` from the orchestrator's store before the command is
+  sent.
+- `provision_kb_auth` pushes a copy of an orchestrator secret into the member's
+  store (`buildPushSecretCommand`, `src/services/provision-kb.ts:145`, through a
+  staged owner-only file, as `secret --set NAME --provisioned`). The member refuses
+  the push with `member-secret-exists` when NAME is a record the member's user
+  stored, which includes any live record (`persistentRecordOwner`,
+  `src/services/credential-store.ts:443-447`), unless `overwrite_member_secret`.
+
+### 2.2 Who mints and renews a token minted on a remote member
+
+**The member's own fleet install.** The helper runs on the member, in the member's
+fleet server process (and once in the `secret` CLI process at registration), with
+the same live token cache as the orchestrator: mint on use, refresh below T,
+backoff after failures. The orchestrator never runs it, never reads its record and
+never renews its token.
+
+Why:
+
+- The only consumer of a secret in the member's store is the member's own fleet
+  server. A token the orchestrator minted would have to be pushed across the
+  network to be useful, which is the other, existing model (2.5).
+- The helper's bound secrets are in the member's store, and the helper's login
+  state (an identity provider CLI session, a key file) belongs to the member's OS
+  user. Running the helper from the orchestrator would need those sent to, or held
+  by, the orchestrator: a trust boundary this design does not cross.
+- Minting on the member works while the orchestrator is unreachable.
+- It needs no new code path for renewal: the live token cache and the KB provider
+  already do it. The server reads `credentials.json` on every lookup
+  (`loadCredentialFile`), so a record registered by the CLI is seen by a running
+  member server without a restart.
+
+### 2.3 What replaces the member-install refusal
+
+The `member-install` refusal is removed. On a member install, `secret --live`
+registers exactly as on the orchestrator (same forms, same checks, same test run)
+and, after `OK: expires <time>`, prints one extra line:
+
+```
+NOTE: member install: this live secret is minted and renewed by this machine's fleet server and serves only this machine (its KB). The orchestrator never reads or renews it; names in execute_command are resolved from the orchestrator's own store.
+```
+
+No member-install-specific error remains. Every other registration failure (bad
+bindings, script checks, a failed test run) stays as it is.
+
+### 2.4 Record, cache and bound secrets on the member
+
+- **Record**: the member's `<data dir>/credentials.json` (version `2.0` while it
+  holds a live record, as on the orchestrator).
+- **Cache**: the member fleet server's memory; a restart empties it and the next
+  use mints. The member's own `fleet_status` shows its live secrets; the
+  orchestrator's `fleet_status` does not (it reports its own process only).
+- **Bound secrets**: persistent static records in the member's own store, under
+  the same rules as on the orchestrator. They get there by a person on the member
+  running `apra-fleet secret --set R`, or by a `provision_kb_auth` push. A pushed
+  secret may be bound; a later push of it is a value update (rotation), which
+  bindings allow.
+- **Registering from the orchestrator through `execute_command` does not work**
+  and the docs must say so: the orchestrator resolves every `{{secret.R}}` in the
+  command text from its own store, so the member would receive the orchestrator's
+  value inside the script (or the call fails with `E-SECRET-NOT-FOUND`). Register
+  in a terminal on the member (local, or an SSH session the operator opens). An
+  orchestrator tool that registers a member helper remotely is out of scope here.
+
+### 2.5 Interaction with provision_kb_auth and fleet-sprint
+
+Two models exist side by side and never mix:
+
+1. **Orchestrator-minted, pushed**: an orchestrator secret (static or live) is
+   pushed to the member by `provision_kb_auth`, and fleet-sprint's KB timer pushes
+   a fresh copy during a sprint. Unchanged.
+2. **Member-minted**: a live secret registered on the member. Only the member
+   renews it.
+
+Where they meet:
+
+- A push to a NAME that is a member live secret is refused with
+  `member-secret-exists` (already so: a live record is user-owned). fleet-sprint
+  then skips that member for the run with its existing log line naming the remedy.
+  Nothing new is needed.
+- With `overwrite_member_secret: true` the push replaces the member's live record
+  with a static one, exactly like `secret --set` over a live name. The docs must
+  say that this throws away the member's helper.
+- A member whose KB config names its own live secret is, for fleet-sprint, a member
+  with its own token source: it is never rewired (`keep_member_kb=true`).
+
+### 2.6 Offline and update
+
+- Orchestrator unreachable: no effect on minting; the helper needs only what it
+  calls (its identity provider).
+- Member server restart: cache empties, next use mints.
+- `apra-fleet update` on the member and an orchestrator-driven member update keep
+  `credentials.json` and the marker. The implementation must test that no member
+  update path rewrites or drops `credentials.json`.
+- A helper script file is stored by absolute path; an update that moves the fleet
+  install does not move the user's script. The data folder stays the helper's
+  working folder.
+- Installing a release without live secrets (0.4.6 and earlier) on the member
+  cannot read a `2.0` file; the existing downgrade steps in secret-variables.md
+  apply on the member too. The orchestrator installs its own version on members,
+  which reads it.
+- `remove_member`: the implementation must check what it does to the member's data
+  dir and document whether the member's live records (and their script files,
+  which are the user's) remain.
+
+### 2.7 Windows and POSIX members
+
+- The helper runs on the member under the member's own OS through the existing
+  runner: `.ps1` with `powershell.exe -File` on Windows or `pwsh` elsewhere, `.sh`
+  with Git for Windows' bash on Windows (never the WSL launcher), `.bat`/`.cmd`
+  with `cmd.exe /d /v:off /s /c`, the POSIX execute bit and `script-unsafe` checks
+  on Linux and macOS, `icacls` best-effort warnings on Windows. Nothing is
+  member-specific in the runner.
+- The `--inline` rules per OS apply unchanged on the member, including the Windows
+  rules (`inline-quotes`, Windows PowerShell 5.1's ASCII-only stdin for
+  `--inline -`).
+- This design adds no orchestrator-built member command. The one orchestrator
+  command that writes to a member's store stays `buildPushSecretCommand`, which
+  takes the value from a staged file and uses no shell-variable expansion. Any
+  later orchestrator command that reads member live secret state must build paths
+  in JavaScript (`probeCommandFor`, `joinMemberPath`) and wrap PowerShell
+  explicitly, never relying on `$VAR`, `~/` or backticks in the member's shell.
+
+### 2.8 Tests the implementation must add
+
+1. With the member-install marker present in a temp data dir, `secret --live`
+   registers, prints the NOTE line, and the record is in that data dir's
+   `credentials.json` (the `member-install` failure no longer occurs).
+2. Without the marker the NOTE line is not printed (orchestrator output unchanged).
+3. A member server process reading a KB config that names the member's live secret
+   mints through the member's own cache (fake helper, counted runs), with no
+   restart after registration.
+4. `provision_kb_auth` push to a NAME that is a member live secret: refused with
+   `member-secret-exists`; with `overwrite_member_secret` it replaces it with a
+   static record.
+5. A provisioned (pushed) static secret can be bound by a member helper, and a
+   later push of it updates the value without breaking the binding.
+6. No member update path rewrites or drops `credentials.json` (member update test
+   with a live record present).
+7. Registration tests on Windows (PowerShell inline and `.ps1`, `.bat`) and POSIX
+   (`.sh` with and without the execute bit) run in the existing cross-platform
+   lanes with the marker present.
+8. docs/secret-variables.md: LIMITS item 2 is removed and replaced by the member
+   model (2.2-2.5), including the execute_command registration trap (2.4).
+
+### 2.9 Implementation plan (section 2)
+
+- **Impl**: remove the refusal in `handleLive`, add the NOTE line on a member
+  install, update docs/secret-variables.md (LIMITS item 2, the member model, the
+  registration trap, `overwrite_member_secret` replacing a helper) and the KB
+  guide where it describes member KB tokens.
+- **Test**: the tests in 2.8, including the cross-platform registration runs and
+  the update-path check.
+
+No owner-level choice is left open by this section: who renews follows from where
+the only consumer and the bound secrets are (2.2).
