@@ -2440,6 +2440,9 @@ export async function runDevelopLoopScenario(tag, {
     // Optional `args.decision_notify` (decision-notify.mjs): where the operator
     // is told about a pending decision.
     decisionNotify,
+    // Optional `args.sprintEvents`: the event sender bin/cli.mjs builds (a
+    // supervised one for a sprint the supervisor started).
+    sprintEvents,
     // Optional `args.tier_policy` / `args.tier_overrides` passthroughs
     // (tier-policy.mjs). Omitted: the run's default policy (balanced).
     tierPolicy, tierOverrides,
@@ -2644,6 +2647,7 @@ export async function runDevelopLoopScenario(tag, {
                 ...(kb !== undefined ? { kb } : {}),
                 ...(skipRegression !== undefined ? { skip_regression: skipRegression } : {}),
                 ...(decisionNotify !== undefined ? { decision_notify: decisionNotify } : {}),
+                ...(sprintEvents !== undefined ? { sprintEvents } : {}),
                 ...(tierPolicy !== undefined ? { tier_policy: tierPolicy } : {}),
                 ...(tierOverrides !== undefined ? { tier_overrides: tierOverrides } : {}),
             };

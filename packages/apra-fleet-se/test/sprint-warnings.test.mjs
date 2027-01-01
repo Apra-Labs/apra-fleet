@@ -1,22 +1,17 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import {
     createRunWarnings, createSprintEventSender, classifyRunEnd, reportRunEnd, MAX_RUN_WARNINGS, RUN_END_NAMESPACE,
 } from '../fleet-sprint/sprint-events.mjs';
 import { createKbPrimingClient, createKbWorkClient } from '../fleet-sprint/kb.mjs';
-import { createSprintState } from '../fleet-sprint/sprint-state.mjs';
 import { fakeMaintainerSelector } from './helpers/kb-maintainer-fakes.mjs';
+import { primeWithRealImport, removeImportRepos } from './helpers/prime-with-real-import.mjs';
 
 // Sprint warnings that are otherwise only a log line are collected on the run
 // state and named in the stalled / crashed message and the saved record.
 
 const TOKEN = 'gh' + 'p_' + 'Qz7Lm2Xv'.repeat(5).slice(0, 36);
-const roots = [];
-after(() => { for (const dir of roots) fs.rmSync(dir, { recursive: true, force: true }); });
+after(removeImportRepos);
 
 async function endRun(warnings, input = { failed: true, err: new Error('boom') }) {
     const sent = [];
@@ -62,31 +57,6 @@ test('no warnings: no section in the message and no list in the state; warnings 
     assert.deepEqual(passed.sent, []);
     assert.deepEqual(passed.record.sprintWarnings, ['something']);
 });
-
-// The REAL kb_import tool (the root build in dist/) behind the priming client,
-// reporting an error the way a member call does: as a thrown error.
-async function primeWithRealImport(bibleText) {
-    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'apra-sprint-warnings-'));
-    roots.push(repo);
-    execFileSync('git', ['init', '-q'], { cwd: repo });
-    execFileSync('git', ['remote', 'add', 'origin', 'https://example.com/org/repo.git'], { cwd: repo });
-    if (bibleText !== null) {
-        fs.mkdirSync(path.join(repo, '.fleet'));
-        fs.writeFileSync(path.join(repo, '.fleet', 'kb-canonical.json'), bibleText);
-    }
-    const { kbImport } = await import('../../../dist/tools/kb-import.js');
-    const logs = [];
-    const state = createSprintState();
-    const priming = createKbPrimingClient({
-        callTool: async () => ({ content: [{ type: 'text', text: JSON.stringify({ id: 'm-1', name: 'm1', folder: repo }) }] }),
-        memberCall: async (member, tool, args) => (tool === 'kb_import' ? kbImport(args, { folder: repo }) : { top_entries: [] }),
-        members: ['m1'],
-        log: (m) => logs.push(m),
-        addWarning: state.warnings.add,
-    });
-    await priming.primeAll();
-    return { logs, warnings: state.warnings };
-}
 
 test('a damaged knowledge file is reported by kb_import as an error and named in the crash message', async () => {
     const { warnings } = await primeWithRealImport('{ not json');

@@ -53,9 +53,10 @@ function healthy(command) {
  * `credentials` is every member's record, by default an expired App token.
  * With `goOn` the run itself continues, with members that have their tools and
  * beads in order, and it is waited for until it ends. `server` (tool, args)
- * answers a call in place of all this; undefined leaves it.
+ * answers a call in place of all this; undefined leaves it. `extraArgs` and
+ * `extraEnv` are added to the command line and the environment.
  */
-export async function launchSprint(name, { expired = [], refusal = REFUSED, credentials = [credential()], origin = GITHUB, provider = 'github', type = 'remote', provision = () => ({ ok: true }), members = ['alice', 'bob'], roleMap, goOn = false, whileHeld, server } = {}) {
+export async function launchSprint(name, { expired = [], refusal = REFUSED, credentials = [credential()], origin = GITHUB, provider = 'github', type = 'remote', provision = () => ({ ok: true }), members = ['alice', 'bob'], roleMap, goOn = false, whileHeld, server, extraArgs = [], extraEnv = {} } = {}) {
     root ??= await fsp.mkdtemp(path.join(os.tmpdir(), 'launch-sign-in-'));
     const dir = path.join(root, name);
     const dataDir = path.join(dir, 'data');
@@ -95,9 +96,9 @@ export async function launchSprint(name, { expired = [], refusal = REFUSED, cred
         },
     });
     cleanups.push(() => fleet.close());
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, APRA_FLEET_DATA_DIR: dataDir, APRA_FLEET_SPRINT_LOCK_DIR: await fsp.mkdtemp(path.join(dir, 'locks-')), FLEET_SPRINT_FAILURE_GRACE_MS: '0' };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, APPDATA: dir, LOCALAPPDATA: dir, APRA_FLEET_DATA_DIR: dataDir, APRA_FLEET_SPRINT_LOCK_DIR: await fsp.mkdtemp(path.join(dir, 'locks-')), FLEET_SPRINT_FAILURE_GRACE_MS: '0', ...extraEnv };
     for (const k of ['NODE_TEST_CONTEXT', 'APRA_FLEET_TRANSPORT', 'APRA_FLEET_SERVER_CMD', 'APRA_FLEET_SERVER_BIN']) delete env[k];
-    const child = spawn(process.execPath, [CLI, '--issue', 'PROJ-1', '--members', members.join(','), ...(roleMap ? ['--role-map', JSON.stringify(roleMap)] : []), '--branch', 'feat/x', '--base', 'main', '--viewer-port', String(viewerPort)],
+    const child = spawn(process.execPath, [CLI, '--issue', 'PROJ-1', '--members', members.join(','), ...(roleMap ? ['--role-map', JSON.stringify(roleMap)] : []), '--branch', 'feat/x', '--base', 'main', '--viewer-port', String(viewerPort), ...extraArgs],
         { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let output = '';
     child.stdout.on('data', (d) => { output += d; });
@@ -107,7 +108,7 @@ export async function launchSprint(name, { expired = [], refusal = REFUSED, cred
     const end = await Promise.race([begun, exited]);
     if (whileHeld && end === 'begun') await whileHeld({ fleet, viewerPort, release, refused, output: () => output });
     const fetches = (member) => fleet.calls('execute_command').filter((c) => c.args.member_name === member && c.args.command.startsWith('git fetch ')).length;
-    return { end, output, fetches, provisions: fleet.calls('provision_vcs_auth').map((c) => c.args), log: fleet.log.filter((e) => e.type === 'call').map((e) => `${e.tool} ${e.args.member_name ?? ''} ${e.args.command ?? ''}`.slice(0, 200)) };
+    return { end, exitCode: child.exitCode, output, fetches, provisions: fleet.calls('provision_vcs_auth').map((c) => c.args), log: fleet.log.filter((e) => e.type === 'call').map((e) => `${e.tool} ${e.args.member_name ?? ''} ${e.args.command ?? ''}`.slice(0, 200)) };
 }
 
 /** Pause the run, let `expired` (names, or a function that does it) lapse meanwhile, resume, and wait for `done`. */

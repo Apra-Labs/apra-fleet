@@ -83,24 +83,25 @@ export async function createNoticesRig(t, fleetOpts = {}) {
         },
         /**
          * One supervisor process over the data directory. `alive` holds the
-         * pids that still run. `pass()` is a watchdog pass with all its sends.
+         * pids that still run; `wrap` replaces the notices object the others
+         * get. `pass()` is a watchdog pass with all its sends.
          */
-        async boot({ alive = new Set(), noticesEnv = {}, fs, notices: override, hooks = {}, now = () => RESERVED_AT, spawn, createFleetApi, renameRetry } = {}) {
+        async boot({ alive = new Set(), noticesEnv = {}, fs, wrap = (n) => n, hooks = {}, now = () => RESERVED_AT, spawn, createFleetApi, renameRetry } = {}) {
             const ledger = createLedger({ filePath: path.join(dir, LEDGER_FILENAME), now });
             await ledger.start();
             const history = createHistory({ filePath: path.join(dir, HISTORY_FILENAME), now });
-            const notices = override ?? createSprintNotices({
+            const notices = wrap(createSprintNotices({
                 dataDir: dir, serviceUrl: SERVICE_URL, env: noticesEnv, logger, now, fs, renameRetry,
                 stopWaitMs: 20_000,
                 isHeld: (id) => ledger.get(id) !== undefined,
                 createFleetApi: createFleetApi ?? (() => createFleetNotifyApi({ resolveConnection: async () => ({ mode: 'http', url: fleet.url }) })),
-            });
+            }));
             await notices.start();
             const watchdog = createWatchdog({
                 ledger, history, env, logger, resolvePort: () => undefined,
                 isChildAlive: (pid) => alive.has(pid), probeHttp: async () => true, probePauseState: async () => null,
                 recordTerminalError: () => {}, setIntervalFn: () => 1, clearIntervalFn: () => {},
-                notices: hooks.watchdog === false ? undefined : notices,
+                notices,
             });
             const killed = [];
             const reconciler = createReconciler({
@@ -123,12 +124,11 @@ export async function createNoticesRig(t, fleetOpts = {}) {
             const supervisor = {
                 ledger, history, notices, watchdog, reconciler, controller, alive, killed,
                 pass: async () => { await watchdog.classifyAll(); await notices.stop(); },
-                /** The start-up order of bin/serve.mjs: a watchdog pass, then reconcile(). */
+                /** The start-up order of bin/serve.mjs: a watchdog pass, then reconcile(). Waits for no message. */
                 startUp: async () => {
                     await watchdog.start();
                     await history.start();
                     await reconciler.reconcile();
-                    await notices.stop();
                 },
             };
             booted.push(supervisor);
