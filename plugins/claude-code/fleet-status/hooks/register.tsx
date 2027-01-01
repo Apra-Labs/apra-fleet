@@ -68,6 +68,8 @@ const secretForm = atom({ plugin: 'fleet-status', key: 'secretForm' } as const, 
 export const DEFAULT_LAYOUT: PaneLayout = { membersOpen: true, secretsOpen: false, moreMembers: false, moreSecrets: false, moreOptions: false }
 const LAYOUT_KEY = 'layout'
 const layout = atom({ plugin: 'fleet-status', key: 'layout' } as const, DEFAULT_LAYOUT)
+// The status line entry is pinned: the footer button then only opens the pane.
+const textPinned = atom({ plugin: 'fleet-status', key: 'textPinned' } as const, false)
 const memberAction = atom({ plugin: 'fleet-status', key: 'memberAction' } as const, {} as MemberAction)
 
 const GLYPH: Record<FleetMemberStatus, string> = {
@@ -609,15 +611,27 @@ async function setLayout($: EngineInterface, patch: Partial<PaneLayout>): Promis
 let buttonDrawn = false
 
 /**
- * Pin the status line entry, or clear it where the footer button says the same:
- * only when every attached surface is the desktop app and it draws the button.
+ * Show the fleet's state once: on the footer button, or as the status line
+ * entry where something other than the desktop app is attached. No surface at
+ * all (the app's window on another session) is no reason to pin the entry: it
+ * would stand beside the button when the app comes back.
  */
 async function showStatus($: EngineInterface): Promise<void> {
   const v = await read($, view)
   if (!v.fetchedAt) return
-  const surfaces = buttonDrawn ? await $.session.surfaces() : []
-  const onButton = surfaces.length > 0 && surfaces.every(s => s === 'desktop')
-  $.ui.status(onButton ? undefined : withSecrets(statusLine(v), await read($, secrets)))
+  const pinned = !buttonDrawn || (await attachedSurfaces($)).some(s => s !== 'desktop')
+  if (!pinned) $.ui.status(undefined)
+  await update($, textPinned, () => pinned)
+  if (pinned) $.ui.status(withSecrets(statusLine(v), await read($, secrets)))
+}
+
+/** The attached surfaces, none on a Claude Code too old to say. */
+async function attachedSurfaces($: EngineInterface): Promise<readonly string[]> {
+  try {
+    return await $.session.surfaces()
+  } catch {
+    return []
+  }
 }
 
 let inFlight: Promise<void> | undefined
@@ -682,11 +696,12 @@ export const register: Register = on => {
       buttonDrawn = true
       void showStatus($).catch(() => undefined)
     }
+    const text = (await read($, textPinned)) ? 'open fleet' : `fleet ${label}`
     const { Box, Button } = $.ui.resolve(e)
     return (
       <Box flexDirection="row" gap={2}>
         {await next(e)}
-        <Button key="open-fleet" label={`fleet ${label}`} plain dimColor onPress={async () => {
+        <Button key="open-fleet" label={text} plain dimColor onPress={async () => {
           // Open on what is known, then freshen it: a slow server must not delay the press.
           await openPane($)
           void refresh($)
