@@ -113,9 +113,33 @@ describe('a supervisor started from a program that is not node', () => {
     expect(r.status).toBe(78);
     expect(r.log).toContain('E-SUPERVISOR-AUTOSTART');
     expect(r.log).toContain(gone);
-    expect(r.log).toContain('apra-fleet install --supervisor-autostart --beads-dir');
+    expect(r.log).toContain('install --supervisor-autostart --beads-dir');
     expect(r.log).toContain(project);
     expect(r.log).toContain('8790');
     expect(fs.existsSync(path.join(out, 'serve.json'))).toBe(false);
   });
+
+  it('the command it logs runs as printed in the shells of this OS, with apra-fleet not on PATH', () => {
+    const bin = path.join(dir, "it's (my) bin & co");
+    fs.mkdirSync(bin, { recursive: true });
+    const args = path.join(dir, 'args.js');
+    fs.writeFileSync(args, "require('fs').writeFileSync(process.env.ARGS_OUT, JSON.stringify(process.argv.slice(2)));\n");
+    const exe = path.join(bin, WIN ? 'apra-fleet.cmd' : 'apra-fleet');
+    fs.writeFileSync(exe, WIN ? `@"${REAL_NODE}" "${args}" %*\r\n` : `#!/bin/sh\nexec "${REAL_NODE}" "${args}" "$@"\n`, { mode: 0o755 });
+    process.execPath = exe;
+    const { log } = runDefinition({ ...tools, bdPath: path.join(dir, 'gone') });
+    const printed = log.trim().split('then run: ')[1];
+    const forms = WIN ? printed.split('   or   ') : [printed];
+    expect(forms).toHaveLength(WIN ? 2 : 1);
+    for (const form of forms) {
+      const ARGS_OUT = path.join(out, 'args.json');
+      fs.rmSync(ARGS_OUT, { force: true });
+      const opts = { env: { ...process.env, ARGS_OUT }, encoding: 'utf8' as const, timeout: 25_000 };
+      const r = !WIN ? spawnSync('/bin/sh', ['-c', form], opts)
+        : form.startsWith('PowerShell:') ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(form.replace('PowerShell: ', ''), 'utf16le').toString('base64')], opts)
+          : spawnSync(NOT_NODE, ['/d', '/s', '/c', `"${form.replace(/^cmd:\s+/, '')}"`], { ...opts, windowsVerbatimArguments: true });
+      expect(fs.existsSync(ARGS_OUT), `${form}\n${r.stderr}`).toBe(true);
+      expect(JSON.parse(fs.readFileSync(ARGS_OUT, 'utf8'))).toEqual(['install', '--supervisor-autostart', '--beads-dir', project, '--supervisor-port', '8790']);
+    }
+  }, 60_000);
 });

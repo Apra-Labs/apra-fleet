@@ -278,7 +278,7 @@ describe('installSupervisorAutostart', () => {
     expect(m.deps.startDirect).toHaveBeenCalledWith(expect.objectContaining({ argv: ['/n', '/s'], servicePath: '/b' }));
     expect(r.ok).toBe(true);
     expect(r.notes.join('\n')).toMatch(/next login/);
-    expect(r.notes.join('\n')).toMatch(/apra-fleet install --supervisor-autostart --beads-dir/);
+    expect(r.notes.join('\n')).toMatch(/ install --supervisor-autostart --beads-dir/);
   });
 
   it('awaits-login: non-zero when the immediate start fails', async () => {
@@ -292,6 +292,71 @@ describe('installSupervisorAutostart', () => {
   it('waits at least as long as the supervisor waits for the fleet server', () => {
     expect(supervisorStartWaitMs({})).toBe(75_000);
     expect(supervisorStartWaitMs({ APRA_FLEET_AUTOSTART_TIMEOUT_MS: '90000' })).toBe(120_000);
+  });
+});
+
+describe('a port change while sprints run', () => {
+  const sprint = { pid: 41, id: 'one-1-abc' };
+  /** The project is registered on 8787 (pid 77 answers there); the flags ask for 8790. */
+  const registered = (over: Record<string, unknown> = {}) => {
+    registry.records = [rec(PROJECT, 8787, 'abc123def456')];
+    const m = machine(over);
+    const after = m.deps.health;
+    if (!over.health) m.deps.health = (async (p: number) => (p === 8787 ? { pid: 77 } : after())) as any;
+    m.deps.servicePid = async () => 77;
+    return m;
+  };
+
+  it('is refused before anything is registered, naming the sprints and how to stop them', async () => {
+    const liveSprints = vi.fn(async () => [sprint]);
+    const m = registered({ liveSprints });
+    const r = await installSupervisorAutostart(flags, m.deps);
+    expect(r.ok).toBe(false);
+    expect(m.register).not.toHaveBeenCalled();
+    expect(liveSprints).toHaveBeenCalledWith(8787);
+    expect(r.errors.join('\n')).toMatch(/not changed from 8787 to 8790[\s\S]*one-1-abc \(pid 41\)[\s\S]*:8787\/api\/sprints\/one-1-abc\/stop[\s\S]*leave out --supervisor-port/);
+    expect(r.line).toMatch(/NOT changed .*still registered on port 8787/);
+  });
+
+  it('is refused when it cannot be told whether sprints run', async () => {
+    const m = registered({ liveSprints: async () => { throw new Error('the command line of process 41 (x) cannot be read'); } });
+    const r = await installSupervisorAutostart(flags, m.deps);
+    expect(m.register).not.toHaveBeenCalled();
+    expect(r.errors.join('\n')).toMatch(/cannot be told.*process 41/);
+  });
+
+  it('is refused also when the supervisor is down, and when only its definition says the old port', async () => {
+    const m = registered({ liveSprints: async () => [sprint], health: async () => null, definedPort: async () => 8787 });
+    expect((await installSupervisorAutostart(flags, m.deps)).errors.join('\n')).toMatch(/The supervisor is not running\. To stop them, start it first: .*--beads-dir/);
+    registry.records = [];
+    expect((await installSupervisorAutostart(flags, m.deps)).ok).toBe(false);
+    expect(m.register).not.toHaveBeenCalled();
+  });
+
+  it('goes ahead without live sprints, and when another supervisor has the old port', async () => {
+    const free = registered({ liveSprints: async () => [] });
+    expect(await installSupervisorAutostart(flags, free.deps)).toMatchObject({ ok: true, moved: true });
+    const taken: ReturnType<typeof registered> = registered({ liveSprints: async () => [sprint], health: async (p: number) => (p === 8787 ? { pid: 5 } : taken.register.mock.calls.length > 0 ? { pid: 77 } : null) });
+    expect((await installSupervisorAutostart(flags, taken.deps)).ok).toBe(true);
+  });
+
+  it('a change that keeps the port goes on with live sprints; a lost record does not move the supervisor to the default port', async () => {
+    const m = registered({ liveSprints: async () => [sprint], definedPort: async () => 8790 });
+    registry.records = [rec(PROJECT, 8790, 'abc123def456')];
+    expect((await installSupervisorAutostart(flags, m.deps)).ok).toBe(true);
+    const lost = machine({ liveSprints: async () => [sprint], definedPort: async () => 8790 });
+    registry.records = [];
+    await installSupervisorAutostart({ enabled: true, beadsDir: PROJECT }, lost.deps);
+    expect(lost.register).toHaveBeenLastCalledWith(PROJECT, { port: 8790 });
+  });
+
+  it('a full install with another port is refused before it writes anything', async () => {
+    svc.query.mockResolvedValue({ record: rec(PROJECT, 8787, 'abc123def456') });
+    await expect(runInstall(['--transport', 'http', '--skill', 'none', '--ignore-running-sprints', '--supervisor-autostart', '--beads-dir', PROJECT, '--supervisor-port', '8790'])).rejects.toThrow('exit 1');
+    expect(errs.join('\n')).toMatch(/not changed from 8787 to 8790: it cannot be told/);
+    expect(vi.mocked(fs.writeFileSync)).not.toHaveBeenCalled();
+    expect(vi.mocked(fs.copyFileSync)).not.toHaveBeenCalled();
+    expect(svc.register).not.toHaveBeenCalled();
   });
 });
 
@@ -350,13 +415,13 @@ describe('registered supervisors after an install', () => {
     expect(m.register.mock.calls).toEqual([['/p/one', { port: 8790 }]]);
     expect(r.lines.join('\n')).toMatch(/\/p\/one .*registered and running/);
     expect(r.warnings).toHaveLength(1);
-    expect(r.warnings[0]).toMatch(/\/p\/two was left running.*previous version[\s\S]*8791\/api\/shutdown[\s\S]*--beads-dir "\/p\/two"/);
+    expect(r.warnings[0]).toMatch(/\/p\/two was left running.*previous version[\s\S]*8791\/api\/shutdown[\s\S]*--beads-dir \/p\/two/);
   });
 
   it('one that cannot start is a warning with its cause', async () => {
     registry.records = [rec('/p/one', 8790, 'aaaaaaaaaaaa')];
     const r = await restartRegisteredSupervisors(undefined, machine({ register: async () => { throw new Error('Node.js was not found on PATH'); } }).deps);
-    expect(r.warnings.join('\n')).toMatch(/Node\.js was not found on PATH[\s\S]*apra-fleet uninstall --supervisor-autostart/);
+    expect(r.warnings.join('\n')).toMatch(/Node\.js was not found on PATH[\s\S]* uninstall --supervisor-autostart/);
   });
 
   it('a full install starts them again', async () => {
@@ -428,7 +493,7 @@ describe('status', () => {
     });
     const text = lines.join('\n');
     expect(text).toMatch(/\/p\/one\s+instance aaaaaaaaaaaa\s+port 8790\s+health: ok/);
-    expect(text).toMatch(/\/p\/two\s+instance bbbbbbbbbbbb\s+port 8791\s+health: not answering\n\s+\/gone\/node and \/gone\/bd are missing.*apra-fleet install --supervisor-autostart --beads-dir "\/p\/two"/);
+    expect(text).toMatch(/\/p\/two\s+instance bbbbbbbbbbbb\s+port 8791\s+health: not answering\n\s+\/gone\/node and \/gone\/bd are missing.* install --supervisor-autostart --beads-dir \/p\/two/);
     expect(text).toMatch(/\/p\/three .*health: another process answers/);
   });
 

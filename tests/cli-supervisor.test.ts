@@ -12,13 +12,13 @@ describe('supervisor launcher', () => {
     expect(defaultDeps()).toMatchObject({ serveScript: path.join(WORKFLOWS_DIR, 'fleet-sprint', 'bin', 'serve.mjs'), schemasDir: SCHEMAS_DIR });
   });
 
-  it('not installed: exits non-zero naming the path and apra-fleet install', async () => {
+  it('not installed: exits non-zero naming the path and the install command', async () => {
     const serveScript = path.resolve('/nowhere/serve.mjs');
     const errors: string[] = [];
     expect(await runSupervisor(['--port', '9999'], { serveScript, error: m => errors.push(m) })).toBe(1);
     expect(errors).toEqual([missingInstallMessage(serveScript)]);
     expect(errors[0]).toContain(serveScript);
-    expect(errors[0]).toContain('apra-fleet install');
+    expect(errors[0]).toMatch(/with: .+ install\n.*retry: .+ supervisor$/);
   });
 
   it('stays in the foreground unless the args say otherwise; the args themselves are not changed', () => {

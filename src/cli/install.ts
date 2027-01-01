@@ -41,7 +41,7 @@ import {
   CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_FULL_INSTALL_CODE, readMemberInstallMarker, memberHostRefusalText,
 } from './install-guard.js';
 import { FLEET_SE_MIN_NODE, nodeVersionSatisfies } from '../services/service-manager/supervisor-toolchain.js';
-import { parseSupervisorAutostartFlags, installSupervisorAutostart, isRegistrationOnly, runRegistrationOnly, restartRegisteredSupervisors, SUPERVISOR_AUTOSTART_FLAG, SUPERVISOR_PORT_FLAG, BEADS_DIR_FLAG } from './supervisor-autostart.js';
+import { parseSupervisorAutostartFlags, installSupervisorAutostart, supervisorPortChangeRefusal, isRegistrationOnly, runRegistrationOnly, restartRegisteredSupervisors, SUPERVISOR_AUTOSTART_FLAG, SUPERVISOR_PORT_FLAG, BEADS_DIR_FLAG } from './supervisor-autostart.js';
 import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, realFleetSeProbes, installFleetSeTarget, IGNORE_RUNNING_SPRINTS_FLAG, type FleetSeProbes } from './fleet-se-guard.js';
 import { clearKbRulesNotes, saveKbRulesNote, type KbRulesNote } from '../services/knowledge/kb-rules-notice.js';
 import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, SERVICE_NOTICE_PATH } from '../services/service-notice.js';
@@ -1900,7 +1900,8 @@ Options:
   --supervisor-autostart  Register (and start now) a per-project fleet-sprint supervisor with the OS
                           service manager (launchd, systemd --user or Task Scheduler). Opt-in: a plain
                           install registers nothing. Needs --beads-dir <dir>, a project folder that
-                          holds .beads; --supervisor-port <n> picks its port (default 8787). Remove it
+                          holds .beads; --supervisor-port <n> picks its port (default 8787;
+                          a change is refused while its sprints run). Remove it
                           with: apra-fleet uninstall --supervisor-autostart --beads-dir <dir>
   --convert-member-host   Without --member: install a full install over a fleet member host (one
                           whose data dir holds member-install.json), removing the member install.
@@ -2146,6 +2147,13 @@ Options:
       process.exit(1);
       return;
     }
+  }
+  // Checked again at the registration, but here nothing is written yet.
+  const portRefusal = supervisorAutostart.enabled ? await supervisorPortChangeRefusal(supervisorAutostart) : null;
+  if (portRefusal) {
+    console.error(portRefusal.error);
+    process.exit(1);
+    return;
   }
   // Past the guard: a refusal persisted by an earlier (detached) install is
   // obsolete and must not be shown after this install succeeds. All OSes --

@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { SCHEMAS_DIR } from './config.js';
+import { fleetCommand } from './install-guard.js';
 import { SUPERVISOR_SERVE_SCRIPT } from '../services/service-manager/supervisor-identity.js';
 import { resolveSupervisorNode } from '../services/service-manager/supervisor-toolchain.js';
 
@@ -33,8 +34,8 @@ export function defaultDeps(): SupervisorDeps {
 export function missingInstallMessage(serveScript: string): string {
   return (
     `Error: the installed fleet-sprint supervisor was not found at ${serveScript}.\n` +
-    `       Run 'apra-fleet install' to install the built-in workflows, then retry ` +
-    `'apra-fleet supervisor'.`
+    `       Install the built-in workflows with: ${fleetCommand(['install'])}\n` +
+    `       Then retry: ${fleetCommand(['supervisor'])}`
   );
 }
 

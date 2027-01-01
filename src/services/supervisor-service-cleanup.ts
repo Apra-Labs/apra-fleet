@@ -47,7 +47,7 @@ import {
   supervisorInstanceNames,
 } from './service-manager/supervisor-names.js';
 import { forgetSupervisorRecord, readSupervisorRegistry } from './service-manager/supervisor-registry.js';
-import { stopRegisteredSupervisor } from './service-manager/supervisor-identity.js';
+import { stopRegisteredSupervisor, SUPERVISOR_SERVE_SCRIPT } from './service-manager/supervisor-identity.js';
 
 export { SUPERVISOR_LINUX_UNIT_NAMES, SUPERVISOR_MACOS_LABEL, SUPERVISOR_WINDOWS_TASK_NAME, SUPERVISOR_WINDOWS_WRAPPER_FILE };
 
@@ -395,6 +395,27 @@ export async function stopOwnedSupervisors(stop: typeof stopRegisteredSupervisor
     if (outcome === 'stopped') console.log(`  - Stopped the supervisor for ${r.beadsDir} (port ${r.port})`);
     if (outcome === 'failed') console.error(`  [FAIL] The supervisor for ${r.beadsDir} (port ${r.port}) did not stop. Stop it by hand.`);
   }
+}
+
+/** A `node <installed serve.mjs> ...` command line: its port, or null for any other process. */
+export function supervisorPortOf(cmd: string, serveScript: string = SUPERVISOR_SERVE_SCRIPT, platform: NodeJS.Platform = process.platform): number | null {
+  const norm = (s: string) => (platform === 'win32' ? s.replace(/\//g, '\\').toLowerCase() : s);
+  const at = norm(cmd).indexOf(norm(serveScript));
+  if (at < 0 || !/node(\.exe)?"?(\s+-\S+)*\s+"?$/i.test(cmd.slice(0, at))) return null;
+  return Number(/--port[\s="]+(\d+)/.exec(cmd.slice(at))?.[1] ?? 8787);
+}
+
+/** Every running supervisor of the installed tree, registered or not. Throws when processes cannot be listed. */
+export function runningInstalledSupervisors(): { pid: number; port: number }[] {
+  const out = process.platform === 'win32'
+    ? execFileSync(windowsExecutable('powershell.exe'), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(
+      `Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction Stop | Where-Object { $_.CommandLine } | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`, 'utf16le').toString('base64')], { encoding: 'utf8', ...QUIET })
+    : execFileSync('ps', ['-axww', '-o', 'pid=', '-o', 'command='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...QUIET });
+  return String(out ?? '').split(/\r?\n/).flatMap((line) => {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    const port = m ? supervisorPortOf(m[2]) : null;
+    return port === null ? [] : [{ pid: Number(m![1]), port }];
+  });
 }
 
 export interface SupervisorCleanupResult {

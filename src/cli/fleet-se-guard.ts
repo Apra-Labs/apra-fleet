@@ -45,6 +45,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { isPidAlive, processCommandLine } from '../utils/process-utils.js';
 import { WORKFLOWS_DIR, BIN_DIR } from './config.js';
+import { fleetCommand } from './install-guard.js';
 import { readSupervisorRegistry } from '../services/service-manager/supervisor-registry.js';
 
 /** Installed supervisor entry point, resolved here (no shell ~ expansion). */
@@ -419,7 +420,7 @@ export function fleetSeRefusalText(found: RunningFleetSe, opts: {
   for (const l of opts.rerunLines) steps.push(`       ${l}`);
   if (byHand.length < sups.length) {
     steps.push('  4. Nothing to do for a supervisor registered for auto-start: the upgrade starts it again');
-    steps.push("     on the new version. Check it with 'apra-fleet status', then relaunch sprints.");
+    steps.push(`     on the new version. Check it, then relaunch sprints: ${fleetCommand(['status'])}`);
   }
   if (byHand.length > 0 || !sup) steps.push(sup
     ? [

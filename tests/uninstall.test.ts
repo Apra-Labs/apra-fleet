@@ -628,9 +628,12 @@ describe('uninstall', () => {
       Object.defineProperty(process, 'platform', origPlatform);
     });
 
+    /** The read-only listing of supervisors that still run. */
+    const isListing = (call: string[]) => call[0] === FAKE_POWERSHELL && Buffer.from(call.at(-1)!, 'base64').toString('utf16le').includes("Name='node.exe'");
+
     /** execFileSync calls as [cmd, ...args] arrays. */
     function execCalls(): string[][] {
-      return vi.mocked(execFileSync).mock.calls.map(c => [String(c[0]), ...((c[1] as string[] | undefined) ?? [])]);
+      return vi.mocked(execFileSync).mock.calls.map(c => [String(c[0]), ...((c[1] as string[] | undefined) ?? [])]).filter(c => !isListing(c));
     }
 
     function mutatingCalls(): string[][] {
@@ -951,6 +954,20 @@ describe('uninstall', () => {
       expect(mutatingCalls()).toEqual([]);
       expect(fs.unlinkSync).not.toHaveBeenCalled();
       expect(fs.rmSync).not.toHaveBeenCalled();
+    });
+
+    it.each(['linux', 'win32'] as const)('%s: a supervisor that runs without a registration is named with its pid, port and stop command, and not stopped', async (platform) => {
+      setPlatform(platform);
+      const listing = [`  41 /opt/node/bin/node ${installedServeMjs} --foreground --beads-dir /p --port 18790`, `42 vi ${installedServeMjs}`, `43 node ${devServeMjs} --port 1`].join('\n');
+      mockExec((cmd, args) => (cmd === 'ps' && args.includes('-axww') ? listing : isListing([cmd, ...args]) ? listing : undefined));
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await runUninstall(['--yes']);
+
+      const out = logged(consoleSpy);
+      expect(out).toMatch(/still running and was left alone: pid 41, port 18790\.\n.*curl(\.exe)? -X POST http:\/\/127\.0\.0\.1:18790\/api\/shutdown/);
+      expect(out).not.toMatch(/pid 4[23]/);
+      expect(mutatingCalls()).toEqual([]);
     });
 
     it.each(['linux', 'darwin', 'win32'] as const)('%s: no supervisor registration -> no supervisor command and nothing extra printed', async (platform) => {

@@ -38,7 +38,7 @@ describe('resolveSupervisorToolchain', () => {
     addBd(dir);
     expect(() => resolveSupervisorToolchain({ envPath: dir })).toThrow(/Node\.js was not found on PATH.*Install Node\.js 22\.16\.0\+/);
     const empty = path.join(dir, 'empty'); fs.mkdirSync(empty);
-    expect(() => resolveSupervisorToolchain({ envPath: nodeOnly(), binDir: empty })).toThrow(/bd was not found on PATH.*apra-fleet install/);
+    expect(() => resolveSupervisorToolchain({ envPath: nodeOnly(), binDir: empty })).toThrow(/bd was not found on PATH.*Install it with: .+ install /);
   });
 
   sh('follows a version manager shim to the node it runs, and refuses one that is too old', () => {

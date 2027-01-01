@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BIN_DIR } from '../../cli/config.js';
+import { fleetCommand } from '../../cli/install-guard.js';
 import { findExecutableOnPath } from '../../utils/find-on-path.js';
 
 /** The oldest Node fleet-sprint runs on. */
@@ -70,7 +71,7 @@ export function resolveSupervisorToolchain(deps: ToolchainDeps = {}): Supervisor
   const nodePath = resolveSupervisorNode(deps);
   const bd = findExecutableOnPath('bd', { platform: deps.platform, envPath: deps.envPath })
     ?? findExecutableOnPath('bd', { platform: deps.platform, envPath: deps.binDir ?? BIN_DIR });
-  if (!bd) throw new Error("bd was not found on PATH, and the supervisor needs it. Run 'apra-fleet install' to install it, then run the command again.");
+  if (!bd) throw new Error(`bd was not found on PATH, and the supervisor needs it. Install it with: ${fleetCommand(['install'])}   Then run the command again.`);
   // The folder's real path (it may be a per-shell link); never the file's, which can be a script somewhere else.
   return { nodePath, bdPath: path.join(realOr(path.dirname(bd)), path.basename(bd)) };
 }

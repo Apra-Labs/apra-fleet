@@ -53,10 +53,19 @@ The older fixed names (one supervisor per machine) are still recognised by clean
   process behind `/api/health` is the service's own (its pid, or, where the service manager
   gives none, its exact command line), otherwise it fails and names the other one.
 - **Registering again is safe.** An identical registration that runs is left alone, one that
-  does not run is started, and a changed one replaces the running supervisor (its sprints go
-  on, and install says so). If launchd refuses the change, the previous registration is put back. A port another
+  does not run is started, and a changed one on the same port replaces the running supervisor
+  (its sprints go on, and install says so). If launchd refuses the change, the previous registration is put back. A port another
   project has recorded is refused. The record list is `supervisor-services.json` in the fleet
   data dir (atomic, owner-only).
+- **The port does not change under a running sprint.** A sprint keeps the supervisor address
+  it got at launch and would fail at its next beads push. Another `--supervisor-port` is
+  refused before anything is written while the project has live sprints, or when that cannot
+  be told; the refusal names them and how to stop them. `--ignore-running-sprints` does not
+  override it. An upgrade and the repair command keep the registered port, which is read from
+  the service definition when the record is lost.
+- **Printed commands run as printed.** Commands for the user (service log, `status`, install
+  output) name the installed binary by its full path, quoted for the OS's shells, because
+  `apra-fleet` may not be on PATH.
 - **No shell text from paths, no respawn.** Every service-manager command runs as an argv
   array; the check in front of the supervisor is a fixed script that gets the paths as
   parameters. Definitions never restart the supervisor (launchd KeepAlive false, systemd
@@ -82,4 +91,5 @@ alone, and the install prints how to restart it.
 
 A full uninstall asks each registered supervisor that runs the installed tree to shut down,
 waits for it, then removes its definition and its record. A registration that runs something
-else is kept and reported. `apra-fleet status` lists every registration.
+else is kept and reported. A supervisor of the installed tree that is not registered (any
+more) is left running; uninstall names its pid and port and how to stop it. `apra-fleet status` lists every registration.

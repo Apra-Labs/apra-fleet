@@ -39,6 +39,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BIN_DIR, SCHEMAS_DIR } from '../../cli/config.js';
+import { fleetCommand } from '../../cli/install-guard.js';
 import { FLEET_DIR } from '../../paths.js';
 import { windowsExecutable } from '../../os/windows-executable.js';
 import { computeServicePath, systemdEnvironmentLine } from './service-path.js';
@@ -207,23 +208,27 @@ export function supervisorServiceArgv(nodePath: string, serveScript: string, pro
   return [nodePath, serveScript, ...supervisorServeArgs(projectDir, port)];
 }
 
-/** What a definition logs when a recorded tool has gone; `tool`, `dir` and `port` are in the form of its shell. */
-function missingToolText(tool: string, dir: string, port: number | string): string {
-  return `${SUPERVISOR_AUTOSTART_ERROR_CODE}: ${tool} is missing, so this supervisor cannot start. Install it again if needed, then run: apra-fleet install --supervisor-autostart --beads-dir ${dir} --supervisor-port ${port}`;
+/** What a definition logs when a recorded tool has gone. */
+function missingToolText(tool: string, repair: string): string {
+  return `${SUPERVISOR_AUTOSTART_ERROR_CODE}: ${tool} is missing, so this supervisor cannot start. Install it again if needed, then run: ${repair}`;
+}
+
+function repairCommand(projectDir: string, port: number, platform: SupervisorPlatform): string {
+  return fleetCommand(['install', '--supervisor-autostart', '--beads-dir', projectDir, '--supervisor-port', String(port)], platform);
 }
 
 /**
  * POSIX: the fixed sh script in front of the supervisor. Every path is a
  * positional parameter, never script text, and `exec` makes node the service's
- * own process. $1 node, $2 bd, $3 project, $4 port; the rest goes to node.
+ * own process. $1 node, $2 bd, $3 the repair command; the rest goes to node.
  */
 const POSIX_PREFLIGHT = 'for t in "$1" "$2"; do if [ ! -x "$t" ]; then '
-  + `echo "${missingToolText('$t', "'$3'", '$4')}" >&2; exit 78; fi; done; n=$1; shift 4; exec "$n" "$@"`;
+  + `printf '%s\\n' "${missingToolText('$t', '$3')}" >&2; exit 78; fi; done; n=$1; shift 3; exec "$n" "$@"`;
 
 /** The argv a plist or unit runs. */
 export function posixDefinitionArgv(tools: SupervisorToolchain, serveScript: string, projectDir: string, port: number): string[] {
   const [node, ...rest] = supervisorServiceArgv(tools.nodePath, serveScript, projectDir, port);
-  return ['/bin/sh', '-c', POSIX_PREFLIGHT, 'apra-fleet-supervisor', node, tools.bdPath, projectDir, String(port), ...rest];
+  return ['/bin/sh', '-c', POSIX_PREFLIGHT, 'apra-fleet-supervisor', node, tools.bdPath, repairCommand(projectDir, port, 'linux'), ...rest];
 }
 
 /** PATH of a POSIX definition: the recorded bd and node first, so bd is the recorded one. */
@@ -332,6 +337,15 @@ export function batchQuoteArg(arg: string): string {
   return `"${arg.replace(/%/g, '%%').replace(/(\\+)$/, '$1$1')}"`;
 }
 
+/** Text for `echo` in a .bat: `%` doubled, and the operators cmd acts on outside double quotes escaped. */
+function batchEchoText(s: string): string {
+  let quoted = false;
+  return [...s].map((c) => {
+    if (c === '"') quoted = !quoted;
+    return c === '%' ? '%%' : !quoted && '&|<>^()'.includes(c) ? `^${c}` : c;
+  }).join('');
+}
+
 export interface WrapperParams { tools: SupervisorToolchain; serveScript: string; projectDir: string; port: number; logPath: string; env?: Record<string, string> }
 
 /** The Windows wrapper .bat: cd to the project, run the supervisor with output appended to its log. */
@@ -348,7 +362,7 @@ export function buildSupervisorWrapperBat(p: WrapperParams): string {
     `cd /d "${pct(p.projectDir)}"`,
     ...[p.tools.nodePath, p.tools.bdPath].flatMap(t => [
       // Quoted paths, so & < > | and parentheses in them are literal here too.
-      `if not exist "${pct(t)}" echo ${missingToolText(`"${pct(t)}"`, `"${pct(p.projectDir)}"`, `"${p.port}"`)} ${log}`,
+      `if not exist "${pct(t)}" echo ${batchEchoText(missingToolText(`"${t}"`, repairCommand(p.projectDir, p.port, 'win32')))} ${log}`,
       `if not exist "${pct(t)}" exit /b 78`,
     ]),
     `set "PATH=${[p.tools.bdPath, p.tools.nodePath].map(t => pct(path.win32.dirname(t))).join(';')};%PATH%"`,
@@ -569,11 +583,11 @@ export async function registerSupervisorService(
   const clash = records.find(r => r.port === port && r.instance !== id);
   if (clash) {
     throw new SupervisorAutostartError('port-in-use',
-      `port ${port} is already registered for the supervisor of ${clash.beadsDir}. Pass a different --port, or de-register that project first.`);
+      `port ${port} is already registered for the supervisor of ${clash.beadsDir}. Pass a different --supervisor-port, or de-register that project first.`);
   }
   const serveScript = opts.serveScript ?? SUPERVISOR_SERVE_SCRIPT;
   if (!fs.existsSync(serveScript)) {
-    throw new SupervisorAutostartError('not-installed', `the fleet-sprint supervisor is not installed (${serveScript} does not exist). Run 'apra-fleet install' first.`);
+    throw new SupervisorAutostartError('not-installed', `the fleet-sprint supervisor is not installed (${serveScript} does not exist). Run this first: ${fleetCommand(['install'])}`);
   }
   const schemasDir = opts.schemasDir ?? SCHEMAS_DIR;
   // A service starts without the user's environment: with a custom data folder the
@@ -813,6 +827,14 @@ export interface SupervisorQueryResult {
   pid?: number;
   /** The recorded registration, when there is one. */
   record?: SupervisorServiceRecord;
+  /** The port its definition starts it on: known also when the record is lost. */
+  definedPort?: number;
+}
+
+/** The port after the last --port of a definition (plist, unit or wrapper), if there is one. */
+function definedPort(file: string): number | undefined {
+  const m = [...(readOrNull(file) ?? '').matchAll(/--port(?:<\/string>\s*<string>|" ")(\d+)/g)].at(-1);
+  return m ? Number(m[1]) : undefined;
 }
 
 /** Whether the supervisor of one project is registered and running. Read-only. */
@@ -821,7 +843,8 @@ export async function querySupervisorService(beadsDir: string, opts: SupervisorS
   const dataDir = opts.dataDir ?? FLEET_DIR;
   const { id, record } = findRecord(beadsDir, platform, dataDir);
   const ip = instancePaths(id, platform, opts);
-  const out = { instance: id, name: ip.name, record };
+  const port = definedPort(ip.definitionPath);
+  const out = { instance: id, name: ip.name, record, ...(port === undefined ? {} : { definedPort: port }) };
   if (platform === 'darwin') {
     if (!fs.existsSync(ip.definitionPath)) return { ...out, installed: false, running: false };
     try {

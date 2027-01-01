@@ -139,7 +139,7 @@ beforeEach(() => {
 /** The argv behind the sh check of a POSIX definition: what `exec` runs. */
 function execedArgv(argv: string[]): string[] {
   expect(argv.slice(0, 2)).toEqual(['/bin/sh', '-c']);
-  const [node, , , , ...rest] = argv.slice(4);
+  const [node, , , ...rest] = argv.slice(4);
   return [node, ...rest];
 }
 
@@ -400,7 +400,7 @@ describe('Linux systemd --user unit', () => {
     mem.files.clear();
     const noTree = await registerSupervisorService(project, {}, opts).catch(e => e);
     expect(noTree).toMatchObject({ reason: 'not-installed' });
-    expect(noTree.message).toContain("Run 'apra-fleet install' first");
+    expect(noTree.message).toMatch(/Run this first: .+ install$/);
     expect(mem.files.size).toBe(0);
     expect(calls()).toEqual([]);
   });
@@ -409,7 +409,7 @@ describe('Linux systemd --user unit', () => {
     mem.dirs.add(project);
     const a = await registerSupervisorService(project, {}, opts);
     onExec((cmd, args) => (cmd === 'systemctl' && args[1] === 'is-active' ? 'active\n' : args[1] === 'show' ? 'MainPID=4711\n' : undefined));
-    expect(await querySupervisorService(project, opts)).toMatchObject({ instance: a.instance, installed: true, running: true, pid: 4711 });
+    expect(await querySupervisorService(project, opts)).toMatchObject({ instance: a.instance, installed: true, running: true, pid: 4711, definedPort: a.port });
     await unregisterSupervisorService(project, opts);
     expect(await querySupervisorService(project, opts)).toMatchObject({ installed: false, running: false });
   });

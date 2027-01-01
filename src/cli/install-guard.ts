@@ -40,6 +40,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, execSync } from 'node:child_process';
 import { windowsExecutable } from '../os/windows-executable.js';
+import { BIN_DIR } from './config.js';
 import { FULL_INSTALL_PORT_FILE, validPort } from '../paths.js';
 import { isPidAlive, isApraFleetProcess } from '../utils/process-utils.js';
 
@@ -430,4 +431,19 @@ export function selfInvocationLines(opts: {
   const ps = words.map(w => (bare(w) ? w : `'${w.replace(/'/g, "''")}'`));
   const cmd = words.map(w => (bare(w) ? w : `"${w}"`));
   return [`PowerShell: & ${ps.join(' ')}`, `cmd:        ${cmd.join(' ')}`];
+}
+
+/**
+ * `apra-fleet <args>` as the user can type it without apra-fleet on PATH: the
+ * installed binary by its full path (npm/dev: node and the entry script),
+ * quoted for the shells of `platform` (two forms on Windows when they differ).
+ */
+export function fleetCommand(args: string[], platform: NodeJS.Platform = process.platform): string {
+  const onNode = /^node(\.exe)?$/i.test(path.basename(process.execPath));
+  const installed = path.join(BIN_DIR, platform === 'win32' ? 'apra-fleet.exe' : 'apra-fleet');
+  let script = process.argv[1];
+  try { script = fs.realpathSync(script) || script; } catch { /* as given */ }
+  return selfInvocationLines({
+    platform, sea: !onNode, args, scriptPath: script, execPath: onNode ? 'node' : fs.existsSync(installed) ? installed : process.execPath,
+  }).join('   or   ');
 }
