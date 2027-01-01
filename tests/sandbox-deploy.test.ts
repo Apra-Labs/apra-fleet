@@ -17,6 +17,11 @@ import {
   init,
   teardown,
   up,
+  teardownRecorded,
+  writeRecord,
+  readRecord,
+  recordPath,
+  NO_RECORD_TEXT,
   getJson,
   lostPortRace,
   SandboxDeployError,
@@ -340,11 +345,13 @@ describe.skipIf(!fs.existsSync(DIST))('live: up / env / teardown across separate
   it('brings a real isolated pair up, locates it from the sprintId alone, and tears it down', async () => {
     const home = mkHome(); homes.push(home);
     const id = 'fleet-sprint/live-test';
-    const up = spawnSync(process.execPath, [CLI, 'up', '--sprint-id', id, '--home', home], { encoding: 'utf8', timeout: 90000 });
+    const cwd = mkHome(); homes.push(cwd);
+    const up = spawnSync(process.execPath, [CLI, 'up', '--sprint-id', id, '--home', home], { encoding: 'utf8', timeout: 90000, cwd });
     try {
       expect(up.status, up.stderr).toBe(0);
       const v = parseValues(up.stdout);
       expect(Number(v.APRA_FLEET_PORT)).not.toBe(7523);
+      expect(readRecord(cwd)).toBe(id);
       expect(await isPortFree(Number(v.APRA_FLEET_PORT))).toBe(false);
       const env = spawnSync(process.execPath, [CLI, 'env', '--sprint-id', id, '--home', home], { encoding: 'utf8' });
       expect(env.status).toBe(0);
@@ -352,16 +359,18 @@ describe.skipIf(!fs.existsSync(DIST))('live: up / env / teardown across separate
       const verify = spawnSync(process.execPath, [CLI, 'verify', '--sprint-id', id, '--home', home], { encoding: 'utf8', timeout: 30000 });
       expect(verify.status, verify.stderr).toBe(0);
     } finally {
-      const td = spawnSync(process.execPath, [CLI, 'teardown', '--sprint-id', id, '--home', home], { encoding: 'utf8', timeout: 30000 });
+      const td = spawnSync(process.execPath, [CLI, 'teardown', '--recorded', '--home', home], { encoding: 'utf8', timeout: 30000, cwd });
       expect(td.status, td.stderr).toBe(0);
     }
     expect(fs.existsSync(valuesFilePath(id, home))).toBe(false);
+    expect(readRecord(cwd)).toBeNull();
   }, 150000);
 
   // Guards the allocate-then-bind port-race recovery in up() (5f5607ae): a
   // pre-bound port must not leave the sandbox half-up.
   it('recovers when one allocated port is already held by another process, and comes up fully healthy', async () => {
     const home = mkHome(); homes.push(home);
+    const cwd = mkHome(); homes.push(cwd);
     const id = 'fleet-sprint/port-race-recovery';
     const squatterPort = await squat();
     // Odd picks hand back the squatted port (forcing a conflict on whichever
@@ -375,7 +384,7 @@ describe.skipIf(!fs.existsSync(DIST))('live: up / env / teardown across separate
       return calls % 2 === 1 ? squatterPort : osPort();
     };
     try {
-      const v = await up(id, { home, pickPort });
+      const v = await up(id, { home, pickPort, cwd });
       expect(Number(v.APRA_FLEET_PORT)).not.toBe(squatterPort);
       expect(Number(v.SUPERVISOR_PORT)).not.toBe(squatterPort);
       const health = await getJson(`http://127.0.0.1:${v.APRA_FLEET_PORT}/health`);
@@ -409,6 +418,7 @@ describe.skipIf(!fs.existsSync(DIST))('live: up / env / teardown across separate
   it('a retry after a bind race never re-uses a port adjacent to the lost one', async () => {
     const home = mkHome(); homes.push(home);
     const id = 'fleet-sprint/port-race-adjacent-retry';
+    const cwd = mkHome(); homes.push(cwd);
     const squatterPort = await squat();
     const adjacentPort = squatterPort + 1;
 
@@ -432,7 +442,8 @@ describe.skipIf(!fs.existsSync(DIST))('live: up / env / teardown across separate
       return attempt2SupervisorPort;
     };
     try {
-      const v = await up(id, { home, pickPort });
+      const v = await up(id, { home, pickPort, cwd });
+      expect(readRecord(cwd)).toBe(id);
       expect(Number(v.APRA_FLEET_PORT)).not.toBe(adjacentPort);
       expect(Number(v.SUPERVISOR_PORT)).not.toBe(adjacentPort);
       expect(Number(v.APRA_FLEET_PORT)).not.toBe(squatterPort);
@@ -472,12 +483,83 @@ describe.skipIf(!fs.existsSync(DIST))('live: up / env / teardown across separate
       n += 1;
       return n % 2 === 1 ? conflictPool[Math.floor((n - 1) / 2) % conflictPool.length] : osPort();
     };
-    await expect(up(id, { home, pickPort })).rejects.toThrow(
+    const cwd = mkHome(); homes.push(cwd);
+    await expect(up(id, { home, pickPort, cwd })).rejects.toThrow(
       /could not bind its ports in 3 attempts[\s\S]*lost fleet port \d+ last/,
     );
     // No half-up sandbox left behind: up()'s own teardown-on-exhaustion ran,
     // so nothing survives to report as (or mistake for) success.
     expect(readValues(id, home)).toBeNull();
     expect(fs.existsSync(sandboxRootPath(id, home))).toBe(false);
+    expect(readRecord(cwd)).toBeNull();
   }, 60000);
+});
+
+
+describe('teardown --recorded (deploy.md\'s engine-run Teardown, no sprint id)', () => {
+  const recorded = (home: string, cwd: string) =>
+    spawnSync(process.execPath, [CLI, 'teardown', '--recorded', '--home', home], { encoding: 'utf8', cwd });
+
+  it('nothing recorded: exit 0 and prints the Check text, twice in a row', () => {
+    const home = mkHome(); homes.push(home);
+    const cwd = mkHome(); homes.push(cwd);
+    for (let i = 0; i < 2; i += 1) {
+      const r = recorded(home, cwd);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain(NO_RECORD_TEXT);
+    }
+  });
+
+  it('a record names the sandbox: tears exactly that one down and removes the record', async () => {
+    const home = mkHome(); homes.push(home);
+    const cwd = mkHome(); homes.push(cwd);
+    const mine = await init('rec/mine', { home });
+    const other = await init('rec/other', { home });
+    writeRecord('rec/mine', cwd);
+    expect(fs.readFileSync(recordPath(cwd), 'utf8').trim()).toBe('rec/mine');
+    const r = recorded(home, cwd);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(mine.SANDBOX_ROOT)).toBe(false);
+    expect(fs.existsSync(valuesFilePath('rec/mine', home))).toBe(false);
+    expect(readRecord(cwd)).toBeNull();
+    // never another sandbox
+    expect(fs.existsSync(other.SANDBOX_ROOT)).toBe(true);
+    expect(readValues('rec/other', home)).not.toBeNull();
+    // and a second run is a no-op
+    const again = recorded(home, cwd);
+    expect(again.status).toBe(0);
+    expect(again.stdout).toContain(NO_RECORD_TEXT);
+  });
+
+  it('a record whose values file is already gone is cleared, exit 0', async () => {
+    const home = mkHome(); homes.push(home);
+    const cwd = mkHome(); homes.push(cwd);
+    writeRecord('rec/gone', cwd);
+    const r = recorded(home, cwd);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain(NO_RECORD_TEXT);
+    expect(readRecord(cwd)).toBeNull();
+  });
+
+  it('a teardown that fails keeps the record and exits non-zero', async () => {
+    const home = mkHome(); homes.push(home);
+    const cwd = mkHome(); homes.push(cwd);
+    const reused = await spawnFake(1);
+    const v = await init('rec/fail', { home });
+    writeValues('rec/fail', { ...v, MCP_PID: String(reused.pid) }, home);
+    writeRecord('rec/fail', cwd);
+    await expect(teardownRecorded({ home, cwd })).rejects.toThrow(/not killing a process that may not be ours/);
+    expect(readRecord(cwd)).toBe('rec/fail');
+    expect(readValues('rec/fail', home)).not.toBeNull();
+    const r = recorded(home, cwd);
+    expect(r.status).not.toBe(0);
+    expect(readRecord(cwd)).toBe('rec/fail');
+  }, 30000);
+
+  it('refuses --sprint-id and other commands', () => {
+    const home = mkHome(); homes.push(home);
+    const cwd = mkHome(); homes.push(cwd);
+    expect(spawnSync(process.execPath, [CLI, 'teardown', '--recorded', '--sprint-id', 'x', '--home', home], { encoding: 'utf8', cwd }).status).toBe(1);
+    expect(spawnSync(process.execPath, [CLI, 'env', '--recorded', '--home', home], { encoding: 'utf8', cwd }).status).toBe(1);
+  });
 });

@@ -449,7 +449,7 @@ sandbox (`register-member` with those env vars set in THAT command) lands in
 the sandbox's own `registry.json`, invisible to production's `list_members`
 -- intended; that is what makes throwaway test members safe.
 
-### Teardown
+### Tearing a sandbox down by sprint id
 
 Owned by the integration/regression test phase and run at its END, pass or
 fail (see Lifecycle ownership) -- never by the deployer after a successful
@@ -484,6 +484,20 @@ Windows caveat: the fleet server's auth named pipe
 per-instance suffix outside tests, so a sandbox and production collide on it
 the first time either opens the pipe (lazy, on a secret prompt). Tracked
 separately; it does not affect the lifecycle above.
+
+## Teardown
+
+The engine runs this after each integration test, as written, with no sprint
+id: it stops the sandbox the last `up` in this work folder recorded (file
+`.fleet-sandbox-current`), and is a no-op when nothing is recorded or the test
+phase already tore it down by sprint id (see "Tearing a sandbox down by sprint
+id" above).
+
+```
+node scripts/sandbox-deploy.mjs teardown --recorded
+```
+
+Check: `node scripts/sandbox-deploy.mjs teardown --recorded` prints `no recorded sandbox`
 
 ## Smoke test
 
