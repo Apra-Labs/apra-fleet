@@ -1420,7 +1420,7 @@ const CREDENTIAL_STORE_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 /**
  * Validates a credential-store entry name against the pattern used by
- * credential_store_set (alphanumeric, underscores, hyphens, 1-64 chars).
+ * the credential store (alphanumeric, underscores, hyphens, 1-64 chars).
  * Throws with a clear message on rejection.
  * @param {unknown} name
  * @param {string} label - human-readable arg name, used in the error message

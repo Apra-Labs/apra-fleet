@@ -168,8 +168,7 @@ const REPO_REF_HINT = 'git@bitbucket.org:WORKSPACE/REPO.git, git@ssh.bitbucket.o
 // src/services/vcs/bitbucket.ts's buildCredentials) -- neither of which the
 // default shape sends. Sending the default shape dispatches a call with no
 // `api_token` at all, which trips that path's `missingCredential` hook and
-// opens an OUT-OF-BAND operator prompt in the middle of an unattended
-// sprint. Every branch below exists to make that unreachable.
+// fails. Every branch below exists to make that unreachable.
 //
 // What the orchestrator CAN supply (everything required):
 //   workspace   parseRepoRef() above derives it from the member's own remote.
@@ -196,8 +195,7 @@ const REPO_REF_HINT = 'git@bitbucket.org:WORKSPACE/REPO.git, git@ssh.bitbucket.o
 //
 //   any other git_access (the shared preflight / reactive self-heal paths) ->
 //       send the complete argument set (workspace + api_token placeholder);
-//       a missing secret is a typed error naming the credential-store entry,
-//       never an out-of-band prompt.
+//       a missing secret is a typed error naming the credential-store entry.
 //
 // A remote whose workspace cannot be derived is a typed `error` on every
 // path: that is a real, actionable misconfiguration, not something to guess
@@ -250,7 +248,7 @@ const AUTH_REMEDY_DETAIL =
     + 'token with scopes", app Bitbucket, scopes read:repository:bitbucket, '
     + 'write:repository:bitbucket, read:pullrequest:bitbucket and '
     + 'write:pullrequest:bitbucket), stores it with '
-    + `credential_store_set name=${DEFAULT_API_TOKEN_SECRET}, then runs provision_vcs_auth `
+    + `apra-fleet secret --set ${DEFAULT_API_TOKEN_SECRET}, then runs provision_vcs_auth `
     + 'member_name=MEMBER provider=bitbucket '
     + `workspace=WORKSPACE api_token={{secret.${DEFAULT_API_TOKEN_SECRET}}}. `
     + 'Bitbucket app passwords are deprecated: replace an existing one with an '
@@ -274,7 +272,7 @@ const AUTH_REMEDY_DETAIL =
 /** The generic remedy (no member/workspace/store knowledge): the actionable
  *  line FIRST, then the background. */
 const AUTH_REMEDY_HINT = 'Fix: store an Atlassian API token with '
-    + `credential_store_set name=${DEFAULT_API_TOKEN_SECRET}, then run `
+    + `apra-fleet secret --set ${DEFAULT_API_TOKEN_SECRET}, then run `
     + `${provisionCommandLine()}. ${AUTH_REMEDY_DETAIL}`;
 
 /**
@@ -307,14 +305,14 @@ function credentialRemedy(ctx = {}) {
     if (stored) {
         return `Fix: re-provision member '${member}' from the stored ${DEFAULT_API_TOKEN_SECRET}: ${line}${helperNote}. `
             + `That entry must carry ${REQUIRED_TOKEN_SCOPES}; if the refused credential IS that stored entry, `
-            + `update the ${DEFAULT_API_TOKEN_SECRET} entry (credential_store_set) to a token with those scopes before re-provisioning.`;
+            + `update the ${DEFAULT_API_TOKEN_SECRET} entry (apra-fleet secret --set ${DEFAULT_API_TOKEN_SECRET}) to a token with those scopes before re-provisioning.`;
     }
     const unusable = ctx.unavailableSecrets?.[DEFAULT_API_TOKEN_SECRET];
     if (unusable) return `Fix: the stored secret ${DEFAULT_API_TOKEN_SECRET} cannot be used now: ${unusable}. Once it can, run ${line}${helperNote}.`;
     const why = Array.isArray(ctx.availableSecrets)
         ? `the credential store has no ${DEFAULT_API_TOKEN_SECRET} entry`
         : `the credential store could not be read to look for ${DEFAULT_API_TOKEN_SECRET}`;
-    return `Fix: ${why}; store an Atlassian API token with credential_store_set name=${DEFAULT_API_TOKEN_SECRET}, `
+    return `Fix: ${why}; store an Atlassian API token with apra-fleet secret --set ${DEFAULT_API_TOKEN_SECRET}, `
         + `then run ${line}${helperNote}. ${AUTH_REMEDY_DETAIL}`;
 }
 
@@ -499,8 +497,8 @@ function buildProvisionArgs(ctx) {
             ...(base.repos ? { repos: base.repos } : {}),
             workspace,
             // Placeholder, NOT a value -- resolved hub-side. Always present,
-            // so provision_vcs_auth's missing-api_token out-of-band prompt is
-            // unreachable from this path.
+            // so provision_vcs_auth's missing-api_token refusal is unreachable
+            // from this path.
             api_token: `{{secret.${name}}}`,
         },
         note: `member '${base.member_name}' is on Bitbucket: providing workspace '${workspace}' and the '${name}' credential-store token placeholder.`,

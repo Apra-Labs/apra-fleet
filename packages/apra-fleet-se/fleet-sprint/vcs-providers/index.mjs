@@ -100,11 +100,9 @@
  *                                          // GitHub-App-shaped arguments
  *                                          // unchanged. MUST return a typed
  *                                          // 'ERROR: ' string in `error`
- *                                          // rather than prompting: the
+ *                                          // for a missing secret: the
  *                                          // callers are unattended preflight
- *                                          // and self-heal paths, where an
- *                                          // out-of-band prompt stalls a
- *                                          // sprint. MUST pass a secret as a
+ *                                          // and self-heal paths. MUST pass a secret as a
  *                                          // {{secret.NAME}} placeholder,
  *                                          // never a value -- resolution is
  *                                          // hub-side (see ./azure-devops.mjs).

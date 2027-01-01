@@ -42,10 +42,9 @@ export const updateMemberSchema = z.object({
   port: z.number().optional().describe('New SSH port (remote members only)'),
   username: z.string().optional().describe('New SSH username (remote members only)'),
   auth_type: z.enum(['password', 'key']).optional().describe('New auth method (remote members only)'),
-  password: z.string().optional().describe('New SSH password. Pass it as {{secret.NAME}} (store it first with apra-fleet secret --set NAME): omitting it when one is needed fails at once with that instruction. Supports {{secret.NAME}} token — value is resolved from the credential store before use. A live secret is accepted when it is the whole value: only its name is stored and a token is minted at each connect. A copy of a static secret stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
+  password: z.string().optional().describe('New SSH password, as {{secret.NAME}} (store it first with apra-fleet secret --set NAME); without it, password auth fails at once. A live secret must be the whole value: only its name is stored, and a token is minted at each connect. A static one is copied to disk, encrypted, also when the secret itself is memory-only.'),
   rotate_password: z.boolean().optional().describe(
-    'Rotate the password of a member already using password auth; needs password (a {{secret.NAME}} token). '
-    + 'Without it the call fails at once with the store-it instruction. Ignored if auth_type is not password.'
+    'Rotate the password of a member already using password auth; needs password. Ignored if auth_type is not password.'
   ),
   key_path: z.string().optional().describe('Path to SSH private key. Used for both regular SSH connections and cloud instance lifecycle.'),
   work_folder: z.string()

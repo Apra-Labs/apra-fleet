@@ -33,16 +33,16 @@ provision_vcs_auth(member_id, provider: 'azure-devops', org_url: 'https://dev.az
 
 The Azure DevOps PAT is stored in the fleet's credential store under a configurable name. **Default:** `azdevops_pat`
 
-The credential is entered via the out-of-band prompt during `provision_vcs_auth` and is stored as a secure placeholder. When used in `execute_command` calls, the fleet resolves the placeholder on the server side - the plaintext token never appears in logs, prompts, or LLM transcripts.
+The user stores it at the fleet machine with `apra-fleet secret --set azdevops_pat`; no fleet tool asks for it. When used in `execute_command` calls, the fleet resolves the placeholder on the server side - the plaintext token never appears in logs, prompts, or LLM transcripts.
 
 **Store or reference the default credential:**
 
 ```
-credential_store_set  name=azdevops_pat
+apra-fleet secret --set azdevops_pat      # the user runs this at the fleet machine
 execute_command  command="curl -sf -u :{{secret.azdevops_pat}} 'https://dev.azure.com/{org}/_apis/projects?api-version=7.1'"
 ```
 
-**Per-sprint override:** To use a different credential name for a specific sprint (for example, when working with a different Azure DevOps organization or test repo), pass the `azdevops_pat_secret_name` argument to the sprint invocation (threaded through `packages/apra-fleet-se/fleet-sprint/runner.js`). It must name a credential already stored via `credential_store_set`; the runner validates it as a credential-store name at contract-validation time and uses it instead of the default `azdevops_pat` entry for provisioning, self-heal, and preflight checks on that sprint.
+**Per-sprint override:** To use a different credential name for a specific sprint (for example, when working with a different Azure DevOps organization or test repo), pass the `azdevops_pat_secret_name` argument to the sprint invocation (threaded through `packages/apra-fleet-se/fleet-sprint/runner.js`). It must name a credential already stored with `apra-fleet secret --set NAME`; the runner validates it as a credential-store name at contract-validation time and uses it instead of the default `azdevops_pat` entry for provisioning, self-heal, and preflight checks on that sprint.
 
 ## Scopes
 
@@ -102,7 +102,7 @@ After provisioning VCS auth, you can store the Azure DevOps PAT in the credentia
 **Store an Azure DevOps PAT for reuse:**
 
 ```
-credential_store_set  name=azdevops_pat
+apra-fleet secret --set azdevops_pat      # the user runs this at the fleet machine
 ```
 
 **Use it in a command on a member:**

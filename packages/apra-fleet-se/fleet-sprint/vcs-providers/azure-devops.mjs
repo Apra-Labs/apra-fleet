@@ -295,7 +295,7 @@ function parseRepoRef(remoteUrl) {
 
 /** The documented default credential-store entry holding an Azure DevOps PAT
  *  (skills/fleet/auth-azdevops.md, "Storing tokens for reuse":
- *  `credential_store_set name=azdevops_pat`).
+ *  `apra-fleet secret --set azdevops_pat`).
  *  A per-sprint override is passed via runner.js args and threaded
  *  through buildProvisionArgs (apra-fleet-5co8.2.3); when unset, this
  *  default is used. */
@@ -340,9 +340,8 @@ function classifyRemote(remoteUrl) {
  * a value. Resolution happens hub-side inside the fleet server; the orchestrator
  * process that calls this hook never holds, logs or transports the plaintext,
  * and a remote member (which has no secret store of its own) never has to.
- * That is also why a missing store entry is a TYPED ERROR rather than a prompt:
- * an unattended preflight/self-heal has no operator attached, and an
- * out-of-band prompt there would stall the sprint instead of failing it.
+ * That is also why a missing store entry is a TYPED ERROR:
+ * an unattended preflight/self-heal has no operator attached.
  *
  * HOST BINDING: the server binds the PAT's git credential helper to the host
  * named by `scope_url` (default dev.azure.com). git looks credentials up by
@@ -405,7 +404,7 @@ function buildProvisionArgs(ctx) {
     }
     if (Array.isArray(availableSecrets) && !availableSecrets.includes(name)) {
         return {
-            error: `ERROR: cannot provision Azure DevOps auth for member '${base.member_name}': the credential store has no entry named '${name}'. Store the PAT first with: credential_store_set name=${name}`,
+            error: `ERROR: cannot provision Azure DevOps auth for member '${base.member_name}': the credential store has no entry named '${name}'. Store the PAT first at the fleet machine with: apra-fleet secret --set ${name}`,
         };
     }
 
@@ -995,10 +994,10 @@ function buildAzureDevOpsUpdatePrCommand(params) {
 const AUTH_REMEDY_HINT =
     'Azure DevOps PATs cannot be re-minted server-side. If the PAT expired or ' +
     'was revoked: create a new PAT at https://dev.azure.com/ORG/_settings/tokens, ' +
-    'then credential_store_set the fleet secret and re-run provision_vcs_auth. ' +
+    'then store it with apra-fleet secret --set NAME and re-run provision_vcs_auth. ' +
     'If access was denied for insufficient scope: create a PAT with broader ' +
     'scopes per the role/scope table in skills/fleet/auth-azdevops.md, then ' +
-    'credential_store_set the fleet secret and re-run provision_vcs_auth.';
+    'store it with apra-fleet secret --set NAME and re-run provision_vcs_auth.';
 
 const authRemedy = Object.freeze({
     serverSideReMintable: false,
@@ -1070,14 +1069,14 @@ function credentialRemedy(ctx = {}) {
     if (stored) {
         return `Fix: re-provision member '${member}' from the stored PAT secret ${name}: ${line}${localNote}. `
             + `${scopes}; if the refused credential IS that stored entry, create a new PAT at https://dev.azure.com/${org}/_settings/tokens `
-            + `and update the ${name} entry (credential_store_set name=${name}) before re-provisioning.`;
+            + `and update the ${name} entry (apra-fleet secret --set ${name}) before re-provisioning.`;
     }
     const unusable = ctx.unavailableSecrets?.[name];
     if (unusable) return `Fix: the stored secret ${name} cannot be used now: ${unusable}. Once it can, run ${line}${localNote}.`;
     const why = Array.isArray(ctx.availableSecrets)
         ? `the credential store has no PAT secret named ${name}`
         : `the credential store could not be read to look for the PAT secret ${name}`;
-    return `Fix: ${why}; create a PAT at https://dev.azure.com/${org}/_settings/tokens, store it with credential_store_set name=${name}, `
+    return `Fix: ${why}; create a PAT at https://dev.azure.com/${org}/_settings/tokens, store it with apra-fleet secret --set ${name}, `
         + `then run ${line}${localNote}. ${scopes}.`;
 }
 

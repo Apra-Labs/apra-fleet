@@ -80,7 +80,7 @@ describe('sendEmail provider resolution', () => {
     }));
 
     expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/credential_store_set/);
+    expect(result.error).toMatch(/apra-fleet secret --set/);
     expect(result.error).toMatch(/sendgrid_api_key/);
   });
 
@@ -126,7 +126,7 @@ describe('sendEmail provider resolution', () => {
     }));
 
     expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/credential_store_set/);
+    expect(result.error).toMatch(/apra-fleet secret --set/);
     expect(result.error).toMatch(/smtp_password/);
   });
 
@@ -208,7 +208,7 @@ describe('sendEmail credential scoping', () => {
 
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/not accessible to member 'worker-1'/);
-    expect(result.error).not.toMatch(/credential_store_set/);
+    expect(result.error).not.toMatch(/apra-fleet secret --set/);
   });
 
   it('fails closed for an unresolvable session id: scoped credentials deny instead of operator bypass', async () => {

@@ -110,7 +110,7 @@ The KB's refusal is `E-KB-HTTP-AUTH`, reason `policy-deny` or `member-not-allowe
 | Persistent | encrypted in `credentials.json` | kept |
 | Session | in the server's memory only | gone |
 
-`apra-fleet secret --set NAME --persist:false` keeps the secret in memory only: nothing is written to disk. The CLI sends the value over a local socket to the running fleet HTTP server (the long-lived one `apra-fleet start` runs), which holds it as a session secret and the CLI prints `[OK] NAME stored [session].` Only the HTTP server listens on that socket: a stdio server, which an MCP client starts for one session, never opens it and cannot receive a memory-only secret, and its shutdown leaves the HTTP server's socket in place. If no server is listening, or the server refuses, the CLI exits 1, prints the reason and stores nothing anywhere. The server refuses a session value for a name that has a persistent record, because that record would hide it: delete the record first (`credential_store_delete` or `apra-fleet secret --delete NAME`) or re-set it persistently (leave out `--persist:false`), which keeps its policy and members. `--persist:false` cannot be combined with `--expires-at`, `--allow`, `--deny`, `--members` or `--provisioned`.
+`apra-fleet secret --set NAME --persist:false` keeps the secret in memory only: nothing is written to disk. The CLI sends the value over a local socket to the running fleet HTTP server (the long-lived one `apra-fleet start` runs), which holds it as a session secret and the CLI prints `[OK] NAME stored [session].` Only the HTTP server listens on that socket: a stdio server, which an MCP client starts for one session, never opens it and cannot receive a memory-only secret, and its shutdown leaves the HTTP server's socket in place. Each data folder has its own socket, so the value goes to the server that uses the same data folder as the command. The value can be at most 64 KB. If no server is listening, the running server is an older release without this socket, or the server refuses, the CLI exits 1, prints the reason and stores nothing anywhere. An `apra-fleet` command older than the running server cannot hand over a memory-only value: it prints that it must be updated. The server refuses a session value for a name that has a persistent record, because that record would hide it: delete the record first (`credential_store_delete` or `apra-fleet secret --delete NAME`) or re-set it persistently (leave out `--persist:false`), which keeps its policy and members. `--persist:false` cannot be combined with `--expires-at`, `--allow`, `--deny`, `--members` or `--provisioned`.
 
 Example: `apra-fleet secret --set one_off --persist:false` stores a value that ends at the next server restart.
 
@@ -193,7 +193,8 @@ No command, tool or channel returns the value.
 >    `execute_command`, `execute_prompt` and `vcs_credential_exec` result carries a
 >    `VCS sign-in <label> could not be renewed` warning. A `long_running` task is
 >    renewed like any dispatch while it runs: a timer keeps the sign-in fresh until
->    `monitor_task` reports the task finished or the timer finds its wrapper gone.
+>    `monitor_task` reports the task finished or the timer finds its wrapper gone. See
+>    [Renewing a git sign-in](#renewing-a-git-sign-in-made-from-a-live-secret).
 >
 > 2. **A live secret registered on a remote member serves only that member.** On a
 >    member's install (one with `data/member-install.json`) `secret --live` registers
@@ -354,8 +355,9 @@ A secret a helper reads, through `{{secret.R}}` or `--env`, is bound to it.
 
 On each use: while the remaining lifetime is at least T the current token is handed off;
 below T, or once expired, a new one is minted first and replaces it. The cache has no
-timer; the one timed push is fleet-sprint's, for a remote member's KB token during a
-dispatch (see [Keeping it fresh during a sprint](knowledge-layer.md#keeping-it-fresh-during-a-sprint)).
+timer of its own. Two things are renewed by a timer while a dispatch runs: a member's git
+sign-in (see [below](#renewing-a-git-sign-in-made-from-a-live-secret)) and, by fleet-sprint, a
+remote member's KB token (see [Keeping it fresh during a sprint](knowledge-layer.md#keeping-it-fresh-during-a-sprint)).
 Concurrent callers share one mint.
 
 T is `min(refreshFraction x lifetime, refreshMaxSeconds)`, from `liveSecrets` in the fleet
@@ -382,6 +384,30 @@ until restarted. `monitor_task` reports it `expired` once that token's expiry pa
 
 A long-running task's command files hold the resolved value, owner-only, while the task runs. On a POSIX member they are `main.cmd`, `restart.cmd`, `mask.list` (the values to mask) and the wrapper script under `~/.fleet-tasks/<id>/`; on a Windows member they are `run.ps1` (and, on a Git Bash member, `main.cmd` and `restart.cmd`) under `%USERPROFILE%\.fleet-tasks\<id>\`. The task's output reaches `task.log` with every form of each substituted value (raw, URL-encoded, base64, shell-escaped) replaced by `[REDACTED]`; a PowerShell error is logged as its message, without the command line. The wrapper deletes them when the task ends, and the stop step in the `monitor_task` warning deletes them after killing it. A task killed by other means (a crash, a power loss) leaves them until you delete the task directory.
 
+### Renewing a git sign-in made from a live secret
+
+`provision_vcs_auth` with a live secret writes the token to the member's helper file and keeps
+the name of the secret with the sign-in. From then on the fleet server renews it:
+
+- **When.** At the start of `execute_command`, `execute_prompt` and `vcs_credential_exec`, when
+  the token is due, and from a timer while any of them runs. An idle member is not written to.
+- **Expiry.** When the token of an idle member expires, its file is removed and the sign-in stays
+  recorded: the next dispatch makes a new token. `member_detail` shows the sign-in as expired
+  until then, with the name of its live secret in `liveSecret`.
+- **Failure.** A renewal is done only when the helper returns a new token, or the same one with a
+  later expiry. Otherwise the sign-in on the member stays as it is, the dispatch goes on, and
+  each failed try gives one warning: in the result of the dispatch, or in the fleet log from the
+  timer. The timer tries again every minute; the helper itself runs no more often than its
+  [backoff](#when-a-token-is-minted) allows.
+- **Revoke.** `revoke_vcs_auth` and `remove_member` end it: a renewal that runs at that moment
+  writes nothing afterwards.
+- **Restart.** After a server restart dispatches renew as before. A `long_running` task started
+  before the restart, or before the sign-in was made from a live secret, is renewed from the next
+  `monitor_task` call on it.
+- `pat_expires_at` is ignored for a live secret: its helper says when each token expires.
+
+Tokens in a warning or log line are replaced by `[REDACTED]`, the new one and the one it replaces.
+
 ### Managing a live secret
 
 A live record has the same policy fields as a static one (see
@@ -394,7 +420,7 @@ for a static secret.
 fields, `--delete` removes it, and `--list` marks it `live`. Registering again under the same name replaces the script,
 starts a fresh cache entry, and keeps the policy fields of the record it replaces. The MCP tools
 `credential_store_set`, `credential_store_update` and `credential_store_delete` refuse a live
-name, and `register_member` refuses one in its password field.
+name.
 
 `fleet_status` lists every live secret on one `live secret NAME` line each (the `liveSecrets`
 array in JSON): the script or path, args and bindings with placeholders only, state (`not run`,

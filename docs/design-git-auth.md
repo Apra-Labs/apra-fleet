@@ -580,7 +580,7 @@ secret the tool exists to protect.
 - **Upgrading from 0.4.4.**
   - Secret name: the secret is `bitbucket_api_token`. Users who followed the
     older skill doc stored it as `bitbucket_token`; store it again under
-    `bitbucket_api_token` (`credential_store_set name=bitbucket_api_token`),
+    `bitbucket_api_token` (`apra-fleet secret --set bitbucket_api_token`),
     or provisioning fails with a typed error naming the missing entry.
   - Remote members with an HTTPS origin: the first sprint after the upgrade
     probes the old helper (email username), the probe fails, and the member
