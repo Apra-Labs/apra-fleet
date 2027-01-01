@@ -48,6 +48,9 @@ import { getMemberHomeDir } from './member-home.js';
 import { getAgentOS, getAgentShell, isPosixShell } from '../utils/agent-helpers.js';
 import { escapePowerShellArgInner, escapeShellArgInner } from '../utils/shell-escape.js';
 import { wrapPowerShellEncoded } from '../os/windows.js';
+import {
+  SUPERVISOR_WINDOWS_TASK_NAME, isKnownSupervisorServiceName, supervisorPortMarker,
+} from './service-manager/supervisor-names.js';
 import { serverVersion } from '../version.js';
 import { BUILTIN_DEFAULT_PORT, validPort } from '../paths.js';
 import { FULL_INSTALL_RUNNING_CODE, FORCE_STOP_FULL_INSTALL_FLAG } from '../cli/install-guard.js';
@@ -969,6 +972,24 @@ export const SUPERVISOR_VIA_SENTINEL = '__APRA_FLEET_SUPERVISOR_VIA__';
 export interface ReplaceSupervisor {
   port: string;
   via?: SupervisorRunVia;
+  /** The task / unit (without .service) it ran under, when not the legacy
+   *  fixed name: a per-project registration (supervisor-names.ts). Only a
+   *  name isKnownSupervisorServiceName accepts is ever set. */
+  name?: string;
+}
+
+/**
+ * Parse the step-0 stop's sentinel line: `<sentinel> <via> [<name>]`. A name
+ * is kept only when it is a known supervisor service name, so member output
+ * can never put arbitrary text into the restart command.
+ */
+export function parseSupervisorVia(stdout: string): { via: SupervisorRunVia; name?: string } {
+  const tag = stdout.split(/\r?\n/).map(l => l.trim()).find(l => l.startsWith(SUPERVISOR_VIA_SENTINEL));
+  const [via, name] = (tag?.slice(SUPERVISOR_VIA_SENTINEL.length).trim() ?? '').split(/\s+/);
+  const v: SupervisorRunVia = via === 'task' || via === 'unit' ? via : 'manual';
+  if (v === 'manual' || !name || !isKnownSupervisorServiceName(name)) return { via: v };
+  if (name === SUPERVISOR_TASK_NAME || name === SUPERVISOR_UNIT) return { via: v };
+  return { via: v, name };
 }
 
 export interface ReplaceFullInstallPlan {
@@ -996,10 +1017,11 @@ export function replaceBackupStamp(d: Date): string {
   return d.toISOString().replace(/\.\d+Z$/, 'Z').replace(/[-:]/g, '');
 }
 
-/** The Windows scheduled task a fleet-sprint supervisor auto-starts under
- *  (same name as SUPERVISOR_WINDOWS_TASK_NAME in supervisor-service-cleanup). */
-export const SUPERVISOR_TASK_NAME = 'ApraFleetSupervisor';
-/** The linux systemd --user unit a fleet-sprint supervisor auto-starts under. */
+/** The legacy Windows scheduled task a fleet-sprint supervisor auto-starts
+ *  under (supervisor-names.ts; per-project tasks are ApraFleetSupervisor-<id>). */
+export const SUPERVISOR_TASK_NAME = SUPERVISOR_WINDOWS_TASK_NAME;
+/** The legacy linux systemd --user unit a fleet-sprint supervisor auto-starts
+ *  under (per-project units are apra-fleet-supervisor-<id>.service). */
 const SUPERVISOR_UNIT = 'fleet-supervisor';
 
 /** A member command in its wrapped (sent) and plain (owner-runnable) forms. */
@@ -1035,24 +1057,37 @@ function memberForms(targetOs: TargetOS, shell: MemberShell, posixForm: string, 
  * Bash member runs the PowerShell form through powershell.exe -EncodedCommand
  * (task state needs Get-ScheduledTask). Never ends a session it is pasted into.
  */
-export function buildSupervisorStop(targetOs: TargetOS, shell: MemberShell, port: string): MemberCommandForms {
+export function buildSupervisorStop(targetOs: TargetOS, shell: MemberShell, port: string, unitDir?: string): MemberCommandForms {
   const base = `http://localhost:${port}/api`;
+  // Per-project registrations (supervisor-service.ts) are found by the port
+  // marker in their definition; only a plain integer port is ever matched.
+  const marker = /^[0-9]+$/.test(port) ? supervisorPortMarker(port) : null;
   const ps =
-    // Part 1: decide 'via' (no side effects). The pid is only integer-checked, never placed in a command.
-    // The task counts only in the root folder and when it runs as the current user.
-    `$via = 'manual'; $running = $false; $exists = $false; try { $t = Get-ScheduledTask -TaskPath '\\' -TaskName '${SUPERVISOR_TASK_NAME}' -ErrorAction Stop; $u = [string]$t.Principal.UserId; if ($u -and $u.Split('\\')[-1] -eq $env:USERNAME) { $exists = $true; if ([string]$t.State -eq 'Running') { $running = $true } } } catch {}; ` +
+    // Part 1: decide 'via' and the task name (no side effects). The pid is only integer-checked, never placed in a command.
+    // A task counts only in the root folder and when it runs as the current user: the legacy
+    // fixed-name task first, else the per-project task whose Description carries this port's marker.
+    `$via = 'manual'; $name = '${SUPERVISOR_TASK_NAME}'; $running = $false; $exists = $false; try { $t = Get-ScheduledTask -TaskPath '\\' -TaskName '${SUPERVISOR_TASK_NAME}' -ErrorAction Stop; $u = [string]$t.Principal.UserId; if ($u -and $u.Split('\\')[-1] -eq $env:USERNAME) { $exists = $true; if ([string]$t.State -eq 'Running') { $running = $true } } } catch {}; ` +
+    (marker
+      ? `if (-not $exists) { try { foreach ($t in @(Get-ScheduledTask -TaskPath '\\' -TaskName '${SUPERVISOR_TASK_NAME}-*' -ErrorAction Stop)) { $u = [string]$t.Principal.UserId; $n = [string]$t.TaskName; if ($u -and $u.Split('\\')[-1] -eq $env:USERNAME -and $n -match '^${SUPERVISOR_TASK_NAME}-[0-9a-f]{12}$' -and (' ' + [string]$t.Description + ' ') -match '\\s${marker}\\s') { $exists = $true; $name = $n; if ([string]$t.State -eq 'Running') { $running = $true }; break } } } catch {} }; `
+      : '') +
     `$pidOk = $false; try { $h = Invoke-RestMethod -Uri '${base}/health' -TimeoutSec 2; if ([string]$h.pid -match '^[0-9]+$') { $pidOk = $true } } catch {}; ` +
     `if ($exists -and ($running -or $pidOk)) { $via = 'task' }; ` +
-    `Write-Output ('${SUPERVISOR_VIA_SENTINEL} ' + $via); ` +
+    `if ($via -eq 'task' -and $name -ne '${SUPERVISOR_TASK_NAME}') { Write-Output ('${SUPERVISOR_VIA_SENTINEL} ' + $via + ' ' + $name) } else { Write-Output ('${SUPERVISOR_VIA_SENTINEL} ' + $via) }; ` +
     // Part 2: stop order -- graceful shutdown first, schtasks /End only as a fallback.
     `try { Invoke-RestMethod -Method Post -Uri '${base}/shutdown' -ContentType 'application/json' -Body '{}' -TimeoutSec 10 | Out-Null } catch {}; ` +
     `$alive = $true; for ($i = 0; $i -lt 30; $i++) { try { Invoke-WebRequest -UseBasicParsing -Uri '${base}/health' -TimeoutSec 2 | Out-Null; Start-Sleep -Seconds 1 } catch { $alive = $false; break } }; ` +
-    `if ($alive -and $running) { try { schtasks.exe /End /TN '${SUPERVISOR_TASK_NAME}' | Out-Null } catch {}; for ($i = 0; $i -lt 5; $i++) { try { Invoke-WebRequest -UseBasicParsing -Uri '${base}/health' -TimeoutSec 2 | Out-Null; Start-Sleep -Seconds 1 } catch { break } } }; ` +
+    `if ($alive -and $running) { try { schtasks.exe /End /TN $name | Out-Null } catch {}; for ($i = 0; $i -lt 5; $i++) { try { Invoke-WebRequest -UseBasicParsing -Uri '${base}/health' -TimeoutSec 2 | Out-Null; Start-Sleep -Seconds 1 } catch { break } } }; ` +
     `$global:LASTEXITCODE = 0`;
   const posix = targetOs === 'windows'
     ? `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(ps, 'utf16le').toString('base64')}`
-    : `via=manual; if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet ${SUPERVISOR_UNIT} 2>/dev/null; then via=unit; systemctl --user stop ${SUPERVISOR_UNIT} || true; fi; ` +
-      `printf '%s\\n' "${SUPERVISOR_VIA_SENTINEL} $via"; ` +
+    : `via=manual; name=; if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet ${SUPERVISOR_UNIT} 2>/dev/null; then via=unit; systemctl --user stop ${SUPERVISOR_UNIT} || true; fi; ` +
+      // Else the per-project unit whose marker line names this port.
+      (marker && unitDir
+        ? `if [ "$via" = manual ] && command -v systemctl >/dev/null 2>&1; then for f in ${posixQuote(unitDir)}/apra-fleet-supervisor-*.service; do [ -f "$f" ] || continue; ` +
+          `if grep -qxF '# ${marker}' "$f"; then n=\${f##*/}; n=\${n%.service}; ` +
+          `if systemctl --user is-active --quiet "$n" 2>/dev/null; then via=unit; name=$n; systemctl --user stop "$n" || true; fi; break; fi; done; fi; `
+        : '') +
+      `printf '%s\\n' "${SUPERVISOR_VIA_SENTINEL} $via $name"; ` +
       `curl -s -m 10 -o /dev/null -X POST '${base}/shutdown' -H 'Content-Type: application/json' -d '{}' || true; ` +
       `i=0; while [ "$i" -lt 30 ] && curl -s -m 2 -o /dev/null '${base}/health'; do sleep 1; i=$((i+1)); done; true`;
   return memberForms(targetOs, shell, posix, ps);
@@ -1070,7 +1105,11 @@ export function buildSupervisorStop(targetOs: TargetOS, shell: MemberShell, port
  */
 function buildSupervisorRestart(
   targetOs: TargetOS, shell: MemberShell, via: SupervisorRunVia | undefined, unit: string, backupUnit: string, unitDir: string, port: string,
+  name?: string,
 ): MemberCommandForms | null {
+  // A per-project name is used only when it is a known supervisor name (parseSupervisorVia already checked).
+  const instance = name && isKnownSupervisorServiceName(name) ? name : undefined;
+  const task = instance && via === 'task' ? instance : SUPERVISOR_TASK_NAME;
   if (via === 'task' && targetOs === 'windows') {
     // The old binary's uninstall deletes this task (and workflows/, which a
     // member install does not bring back) when the supervisor ran from the
@@ -1081,8 +1120,8 @@ function buildSupervisorRestart(
     // A failed /Run ends on cmd.exe /c exit so the exit code stays non-zero
     // without `exit` (which would end a session the manual form is pasted into).
     const ps =
-      `$t = Get-ScheduledTask -TaskPath '\\' -TaskName '${SUPERVISOR_TASK_NAME}' -ErrorAction SilentlyContinue; ` +
-      `if ($t) { schtasks.exe /Run /TN '${SUPERVISOR_TASK_NAME}'; $rc = $LASTEXITCODE; if ($rc -eq 0) { ` +
+      `$t = Get-ScheduledTask -TaskPath '\\' -TaskName '${task}' -ErrorAction SilentlyContinue; ` +
+      `if ($t) { schtasks.exe /Run /TN '${task}'; $rc = $LASTEXITCODE; if ($rc -eq 0) { ` +
       `$up = $false; $deadline = (Get-Date).AddSeconds(${SUPERVISOR_RESTART_WAIT_S + 15}); ` +
       `for ($i = 0; $i -lt ${SUPERVISOR_RESTART_WAIT_S} -and (Get-Date) -lt $deadline; $i++) { try { Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:${port}/api/health' -TimeoutSec 2 | Out-Null; $up = $true; break } catch { Start-Sleep -Seconds 1 } }; ` +
       `if ($up) { Write-Output '${SUPERVISOR_UP_SENTINEL}' } else { Write-Output '${SUPERVISOR_NO_HEALTH_SENTINEL}' } } else { cmd.exe /c exit $rc } } ` +
@@ -1090,6 +1129,16 @@ function buildSupervisorRestart(
     return memberForms(targetOs, shell,
       `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(ps, 'utf16le').toString('base64')}`,
       ps);
+  }
+  if (via === 'unit' && targetOs === 'linux' && isPosixShell(targetOs, shell) && instance) {
+    // A per-project unit is not moved into the backup: start it when its
+    // file is still there (the old binary's uninstall removes one that runs
+    // the installed tree), else say it is gone.
+    const instanceUnit = `${unitDir}/${instance}.service`;
+    const restart =
+      `if [ -f ${posixQuote(instanceUnit)} ]; then systemctl --user daemon-reload && systemctl --user enable ${instance} && systemctl --user start ${instance}; ` +
+      `else printf '%s\\n' '${SUPERVISOR_GONE_SENTINEL}'; fi`;
+    return memberForms(targetOs, shell, restart, restart);
   }
   if (via === 'unit' && targetOs === 'linux' && isPosixShell(targetOs, shell)) {
     const restore =
@@ -1163,9 +1212,9 @@ export function buildReplaceFullInstallPlan(opts: {
   const cmd = (posixForm: string, psForm: string) => memberCommandFor(targetOs, shell, { posix: posixForm, powershell: psForm });
 
   const supervisorCheck = buildInstallCommandFor(installerPath, ['fleet-se-check'], targetOs, shell);
-  const supervisorStop = supervisor ? buildSupervisorStop(targetOs, shell, supervisor.port) : null;
   const unitDir = j('.config', 'systemd', 'user');
-  const supervisorRestart = supervisor ? buildSupervisorRestart(targetOs, shell, supervisor.via, unit, backupUnit, unitDir, supervisor.port) : null;
+  const supervisorStop = supervisor ? buildSupervisorStop(targetOs, shell, supervisor.port, targetOs === 'linux' && posix ? unitDir : undefined) : null;
+  const supervisorRestart = supervisor ? buildSupervisorRestart(targetOs, shell, supervisor.via, unit, backupUnit, unitDir, supervisor.port, supervisor.name) : null;
   const steps: ReplaceFullInstallPlan['steps'] = [
     { name: 'supervisor-check', command: supervisorCheck },
     ...(supervisorStop
@@ -1441,9 +1490,7 @@ async function replaceFullInstall(
       }
     }
     if (step.name === 'supervisor-stop' && supervisor) {
-      const tag = r.stdout.split(/\r?\n/).map(l => l.trim()).find(l => l.startsWith(SUPERVISOR_VIA_SENTINEL));
-      const via = tag?.slice(SUPERVISOR_VIA_SENTINEL.length).trim();
-      supervisor = { ...supervisor, via: via === 'task' || via === 'unit' ? via : 'manual' };
+      supervisor = { ...supervisor, ...parseSupervisorVia(r.stdout) };
       plan = buildReplaceFullInstallPlan({ ...planOpts, supervisor });
     }
     if (step.name === 'supervisor-recheck') {
@@ -1472,7 +1519,7 @@ async function replaceFullInstall(
   const notes: string[] = [];
   let unitRestored = false;
   if (supervisor) {
-    const how = supervisor.via === 'task' ? `the ${SUPERVISOR_TASK_NAME} scheduled task` : supervisor.via === 'unit' ? `the ${SUPERVISOR_UNIT} user unit` : '';
+    const how = supervisor.via === 'task' ? `the ${supervisor.name ?? SUPERVISOR_TASK_NAME} scheduled task` : supervisor.via === 'unit' ? `the ${supervisor.name ?? SUPERVISOR_UNIT} user unit` : '';
     if (plan.supervisorRestart) {
       let failure: string | null = null;
       let rrStdout = '';
@@ -1490,7 +1537,7 @@ async function replaceFullInstall(
       if (failure === null && rrStdout.includes(SUPERVISOR_GONE_SENTINEL)) {
         notes.push(`the idle fleet-sprint supervisor (port ${supervisor.port}) was stopped in step 0 and was NOT restarted: ${how} no longer exists. The full install's uninstall removed it together with the installed fleet-sprint (workflows/), and a member install does not carry fleet-sprint, so the supervisor went away with the full install. Nothing to run here; install fleet-sprint on this member again only if a supervisor is wanted`);
       } else if (failure === null) {
-        unitRestored = supervisor.via === 'unit';
+        unitRestored = supervisor.via === 'unit' && !supervisor.name;
         notes.push(`the idle fleet-sprint supervisor (port ${supervisor.port}) was stopped in step 0 and restarted after the install (${how})`);
       } else {
         notes.push(`warning: the idle fleet-sprint supervisor (port ${supervisor.port}) was stopped in step 0, but restarting it (${how}) failed (${failure}); restart it on the member with: ${plan.supervisorRestart.manual}`);

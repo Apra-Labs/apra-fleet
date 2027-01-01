@@ -59,9 +59,9 @@ vi.mock('../src/services/service-manager/index.js', () => ({
 function isSupervisorRegistrationPath(p: unknown): boolean {
   if (typeof p !== 'string') return false;
   const s = p.replace(/\\/g, '/');
-  return /\/(fleet-supervisor|apra-fleet-supervisor)\.service$/.test(s)
-    || s.endsWith('/com.apra-fleet.supervisor.plist')
-    || /\/apra-fleet-supervisor-service\.(bat|js)$/.test(s);
+  return /\/(fleet-supervisor|apra-fleet-supervisor(-[0-9a-f]{12})?)\.service$/.test(s)
+    || /\/com\.apra-fleet\.supervisor(\.[0-9a-f]{12})?\.plist$/.test(s)
+    || /\/apra-fleet-supervisor-(service|[0-9a-f]{12})\.(bat|js)$/.test(s);
 }
 
 describe('uninstall', () => {
@@ -671,7 +671,7 @@ describe('uninstall', () => {
      * Stateful fs: `files` maps an existing path to its content; every other
      * path exists unless it is a supervisor registration path or was removed.
      */
-    function mockFs(files: Record<string, string>, opts: { topLevel?: string[]; workflowDirs?: string[] } = {}) {
+    function mockFs(files: Record<string, string>, opts: { topLevel?: string[]; workflowDirs?: string[]; listings?: Record<string, string[]> } = {}) {
       const removed = new Set<string>();
       vi.spyOn(fs, 'existsSync').mockImplementation((p: any) => {
         if (removed.has(p)) return false;
@@ -690,6 +690,7 @@ describe('uninstall', () => {
           return (opts.workflowDirs ?? ['fleet-sprint']).map(name => ({ name, isDirectory: () => true })) as any;
         }
         if (p === config.FLEET_BASE) return (opts.topLevel ?? []) as any;
+        if (opts.listings && p in opts.listings) return opts.listings[p] as any;
         return [] as any;
       });
       vi.mocked(fs.rmSync).mockImplementation(((p: any) => { removed.add(p); }) as any);
@@ -756,6 +757,83 @@ describe('uninstall', () => {
       expect(bootout[0][2]).toMatch(/^gui\/\d+\/com\.apra-fleet\.supervisor$/);
       expect(removed.has(plistPath)).toBe(true);
       expect(logged(consoleSpy)).toContain('  - Removing fleet-supervisor service registration: com.apra-fleet.supervisor');
+    });
+
+    describe('per-project supervisor instances', () => {
+      const ID_OURS = '0123456789ab';
+      const ID_OTHER = 'fedcba987654';
+      const installedArgv = (dir: string) => [path.join(config.BIN_DIR, 'apra-fleet'), 'supervisor', '--beads-dir', dir, '--port', '8787'];
+      const quoted = (argv: string[]) => argv.map(a => `"${a}"`).join(' ');
+
+      it('linux: removes a per-project unit that runs the installed binary and keeps one that does not', async () => {
+        setPlatform('linux');
+        const ours = path.join(unitDir, `apra-fleet-supervisor-${ID_OURS}.service`);
+        const other = path.join(unitDir, `apra-fleet-supervisor-${ID_OTHER}.service`);
+        const removed = mockFs({
+          [ours]: unitText(quoted(installedArgv('/home/user/My Proj'))),
+          [other]: unitText(`/usr/bin/node ${devServeMjs} --beads-dir /home/user/x`),
+        }, { listings: { [unitDir]: [path.basename(ours), path.basename(other), 'unrelated.service'] } });
+        mockExec(() => undefined);
+        const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+        await runUninstall(['--yes']);
+
+        expect(execCalls()).toContainEqual(['systemctl', '--user', 'disable', '--now', path.basename(ours)]);
+        expect(removed.has(ours)).toBe(true);
+        expect(removed.has(other)).toBe(false);
+        expect(execCalls().some(c => c.includes(path.basename(other)))).toBe(false);
+        expect(logged(consoleSpy)).toContain(`  - Removing fleet-supervisor service registration: ${path.basename(ours)}`);
+        expect(logged(consoleSpy)).toContain(`fleet-supervisor service registration ${path.basename(other)}`);
+      });
+
+      it('darwin: removes a per-project plist that runs the installed binary and keeps one that does not', async () => {
+        setPlatform('darwin');
+        const agents = path.join(home, 'Library', 'LaunchAgents');
+        const ours = path.join(agents, `com.apra-fleet.supervisor.${ID_OURS}.plist`);
+        const other = path.join(agents, `com.apra-fleet.supervisor.${ID_OTHER}.plist`);
+        const removed = mockFs({
+          [ours]: plistText(installedArgv("/Users/user/My Proj &amp; x")),
+          [other]: plistText(['/usr/local/bin/node', devServeMjs]),
+        }, { listings: { [agents]: [path.basename(ours), path.basename(other), 'com.apra-fleet.server.plist'] } });
+        mockExec(() => undefined);
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+
+        await runUninstall(['--yes']);
+
+        const bootout = execCalls().filter(([cmd, sub]) => cmd === 'launchctl' && sub === 'bootout');
+        expect(bootout.map(c => c[2])).toEqual([expect.stringMatching(new RegExp(`/com\\.apra-fleet\\.supervisor\\.${ID_OURS}$`))]);
+        expect(removed.has(ours)).toBe(true);
+        expect(removed.has(other)).toBe(false);
+      });
+
+      it('win32: deletes a per-project task whose launcher is in BIN_DIR, tree-killing only its own wrapper', async () => {
+        setPlatform('win32');
+        const bat = path.join(config.BIN_DIR, `apra-fleet-supervisor-${ID_OURS}.bat`);
+        const js = path.join(config.BIN_DIR, `apra-fleet-supervisor-${ID_OURS}.js`);
+        const removed = mockFs({ [bat]: '@echo off', [js]: '// launcher' }, { listings: { [config.BIN_DIR]: [path.basename(bat), path.basename(js), 'apra-fleet.exe'] } });
+        mockExec((cmd, args) => {
+          if (cmd === 'schtasks' && args.includes('/Query') && args.includes(`ApraFleetSupervisor-${ID_OURS}`)) {
+            return taskXml('C:\\Windows\\System32\\wscript.exe', `//B //Nologo //E:JScript "${js}"`);
+          }
+          if (cmd === FAKE_POWERSHELL) return '5151\r\n';
+          return undefined;
+        });
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+
+        await runUninstall(['--yes']);
+
+        expect(execCalls()).toContainEqual(['schtasks', '/Delete', '/TN', `ApraFleetSupervisor-${ID_OURS}`, '/F']);
+        expect(execCalls()).not.toContainEqual(['schtasks', '/Delete', '/TN', 'ApraFleetSupervisor', '/F']);
+        expect(execCalls()).toContainEqual(['taskkill', '/F', '/T', '/PID', '5151']);
+        expect(removed.has(bat)).toBe(true);
+        expect(removed.has(js)).toBe(true);
+        // The process search names only this instance's wrapper and launcher.
+        const ps = vi.mocked(execFileSync).mock.calls.find(c => c[0] === FAKE_POWERSHELL)!;
+        const script = Buffer.from(String((ps[1] as string[]).at(-1)), 'base64').toString('utf16le');
+        expect(script).toContain(path.basename(bat).toLowerCase());
+        expect(script).not.toContain('apra-fleet-supervisor-service');
+        expect(script).not.toContain('serve.mjs');
+      });
     });
 
     it('darwin: a plist that exists but is not loaded is not a failure', async () => {

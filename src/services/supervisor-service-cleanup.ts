@@ -9,13 +9,19 @@
  * a unit left behind keeps a dead (or still-running, now orphaned) supervisor
  * registered across reboots.
  *
- * Known registration names (mirroring the v0.5 descriptor so a later merge
- * does not produce two competing removal paths):
+ * Known registration names (all defined in service-manager/supervisor-names.ts):
  *   - Linux:   systemd --user units fleet-supervisor.service (v0.5) and
- *              apra-fleet-supervisor.service (SKILL.md recipe)
- *   - macOS:   launchd label com.apra-fleet.supervisor
+ *              apra-fleet-supervisor.service (SKILL.md recipe), plus the
+ *              per-project units apra-fleet-supervisor-<id>.service
+ *   - macOS:   launchd label com.apra-fleet.supervisor, plus the per-project
+ *              labels com.apra-fleet.supervisor.<id>
  *   - Windows: scheduled task ApraFleetSupervisor, plus the wrapper
- *              BIN_DIR/apra-fleet-supervisor-service.bat and its .js launcher
+ *              BIN_DIR/apra-fleet-supervisor-service.bat and its .js launcher;
+ *              per-project tasks ApraFleetSupervisor-<id> with the wrapper
+ *              BIN_DIR/apra-fleet-supervisor-<id>.bat and its .js launcher
+ * Per-project instances are found from their definition files (unit dir,
+ * LaunchAgents, the wrapper files in BIN_DIR) and the recorded list
+ * (supervisor-registry.ts); a removed instance is also dropped from that list.
  *
  * A known name alone is NOT proof of ownership: the SKILL.md recipe uses the
  * same macOS/Windows names but points at a dev checkout. A registration is
@@ -35,11 +41,14 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { BIN_DIR, WORKFLOWS_DIR } from '../cli/config.js';
 import { windowsExecutable } from '../os/windows-executable.js';
+import {
+  SUPERVISOR_LINUX_UNIT_NAMES, SUPERVISOR_MACOS_LABEL, SUPERVISOR_WINDOWS_TASK_NAME, SUPERVISOR_WINDOWS_WRAPPER_FILE,
+  SUPERVISOR_LINUX_INSTANCE_UNIT_RE, SUPERVISOR_MACOS_INSTANCE_PLIST_RE, SUPERVISOR_WINDOWS_INSTANCE_WRAPPER_RE,
+  supervisorInstanceNames,
+} from './service-manager/supervisor-names.js';
+import { forgetSupervisorRecord, readSupervisorRegistry } from './service-manager/supervisor-registry.js';
 
-export const SUPERVISOR_LINUX_UNIT_NAMES = ['fleet-supervisor.service', 'apra-fleet-supervisor.service'] as const;
-export const SUPERVISOR_MACOS_LABEL = 'com.apra-fleet.supervisor';
-export const SUPERVISOR_WINDOWS_TASK_NAME = 'ApraFleetSupervisor';
-export const SUPERVISOR_WINDOWS_WRAPPER_FILE = 'apra-fleet-supervisor-service.bat';
+export { SUPERVISOR_LINUX_UNIT_NAMES, SUPERVISOR_MACOS_LABEL, SUPERVISOR_WINDOWS_TASK_NAME, SUPERVISOR_WINDOWS_WRAPPER_FILE };
 
 const QUIET = { stdio: 'pipe', windowsHide: true, timeout: 30_000 } as const;
 
@@ -55,22 +64,55 @@ export interface SupervisorRegistration {
   target: string | null;
   /** True only when target references the installed tree (see module doc). */
   installedByFleet: boolean;
+  /** Per-project instance id (absent for a legacy fixed-name registration). */
+  instance?: string;
 }
 
 function linuxUnitDir(): string {
   return path.join(os.homedir(), '.config', 'systemd', 'user');
 }
 
-function macosPlistPath(): string {
-  return path.join(os.homedir(), 'Library', 'LaunchAgents', `${SUPERVISOR_MACOS_LABEL}.plist`);
+function macosLaunchAgentsDir(): string {
+  return path.join(os.homedir(), 'Library', 'LaunchAgents');
 }
 
-function windowsWrapperPath(): string {
-  return path.join(BIN_DIR, SUPERVISOR_WINDOWS_WRAPPER_FILE);
+function macosPlistPath(label: string = SUPERVISOR_MACOS_LABEL): string {
+  return path.join(macosLaunchAgentsDir(), `${label}.plist`);
 }
 
-function windowsLauncherPath(): string {
-  return windowsWrapperPath().replace(/\.bat$/i, '') + '.js';
+function windowsWrapperPath(instance?: string): string {
+  return path.join(BIN_DIR, instance ? supervisorInstanceNames(instance).windowsWrapperFile : SUPERVISOR_WINDOWS_WRAPPER_FILE);
+}
+
+function windowsLauncherPath(instance?: string): string {
+  return windowsWrapperPath(instance).replace(/\.bat$/i, '') + '.js';
+}
+
+/** Names of the entries of `dir` (empty when it cannot be listed). */
+function listDir(dir: string): string[] {
+  try {
+    const out = fs.readdirSync(dir);
+    return Array.isArray(out) ? out.map(e => (typeof e === 'string' ? e : String((e as { name?: unknown })?.name ?? ''))) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Per-project instance ids present on this OS: from the definition files the
+ * platform keeps (matched by name pattern) plus the recorded list. Sorted,
+ * de-duplicated.
+ */
+function instanceIds(platform: SupervisorPlatform): string[] {
+  const ids = new Set<string>(readSupervisorRegistry().map(r => r.instance));
+  const [dir, re] = platform === 'linux' ? [linuxUnitDir(), SUPERVISOR_LINUX_INSTANCE_UNIT_RE]
+    : platform === 'darwin' ? [macosLaunchAgentsDir(), SUPERVISOR_MACOS_INSTANCE_PLIST_RE]
+      : [BIN_DIR, SUPERVISOR_WINDOWS_INSTANCE_WRAPPER_RE];
+  for (const name of listDir(dir)) {
+    const m = re.exec(name);
+    if (m) ids.add(m[1].toLowerCase());
+  }
+  return [...ids].sort();
 }
 
 function macosUid(): string {
@@ -98,6 +140,9 @@ export function targetIsInstalledTree(target: string | null, platform: Superviso
   if (new RegExp(`${binary}(\\.exe)?\\s+supervisor(\\s|$)`, platform === 'win32' ? 'i' : '').test(t)) return true;
   if (platform === 'win32') {
     if (t.includes(norm(windowsWrapperPath())) || t.includes(norm(windowsLauncherPath()))) return true;
+    // A per-project wrapper or launcher in this user's BIN_DIR.
+    const dir = escapeRegExp(norm(BIN_DIR) + '\\');
+    if (new RegExp(`${dir}apra-fleet-supervisor-[0-9a-f]{12}\\.(bat|js)(\\s|$)`, 'i').test(t)) return true;
   }
   return false;
 }
@@ -159,37 +204,52 @@ export function findSupervisorRegistrations(): SupervisorRegistration[] {
   const platform = currentPlatform();
   const found: SupervisorRegistration[] = [];
   if (platform === 'linux') {
-    for (const name of SUPERVISOR_LINUX_UNIT_NAMES) {
+    const units: { name: string; instance?: string }[] = [
+      ...SUPERVISOR_LINUX_UNIT_NAMES.map(name => ({ name })),
+      ...instanceIds(platform).map(id => ({ name: supervisorInstanceNames(id).linuxUnit, instance: id })),
+    ];
+    for (const { name, instance } of units) {
       const unitPath = path.join(linuxUnitDir(), name);
       if (!fs.existsSync(unitPath)) continue;
       const text = readTextOrNull(unitPath);
       const target = text === null ? null : parseUnitExecStart(text);
-      found.push({ platform, name, definitionPath: unitPath, target, installedByFleet: targetIsInstalledTree(target, platform) });
+      found.push({ platform, name, definitionPath: unitPath, target, installedByFleet: targetIsInstalledTree(target, platform), ...(instance ? { instance } : {}) });
     }
   } else if (platform === 'darwin') {
-    const plistPath = macosPlistPath();
-    if (fs.existsSync(plistPath)) {
+    const labels: { label: string; instance?: string }[] = [
+      { label: SUPERVISOR_MACOS_LABEL },
+      ...instanceIds(platform).map(id => ({ label: supervisorInstanceNames(id).macosLabel, instance: id })),
+    ];
+    for (const { label, instance } of labels) {
+      const plistPath = macosPlistPath(label);
+      if (!fs.existsSync(plistPath)) continue;
       const text = readTextOrNull(plistPath);
       const target = text === null ? null : parsePlistProgramArguments(text);
       found.push({
-        platform, name: SUPERVISOR_MACOS_LABEL, definitionPath: plistPath, target,
-        installedByFleet: targetIsInstalledTree(target, platform),
+        platform, name: label, definitionPath: plistPath, target,
+        installedByFleet: targetIsInstalledTree(target, platform), ...(instance ? { instance } : {}),
       });
     }
   } else if (platform === 'win32') {
-    let xml: string | null = null;
-    try {
-      const raw = execFileSync(windowsExecutable('schtasks'), ['/Query', '/TN', SUPERVISOR_WINDOWS_TASK_NAME, '/XML'], QUIET);
-      xml = raw == null ? null : decodeSchtasks(raw as Buffer | string);
-    } catch {
-      xml = null; // task not registered
-    }
-    if (xml !== null && /<Task[\s>]/i.test(xml)) {
-      const target = parseTaskXmlAction(xml);
-      found.push({
-        platform, name: SUPERVISOR_WINDOWS_TASK_NAME, target,
-        installedByFleet: targetIsInstalledTree(target, platform),
-      });
+    const tasks: { name: string; instance?: string }[] = [
+      { name: SUPERVISOR_WINDOWS_TASK_NAME },
+      ...instanceIds(platform).map(id => ({ name: supervisorInstanceNames(id).windowsTask, instance: id })),
+    ];
+    for (const { name, instance } of tasks) {
+      let xml: string | null = null;
+      try {
+        const raw = execFileSync(windowsExecutable('schtasks'), ['/Query', '/TN', name, '/XML'], QUIET);
+        xml = raw == null ? null : decodeSchtasks(raw as Buffer | string);
+      } catch {
+        xml = null; // task not registered
+      }
+      if (xml !== null && /<Task[\s>]/i.test(xml)) {
+        const target = parseTaskXmlAction(xml);
+        found.push({
+          platform, name, target,
+          installedByFleet: targetIsInstalledTree(target, platform), ...(instance ? { instance } : {}),
+        });
+      }
     }
   }
   return found;
@@ -246,12 +306,13 @@ function removeMacos(reg: SupervisorRegistration, failures: string[]): void {
  * every user's processes to an elevated caller, and a bare-name match would
  * tree-kill another user's supervisor.
  */
-function findWindowsSupervisorPids(): number[] {
-  const needles = [
-    windowsWrapperPath(),
-    windowsLauncherPath(),
-    path.join(WORKFLOWS_DIR, 'fleet-sprint', 'bin', 'serve.mjs'),
-  ].map(n => n.toLowerCase().replace(/'/g, "''"));
+function findWindowsSupervisorPids(instance?: string): number[] {
+  // A per-project instance matches only its own wrapper and launcher, so
+  // removing one instance never kills another project's supervisor.
+  const needles = (instance
+    ? [windowsWrapperPath(instance), windowsLauncherPath(instance)]
+    : [windowsWrapperPath(), windowsLauncherPath(), path.join(WORKFLOWS_DIR, 'fleet-sprint', 'bin', 'serve.mjs')]
+  ).map(n => n.toLowerCase().replace(/'/g, "''"));
   const cond = needles.map(n => `$_.CommandLine.ToLower().Contains('${n}')`).join(' -or ');
   const script = [
     'Get-CimInstance Win32_Process',
@@ -274,7 +335,7 @@ function removeWindows(reg: SupervisorRegistration, failures: string[]): void {
   // survive as an orphan.
   let pids: number[] = [];
   try {
-    pids = findWindowsSupervisorPids();
+    pids = findWindowsSupervisorPids(reg.instance);
   } catch (err) {
     failures.push(`could not determine whether the ${reg.name} process tree is running: ${errText(err)}`);
   }
@@ -293,8 +354,8 @@ function removeWindows(reg: SupervisorRegistration, failures: string[]): void {
   } catch (err) {
     failures.push(`schtasks /Delete /TN ${reg.name} /F failed: ${errText(err)}`);
   }
-  unlinkIfPresent(windowsWrapperPath(), failures);
-  unlinkIfPresent(windowsLauncherPath(), failures);
+  unlinkIfPresent(windowsWrapperPath(reg.instance), failures);
+  unlinkIfPresent(windowsLauncherPath(reg.instance), failures);
 }
 
 /**
@@ -307,6 +368,9 @@ export function removeSupervisorRegistration(reg: SupervisorRegistration): void 
   else if (reg.platform === 'darwin') removeMacos(reg, failures);
   else removeWindows(reg, failures);
   if (failures.length > 0) throw new Error(failures.join('; '));
+  if (reg.instance) {
+    try { forgetSupervisorRecord(reg.instance); } catch { /* the registration itself is gone; a stale record is harmless */ }
+  }
 }
 
 export interface SupervisorCleanupResult {

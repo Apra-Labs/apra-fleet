@@ -1,0 +1,424 @@
+/**
+ * Per-project supervisor service definitions (src/services/service-manager/
+ * supervisor-service.ts): one block per OS with node:fs and node:child_process
+ * mocked. Every definition is parsed back the way its consumer parses it
+ * (plist XML, systemd ExecStart quoting, cmd/CRT command line) to show the
+ * project path arrives as exactly one argv element.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import path from 'node:path';
+
+// --- in-memory fs -----------------------------------------------------------
+const mem = vi.hoisted(() => {
+  const files = new Map<string, string | Buffer>();
+  const dirs = new Set<string>();
+  const enoent = (p: string) => Object.assign(new Error(`ENOENT: no such file or directory, '${p}'`), { code: 'ENOENT' });
+  const fsImpl = {
+    existsSync: (p: string) => files.has(String(p)) || dirs.has(String(p)),
+    realpathSync: (p: string) => { if (files.has(p) || dirs.has(p)) return p; throw enoent(p); },
+    readFileSync: (p: string, enc?: unknown) => {
+      const v = files.get(String(p));
+      if (v === undefined) throw enoent(String(p));
+      if (enc && Buffer.isBuffer(v)) return v.toString(enc as BufferEncoding);
+      return v;
+    },
+    writeFileSync: (p: string, data: string | Buffer, opts?: { flag?: string }) => {
+      if (opts && typeof opts === 'object' && opts.flag === 'wx' && files.has(p)) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+      files.set(String(p), data);
+    },
+    renameSync: (a: string, b: string) => { const v = files.get(a); if (v === undefined) throw enoent(a); files.delete(a); files.set(b, v); },
+    unlinkSync: (p: string) => { if (!files.delete(String(p))) throw enoent(String(p)); },
+    mkdirSync: (p: string) => { dirs.add(String(p)); },
+    chmodSync: () => {},
+    statSync: (p: string) => { if (files.has(p) || dirs.has(p)) return { mode: 0o600, uid: process.getuid?.() ?? 0 }; throw enoent(p); },
+    readdirSync: () => [],
+  };
+  return { files, dirs, fsImpl };
+});
+vi.mock('node:fs', () => ({ default: mem.fsImpl, ...mem.fsImpl }));
+vi.mock('node:child_process', () => ({ execFileSync: vi.fn(), spawn: vi.fn(), execSync: vi.fn(), spawnSync: vi.fn() }));
+const winExe = vi.hoisted(() => ({ missing: false }));
+vi.mock('../src/os/windows-executable.js', () => ({
+  windowsExecutable: (name: string) => {
+    if (winExe.missing) throw Object.assign(new Error(`${name} was not found on PATH`), { code: 'E-WINDOWS-EXECUTABLE-NOT-FOUND' });
+    return `C:\\Windows\\System32\\${name}.exe`;
+  },
+}));
+
+import { execFileSync } from 'node:child_process';
+import {
+  registerSupervisorService, unregisterSupervisorService, querySupervisorService, unregisterAllSupervisorServices,
+  supervisorInstanceId, SupervisorAutostartError, SUPERVISOR_AUTOSTART_ERROR_CODE,
+} from '../src/services/service-manager/supervisor-service.js';
+import { readSupervisorRegistry } from '../src/services/service-manager/supervisor-registry.js';
+import {
+  MACOS_PLIST_LABEL, LINUX_UNIT_NAME, WINDOWS_TASK_NAME,
+} from '../src/services/service-manager/types.js';
+
+const execMock = vi.mocked(execFileSync);
+
+/** execFileSync calls as [cmd, ...args]. */
+function calls(): string[][] {
+  return execMock.mock.calls.map(c => [String(c[0]), ...((c[1] as string[] | undefined) ?? [])]);
+}
+
+function onExec(fn: (cmd: string, args: string[]) => unknown): void {
+  execMock.mockImplementation(((cmd: string, args?: readonly string[]) => {
+    const out = fn(cmd, [...(args ?? [])]);
+    return (out === undefined ? '' : out) as never;
+  }) as never);
+}
+
+function xmlUnescape(s: string): string {
+  return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+}
+
+/** ProgramArguments of a plist, as launchd reads them. */
+function plistArgv(xml: string): string[] {
+  const arr = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(xml)![1];
+  return [...arr.matchAll(/<string>([\s\S]*?)<\/string>/g)].map(m => xmlUnescape(m[1]));
+}
+
+/** systemd ExecStart= word splitting: double-quoted words, C escapes, then %% and $$ un-doubled. */
+function systemdArgv(line: string): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < line.length) {
+    while (line[i] === ' ') i++;
+    if (i >= line.length) break;
+    expect(line[i], `unquoted word at ${i} in ${line}`).toBe('"');
+    i++;
+    let w = '';
+    while (line[i] !== '"') {
+      if (line[i] === '\\') { w += line[i + 1]; i += 2; } else { w += line[i]; i++; }
+      if (i >= line.length) throw new Error(`unterminated quote in ${line}`);
+    }
+    i++;
+    out.push(w.replace(/%%/g, '%').replace(/\$\$/g, '$'));
+  }
+  return out;
+}
+
+/** A .bat command line: %% -> %, then the MSVC CRT argv rules (quotes, backslashes before a quote). */
+function batchArgv(line: string): string[] {
+  const s = line.replace(/%%/g, '%');
+  const out: string[] = [];
+  let i = 0;
+  while (i < s.length) {
+    while (s[i] === ' ') i++;
+    if (i >= s.length) break;
+    let w = '';
+    let inQ = false;
+    while (i < s.length && (inQ || s[i] !== ' ')) {
+      if (s[i] === '\\') {
+        let n = 0;
+        while (s[i] === '\\') { n++; i++; }
+        if (s[i] === '"') { w += '\\'.repeat(Math.floor(n / 2)); if (n % 2) { w += '"'; i++; } }
+        else w += '\\'.repeat(n);
+      } else if (s[i] === '"') { inQ = !inQ; i++; } else { w += s[i]; i++; }
+    }
+    out.push(w);
+  }
+  return out;
+}
+
+function fileText(p: string): string {
+  const v = mem.files.get(p);
+  if (v === undefined) throw new Error(`no file ${p}; have ${[...mem.files.keys()].join(', ')}`);
+  return Buffer.isBuffer(v) ? v.toString('utf8') : v;
+}
+
+beforeEach(() => {
+  mem.files.clear();
+  mem.dirs.clear();
+  execMock.mockReset();
+  winExe.missing = false;
+  onExec(() => undefined);
+});
+
+const NOW = () => new Date('2027-01-01T00:00:00Z');
+
+// ---------------------------------------------------------------------------
+describe('macOS launchd LaunchAgent', () => {
+  const home = '/Users/u';
+  const opts = { platform: 'darwin' as const, home, binDir: `${home}/.apra-fleet/bin`, dataDir: `${home}/.apra-fleet/data`, envPath: '/usr/bin:/bin', now: NOW };
+  const project = "/Users/u/My Proj & <x>'s";
+
+  it('writes a plist whose ProgramArguments carry the path as one element, escaped, with no respawn', async () => {
+    mem.dirs.add(project);
+    const r = await registerSupervisorService(project, {}, opts);
+    expect(r.status).toBe('created');
+    expect(r.name).toBe(`com.apra-fleet.supervisor.${r.instance}`);
+    const xml = fileText(r.definitionPath);
+    expect(r.definitionPath).toBe(`${home}/Library/LaunchAgents/${r.name}.plist`);
+    expect(plistArgv(xml)).toEqual([`${home}/.apra-fleet/bin/apra-fleet`, 'supervisor', '--beads-dir', project, '--port', '8787']);
+    expect(xml).toContain('My Proj &amp; &lt;x&gt;&apos;s');
+    expect(xml).not.toMatch(/<string>[^<]*&(?!amp;|lt;|gt;|quot;|apos;)/);
+    expect(xml).toMatch(/<key>KeepAlive<\/key>\s*<false\/>/);
+    expect(xml).toMatch(/<key>RunAtLoad<\/key>\s*<true\/>/);
+    expect(xml).toMatch(/<key>AbandonProcessGroup<\/key>\s*<true\/>/);
+    expect(xmlUnescape(/<key>WorkingDirectory<\/key>\s*<string>([^<]*)<\/string>/.exec(xml)![1])).toBe(project);
+    expect(calls()).toContainEqual(['launchctl', 'bootstrap', `gui/${process.getuid?.() ?? 501}`, r.definitionPath]);
+  });
+
+  it('launchctl 125 (no GUI domain) keeps the plist and the record and reports awaits-login', async () => {
+    mem.dirs.add(project);
+    onExec((cmd, args) => {
+      if (cmd === 'launchctl' && args[0] === 'bootstrap') {
+        throw Object.assign(new Error('Bootstrap failed: 125: Domain does not support specified action'), { status: 125 });
+      }
+      return undefined;
+    });
+    const r = await registerSupervisorService(project, {}, opts);
+    expect(r.status).toBe('awaits-login');
+    expect(mem.files.has(r.definitionPath)).toBe(true);
+    expect(readSupervisorRegistry(opts.dataDir).map(x => x.instance)).toEqual([r.instance]);
+  });
+
+  it('a missing launchctl throws the typed error and leaves no plist behind', async () => {
+    mem.dirs.add(project);
+    onExec((cmd) => { if (cmd === 'launchctl') throw Object.assign(new Error('spawn launchctl ENOENT'), { code: 'ENOENT' }); return undefined; });
+    const err = await registerSupervisorService(project, {}, opts).catch(e => e);
+    expect(err).toBeInstanceOf(SupervisorAutostartError);
+    expect(err.code).toBe(SUPERVISOR_AUTOSTART_ERROR_CODE);
+    expect(err.message).toContain('launchctl was not found');
+    expect([...mem.files.keys()].some(k => k.endsWith('.plist'))).toBe(false);
+    expect(readSupervisorRegistry(opts.dataDir)).toEqual([]);
+  });
+
+  it('case-folds the project path for the instance id (same folder, different case -> same name)', () => {
+    expect(supervisorInstanceId('/Users/U/Proj', 'darwin')).toBe(supervisorInstanceId('/users/u/proj', 'darwin'));
+    expect(supervisorInstanceId('/home/U/Proj', 'linux')).not.toBe(supervisorInstanceId('/home/u/proj', 'linux'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('Linux systemd --user unit', () => {
+  const home = '/home/u';
+  const opts = { platform: 'linux' as const, home, binDir: `${home}/.apra-fleet/bin`, dataDir: `${home}/.apra-fleet/data`, envPath: '/usr/bin:/bin', now: NOW };
+  const project = "/home/u/My Proj & <x>'s $HOME %h";
+
+  it('quotes ExecStart per systemd rules: the path is one argv element; Restart=no, KillMode=process', async () => {
+    mem.dirs.add(project);
+    const r = await registerSupervisorService(project, { port: 8790 }, opts);
+    expect(r.status).toBe('created');
+    expect(r.name).toBe(`apra-fleet-supervisor-${r.instance}.service`);
+    expect(r.definitionPath).toBe(`${home}/.config/systemd/user/${r.name}`);
+    const unit = fileText(r.definitionPath);
+    const exec = /^ExecStart=(.*)$/m.exec(unit)![1];
+    expect(systemdArgv(exec)).toEqual([`${home}/.apra-fleet/bin/apra-fleet`, 'supervisor', '--beads-dir', project, '--port', '8790']);
+    expect(exec).toContain('$$HOME %%h');
+    expect(unit).toMatch(/^Restart=no$/m);
+    expect(unit).toMatch(/^KillMode=process$/m);
+    expect(unit).toContain("WorkingDirectory=/home/u/My Proj & <x>'s $HOME %%h\n");
+    expect(unit.split('\n')[0]).toBe('# apra-fleet-supervisor-port=8790');
+    expect(unit).toMatch(/^Environment="PATH=\/usr\/bin:\/bin[:"]/m);
+    expect(calls()).toEqual([
+      ['systemctl', '--user', 'show-environment'],
+      ['systemctl', '--user', 'daemon-reload'],
+      ['systemctl', '--user', 'enable', r.name],
+      ['systemctl', '--user', 'start', r.name],
+    ]);
+  });
+
+  it('no systemctl -> typed error naming it; nothing written', async () => {
+    mem.dirs.add(project);
+    onExec((cmd) => { if (cmd === 'systemctl') throw Object.assign(new Error('spawn systemctl ENOENT'), { code: 'ENOENT' }); return undefined; });
+    const err = await registerSupervisorService(project, {}, opts).catch(e => e);
+    expect(err).toBeInstanceOf(SupervisorAutostartError);
+    expect(err.reason).toBe('no-service-manager');
+    expect(err.message).toMatch(/^E-SUPERVISOR-AUTOSTART: systemctl was not found/);
+    expect(mem.files.size).toBe(0);
+  });
+
+  it('no user bus -> typed error naming the cause; nothing written', async () => {
+    mem.dirs.add(project);
+    onExec((cmd) => {
+      if (cmd === 'systemctl') throw Object.assign(new Error('Command failed'), { status: 1, stderr: Buffer.from('Failed to connect to bus: No medium found') });
+      return undefined;
+    });
+    const err = await registerSupervisorService(project, {}, opts).catch(e => e);
+    expect(err).toBeInstanceOf(SupervisorAutostartError);
+    expect(err.reason).toBe('no-user-bus');
+    expect(err.message).toContain('Failed to connect to bus');
+    expect(err.message).toContain('systemd user manager is not reachable');
+    expect(mem.files.size).toBe(0);
+  });
+
+  it('same dir twice -> one registration, second call changes nothing; two dirs -> two names', async () => {
+    const other = '/home/u/other';
+    mem.dirs.add(project);
+    mem.dirs.add(other);
+    const a = await registerSupervisorService(project, {}, opts);
+    execMock.mockClear();
+    const again = await registerSupervisorService(`${project}/.beads`, {}, opts);
+    expect(again.status).toBe('unchanged');
+    expect(again.instance).toBe(a.instance);
+    expect(calls()).toEqual([['systemctl', '--user', 'show-environment']]);
+    const b = await registerSupervisorService(other, { port: 8788 }, opts);
+    expect(b.name).not.toBe(a.name);
+    const recs = readSupervisorRegistry(opts.dataDir);
+    expect(recs.map(r => [r.beadsDir, r.port]).sort()).toEqual([[other, 8788], [project, 8787]].sort());
+    for (const n of [a.name, b.name]) {
+      expect([LINUX_UNIT_NAME, MACOS_PLIST_LABEL, WINDOWS_TASK_NAME]).not.toContain(n);
+    }
+  });
+
+  it('a second project on an already recorded port is refused before anything is written', async () => {
+    const other = '/home/u/other';
+    mem.dirs.add(project);
+    mem.dirs.add(other);
+    await registerSupervisorService(project, { port: 8800 }, opts);
+    const before = new Map(mem.files);
+    execMock.mockClear();
+    const err = await registerSupervisorService(other, { port: 8800 }, opts).catch(e => e);
+    expect(err).toBeInstanceOf(SupervisorAutostartError);
+    expect(err.reason).toBe('port-in-use');
+    expect(err.message).toContain(project);
+    expect(calls()).toEqual([]);
+    expect(new Map(mem.files)).toEqual(before);
+  });
+
+  it('unregister(dir) removes only that instance, does not stop it, and keeps the other', async () => {
+    const other = '/home/u/other';
+    mem.dirs.add(project);
+    mem.dirs.add(other);
+    const a = await registerSupervisorService(project, {}, opts);
+    const b = await registerSupervisorService(other, { port: 8788 }, opts);
+    execMock.mockClear();
+    const res = await unregisterSupervisorService(project, opts);
+    expect(res).toEqual({ removed: true, instance: a.instance });
+    expect(mem.files.has(a.definitionPath)).toBe(false);
+    expect(mem.files.has(b.definitionPath)).toBe(true);
+    expect(calls()).toContainEqual(['systemctl', '--user', 'disable', a.name]);
+    expect(calls().some(c => c.includes('stop') || c.includes('--now'))).toBe(false);
+    expect(calls().some(c => c.includes(b.name))).toBe(false);
+    expect(readSupervisorRegistry(opts.dataDir).map(r => r.instance)).toEqual([b.instance]);
+  });
+
+  it('query(dir) reports installed and running; unregisterAll removes every record', async () => {
+    mem.dirs.add(project);
+    const a = await registerSupervisorService(project, {}, opts);
+    onExec((cmd, args) => (cmd === 'systemctl' && args[1] === 'is-active' ? 'active\n' : undefined));
+    expect(await querySupervisorService(project, opts)).toMatchObject({ instance: a.instance, installed: true, running: true });
+    await unregisterAllSupervisorServices(opts);
+    expect(readSupervisorRegistry(opts.dataDir)).toEqual([]);
+    expect(await querySupervisorService(project, opts)).toMatchObject({ installed: false, running: false });
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('Windows logon scheduled task', () => {
+  const home = 'C:\\Users\\u';
+  const binDir = `${home}\\.apra-fleet\\bin`;
+  const opts = {
+    platform: 'win32' as const, home, binDir, dataDir: `${home}\\.apra-fleet\\data`, now: NOW,
+    whoami: () => 'HOST\\u', probeWsh: () => true, env: { SystemRoot: 'C:\\Windows' },
+  };
+  const project = "C:\\Users\\u\\My Proj & <x>'s 100%";
+
+  it('writes a wrapper whose command line parses to the path as one argument, and a task XML with no revive trigger', async () => {
+    mem.dirs.add(project);
+    const r = await registerSupervisorService(project, {}, opts);
+    expect(r.status).toBe('created');
+    expect(r.name).toBe(`ApraFleetSupervisor-${r.instance}`);
+    expect(r.definitionPath).toBe(`${binDir}\\apra-fleet-supervisor-${r.instance}.bat`);
+    const bat = fileText(r.definitionPath).split('\r\n');
+    const run = bat.find(l => l.includes('supervisor') && l.includes('>>'))!;
+    const [cmdPart] = run.split(' >> ');
+    expect(batchArgv(cmdPart)).toEqual([`${binDir}\\apra-fleet.exe`, 'supervisor', '--beads-dir', project, '--port', '8787']);
+    expect(run).toContain('100%%');
+    expect(bat).toContain(`cd /d "C:\\Users\\u\\My Proj & <x>'s 100%%"`);
+
+    const create = calls().find(c => c.includes('/Create'))!;
+    expect(create.slice(1, 4)).toEqual(['/Create', '/TN', r.name]);
+    expect(calls()).toContainEqual(['C:\\Windows\\System32\\schtasks.exe', '/Run', '/TN', r.name]);
+    // The XML was written, registered, then deleted; capture it from the write.
+    const xmlPath = create[create.indexOf('/XML') + 1];
+    expect(mem.files.has(xmlPath)).toBe(false);
+  });
+
+  it('task XML: logon trigger only, escaped Description with the port marker', async () => {
+    mem.dirs.add(project);
+    let xml = '';
+    onExec((_cmd, args) => {
+      if (args.includes('/Create')) {
+        const buf = mem.files.get(args[args.indexOf('/XML') + 1]) as Buffer;
+        xml = buf.subarray(2).toString('utf16le');
+      }
+      return undefined;
+    });
+    await registerSupervisorService(project, {}, opts);
+    expect(xml).toContain('<LogonTrigger>');
+    expect(xml).not.toContain('<TimeTrigger>');
+    expect(xml).not.toContain('<Repetition>');
+    expect(xml).toContain('<RunLevel>LeastPrivilege</RunLevel>');
+    expect(xml).toContain('My Proj &amp; &lt;x&gt;&apos;s 100%. apra-fleet-supervisor-port=8787</Description>');
+    expect(xml).toContain('<Command>C:\\Windows\\System32\\wscript.exe</Command>');
+  });
+
+  it('a double quote in the path is refused with the typed error; nothing written or executed', async () => {
+    const bad = 'C:\\Users\\u\\a"b';
+    mem.dirs.add(bad);
+    const err = await registerSupervisorService(bad, {}, opts).catch(e => e);
+    expect(err).toBeInstanceOf(SupervisorAutostartError);
+    expect(err.reason).toBe('unsafe-path');
+    expect(err.message).toContain('double quote');
+    expect(mem.files.size).toBe(0);
+    expect(calls()).toEqual([]);
+  });
+
+  it('missing schtasks throws the typed error naming it; nothing written', async () => {
+    mem.dirs.add(project);
+    winExe.missing = true;
+    const err = await registerSupervisorService(project, {}, opts).catch(e => e);
+    expect(err).toBeInstanceOf(SupervisorAutostartError);
+    expect(err.reason).toBe('no-service-manager');
+    expect(err.message).toContain('schtasks.exe was not found');
+    expect(mem.files.size).toBe(0);
+    expect(calls()).toEqual([]);
+  });
+
+  it('unregister deletes the task and wrapper of that instance only', async () => {
+    const other = 'C:\\Users\\u\\other';
+    mem.dirs.add(project);
+    mem.dirs.add(other);
+    const a = await registerSupervisorService(project, {}, opts);
+    const b = await registerSupervisorService(other, { port: 8788 }, opts);
+    execMock.mockClear();
+    await unregisterSupervisorService(project, opts);
+    expect(calls()).toContainEqual(['C:\\Windows\\System32\\schtasks.exe', '/Delete', '/TN', a.name, '/F']);
+    expect(calls().some(c => c.includes(b.name))).toBe(false);
+    expect(calls().some(c => /taskkill/i.test(c[0]))).toBe(false);
+    expect(mem.files.has(a.definitionPath)).toBe(false);
+    expect(mem.files.has(b.definitionPath)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('unsafe paths (any OS)', () => {
+  it.each([
+    ['linux', '/home/u/a\nb'],
+    ['linux', '/home/u/a\x07b'],
+    ['darwin', '/Users/u/a\nb'],
+    ['darwin', '/Users/u/a\x1bb'],
+    ['win32', 'C:\\Users\\u\\a\r\nb'],
+  ] as const)('%s: %j is refused before anything is written or run', async (platform, dir) => {
+    mem.dirs.add(dir);
+    const err = await registerSupervisorService(dir, {}, {
+      platform, home: '/h', binDir: '/h/bin', dataDir: '/h/data', whoami: () => 'H\\u', probeWsh: () => true,
+    }).catch(e => e);
+    expect(err).toBeInstanceOf(SupervisorAutostartError);
+    expect(err.reason).toBe('unsafe-path');
+    expect(err.message).toContain('control character or newline');
+    expect(mem.files.size).toBe(0);
+    expect(calls()).toEqual([]);
+  });
+
+  it('a project directory that does not exist is refused', async () => {
+    const err = await registerSupervisorService(path.posix.join('/nowhere', 'x'), {}, { platform: 'linux', home: '/h', dataDir: '/h/data' }).catch(e => e);
+    expect(err).toBeInstanceOf(SupervisorAutostartError);
+    expect(err.reason).toBe('missing-dir');
+    expect(calls()).toEqual([]);
+  });
+});
