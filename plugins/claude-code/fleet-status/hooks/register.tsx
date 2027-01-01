@@ -693,7 +693,11 @@ export const register: Register = on => {
         }} />
       </Box>
     )
-  }).catch(($, e, next) => next(e))
+  }).catch(($, e, next) => {
+    // No button after all: the next refresh puts the text entry back.
+    buttonDrawn = false
+    return next(e)
+  })
 
   // Any other apra-fleet tool call may change a member's state: re-read
   // shortly after it starts (execute_prompt marks the member busy at
