@@ -399,3 +399,270 @@ describe('e-mail credential, mayRenewAccess, and the callers that stay refused',
     expect(h.runs()).toBe(0);
   });
 });
+
+describe('dispatch-start renewal through the tools that dispatch (design 1.5 item 5)', () => {
+  const MARK = `mark-${RUN}`;
+  type Setup = { h: Helper; member: ReturnType<typeof makeTestAgent> };
+
+  /** A member with a live-token sign-in on label lbl; `due` puts its refreshAt in the past. */
+  async function signedIn(label: string, due: boolean, extra: Partial<ReturnType<typeof makeTestAgent>> = {}): Promise<Setup> {
+    const h = liveHelper(label);
+    const member = makeTestAgent({ friendlyName: `${label}-${RUN}`, os: 'linux', ...extra } as never);
+    addAgent(member);
+    const r = await vcs(member.id, h.name, { label: 'lbl' });
+    expect(r.structuredContent.ok).toBe(true);
+    const { updateAgent } = await import('../src/services/registry.js');
+    const map = getVcsCredentials(getAgent(member.id)!);
+    const refreshAt = due ? Date.now() - 1000 : Date.now() + 3600_000;
+    updateAgent(member.id, { vcsCredentials: { ...map, lbl: { ...map.lbl, liveSecret: { ...map.lbl.liveSecret!, refreshAt: new Date(refreshAt).toISOString() } } } });
+    resetLiveTokenCache(); // a due renewal mints a new token
+    mockExecCommand.mockClear();
+    return { h, member };
+  }
+
+  /** Index of the first sign-in write and of the first command matching `isExec`. */
+  function order(isExec: (cmd: string) => boolean): { write: number; exec: number } {
+    const cmds = everyCommand();
+    return { write: cmds.findIndex((c) => tokenInSignInWrite(c) !== undefined), exec: cmds.findIndex(isExec) };
+  }
+
+  const runExecuteCommand = async (member: string) => {
+    const { executeCommand } = await import('../src/tools/execute-command.js');
+    const r = await executeCommand({ member_id: member, command: `echo ${MARK}` } as never);
+    return typeof r === 'string' ? r : JSON.stringify(r);
+  };
+
+  const runVcsExec = async (member: string) => {
+    const { vcsCredentialExec } = await import('../src/tools/vcs-credential-exec.js');
+    const { getOsCommands } = await import('../src/os/index.js');
+    const read = getOsCommands('linux').gitCredentialHelperRead('lbl', member).command;
+    const base = makeConfigAwareExec();
+    mockExecCommand.mockImplementation(async (cmd: string) => (cmd === read
+      ? { stdout: 'username=x-access-token\npassword=tok-on-member\n', stderr: '', code: 0 }
+      : base(cmd)));
+    return vcsCredentialExec({ member_id: member, label: 'lbl', command: `echo ${MARK} {{vcs_token}}` } as never);
+  };
+
+  const runExecutePrompt = async (member: string) => {
+    const { executePrompt } = await import('../src/tools/execute-prompt.js');
+    const base = makeConfigAwareExec();
+    mockExecCommand.mockImplementation(async (cmd: string) => (/--output-format/.test(cmd)
+      ? { stdout: JSON.stringify({ result: 'done', session_id: 'sess-live' }), stderr: '', code: 0 }
+      : base(cmd)));
+    return executePrompt({ member_id: member, prompt: MARK, resume: false, timeout_s: 5 } as never);
+  };
+
+  it('execute_command writes the due sign-in before its command runs; a fresh record writes nothing', async () => {
+    const { h, member } = await signedIn('ecdue', true);
+    const text = await runExecuteCommand(member.id);
+    const o = order((c) => c.includes(MARK));
+    expect(o.write).toBeGreaterThanOrEqual(0);
+    expect(o.exec).toBeGreaterThan(o.write);
+    expect(signInTokens()).toEqual([h.tokenOf(2)]);
+    expect(text).not.toContain(h.tokenOf(2));
+
+    const fresh = await signedIn('ecfresh', false);
+    await runExecuteCommand(fresh.member.id);
+    expect(signInTokens()).toEqual([]);
+    expect(fresh.h.runs()).toBe(1);
+  });
+
+  it('vcs_credential_exec writes the due sign-in before it reads the helper and runs', async () => {
+    const { h, member } = await signedIn('vxdue', true);
+    const r = await runVcsExec(member.id);
+    expect(r.structuredContent.reason).toBe('ok');
+    const o = order((c) => c.includes(MARK));
+    expect(o.write).toBeGreaterThanOrEqual(0);
+    expect(o.exec).toBeGreaterThan(o.write);
+    expect(signInTokens()).toEqual([h.tokenOf(2)]);
+    expect(r.structuredContent.warnings).toBeUndefined();
+    expect(JSON.stringify(r)).not.toContain(h.tokenOf(2));
+  });
+
+  it('execute_prompt writes the due sign-in before the LLM launch', async () => {
+    const { h, member } = await signedIn('epdue', true);
+    const r = await runExecutePrompt(member.id) as { text: string; structuredContent?: Record<string, unknown> };
+    const o = order((c) => /--output-format/.test(c));
+    expect(o.write).toBeGreaterThanOrEqual(0);
+    expect(o.exec).toBeGreaterThan(o.write);
+    expect(signInTokens()).toEqual([h.tokenOf(2)]);
+    expect(r.structuredContent?.warnings).toBeUndefined();
+    expect(JSON.stringify(r)).not.toContain(h.tokenOf(2));
+  });
+
+  it('a failed renewal still runs each command and the result carries the warning line', async () => {
+    const warning = 'VCS sign-in lbl could not be renewed';
+
+    const ec = await signedIn('ecfail', true);
+    credentialDelete(ec.h.name);
+    const ecText = await runExecuteCommand(ec.member.id);
+    expect(everyCommand().some((c) => c.includes(MARK))).toBe(true);
+    expect(ecText).toContain(warning);
+
+    const vx = await signedIn('vxfail', true);
+    credentialDelete(vx.h.name);
+    const vxr = await runVcsExec(vx.member.id);
+    expect(vxr.structuredContent.reason).toBe('ok');
+    expect(vxr.text).toContain(warning);
+    expect((vxr.structuredContent.warnings as string[])[0]).toContain(warning);
+
+    const ep = await signedIn('epfail', true);
+    credentialDelete(ep.h.name);
+    const epr = await runExecutePrompt(ep.member.id) as { text: string; structuredContent?: Record<string, unknown> };
+    expect(everyCommand().some((c) => /--output-format/.test(c))).toBe(true);
+    expect(epr.text).toContain(warning);
+    expect((epr.structuredContent?.warnings as string[])[0]).toContain(warning);
+
+    expect(signInTokens()).toEqual([]);
+  });
+});
+
+describe('a long_running task keeps the renewal timer armed while it runs', () => {
+  async function launch(member: string, alive: () => string) {
+    const { executeCommand } = await import('../src/tools/execute-command.js');
+    const base = makeConfigAwareExec();
+    mockExecCommand.mockImplementation(async (cmd: string) => {
+      if (cmd.includes('run.sh') && cmd.includes('nohup')) return { stdout: 'TASK_PID:1\nFLEET_TASK_READY\n', stderr: '', code: 0 };
+      if (cmd.includes('task.pid') && cmd.includes('kill -0')) return { stdout: `${alive()}\n`, stderr: '', code: 0 };
+      return base(cmd);
+    });
+    const r = await executeCommand({ member_id: member, command: 'sleep 600', long_running: true } as never);
+    const text = typeof r === 'string' ? r : JSON.stringify(r);
+    const id = /task_id=(task-[a-z0-9]+)/.exec(text)?.[1];
+    expect(id, text).toBeDefined();
+    return id!;
+  }
+
+  async function signedIn(label: string) {
+    const h = liveHelper(label);
+    const member = makeTestAgent({ friendlyName: `${label}-${RUN}`, os: 'linux' } as never);
+    addAgent(member);
+    expect((await vcs(member.id, h.name, { label: 'lbl' })).structuredContent.ok).toBe(true);
+    const { updateAgent } = await import('../src/services/registry.js');
+    const setRefresh = (ms: number) => {
+      const map = getVcsCredentials(getAgent(member.id)!);
+      updateAgent(member.id, { vcsCredentials: { ...map, lbl: { ...map.lbl, liveSecret: { ...map.lbl.liveSecret!, refreshAt: new Date(ms).toISOString() } } } });
+    };
+    resetLiveTokenCache();
+    return { h, member, setRefresh };
+  }
+
+  it('renews from the timer while the task runs and stops once monitor_task sees it finish', async () => {
+    const { liveVcsTasksOf } = await import('../src/services/live-vcs-renewal.js');
+    const { monitorTask } = await import('../src/tools/monitor-task.js');
+    const { h, member, setRefresh } = await signedIn('lrtimer');
+    // Fresh at launch (no dispatch-start write), due 300 ms later while the task runs.
+    setRefresh(Date.now() + 300);
+    mockExecCommand.mockClear();
+    const taskId = await launch(member.id, () => 'alive');
+    expect(signInTokens()).toEqual([]);
+    expect(liveVcsTasksOf(member.id)).toEqual([taskId]);
+    await vi.waitFor(() => expect(signInTokens().length).toBe(1), { timeout: 10_000, interval: 50 });
+    expect(signInTokens()).toEqual([h.tokenOf(2)]);
+
+    // monitor_task reads a finished task: the timer stops.
+    const base = makeConfigAwareExec();
+    mockExecCommand.mockImplementation(async (cmd: string) => {
+      if (cmd.includes('status.json')) return { stdout: JSON.stringify({ status: 'completed', exitCode: 0 }), stderr: '', code: 0 };
+      if (cmd.includes('kill -0')) return { stdout: 'dead\n', stderr: '', code: 0 };
+      return base(cmd);
+    });
+    await monitorTask({ member_id: member.id, task_id: taskId } as never);
+    expect(liveVcsTasksOf(member.id)).toEqual([]);
+    mockExecCommand.mockClear();
+    resetLiveTokenCache();
+    setRefresh(Date.now() + 50);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(signInTokens()).toEqual([]);
+  });
+
+  it('a timer that finds the task wrapper gone ends the task and writes nothing', async () => {
+    const { liveVcsTasksOf } = await import('../src/services/live-vcs-renewal.js');
+    const { member, setRefresh } = await signedIn('lrgone');
+    setRefresh(Date.now() + 300);
+    let state = 'alive';
+    mockExecCommand.mockClear();
+    const taskId = await launch(member.id, () => state);
+    expect(liveVcsTasksOf(member.id)).toEqual([taskId]);
+    state = 'dead';
+    await vi.waitFor(() => expect(liveVcsTasksOf(member.id)).toEqual([]), { timeout: 10_000, interval: 50 });
+    expect(everyCommand().some((c) => c.includes('kill -0'))).toBe(true);
+    expect(signInTokens()).toEqual([]);
+  });
+
+  it('a member with no live-secret sign-in registers no task', async () => {
+    const { liveVcsTasksOf } = await import('../src/services/live-vcs-renewal.js');
+    const member = makeTestAgent({ friendlyName: `lrnone-${RUN}`, os: 'linux' } as never);
+    addAgent(member);
+    await launch(member.id, () => 'alive');
+    expect(liveVcsTasksOf(member.id)).toEqual([]);
+  });
+});
+
+describe('apra-fleet auth with a live secret (design 1.5 item 11)', () => {
+  it('refuses with the specific text, exits 1, runs no helper and writes nothing', async () => {
+    const { runAuth } = await import('../src/cli/auth.js');
+    const h = liveHelper('cliauth');
+    process.env.HOME = tmp;
+    const before = fs.readdirSync(tmp).sort();
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
+    const errors: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errors.push(a.map(String).join(' ')); });
+    for (const args of [['--api-key', '--llm', 'claude', `secret.${h.name}`], ['--oauth', '--llm', 'claude', '--secret', h.name]]) {
+      await expect(runAuth(args)).rejects.toThrow('exit');
+    }
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(errors.filter((e) => e.includes('is a live secret: apra-fleet auth writes the token'))).toHaveLength(2);
+    expect(errors.join('\n')).not.toContain(h.name);
+    expect(h.runs()).toBe(0);
+    expect(fs.readdirSync(tmp).sort()).toEqual(before);
+  });
+});
+
+describe('guard: every {{secret.NAME}} consumer is accounted for (design 1.5 item 12)', () => {
+  // The grep of design 1.1, and the matching lines each file is allowed to have. A new
+  // consumer fails here: decide how it takes a live secret (design 1.2), then list it.
+  const GREP = /credentialResolve\(|resolveCommandSecret\(|lookupLiveSecret\(|findSecretTokens\(|hasSecretToken\(/;
+  const ALLOWED: Record<string, number> = {
+    'src/cli/auth.ts': 1, // row 10: refused with its own text before credentialResolve
+    'src/providers/email/index.ts': 3, // row 8: resolve per use
+    'src/services/cloud-order-device.ts': 2, // row 11: existence check, no mint
+    'src/services/credential-store.ts': 6, // 1.3: definitions and the live secret's own parsing
+    'src/services/github-app-key.ts': 1, // row 7: the key reader mints per use
+    'src/services/knowledge/http-provider.ts': 1, // row 2
+    'src/services/knowledge/kb-config.ts': 1, // row 2
+    'src/services/live-secret-cache.ts': 3, // 1.3: the live-aware resolver
+    'src/services/live-vcs-renewal.ts': 1, // row 6: renewal mints
+    'src/services/provision-auth-kinds.ts': 2, // row 3
+    'src/services/secret-token.ts': 2, // 1.3: the placeholder grammar
+    'src/services/ssh.ts': 1, // rows 4, 5: resolve per connect
+    'src/tools/check-status.ts': 1, // 1.3: metadata only
+    'src/tools/credential-store-list.ts': 1, // 1.3: metadata only
+    'src/tools/credential-store-update.ts': 1, // 1.3: refuses a live name
+    'src/tools/execute-command.ts': 4, // row 1
+    'src/tools/execute-prompt.ts': 1, // 1.3: refuses any placeholder in a prompt
+    'src/tools/kb-setup.ts': 3, // row 2: policy check
+    'src/tools/provision-auth.ts': 2, // row 9: refused with its own text
+    'src/tools/provision-vcs-auth.ts': 2, // row 6
+    'src/tools/register-member.ts': 3, // row 4
+    'src/tools/setup-git-app.ts': 2, // row 7
+    'src/tools/update-member.ts': 3, // row 5
+  };
+
+  it('the grep finds exactly the allow-listed consumers', () => {
+    const root = path.resolve(__dirname, '..');
+    const found: Record<string, number> = {};
+    const walk = (dir: string) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.name.endsWith('.ts')) {
+          const n = fs.readFileSync(p, 'utf-8').split('\n').filter((l) => GREP.test(l)).length;
+          if (n > 0) found[path.relative(root, p).split(path.sep).join('/')] = n;
+        }
+      }
+    };
+    walk(path.join(root, 'src'));
+    expect(found).toEqual(ALLOWED);
+  });
+});
