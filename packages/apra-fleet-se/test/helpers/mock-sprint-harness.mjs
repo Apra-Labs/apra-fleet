@@ -2487,6 +2487,9 @@ export async function runDevelopLoopScenario(tag, {
     // `activity:end` record (command and agent activities, with `success`
     // and `error`), so a scenario can assert how an activity was recorded.
     activityEnds,
+    // The run's clock (`args.now`). Fixed by default, so a command carrying a
+    // date matches its bd recording on any day.
+    now = () => new Date('2027-01-15T12:00:00Z'),
 }) {
     const { tempDir, epicBead, tasks } = await setupMinimal(tag, taskSpecs);
     if (withRunbooks) {
@@ -2622,6 +2625,7 @@ export async function runDevelopLoopScenario(tag, {
                 base_branch: 'main',
                 goal,
                 max_cycles: maxCycles,
+                now,
                 ...(runIdOverride !== undefined ? { run_id: runIdOverride } : {}),
                 ...(dispatchTimeoutS !== undefined ? { dispatch_timeout_s: dispatchTimeoutS } : {}),
                 // apra-fleet-3swo.7.18: same executeCommand-threading as

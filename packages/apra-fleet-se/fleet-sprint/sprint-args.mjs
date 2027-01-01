@@ -168,6 +168,10 @@ const KNOWN_ARG_KEYS = new Set([
     // like callTool: ends this sprint's own running prompts. main() calls it
     // when the run was stopped, before the members are released.
     'endPrompts',
+    // An optional live `() => Date` clock for the date written into bead
+    // notes. No CLI flag sets this; only tests pass it. Absent: the system
+    // clock.
+    'now',
     // Per-sprint override for the Azure DevOps PAT secret name. When provided, this
     // credential store entry name is used instead of the documented default
     // (azdevops_pat). No CLI flag sets this today; only test/programmatic callers
