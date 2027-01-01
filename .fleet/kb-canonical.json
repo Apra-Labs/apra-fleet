@@ -34,7 +34,7 @@
       "id": "06276d12-6e61-4c6e-9173-7bccda1b22c7",
       "type": "knowledge",
       "title": "A long_running task holds live VCS renewal open until monitor_task or an alive probe ends it",
-      "summary": "execute_command long_running registers the task with beginLiveVcsTask after a confirmed launch, so the live-secret git sign-in renewal timer stays armed. It ends when monitor_task reads completed, failed or launch_failed, when a timer firing finds the task wrapper dead via taskAliveCommand, or on remove_member.",
+      "summary": "execute_command long_running registers the task with beginLiveVcsTask after a confirmed launch, so the live-secret git sign-in renewal timer stays armed. It ends when monitor_task reads completed, failed or launch_failed, when a timer firing finds the task wrapper dead via taskAliveCommand, or on remove_member. A member with no live-secret sign-in registers nothing; monitor_task registers a running task the server does not know (keepLiveVcsTask).",
       "symbols": [
         "beginLiveVcsTask",
         "endLiveVcsTask",
@@ -48,7 +48,7 @@
         "src/tools/monitor-task.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T12:00:00.000Z",
+      "updated_at": "2027-01-01T14:00:00.000Z",
       "source_file_hashes": {
         "src/services/live-vcs-renewal.ts": "89a29a5e489e6b6434e9a7dbb541d1060257ef36",
         "src/tools/execute-command.ts": "34b37efe946f94fe4e34a0c778d635cce60840fc",
@@ -59,7 +59,7 @@
       "id": "0e9ea9d8-558d-4f95-b92c-ca97187a6b1d",
       "type": "knowledge",
       "title": "credentials.json is re-read on every lookup, so a running server sees a new live record at once",
-      "summary": "loadCredentialFile in src/services/credential-store.ts reads and parses credentials.json on every call, with no in-memory cache. A live or static secret registered by the secret CLI is therefore seen by an already running fleet server (orchestrator or member install) on its next lookup, with no restart.",
+      "summary": "loadCredentialFile in src/services/credential-store.ts reads and parses credentials.json on every call, with no in-memory cache. A live or static secret registered by the secret CLI is therefore seen by an already running fleet server (orchestrator or member install) on its next lookup, with no restart. A live secret's minted token is still cached in memory (live-secret-cache.ts) until it nears expiry or the live secret is re-registered.",
       "symbols": [
         "loadCredentialFile",
         "lookupLiveSecret",
@@ -70,7 +70,7 @@
         "src/services/live-secret-cache.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T12:00:00.000Z",
+      "updated_at": "2027-01-01T14:00:00.000Z",
       "source_file_hashes": {
         "src/services/credential-store.ts": "44d1a85800c85fefc4c97f7f03b793d4d06a8701",
         "src/services/live-secret-cache.ts": "536a2cc27d288b6264d7e18707860617109a3196"
@@ -180,7 +180,7 @@
       "id": "2a0df7bf-ebb6-469b-a9ea-8468d59aa734",
       "type": "knowledge",
       "title": "Live VCS renewal redeploys from stored provision inputs minus token/api_token/pat",
-      "summary": "A provision_vcs_auth sign-in whose token is a live secret stores LiveVcsSecret.inputs on the registry record: the provision input with token, api_token, pat, pat_expires_at, member_id, member_name and non_interactive removed. renewNow in live-vcs-renewal.ts rebuilds credentials from those inputs plus the new token and calls the provider deploy directly.",
+      "summary": "A provision_vcs_auth sign-in whose token is a live secret stores LiveVcsSecret.inputs on the registry record: the raw provision input with token, api_token, pat, pat_expires_at, member_id, member_name and non_interactive removed (the removal list in provision-vcs-auth.ts). A new secret field in provision_vcs_auth must join that list, or a literal value would be kept in the registry. On renewal, renewNow mints and decides; write() in live-vcs-renewal.ts rebuilds the credentials from those inputs plus the new token and calls the provider deploy directly.",
       "symbols": [
         "renewLiveVcsSignIn",
         "LiveVcsSecret",
@@ -193,10 +193,10 @@
         "src/types.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T12:00:00.000Z",
+      "updated_at": "2027-01-01T14:00:00.000Z",
       "source_file_hashes": {
-        "src/tools/provision-vcs-auth.ts": "147b13bc679af9c30951439fc25bd8dbb70f9c9f",
         "src/services/live-vcs-renewal.ts": "89a29a5e489e6b6434e9a7dbb541d1060257ef36",
+        "src/tools/provision-vcs-auth.ts": "147b13bc679af9c30951439fc25bd8dbb70f9c9f",
         "src/types.ts": "a68a5eb1b96c239df3915d0aa2e7e59beaa8dc4b"
       }
     },
@@ -213,11 +213,13 @@
       "source_files": [
         "src/tools/execute-command.ts",
         "src/services/member-busy.ts",
-        "packages/apra-fleet-workflow/src/workflow/index.mjs"
+        "packages/apra-fleet-workflow/src/workflow/index.mjs",
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T12:30:00.000Z",
+      "updated_at": "2027-01-01T14:00:00.000Z",
       "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "c160b1e4ddc8eac909d67a2487be905035837ea6",
         "packages/apra-fleet-workflow/src/workflow/index.mjs": "f869208430af6a2dc5c82ac003e31caa778bf526",
         "src/services/member-busy.ts": "f20f86375afdeeddb3a97ad67a101ddcbb937a49",
         "src/tools/execute-command.ts": "34b37efe946f94fe4e34a0c778d635cce60840fc"
@@ -735,29 +737,6 @@
       }
     },
     {
-      "id": "ae5c3475-6bf9-45dc-b19b-60e558a56253",
-      "type": "knowledge",
-      "title": "auth-socket.ts now serves only secret --set --persist:false",
-      "summary": "After the no-window change, src/services/auth-socket.ts only accepts {type:'session', name, value} and stores it as a session secret. An old client's {type:'auth'} message gets ok:false, reason no_pending, telling it to update. The HTTP server starts the socket at startup; nothing else opens it.",
-      "symbols": [
-        "storeSessionSecret",
-        "ensureAuthSocket",
-        "storeSessionOnServer"
-      ],
-      "source_files": [
-        "src/services/auth-socket.ts",
-        "src/cli/secret.ts",
-        "src/index.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T12:00:00.000Z",
-      "source_file_hashes": {
-        "src/services/auth-socket.ts": "84a39db196accda5d8e67c6c57cd0c9017f2b949",
-        "src/cli/secret.ts": "1566e4b9ff540c4923564dfe2fe42f3ef4e2f7be",
-        "src/index.ts": "9e86864d0dc328062b28752d78ef521eac1b22c7"
-      }
-    },
-    {
       "id": "b52878d6-deb1-4f1f-a368-4156efd47b60",
       "type": "learning",
       "title": "A .strict() tool schema registered by .shape still drops unknown keys; use registerTool to refuse them",
@@ -925,7 +904,7 @@
       "id": "e1e935b5-e0df-4af4-8233-35b0972d8b0d",
       "type": "learning",
       "title": "Installer tests must build the data-dir path from APRA_FLEET_DATA_DIR, not HOME",
-      "summary": "getInstallDataDir returns APRA_FLEET_DATA_DIR when set, and the test sandbox (scripts/run-all-tests.mjs) sets it. A test that seeds data/member-install.json under a mocked HOME is never seen by the installer and passes without checking anything.",
+      "summary": "getInstallDataDir returns APRA_FLEET_DATA_DIR when set, and the test sandbox (scripts/test-sandbox.mjs, used by scripts/run-all-tests.mjs) sets it. A test that seeds data/member-install.json under a mocked HOME is never seen by the installer, so it can pass without checking anything.",
       "symbols": [
         "getInstallDataDir",
         "readMemberInstallMarker",
@@ -935,11 +914,13 @@
       "source_files": [
         "src/cli/install-guard.ts",
         "src/cli/install.ts",
-        "tests/install-member.test.ts"
+        "tests/install-member.test.ts",
+        "scripts/test-sandbox.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T12:00:00.000Z",
+      "updated_at": "2027-01-01T14:00:00.000Z",
       "source_file_hashes": {
+        "scripts/test-sandbox.mjs": "2cd361cebdc558e4125c58c88c7d07f4d0ba7d81",
         "src/cli/install-guard.ts": "1c13cead6360778911947b3215882f0c79d5b126",
         "src/cli/install.ts": "9ddf3651b46a750d67f39dbcd3db188b77c55758",
         "tests/install-member.test.ts": "580a236fcca61617a7008093e7977a28dc56a280"
@@ -1037,7 +1018,7 @@
       "id": "f880d635-d311-4003-85ba-0fb5a72e08e1",
       "type": "knowledge",
       "title": "Tier escalation is recorded as tierEscalatedFrom/To metadata; metadata.model is never rewritten",
-      "summary": "tier-escalation.mjs redoes a bead one tier higher after a reviewer reopen, a verify failure, or the doer first hitting max_total_time (phases/develop.mjs), only under a policy with escalation on (never quality). The target is the next tier above the declared one, capped at tierOverrides.doerCeiling; for a reopen or verify failure it must also be a tier some doer serves. It is written as metadata tierEscalatedFrom=<declared> (plus tierEscalatedTo when it is not the next tier); nothing clears that metadata, so a bead escalates once, also across later sprints. metadata.model keeps the planner tier: read the running tier with effectiveBeadTier, never metadata.model.",
+      "summary": "tier-escalation.mjs redoes a reviewer-reopened or verify-failed bead at a higher tier, only under a policy with escalation on (never quality); a doer's first max_total_time timeout (phases/develop.mjs) also escalates the bead. For a reopen or verify failure the target is the next tier above the declared one that a doer serves, capped at tierOverrides.doerCeiling. It is written as metadata tierEscalatedFrom=<declared> (plus tierEscalatedTo when it is not the next tier); nothing clears that metadata, so a bead escalates once, also across later sprints. metadata.model keeps the planner tier: read the running tier with effectiveBeadTier, never metadata.model.",
       "symbols": [
         "planEscalations",
         "beadWasEscalated",
@@ -1049,7 +1030,7 @@
         "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T12:30:00.000Z",
+      "updated_at": "2027-01-01T14:00:00.000Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs": "4af2d2dd402b5a5d5f1070980c543a81fbcf94b5",
         "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs": "c99eccc660e43790f5bd3290fe21657075ed8d09"
