@@ -90,6 +90,10 @@ It is not a toy. It builds apra-fleet itself:
   notified once by message and email, and your answer on the dashboard or
   via `bd human respond` resumes it
   ([details](docs/fleet-sprint-set-aside.md))
+- Tells you when a sprint stalls, crashes or cannot start: with decision
+  notification explicitly configured (`--decision-notify` or
+  `FLEET_SPRINT_DECISION_NOTIFY`), one short message over the same channels
+  ([details](docs/fleet-sprint-set-aside.md#messages-when-a-sprint-stalls-crashes-or-cannot-start))
 - Will not report a clean PASS with work still open: the final review fails
   the verdict when beads at or above goal priority remain open, catches up
   review of beads that closed after the last review round, and surfaces any
