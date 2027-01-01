@@ -595,10 +595,12 @@ reservation (secrets in `dashboard_url` masked) and is never part of an API
 answer. A reservation made by a supervisor from before these messages is not
 reported.
 
-**Content.** Sprint id, branch, issue roots, what happened, the last error
-line (from the saved state, else the last error line of the log), the log path,
-the dashboard link (`dashboard_url`, else this supervisor's page of the sprint)
-and the sprint's warnings, if any. Secrets are masked.
+**Content.** Sprint id, branch, issue roots, what happened, the last error, the
+log path, the dashboard link (`dashboard_url`, else this supervisor's page of
+the sprint) and the sprint's warnings, if any. Secrets are masked. The last
+error is the one that ended the process: from the saved state, else from the end of the log, else
+the exit code. A process that was killed leaves none: the message then says that
+it ended without an error and shows the last log line as `Last log line`.
 
 **At most once.** Before the reservation is released, the sprint is written to
 `sprint-notices.json` in the supervisor's data directory; only then is the

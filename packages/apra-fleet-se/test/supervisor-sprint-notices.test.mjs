@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import {
-    REFUSAL_REPEAT_MS, MAX_REFUSALS, classifySprintEnd, isLaunchFailed, lastErrorFromLog, storableNotifyConfig, createSprintNotices, LOG_TAIL_BYTES,
+    REFUSAL_REPEAT_MS, MAX_REFUSALS, classifySprintEnd, isLaunchFailed, lastErrorFromLog, lastLogLine, storableNotifyConfig, createSprintNotices, LOG_TAIL_BYTES,
 } from '../src/supervisor/sprint-notices.mjs';
 import { createCloudOrders } from '../src/supervisor/cloud-orders.mjs';
 import { createLedger } from '../src/supervisor/ledger.mjs';
@@ -49,10 +49,22 @@ test('without a saved state: an operator stop is silent, a death in the launch w
     assert.equal(isLaunchFailed({ reservedAt: RESERVED_AT }), false);
 });
 
-test('the last error of a log is its last error line, not a stack frame', () => {
-    assert.equal(lastErrorFromLog('ok\n\u001b[31mError: boom\u001b[0m\n    at f (x.js:1)\n\nNode.js v22.1.0\n'), 'Error: boom');
-    assert.equal(lastErrorFromLog('one\ntwo\n}\n'), 'two');
-    assert.equal(lastErrorFromLog(''), '');
+test('the last error of a log is the one that ended the process, not one it survived', () => {
+    const old = 'fatal: harmless\nstill working\n';
+    const thrown = "\u001b[31mError: boom\u001b[0m\n    at f (x.js:1) {\n  code: 'X'\n}\n";
+    const CASES = [
+        ['killed', old, {}, ''],
+        ['killed right after the line', 'fatal: harmless\n', {}, ''],
+        ['an error code, but the log went on', old, { exitedWithError: true }, ''],
+        ['an error code after the error', old + thrown, { exitedWithError: true }, 'Error: boom'],
+        ['an uncaught exception, exit not seen', `${old}${thrown}\nNode.js v22.1.0\n`, {}, 'Error: boom'],
+        ['out of memory', `${old}FATAL ERROR: heap out of memory\n----- Native stack trace -----\n\n 1: 0x1 node::Abort()\n`, {}, 'FATAL ERROR: heap out of memory'],
+        ['failed its own checks', 'Error: no member\nRegister it first.\n', { failedItself: true }, 'Error: no member'],
+        ['empty', '', { exitedWithError: true }, ''],
+    ];
+    for (const [name, text, opts, expected] of CASES) assert.equal(lastErrorFromLog(text, opts), expected, name);
+    assert.equal(lastLogLine('one\n\u001b[31mtwo\u001b[0m\n    at f (x.js:1)\n}\n\nNode.js v22.1.0\n'), 'two');
+    assert.equal(lastLogLine(''), '');
 });
 
 test('the stored setting is the given one, never with a secret in its dashboard link', () => {

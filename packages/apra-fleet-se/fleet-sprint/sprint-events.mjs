@@ -128,12 +128,13 @@ export function classifyRunEnd({ result, err, failed = err !== undefined, stoppe
 /**
  * The plain-text message of one event. An unknown field says so.
  * @param {{ event: string, sprintId?: string, branch?: string, issueRoots?: string[],
- *   lastError?: string, logPath?: string, noLog?: string, dashboardUrl?: string,
+ *   lastError?: string, lastLogLine?: string, logPath?: string, noLog?: string, dashboardUrl?: string,
  *   warnings?: string[], warningsOmitted?: number }} o
+ *   `lastLogLine`: given when the log shows no error that ended the process.
  *   `noLog`: what to say without a log path.
  * @returns {{ subject: string, body: string }}
  */
-export function formatSprintEventMessage({ event, sprintId, branch, issueRoots, lastError, logPath, noLog = 'unknown (a directly started sprint has no log file; see its console output)', dashboardUrl, warnings = [], warningsOmitted = 0 }) {
+export function formatSprintEventMessage({ event, sprintId, branch, issueRoots, lastError, lastLogLine, logPath, noLog = 'unknown (a directly started sprint has no log file; see its console output)', dashboardUrl, warnings = [], warningsOmitted = 0 }) {
     const known = (v) => (v ? String(v) : 'unknown');
     const subject = `${EVENT_TITLES[event]}: ${known(sprintId)}`;
     const body = [
@@ -142,6 +143,7 @@ export function formatSprintEventMessage({ event, sprintId, branch, issueRoots, 
         `Branch: ${known(branch)}`,
         `Issues: ${known((issueRoots || []).join(', '))}`,
         `Last error: ${known(lastError)}`,
+        ...(lastLogLine ? [`Last log line: ${lastLogLine}`] : []),
         `Log: ${logPath || noLog}`,
         `Dashboard: ${dashboardUrl ? redactUrlUserinfo(dashboardUrl) : 'unknown'}`,
         ...(warnings.length > 0 ? ['Warnings:', ...warnings.map((w) => `- ${w}`)] : []),

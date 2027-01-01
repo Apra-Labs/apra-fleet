@@ -45,7 +45,7 @@ export const MAX_NOTICE_RECORDS = 200;
 export const REFUSAL_REPEAT_MS = 60 * 60 * 1000;
 /** Refusals remembered for that, in memory only; the oldest go first. */
 export const MAX_REFUSALS = 200;
-/** How much of the end of a sprint log is read for its last error line. */
+/** How much of the end of a sprint log is read for its last error or last line. */
 export const LOG_TAIL_BYTES = 16 * 1024;
 /** How long stop() waits for messages still being sent. */
 export const NOTICES_STOP_WAIT_MS = 3000;
@@ -105,16 +105,32 @@ export function classifySprintEnd(entry, state, { windowMs, neverStarted = false
     return end(null);
 }
 
+const ERROR_LINE = /error|\bfatal\b|exception|\bfail(ed|ure)?\b/i;
+const logLines = (text) => String(text).replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').split(/\r?\n/)
+    .map((l) => l.trimEnd()).filter((l) => /[A-Za-z0-9]/.test(l) && !/^\s*at\s/.test(l));
+
+/** The last line of a log, without stack frames. '' when there is none. */
+export function lastLogLine(text) {
+    return (logLines(text).findLast((l) => !/^Node\.js v\d/.test(l)) ?? '').trim();
+}
+
 /**
- * The last line of a log that tells an error, else its last line. Stack frames
- * are skipped.
+ * The error that ended the process, from its log; '' when the log shows none.
+ * An error line alone proves nothing: a run logs many it survives, and a
+ * killed process leaves only those. So one counts only when
+ * - the process said itself that it failed (`failedItself`), or
+ * - Node.js ended the log with its report of an uncaught exception, or
+ * - it is the end of the log (before its indented details), and the process
+ *   exited with an error code of its own (`exitedWithError`) or ran out of memory.
  * @param {string} text
+ * @param {{ failedItself?: boolean, exitedWithError?: boolean }} [opts]
  * @returns {string}
  */
-export function lastErrorFromLog(text) {
-    const lines = String(text).replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').split(/\r?\n/)
-        .map((l) => l.trim()).filter((l) => l && !/^at\s/.test(l) && /[A-Za-z0-9]/.test(l) && !/^Node\.js v\d/.test(l));
-    return lines.findLast((l) => /error|\bfatal\b|exception|\bfail(ed|ure)?\b/i.test(l)) ?? lines.at(-1) ?? '';
+export function lastErrorFromLog(text, { failedItself = false, exitedWithError = false } = {}) {
+    const lines = logLines(text);
+    if (failedItself || /^Node\.js v\d/.test(lines.at(-1) ?? '')) return (lines.findLast((l) => ERROR_LINE.test(l)) ?? '').trim();
+    const end = lines.findLast((l) => !/^\s/.test(l) && !/^-+ .* -+$/.test(l)) ?? '';
+    return end.startsWith('FATAL ERROR: ') || (exitedWithError && ERROR_LINE.test(end)) ? end : '';
 }
 
 /** The end of a file, whole lines only: half a line could hold half a secret, which no mask knows. */
@@ -317,14 +333,24 @@ export function createSprintNotices(deps = {}) {
 
     async function sendEnd(entry, config, end, exitDetail) {
         let lastError = end.lastError;
-        if (!lastError && entry.logPath) {
-            try { lastError = lastErrorLine(lastErrorFromLog(await readLogTail(entry.logPath))); } catch { /* no readable log */ }
+        let lastLine = '';
+        if (!lastError) {
+            const exitedWithError = Number.isInteger(entry.exitCode) && entry.exitCode !== 0 && !entry.signal;
+            try {
+                const text = entry.logPath ? await readLogTail(entry.logPath) : '';
+                lastError = lastErrorLine(lastErrorFromLog(text, { failedItself: end.neverStarted, exitedWithError }));
+                if (!lastError) lastLine = lastErrorLine(lastLogLine(text));
+            } catch { /* no readable log */ }
+            if (!lastError && exitedWithError) lastError = lastErrorLine(exitDetail);
+            // The process itself said that it failed, only not why: that stays unknown.
+            if (!lastError && !end.saved && !end.neverStarted) lastError = lastErrorLine(`none, the process ended without an error${exitDetail ? ` (${exitDetail})` : ''}`);
         }
         const ok = await deliver(config, end.event, {
             sprintId: entry.sprintId,
             branch: entry.branch,
             issueRoots: entry.issueRoots,
-            lastError: lastError || lastErrorLine(exitDetail),
+            lastError,
+            lastLogLine: lastLine,
             logPath: entry.logPath,
             noLog: 'unknown',
             dashboardUrl: deps.serviceUrl ? `${deps.serviceUrl}/sprints/${encodeURIComponent(entry.sprintId)}/live` : undefined,
@@ -388,7 +414,7 @@ export function createSprintNotices(deps = {}) {
                 const neverStarted = !state && hasStartFailureNote(entry.sprintId, deps.runStateEnv ?? env);
                 const end = classifySprintEnd(entry, state, { windowMs, neverStarted });
                 if (!end.event || !(await take(entry.sprintId, end.event, 'claimed'))) return null;
-                return { send: () => track(sendEnd(entry, config, end, detail)) };
+                return { send: () => track(sendEnd(entry, config, { ...end, neverStarted, saved: Boolean(state) }, detail)) };
             } catch (err) {
                 loud(`WARNING: the end of sprint '${entry && entry.sprintId}' could not be reported: ${why(err)}`);
                 return null;

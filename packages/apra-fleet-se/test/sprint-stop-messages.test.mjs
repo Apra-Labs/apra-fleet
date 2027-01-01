@@ -112,7 +112,23 @@ for (const [name, input, title, lastError] of ENDS) {
     });
 }
 
-test('a supervised process killed without a saved state: crashed, with the last error of its log', async (t) => {
+test('a killed process with an older harmless "fatal:" line in its log: no error, and the last log line under its own name', async (t) => {
+    const harmless = "fatal: couldn't find remote ref feat/x";
+    for (const [exit, told] of [[{ signal: 'SIGKILL' }, 'killed by signal SIGKILL at '], [null, 'pid gone)\n']]) {
+        const rig = await createNoticesRig(t);
+        const s = await rig.boot();
+        const logPath = path.join(rig.dir, 's1.log');
+        await fsp.writeFile(logPath, `starting\n${harmless}\nDispatching doer for ${TOKEN}\n`);
+        await s.ledger.claim('s1', reservation({ logPath }));
+        if (exit) await s.ledger.recordExit('s1', { ...exit, at: new Date(Date.parse(RESERVED_AT) + 3_600_000).toISOString() });
+        await s.pass();
+        assertMessages(rig.sent(), [...fields('Sprint crashed', `Last error: none, the process ended without an error (${told}`), '\nLast log line: Dispatching doer for ', `Log: ${logPath}`]);
+        const text = JSON.stringify(rig.sent());
+        assert.ok(!text.includes(harmless) && !text.includes(TOKEN_PART), text);
+    }
+});
+
+test('a supervised process that dies of an error without a saved state: crashed, with the last error of its log', async (t) => {
     const rig = await createNoticesRig(t);
     const alive = new Set([4242]);
     const s = await rig.boot({ alive });
@@ -122,6 +138,7 @@ test('a supervised process killed without a saved state: crashed, with the last 
     await s.pass();
     assert.deepEqual(rig.sent(), [], 'nothing while it runs');
     alive.delete(4242);
+    await s.ledger.recordExit('s1', { exitCode: 1, at: new Date(Date.parse(RESERVED_AT) + 3_600_000).toISOString() });
     await s.pass();
     await s.pass();
     assertMessages(rig.sent(), [...fields('Sprint crashed', 'Last error: Error: out of memory\n'), `Log: ${logPath}`]);
@@ -235,6 +252,7 @@ test('a secret in the error, in a warning or in the log is in no message, record
     await fsp.writeFile(logPath, `push failed for ${TOKEN}\n`);
     await s.ledger.claim('s1', reservation({ decisionNotify: s.notices.launchConfig(setting) }));
     await s.ledger.claim('s2', reservation({ members: ['bob'], issueRoots: ['bd-3'], logPath }));
+    await s.ledger.recordExit('s2', { exitCode: 1, at: new Date(Date.parse(RESERVED_AT) + 3_600_000).toISOString() });
     // Not masked by the sprint process: the supervisor masks for itself.
     await rig.saveState('s1', savedRun({ outcome: 'crashed', lastError: `refused ${TOKEN}`, sprintWarnings: [`import with ${TOKEN}`], sprintWarningsOmitted: 0 }));
     await s.pass();
