@@ -184,11 +184,19 @@ No command, tool or channel returns the value.
 >    `{{secret.NAME}}` field in the table above gives a clear error, because it
 >    would keep the value in a file, where a short-lived token expires with no way to
 >    renew it.
-> 2. **`secret --live` is refused on a remote member's install,** because renewal comes
->    only from the orchestrator. The error points you there. A remote member's install
->    is one with `data/member-install.json`. A full install clears that marker, so if
->    this machine is your orchestrator and is still refused, rerun `apra-fleet install`.
->    `apra-fleet update` on a member keeps it.
+> 2. **A live secret registered on a remote member serves only that member.** On a
+>    member's install (one with `data/member-install.json`) `secret --live` registers
+>    as on the orchestrator and prints one extra `NOTE: member install: ...` line. The
+>    token is minted and renewed by that member's own fleet server, with the same
+>    cache, refresh and backoff as on the orchestrator; the orchestrator never reads
+>    or renews it. Only that member's own fleet server uses it (mainly its KB).
+>    `execute_command` on the orchestrator resolves `{{secret.NAME}}` from the
+>    orchestrator's own store, so registering a member live secret through
+>    `execute_command` does not work: register it in a terminal on the member.
+>    A `provision_kb_auth` push to a name that is a member live secret is refused with
+>    `member-secret-exists`; with `overwrite_member_secret` it replaces the record with
+>    a static one and throws the member's helper away. `apra-fleet update` on a member
+>    keeps `credentials.json` and the marker.
 
 ### The two helper forms
 

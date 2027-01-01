@@ -7,7 +7,7 @@
  * token and echoes the bound value to its own stderr and stdout where the mode
  * says so, so one sweep proves neither reached the CLI's output or the log.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -110,7 +110,7 @@ describe('secret --live (real CLI)', { timeout: REAL_CLI_TEST_TIMEOUT_MS }, () =
     fs.rmSync(sandbox, { recursive: true, force: true });
   });
 
-  describe('on a remote member install (a limit)', () => {
+  describe('on a remote member install', () => {
     /** A script that leaves a file when it runs. */
     function ranScript(): { file: string; ran: () => boolean } {
       const flag = path.join(sandbox, 'script-ran');
@@ -120,27 +120,70 @@ describe('secret --live (real CLI)', { timeout: REAL_CLI_TEST_TIMEOUT_MS }, () =
       };
     }
 
-    it('refuses, pointing to the orchestrator, runs no script and saves nothing', () => {
+    it('registers, runs the script once, prints OK and the member NOTE, and saves the record', () => {
       writeMemberInstallMarker('test', 7523);
       const s = ranScript();
       const r = register('onmember', s.file);
-      expect(r.status).toBe(1);
-      expect(r.stdout).toBe('');
-      expect(r.stderr).toMatch(/^FAILED: member-install: .*orchestrator/);
-      expect(r.stderr).toContain('rerun apra-fleet install');
-      expect(s.ran()).toBe(false);
-      expect(fs.existsSync(credentialsPath())).toBe(false);
+      expect(r.status).toBe(0);
+      expect(r.stderr).not.toContain('member-install');
+      const lines = r.stdout.split('\n');
+      expect(lines[0]).toMatch(/^OK: expires \d{4}-\d{2}-\d{2}T[\d:.]+Z$/);
+      expect(lines[1]).toMatch(/^NOTE: member install: this live secret is minted and renewed by this machine's fleet server/);
+      expect(lines[1]).toContain("resolved from the orchestrator's own store.");
+      expect(s.ran()).toBe(true);
+      expect(readRecords().onmember.kind).toBe('live');
       expectNoCanary(r.stdout, r.stderr);
     });
 
-    it('refuses the inline form, and args that would be a usage error, the same way', () => {
+    it('registers the inline form too; a usage error stays a usage error', () => {
       writeMemberInstallMarker('test', 7523);
-      for (const args of [['--live', 'onmember', '--inline', 'echo hi'], ['--live']]) {
-        const r = cli(args);
-        expect(r.status).toBe(1);
-        expect(r.stderr).toMatch(/^FAILED: member-install: /);
+      const usage = cli(['--live']);
+      expect(usage.status).toBe(1);
+      expect(usage.stderr).toContain('Usage:');
+      expect(usage.stderr).not.toContain('member-install');
+      const inline = cli(['--live', 'onmemberinline', '--inline', 'node -e "process.exit(1)"']);
+      expect(inline.stderr).not.toMatch(/member-install: /);
+    });
+
+    it('renews: after expiry the next use in the member server mints a new token', async () => {
+      writeMemberInstallMarker('test', 7523);
+      const counter = path.join(sandbox, 'counter');
+      const expiryFile = path.join(sandbox, 'expiry');
+      fs.writeFileSync(counter, '0');
+      const setExpiry = (ms: number) => fs.writeFileSync(expiryFile, new Date(ms).toISOString());
+      setExpiry(Date.now() + 3600_000);
+      const file = script('renew.js', `const n=Number(fs.readFileSync(${JSON.stringify(counter)},"utf8"))+1;fs.writeFileSync(${JSON.stringify(counter)},String(n));process.stdout.write(JSON.stringify({token:"tok-renew-"+n,expires_at:fs.readFileSync(${JSON.stringify(expiryFile)},"utf8")}));`);
+      const r = register('renewme', file);
+      expect(r.status).toBe(0);
+      expect(fs.readFileSync(counter, 'utf8')).toBe('1');
+
+      const { getLiveToken, resetLiveTokenCache } = await import('../src/services/live-secret-cache.js');
+      resetLiveTokenCache();
+      // A server that started after registration reads the record from the store.
+      const record = readRecords().renewme;
+      const realNow = Date.now();
+      const nowSpy = vi.spyOn(Date, 'now');
+      try {
+        nowSpy.mockReturnValue(realNow);
+        expect(await getLiveToken('renewme', record)).toBe('tok-renew-2');
+        expect(await getLiveToken('renewme', record)).toBe('tok-renew-2'); // cached
+        expect(fs.readFileSync(counter, 'utf8')).toBe('2');
+        const later = realNow + 2 * 3600_000;
+        setExpiry(later + 3600_000);
+        nowSpy.mockReturnValue(later);
+        expect(await getLiveToken('renewme', record)).toBe('tok-renew-3');
+        expect(fs.readFileSync(counter, 'utf8')).toBe('3');
+      } finally {
+        nowSpy.mockRestore();
+        resetLiveTokenCache();
       }
-      expect(fs.existsSync(credentialsPath())).toBe(false);
+    });
+
+    it('prints no NOTE without the marker (orchestrator output unchanged)', () => {
+      const r = register('noteless');
+      expect(r.status).toBe(0);
+      expect(r.stdout).toMatch(OK_LINE);
+      expect(r.stdout).not.toContain('NOTE');
     });
 
     it('still takes a static secret: the orchestrator pushes tokens to a member that way', () => {

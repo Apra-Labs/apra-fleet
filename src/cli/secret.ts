@@ -121,13 +121,9 @@ function parseLiveArgs(args: string[]): LiveSecretSpec | { failure: string | nul
  * process, and save it only if that worked. The token is discarded and the
  * script's output is never shown. No failure path echoes the script text.
  */
+const MEMBER_INSTALL_NOTE = "NOTE: member install: this live secret is minted and renewed by this machine's fleet server and serves only this machine (its KB). The orchestrator never reads or renews it; names in execute_command are resolved from the orchestrator's own store.";
+
 async function handleLive(args: string[]): Promise<void> {
-  // Limit: renewal comes only from the orchestrator, so fleet would not manage
-  // a live secret registered on a remote member. The marker is in the data dir this command would write to.
-  if (hasMemberInstallMarker()) {
-    console.error("FAILED: member-install: this is a remote member's install (data/member-install.json), where a live secret cannot be registered. Register it on the orchestrator, which is the only place fleet renews live secrets. If this machine is your orchestrator, rerun apra-fleet install: a full install clears that marker.");
-    process.exit(1);
-  }
   const name = args[0];
   const spec = parseLiveArgs(args.slice(1));
   if (!name || name.startsWith('-') || 'failure' in spec) {
@@ -173,6 +169,7 @@ async function handleLive(args: string[]): Promise<void> {
     const minted = await mintLiveSecret(record);
     saveLiveSecret(record);
     console.log(`OK: expires ${minted.expiresAt}`);
+    if (hasMemberInstallMarker()) console.log(MEMBER_INSTALL_NOTE);
   } catch (err) {
     if (err instanceof LiveRegistrationError) {
       console.error(`FAILED: ${err.reasonCode}: ${err.message}`);
