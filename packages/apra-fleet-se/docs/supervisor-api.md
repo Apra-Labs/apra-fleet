@@ -562,6 +562,52 @@ block, or no fleet client) is logged once at launch and recorded `failed` per
 decision without a repeated warning. See
 `docs/fleet-sprint-set-aside.md`.
 
+## Messages when a sprint stalls, crashes or cannot start
+
+The supervisor sends one message per configured channel (the message target,
+and email when configured) for a sprint it was asked to start, when that
+sprint:
+
+- **stalled**, or **crashed**, as its saved run state says (also a failure
+  that was handled and saved);
+- **crashed** without a saved state: its process was killed or died;
+- **could not start**: it failed before the sprint work began, its process
+  died within the launch window (60 seconds), its process could not be
+  started, or the launch request was refused.
+
+Nothing is sent for PASS or any other FAIL, for a sprint an operator stopped
+(also by force-release), for one blocked on an operator, or for
+`POST /api/sprints/check`. The sprint process sends nothing itself: one sender
+per sprint. A refused launch sends one message per request.
+
+**Configuration.** The `decisionNotify` of the request, else
+`FLEET_SPRINT_DECISION_NOTIFY` in the supervisor's environment. Without one
+nothing is sent, also not to the default target `orchestrator`. An invalid
+`decisionNotify` is a `400` and sends nothing. The setting is stored with the
+reservation (secrets in `dashboard_url` masked) and is never part of an API
+answer. A reservation made by a supervisor from before these messages is not
+reported.
+
+**Content.** Sprint id, branch, issue roots, what happened, the last error
+line (from the saved state, else the last error line of the log), the log path,
+the dashboard link (`dashboard_url`, else this supervisor's page of the sprint)
+and the sprint's warnings, if any. Secrets are masked.
+
+**At most once.** Before the reservation is released, the sprint is written to
+`sprint-notices.json` in the supervisor's data directory; only then is the
+message sent, and the file records whether that worked. So:
+
+- a sprint that ended while no supervisor ran is reported once at the next
+  start, and not again at later starts;
+- if the supervisor ends between the write and the send, nothing is sent; the
+  next start logs one warning that names the sprint;
+- if the file cannot be written, nothing is sent, a warning is logged and the
+  reservation is still released;
+- a message that fails is logged (`NOTIFICATION FAILED`) and not sent again.
+
+A fleet server that is down or does not answer never delays or changes the
+supervisor's start, the answer of a launch or the release of a reservation.
+
 ## Sprint names
 
 A sprint id (`<first-root>-<count>-<hash>-<uuid8>`) is unique and bounded but

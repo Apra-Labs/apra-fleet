@@ -295,6 +295,11 @@ line says so. The launch is never blocked. You can always answer from the
 dashboard's decision banner, or with `bd human respond <decision bead>
 "<answer>"` (picked up within 5 minutes).
 
+With `decisionNotify` (or `FLEET_SPRINT_DECISION_NOTIFY`) set, the supervisor
+also sends one message when a sprint stalls, crashes or cannot start; see
+"Messages when a sprint stalls, crashes or cannot start" in
+`docs/supervisor-api.md`.
+
 ## Recap: what lives where
 
 | Folder | Contains | Used for |

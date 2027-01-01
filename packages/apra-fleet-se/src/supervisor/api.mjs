@@ -663,6 +663,9 @@ export function defaultBuildVersion() {
  *     Releases one member's fleet-server reservation, conditional on its
  *     holder. launch() calls it only for a holder isProvablyDeadHolder()
  *     proves dead; absent -> no server-side reservation is ever released.
+ *   notices?: { launchConfig: Function, launchFailed: Function },
+ *     sprint-notices.mjs: the message for a launch that is refused or cannot
+ *     be started. Absent -> none is sent.
  *   beadTitles?: (ids: string[]) => Promise<Record<string, string>|Map<string, string>>|Record<string, string>|Map<string, string>,
  *     Looks up the root beads' titles for the default sprint name (used
  *     only when the launch body has no `name`). Absent, or failing, the
@@ -717,6 +720,7 @@ export function createSprintController(deps = {}) {
     const releaseMemberReservation = typeof deps.releaseMemberReservation === 'function' ? deps.releaseMemberReservation : null;
     const checkMembers = typeof deps.checkMembers === 'function' ? deps.checkMembers : null;
     const beadsSnapshot = typeof deps.beadsSnapshot === 'function' ? deps.beadsSnapshot : null;
+    const notices = deps.notices ?? null;
     const beadTitles = typeof deps.beadTitles === 'function' ? deps.beadTitles : null;
     // The default sprint name (sprint-name.mjs defaultSprintName) for a launch
     // whose body has no `name`: the root beads' titles when they can be read,
@@ -1361,10 +1365,18 @@ export function createSprintController(deps = {}) {
 
     // -- POST /api/sprints : validated, goal-forwarding launch ----------------
     async function launch(body = {}, opts = {}) {
+        let prepared;
+        try {
+            prepared = await prepareLaunch(body, { apply: true, order: opts?.order === true });
+        } catch (err) {
+            notices?.launchFailed({ request: body, error: err });
+            throw err;
+        }
         const {
             findings, probeWarnings, issue, issueRoots, branch, base, members, union, name, childRoleMap, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify,
             aliasWarnings, beadsPushWarning, beadsSizeWarning, staleReleased,
-        } = await prepareLaunch(body, { apply: true, order: opts?.order === true });
+        } = prepared;
+        const notifyConfig = notices ? notices.launchConfig(decisionNotify) : null;
 
         // apra-fleet-k7b.1: generate the sprintId BEFORE spawning (not after,
         // as before) so it can be forwarded into the child's own argv as
@@ -1419,6 +1431,10 @@ export function createSprintController(deps = {}) {
             ...(opts && opts.actor ? { launchedBy: opts.actor } : {}),
             // The human-readable name (absent on entries that predate it).
             ...(name ? { name } : {}),
+            // The spawner tells every child that the supervisor reports how it
+            // ends; a restarted supervisor needs to know that, and where to send.
+            supervised: true,
+            ...(notifyConfig ? { decisionNotify: notifyConfig } : {}),
         };
         // Only for a cloud order (cloud-orders.mjs): written down before the spawn.
         if (opts?.beforeSpawn) await opts.beforeSpawn(reservation);
@@ -1426,6 +1442,7 @@ export function createSprintController(deps = {}) {
         try {
             spawned = await spawner.spawnSprint(spawnOpts);
         } catch (err) {
+            notices?.launchFailed({ request: body, sprintId, error: err, logPath: err && err.logPath });
             if (err instanceof ApiError) throw err;
             // Name the failing step and the underlying cause (code + message,
             // e.g. an ENOENT on the log path) instead of letting the generic

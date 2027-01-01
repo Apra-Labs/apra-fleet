@@ -1,0 +1,261 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+
+import {
+    classifySprintEnd, isLaunchFailed, lastErrorFromLog, storableNotifyConfig, createSprintNotices, LOG_TAIL_BYTES,
+} from '../src/supervisor/sprint-notices.mjs';
+import { createLedger } from '../src/supervisor/ledger.mjs';
+import { createSpawner } from '../src/supervisor/spawner.mjs';
+import { createNoticesRig, reservation, savedRun, until, NOTIFY, TOKEN, TOKEN_PART, RESERVED_AT } from './helpers/sprint-notices-rig.mjs';
+
+// The supervisor's one message per stalled, crashed or not started sprint:
+// how an end is judged, the once-only record, and what is stored.
+// The whole chain is covered in sprint-stop-messages.test.mjs.
+
+const OUTCOMES = [
+    ['stalled', savedRun({ outcome: 'stalled' }), 'stalled'],
+    ['could not start', savedRun({ outcome: 'could-not-start' }), 'could-not-start'],
+    ['crashed', savedRun({ outcome: 'crashed' }), 'crashed'],
+    ['finished', savedRun({ outcome: 'finished' }), null],
+    ['operator stop', savedRun({ outcome: 'operator-stop' }), null],
+    ['blocked on operator', savedRun({ outcome: 'blocked-on-operator' }), null],
+    ['a survived error that ended well', savedRun({ outcome: 'finished' }, { extensions: { terminal: { verdict: 'ABORTED' } } }), null],
+    ['only a leftover ABORTED record and a result', savedRun(null, { result: { verdict: 'PASS' }, extensions: { terminal: { verdict: 'ABORTED' } } }), null],
+    ['no run end, SIGTERM', savedRun(null, { terminalReason: 'SIGTERM' }), 'crashed'],
+    ['no run end, SIGINT', savedRun(null, { terminalReason: 'SIGINT' }), null],
+    ['no run end, failed without a result', savedRun(null), 'crashed'],
+    ['no run end, a success', savedRun(null, { status: 'success' }), null],
+    ['no state at all', null, 'crashed'],
+    ['a state that is not an object', true, null],
+];
+for (const [name, state, event] of OUTCOMES) {
+    test(`the saved state decides: ${name} -> ${event}`, () => {
+        assert.equal(classifySprintEnd({ reservedAt: RESERVED_AT }, state).event, event);
+    });
+}
+
+test('without a saved state: an operator stop is silent, a death in the launch window never started', () => {
+    const at = (s) => new Date(Date.parse(RESERVED_AT) + s * 1000).toISOString();
+    const entry = (s) => ({ reservedAt: RESERVED_AT, exitedAt: at(s) });
+    assert.equal(classifySprintEnd(entry(5), null).event, 'could-not-start');
+    assert.equal(classifySprintEnd(entry(61), null).event, 'crashed');
+    assert.equal(classifySprintEnd(entry(61), null, { windowMs: 90_000 }).event, 'could-not-start');
+    assert.equal(classifySprintEnd({ ...entry(5), stoppedBy: { sub: 'u' } }, null).event, null);
+    assert.equal(classifySprintEnd({ stoppedBy: { sub: 'u' } }, savedRun(null, { terminalReason: 'SIGTERM' })).event, null);
+    assert.equal(isLaunchFailed(entry(0)), false);
+    assert.equal(isLaunchFailed({ reservedAt: RESERVED_AT }), false);
+});
+
+test('the last error of a log is its last error line, not a stack frame', () => {
+    assert.equal(lastErrorFromLog('ok\n\u001b[31mError: boom\u001b[0m\n    at f (x.js:1)\n\nNode.js v22.1.0\n'), 'Error: boom');
+    assert.equal(lastErrorFromLog('one\ntwo\n}\n'), 'two');
+    assert.equal(lastErrorFromLog(''), '');
+});
+
+test('the stored setting is the given one, never with a secret in its dashboard link', () => {
+    assert.deepEqual(storableNotifyConfig(JSON.stringify(NOTIFY)), NOTIFY);
+    assert.equal(storableNotifyConfig(undefined), null);
+    assert.throws(() => storableNotifyConfig({ password: 'x' }));
+    const stored = storableNotifyConfig({ dashboard_url: `http://bot:${TOKEN}@127.0.0.1:1/` });
+    assert.ok(!JSON.stringify(stored).includes(TOKEN_PART), JSON.stringify(stored));
+});
+
+test('the ledger keeps the mark and the setting over a restart, and drops unusable ones', async (t) => {
+    const rig = await createNoticesRig(t);
+    const filePath = path.join(rig.dir, 'own-ledger.json');
+    const ledger = createLedger({ filePath });
+    await ledger.start();
+    await ledger.claim('s1', reservation());
+    await ledger.claim('s2', reservation({ members: ['bob'], issueRoots: ['bd-3'], supervised: 'yes', decisionNotify: 'x' }));
+    const again = createLedger({ filePath });
+    await again.start();
+    assert.equal(again.get('s1').supervised, true);
+    assert.deepEqual(again.get('s1').decisionNotify, NOTIFY);
+    assert.ok(!('supervised' in again.get('s2')) && !('decisionNotify' in again.get('s2')));
+});
+
+test('the record is on disk before the release, and two callers get one message', async (t) => {
+    const rig = await createNoticesRig(t);
+    const s = await rig.boot();
+    await s.ledger.claim('s1', reservation());
+    const [entry] = s.ledger.list();
+    const notices = await Promise.all([s.notices.claimEnd(entry, null), s.notices.claimEnd(entry, null)]);
+    assert.equal((await rig.records()).s1.state, 'claimed');
+    assert.equal(notices.filter(Boolean).length, 1);
+    assert.deepEqual(rig.sent(), []);
+    notices.find(Boolean).send();
+    await s.notices.stop();
+    assert.equal(rig.sent().length, 2);
+    assert.equal((await rig.records()).s1.state, 'sent');
+});
+
+test('a message that a channel refuses is recorded as failed and not sent again', async (t) => {
+    const rig = await createNoticesRig(t, {
+        respond: (tool) => (tool === 'send_email' ? { isError: true, content: [{ type: 'text', text: 'no credential' }] } : undefined),
+    });
+    const s = await rig.boot();
+    await s.ledger.claim('s1', reservation());
+    await s.pass();
+    assert.equal((await rig.records()).s1.state, 'failed');
+    assert.ok(rig.logs.some((l) => /^ERROR .*NOTIFICATION FAILED \(email\)/.test(l)), rig.logs.join('\n'));
+    const next = await rig.boot();
+    await next.ledger.claim('s1', reservation());
+    await next.pass();
+    assert.equal(rig.sent().length, 2);
+});
+
+test('old finished records go first; those still held or not finished stay', async (t) => {
+    const rig = await createNoticesRig(t);
+    const held = new Set(['s0']);
+    const notices = createSprintNotices({
+        dataDir: rig.dir, maxRecords: 3, isHeld: (id) => held.has(id), logger: { log() {} }, env: {},
+        createFleetApi: () => ({ sendMessage: async () => ({ content: [] }), sendEmail: async () => ({ content: [] }) }),
+    });
+    for (const id of ['s0', 's1', 's2', 's3', 's4']) {
+        (await notices.claimEnd({ sprintId: id, ...reservation() }, null)).send();
+        await notices.stop();
+    }
+    assert.deepEqual(Object.keys(await rig.records()), ['s0', 's3', 's4']);
+});
+
+test('a damaged record file is moved away with one loud line, and messages go on', async (t) => {
+    const rig = await createNoticesRig(t);
+    await fsp.writeFile(rig.noticesFile, '{ not json');
+    const s = await rig.boot();
+    assert.equal(rig.logs.filter((l) => /^ERROR .*is damaged/.test(l)).length, 1, rig.logs.join('\n'));
+    assert.ok((await fsp.readdir(rig.dir)).some((f) => f.includes('.damaged-')));
+    await s.ledger.claim('s1', reservation());
+    await s.pass();
+    assert.equal(rig.sent().length, 2);
+});
+
+test('a record file that cannot be read sends nothing and still releases', async (t) => {
+    const rig = await createNoticesRig(t);
+    await fsp.mkdir(rig.noticesFile);
+    const s = await rig.boot();
+    await s.ledger.claim('s1', reservation());
+    await s.pass();
+    assert.deepEqual(rig.sent(), []);
+    assert.deepEqual(s.ledger.list(), []);
+    assert.ok(rig.logs.some((l) => /^ERROR .*cannot be read/.test(l)), rig.logs.join('\n'));
+});
+
+test('an operator who ends a sprint gets no message, also from a pass that meets the dying process', async (t) => {
+    const rig = await createNoticesRig(t);
+    const alive = new Set([4242]);
+    let s;
+    s = await rig.boot({ alive, hooks: { onKill: async (pid) => { alive.delete(pid); await s.pass(); } } });
+    await s.ledger.claim('s1', reservation());
+    await s.reconciler.forceRelease('s1', { reason: 'stop' });
+    assert.deepEqual(s.killed, [4242]);
+    await s.pass();
+    assert.deepEqual(rig.sent(), []);
+    assert.equal((await rig.records()).s1.state, 'operator-stop');
+});
+
+test('the log tail starts at a whole line, so no half secret can pass the mask', async (t) => {
+    const rig = await createNoticesRig(t);
+    const logPath = path.join(rig.dir, 's1.log');
+    // The cut of the tail falls inside the token.
+    await fsp.writeFile(logPath, `${'x'.repeat(50)} ${TOKEN}${'z'.repeat(LOG_TAIL_BYTES - 20)}`);
+    const s = await rig.boot();
+    await s.ledger.claim('s1', reservation({ logPath }));
+    await s.pass();
+    assert.equal(rig.sent().length, 2);
+    assert.ok(!JSON.stringify(rig.sent()).includes(TOKEN_PART));
+});
+
+test('a program that cannot be started is an error of the launch, not the end of the supervisor', async (t) => {
+    const rig = await createNoticesRig(t);
+    const errors = [];
+    const spawner = createSpawner({
+        basePort: 9300, isPortAvailable: async () => true, dataDir: rig.dir, command: path.join(rig.dir, 'no-such-program'),
+        logger: { log() {}, error: (...a) => errors.push(a.join(' ')) },
+    });
+    await assert.rejects(spawner.spawnSprint({ issue: 'bd-1', members: 'alice', branch: 'feat/x', base: 'main', runId: 's1' }),
+        (err) => /did not return a pid/.test(err.message) && typeof err.logPath === 'string');
+    await until('the reason of the failed start', () => errors.some((l) => l.includes('ENOENT')));
+});
+
+test('reconcile() alone reports a dead sprint that no watchdog pass has met, once', async (t) => {
+    const rig = await createNoticesRig(t);
+    const s = await rig.boot();
+    await s.ledger.claim('s1', reservation());
+    await rig.saveState('s1', savedRun({ outcome: 'stalled', lastError: 'nothing is ready' }));
+    await s.history.start();
+    assert.deepEqual((await s.reconciler.reconcile()).released, ['s1']);
+    await s.pass();
+    await s.reconciler.reconcile();
+    await s.notices.stop();
+    assert.deepEqual(rig.sent().map(([channel]) => channel), ['message', 'email']);
+    assert.ok(rig.sent()[0][1].content.startsWith('Sprint stalled: s1\n'), rig.sent()[0][1].content);
+    assert.deepEqual(s.ledger.list(), []);
+});
+
+const LAUNCH = { issue: 'PROJ-1, PROJ-2', members: ['alice'], branch: 'feat/x', base: 'main', decisionNotify: NOTIFY };
+/** Every field of the message, in the chat text and in the mail. */
+function assertBoth(sent, parts) {
+    assert.deepEqual(sent.map(([channel]) => channel), ['message', 'email']);
+    const [[, message], [, email]] = sent;
+    assert.equal(message.member_id, 'operator-1');
+    assert.equal(email.to, 'ops@example.com');
+    for (const text of [message.content, `${email.subject}\n\n${email.body}`]) {
+        for (const part of parts) assert.ok(text.includes(part), `missing "${part}" in: ${text}`);
+    }
+}
+
+test('a refused launch sends one message per channel and answers as before; a check-only request sends nothing', async (t) => {
+    const rig = await createNoticesRig(t);
+    const s = await rig.boot();
+    const bad = { ...LAUNCH, branch: 'main' };
+    await s.controller.checkSetup(bad);
+    await s.notices.stop();
+    assert.deepEqual(rig.sent(), []);
+    await assert.rejects(s.controller.launch(bad), (err) => err.status === 400);
+    await s.notices.stop();
+    assertBoth(rig.sent(), ['Sprint could not start: none yet (the launch was refused)', 'Branch: main', 'Issues: PROJ-1, PROJ-2',
+        'Last error: ', 'Log: none (no sprint process was started)', 'Dashboard: http://127.0.0.1:8787']);
+    assert.ok(!rig.sent()[0][1].content.includes('Last error: unknown'));
+});
+
+test('a launch whose process cannot be started sends one message with the sprint id and its log', async (t) => {
+    const rig = await createNoticesRig(t);
+    const s = await rig.boot({ spawn: () => { throw new Error(`spawn refused for ${TOKEN}`); } });
+    await assert.rejects(s.controller.launch(LAUNCH), (err) => err.status === 500);
+    await s.notices.stop();
+    assertBoth(rig.sent(), ['Sprint could not start: PROJ-1-', 'Branch: feat/x', 'Issues: PROJ-1, PROJ-2', 'Last error: spawn refused',
+        `Log: ${rig.dir}`, 'Dashboard: http://127.0.0.1:8787']);
+    assert.ok(!JSON.stringify(rig.sent()).includes(TOKEN_PART));
+});
+
+test('a launch stores the mark and the setting, and no answer of the API shows the setting', async (t) => {
+    const rig = await createNoticesRig(t);
+    const s = await rig.boot({ alive: new Set([7000]) });
+    const answer = await s.controller.launch({ ...LAUNCH, decisionNotify: { ...NOTIFY, message_member: 'marker-member' } });
+    const entry = s.ledger.get(answer.sprintId);
+    assert.equal(entry.supervised, true);
+    assert.equal(entry.decisionNotify.message_member, 'marker-member');
+    const shown = JSON.stringify([
+        answer, await s.controller.listSprints(), await s.controller.getSprint(answer.sprintId),
+        await s.reconciler.forceRelease(answer.sprintId, {}),
+    ]);
+    assert.ok(!shown.includes('marker-member') && !shown.includes('ops@example.com'), shown);
+});
+
+test('the environment is used without a setting in the request; an unusable one sends nothing', async (t) => {
+    const rig = await createNoticesRig(t);
+    const { decisionNotify, ...plain } = LAUNCH;
+    for (const [value, used] of [[JSON.stringify(NOTIFY), true], ['{ not json', false], [undefined, false]]) {
+        const s = await rig.boot({ noticesEnv: { FLEET_SPRINT_DECISION_NOTIFY: value } });
+        const before = rig.sent().length;
+        await assert.rejects(s.controller.launch({ ...plain, branch: 'main' }));
+        await s.notices.stop();
+        assert.equal(rig.sent().length - before, used ? 2 : 0, String(value));
+    }
+    const s = await rig.boot({ noticesEnv: { FLEET_SPRINT_DECISION_NOTIFY: JSON.stringify(NOTIFY) } });
+    await assert.rejects(s.controller.launch({ ...plain, decisionNotify: { password: 'x' } }), (err) => err.field === 'decisionNotify');
+    await s.notices.stop();
+    assert.equal(rig.sent().length, 2, 'an invalid request setting does not fall back to the environment');
+});

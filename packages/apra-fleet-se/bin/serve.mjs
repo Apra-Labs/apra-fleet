@@ -29,6 +29,7 @@ import { createHistory, HISTORY_EVENTS } from '../src/supervisor/history.mjs';
 import { createSpawner } from '../src/supervisor/spawner.mjs';
 import { createReconciler, registerReservationRoutes, killPid, isPidAlive } from '../src/supervisor/reconcile.mjs';
 import { createChildStopper } from '../src/supervisor/stop-child.mjs';
+import { createSprintNotices } from '../src/supervisor/sprint-notices.mjs';
 import { createReadopter } from '../src/supervisor/readopt.mjs';
 import { createLiveProxy, registerLiveRoutes } from '../src/supervisor/proxy.mjs';
 import { createChildPortResolver } from '../src/supervisor/child-port.mjs';
@@ -57,7 +58,7 @@ import { createBeadsPushedProbe } from '../src/supervisor/beads-pushed-check.mjs
 import { createSprintController, registerSprintRoutes, defaultMemberOverlapGuard, proxyChildStop, ApiError } from '../src/supervisor/api.mjs';
 import { createCloudOrders, registerCloudOrderRoutes } from '../src/supervisor/cloud-orders.mjs';
 import { createScopeGuard, formatScopeConflict, formatMissingRoots } from '../src/supervisor/scope-overlap.mjs';
-import { listFleetMembers, executeFleetCommand, executeFleetPrompt, registerFleetMember, updateFleetMember, releaseFleetMemberReservation, endFleetSprintPrompts } from '../src/supervisor/fleet-members.mjs';
+import { listFleetMembers, executeFleetCommand, executeFleetPrompt, registerFleetMember, updateFleetMember, releaseFleetMemberReservation, endFleetSprintPrompts, createFleetNotifyApi } from '../src/supervisor/fleet-members.mjs';
 import { createCommandRegistry } from '../src/supervisor/commands/index.mjs';
 import { createGenerateSprintNameCommand } from '../src/supervisor/commands/generate-sprint-name.mjs';
 import { createFleetPromptRunner, resolveNamingMemberConfig, NAMING_MEMBER_ENV } from '../src/supervisor/commands/fleet-prompt.mjs';
@@ -526,6 +527,18 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     const ledger = createLedger();
     const history = createHistory();
 
+    const serviceUrl = `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host}:${port}`;
+    // One message when a sprint stalls, crashes or cannot start. Loaded before
+    // supervisor.start(), whose first watchdog pass already meets the sprints
+    // that ended while no supervisor ran.
+    const notices = createSprintNotices({
+        dataDir: defaultSupervisorDataDir(),
+        serviceUrl,
+        isHeld: (sprintId) => ledger.get(sprintId) !== undefined,
+        createFleetApi: () => createFleetNotifyApi({ resolveConnection: resolveFleetServerConnection }),
+    });
+    await notices.start();
+
     // The supervisor's cached beads view (src/supervisor/beads-view.mjs):
     // raw `bd list --all` rows for repoRoot, refreshed through the backlog
     // member's tip-checked D-pull. Constructed here, but its first refresh is
@@ -584,7 +597,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // see createSprintController's launch()), but history's own copy stays
     // discoverable even after the reservation is eventually released.
     const spawner = createSpawner({
-        serviceUrl: `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host}:${port}`,
+        serviceUrl,
         // Sprint children run from the project root (the folder holding the
         // discovered .beads, not whatever subfolder the operator started in)
         // and carry the resolved identity so the engine can verify every
@@ -620,8 +633,9 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // The fleet-server collaborators let force-release clear a holder id that
     // has no ledger entry but still holds members on the fleet server.
     const releaseMemberReservation = ({ member, holder }) => releaseFleetMemberReservation({ member, holder, resolveConnection: resolveFleetServerConnection });
+    const readTerminalState = (entry) => defaultHasTerminalState(entry.sprintId, entry.branch ?? null, undefined, entry.reservedAt);
     const reconciler = createReconciler({
-        ledger, history, killPid,
+        ledger, history, killPid, notices, readTerminalState,
         listMembers: () => listFleetMembers({ resolveConnection: resolveFleetServerConnection }),
         releaseMemberReservation,
         // Stop and Restart: the sprint process stops itself; only when it does
@@ -629,7 +643,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         stopChild: createChildStopper({
             resolvePort: (sprintId) => resolveSprintPort(sprintId),
             proxyStop: proxyChildStop,
-            readTerminalState: (entry) => defaultHasTerminalState(entry.sprintId, entry.branch ?? null, undefined, entry.reservedAt),
+            readTerminalState,
             isPidAlive,
         }),
         endPrompts: ({ members, sprintId }) => endFleetSprintPrompts({ members, sprintId, resolveConnection: resolveFleetServerConnection }),
@@ -675,7 +689,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     // the same collaborator the spawner's CHILD_EXITED wiring above uses.
     // A re-adopted sprint is no child of this process: its end is seen here.
     const watchdog = createWatchdog({
-        ledger, resolvePort: resolveSprintPort, history,
+        ledger, resolvePort: resolveSprintPort, history, notices,
         recordFinished: (info) => { defaultRecordFinished(info); backlogExport.sprintEnded(info.sprintId); },
         // A re-adopted sprint that crashed ended too.
         recordTerminalError: (info) => { defaultRecordTerminalError(info); backlogExport.sprintEnded(info.sprintId); },
@@ -832,6 +846,7 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
         // A running backlog export ends before the member check's budget starts.
         beforeMemberChecks: () => backlogExport.exportIdle(),
         releaseMemberReservation,
+        notices,
         checkMembers: createMemberCheck({
             openSession: () => openFleetSession({ resolveConnection: resolveFleetServerConnection }),
             expectedBeads: () => beadsIdentity.get(),
@@ -935,6 +950,8 @@ export async function serveMain(argv = process.argv.slice(2), deps = {}) {
     heartbeat.stop();
     // Awaited: stops an in-flight size check (walk aborted, git tree killed
     // and reaped) so nothing it holds in the project dir outlives the exit.
+    // Bounded: a message still being sent gets a moment to go out.
+    await notices.stop();
     try { await beadsSize.stop(); } catch (err) { console.error('[supervisor] beadsSize stop failed:', err); }
     try { await backlogExport.stop(); } catch (err) { console.error('[supervisor] backlogExport stop failed:', err); }
     try { beadsView.stop(); } catch (err) { console.error('[supervisor] beadsView stop failed:', err); }

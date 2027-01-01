@@ -443,6 +443,7 @@ export function createSpawner(deps = {}) {
                     : (deps.env !== undefined ? { env: deps.env } : {})),
             });
         } catch (err) {
+            if (err && typeof err === 'object') err.logPath = logPath;
             // Spawn itself threw synchronously (e.g. an injected fake spawn in
             // a test) -- our copy of the fd is never handed off, close it now
             // so a failed launch can never leak it.
@@ -452,7 +453,10 @@ export function createSpawner(deps = {}) {
 
         if (!child || typeof child.pid !== 'number') {
             closeLogFd();
-            throw new Error('[spawner] spawn did not return a pid; sprint child process failed to launch');
+            // Node reports why a process could not be started in a later
+            // 'error' event; unheard, that event would end the supervisor.
+            child?.once?.('error', (err) => logError(`[spawner] sprint child (issue=${opts.issue}) could not be started:`, err));
+            throw Object.assign(new Error('[spawner] spawn did not return a pid; sprint child process failed to launch'), { logPath });
         }
         const pid = child.pid;
         live.set(pid, { port, child, logPath });

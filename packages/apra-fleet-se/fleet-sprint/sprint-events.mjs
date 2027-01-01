@@ -128,11 +128,12 @@ export function classifyRunEnd({ result, err, failed = err !== undefined, stoppe
 /**
  * The plain-text message of one event. An unknown field says so.
  * @param {{ event: string, sprintId?: string, branch?: string, issueRoots?: string[],
- *   lastError?: string, logPath?: string, dashboardUrl?: string,
+ *   lastError?: string, logPath?: string, noLog?: string, dashboardUrl?: string,
  *   warnings?: string[], warningsOmitted?: number }} o
+ *   `noLog`: what to say without a log path.
  * @returns {{ subject: string, body: string }}
  */
-export function formatSprintEventMessage({ event, sprintId, branch, issueRoots, lastError, logPath, dashboardUrl, warnings = [], warningsOmitted = 0 }) {
+export function formatSprintEventMessage({ event, sprintId, branch, issueRoots, lastError, logPath, noLog = 'unknown (a directly started sprint has no log file; see its console output)', dashboardUrl, warnings = [], warningsOmitted = 0 }) {
     const known = (v) => (v ? String(v) : 'unknown');
     const subject = `${EVENT_TITLES[event]}: ${known(sprintId)}`;
     const body = [
@@ -141,7 +142,7 @@ export function formatSprintEventMessage({ event, sprintId, branch, issueRoots, 
         `Branch: ${known(branch)}`,
         `Issues: ${known((issueRoots || []).join(', '))}`,
         `Last error: ${known(lastError)}`,
-        `Log: ${logPath ? logPath : 'unknown (a directly started sprint has no log file; see its console output)'}`,
+        `Log: ${logPath || noLog}`,
         `Dashboard: ${dashboardUrl ? redactUrlUserinfo(dashboardUrl) : 'unknown'}`,
         ...(warnings.length > 0 ? ['Warnings:', ...warnings.map((w) => `- ${w}`)] : []),
         ...(warningsOmitted > 0 ? [`(${warningsOmitted} more warning(s) left out)`] : []),
@@ -155,8 +156,9 @@ export function formatSprintEventMessage({ event, sprintId, branch, issueRoots, 
  * @param {{ config?: object, supervised?: boolean, getFleetApi?: () => (object|null), log?: Function }} o
  *   `config`: validateDecisionNotify() result; undefined = not configured.
  *   `getFleetApi` is only called when there is something to send.
- * @returns {{ settle: (event: string|null, facts?: object) => Promise<void>, readonly settled: boolean }}
- *   The first settle() decides the run; later calls do nothing.
+ * @returns {{ settle: (event: string|null, facts?: object) => Promise<Array<{ channel: string, ok: boolean }>>, readonly settled: boolean }}
+ *   The first settle() decides the run; later calls do nothing. It resolves to
+ *   the outcome of each channel tried, empty when nothing was to be sent.
  */
 export function createSprintEventSender({ config, supervised = false, getFleetApi = () => null, log = () => {} } = {}) {
     let settled = false;
@@ -169,6 +171,7 @@ export function createSprintEventSender({ config, supervised = false, getFleetAp
             ['message', 'sendMessage', () => fleetApi.sendMessage({ member_id: target, content: `${subject}\n\n${body}` })],
             ...(config.email ? [['email', 'sendEmail', () => fleetApi.sendEmail({ ...config.email, subject, body })]] : []),
         ];
+        const outcomes = [];
         for (const [channel, method, call] of channels) {
             let reason = null;
             if (!fleetApi || typeof fleetApi[method] !== 'function') reason = 'no fleet client available';
@@ -183,18 +186,21 @@ export function createSprintEventSender({ config, supervised = false, getFleetAp
             log(reason
                 ? `NOTIFICATION FAILED (${channel}) for the '${event}' sprint message: ${lastErrorLine(reason)}. The run's result is unchanged.`
                 : `Notification sent (${channel}): ${subject}.`);
+            outcomes.push({ channel, ok: !reason });
         }
+        return outcomes;
     };
     return {
         get settled() { return settled; },
         async settle(event, facts = {}) {
-            if (settled) return;
+            if (settled) return [];
             settled = true;
-            if (!event || !config || supervised) return;
+            if (!event || !config || supervised) return [];
             try {
-                await send(event, facts);
+                return await send(event, facts);
             } catch (err) {
                 try { log(`NOTIFICATION FAILED for the '${event}' sprint message: ${err && err.message}. The run's result is unchanged.`); } catch { /* never throw */ }
+                return [];
             }
         },
     };

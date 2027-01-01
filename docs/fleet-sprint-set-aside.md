@@ -248,8 +248,10 @@ link; a field that is not known says `unknown`.
 Nothing is sent: without an explicit `--decision-notify` (or
 `FLEET_SPRINT_DECISION_NOTIFY`), for PASS or any other FAIL, for a stop an
 operator asked for (a stop or Ctrl-C), for a run blocked on an operator (the
-decision message was already sent), or by a sprint the supervisor started
-(`--supervised`: one sender per run). An error the process survives is not a
+decision message was already sent), or by the process of a sprint the
+supervisor started (`--supervised`): the supervisor sends that message itself,
+once, also when the process was killed or the launch was refused (see
+`packages/apra-fleet-se/docs/supervisor-api.md`). An error the process survives is not a
 crash; only the end of the run decides. A failed send is one log line and
 changes nothing else.
 

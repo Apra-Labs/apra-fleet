@@ -142,6 +142,8 @@ export class SprintNotFoundError extends Error {
  *   stopChild?: (entry: object) => Promise<{ exited: boolean, result: object|null }>,
  *   endPrompts?: (opts: { members: string[], sprintId: string }) => Promise<object>,
  *   killPid?: (pid: number, identity: { sprintId: string }) => boolean|{ killed: false, refused: string }|Promise<boolean|{ killed: false, refused: string }>,
+ *   notices?: { claimEnd: Function, operatorStop: Function },
+ *   readTerminalState?: (entry: object) => object|null,
  *   now?: () => string,
  *   logger?: { log?: Function, error?: Function },
  * }} deps
@@ -166,6 +168,9 @@ export function createReconciler(deps = {}) {
     const stopChild = typeof deps.stopChild === 'function' ? deps.stopChild : null;
     const endPrompts = typeof deps.endPrompts === 'function' ? deps.endPrompts : null;
     const now = deps.now ?? (() => new Date().toISOString());
+    // The stalled / crashed / could-not-start messages (sprint-notices.mjs).
+    const notices = deps.notices ?? null;
+    const readTerminalState = deps.readTerminalState ?? (() => null);
     // Optional fleet-server collaborators for force-releasing a holder id that
     // has no ledger entry (see forceReleaseServerOnly). Absent -> such an id
     // 404s exactly as before.
@@ -193,9 +198,17 @@ export function createReconciler(deps = {}) {
                 retained.push(entry.sprintId);
                 continue;
             }
+            // The watchdog's first pass normally met this sprint already; what
+            // it left is reported here, with the same claim.
+            // eslint-disable-next-line no-await-in-loop
+            const notice = notices ? await notices.claimEnd(entry, readTerminalState(entry)) : null;
             // Dead (or unprobeable) child: release BOTH axes in one atomic write.
-            // eslint-disable-next-line no-await-in-loop -- releases must be serialized through the ledger's single-writer transaction chain.
-            await ledger.release(entry.sprintId);
+            try {
+                // eslint-disable-next-line no-await-in-loop -- releases must be serialized through the ledger's single-writer transaction chain.
+                await ledger.release(entry.sprintId);
+            } finally {
+                notice?.send();
+            }
             // eslint-disable-next-line no-await-in-loop
             await history.record({
                 sprintId: entry.sprintId,
@@ -254,6 +267,8 @@ export function createReconciler(deps = {}) {
         if (!entry) {
             return forceReleaseServerOnly(sprintId, audit);
         }
+        // Before the process is gone: no pass may take it for a crash.
+        if (notices) await notices.operatorStop({ ...entry, sprintId });
         const childPid = entry.childPid ?? null;
         let own = null;
         if (childPid != null && stopChild) {
