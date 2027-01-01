@@ -39,7 +39,8 @@ function findProjectRoot(): string {
 /** How long start waits for the server it launched to answer. */
 export const START_WAIT_MS = 20_000;
 
-function directSpawn(): void {
+/** Launch the server detached, without the service manager. Shared by start and the member install. */
+export function directSpawn(): void {
   let cmd: string;
   let spawnArgs: string[];
   if (isSea()) {

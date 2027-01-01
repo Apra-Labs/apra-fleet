@@ -447,6 +447,18 @@ describe('MacOSServiceManager', () => {
       await new MacOSServiceManager().start();
       expect(execFileSync).toHaveBeenCalledWith('launchctl', expect.arrayContaining(['kickstart']));
     });
+
+    it('tags a no-gui-domain (125) kickstart failure as awaiting a login, and no other failure', async () => {
+      const run = async (text: string) => {
+        const err = Object.assign(new Error(`Command failed: launchctl kickstart\n${text}`), { stderr: Buffer.from(text) });
+        vi.mocked(execFileSync).mockImplementation((() => { throw err; }) as any);
+        await expect(new MacOSServiceManager().start()).rejects.toBe(err);
+        return awaitsLogin(err);
+      };
+      expect(await run('Kickstart failed: 125: Domain does not support specified action')).toBe(true);
+      expect(await run('Kickstart failed: 113: Could not find service')).toBe(false);
+      vi.mocked(execFileSync).mockReturnValue('' as any);
+    });
   });
 
   describe('stop', () => {

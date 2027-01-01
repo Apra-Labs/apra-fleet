@@ -3010,6 +3010,7 @@ ${manualStopHint(pidsAfterStop)}
   let serviceReused = false;
   let serviceRunKey = false;
   let serviceAwaitsLogin = false;
+  let serviceDirectLaunch = false;
   if (serviceStep) {
     console.log(`  [${totalSteps}/${totalSteps}] Registering and starting service...`);
     // The server refuses to start when its configured port is taken (no
@@ -3060,7 +3061,9 @@ Error: ${conflict.message}
         }
       } catch (startErr) {
         // Never delete a reused task: it predates this install (e.g. elevated).
-        if (!serviceReused) { try { await svcMgr.unregister(); } catch {} }
+        // A member install that only awaits a login keeps its plist: launchd loads it then.
+        const keepForLogin = memberMode && awaitsLogin(startErr) && !isNonDefaultInstance();
+        if (!serviceReused && !keepForLogin) { try { await svcMgr.unregister(); } catch {} }
         throw startErr;
       }
     } catch (err) {
@@ -3071,6 +3074,33 @@ Error: ${conflict.message}
       if (serviceAwaitsLogin) {
         console.warn(`    Warning: nobody is logged in at the screen of this Mac, so launchd could not load the auto-start now.
     It loads at the next login. Until then a fleet client starts the server when it needs one; to start it now: apra-fleet start`);
+        // Over SSH (launchctl 125) the server would stay down until that login:
+        // launch it directly, the way 'apra-fleet start' does, and verify /health.
+        // A sandboxed instance keeps the warning-only behaviour.
+        if (!isNonDefaultInstance()) {
+          let launchErr = '';
+          try {
+            const { directSpawn } = await import('./start.js');
+            directSpawn();
+            serviceHealthy = await waitForServiceHealth();
+            if (serviceHealthy === false) launchErr = 'the server did not answer /health after the direct launch';
+          } catch (spawnErr) {
+            launchErr = `the direct launch failed: ${(spawnErr as Error).message}`;
+          }
+          if (launchErr) {
+            console.error(`
+Error: E-MEMBER-AUTOSTART: launchctl failed with 125 (Domain does not support specified action:
+no login session for this user, e.g. over SSH) and ${launchErr}. The server binary is
+installed and the auto-start loads at the next login, but the server is NOT running now.
+Check ${LOG_FILE_PATH}, then start it with:
+    apra-fleet start
+`);
+            recordPathNotice();
+            process.exitCode = 1;
+            return;
+          }
+          serviceDirectLaunch = true;
+        }
       } else if (memberMode) {
         console.error(`
 Error: E-MEMBER-AUTOSTART: the member install could not register the user-mode
@@ -3157,7 +3187,8 @@ ${ACCESS_RESTART_NOTE}` : '';
     : '';
   const serviceLine = !serviceStep && guardStoppedService
     ? `\n  Service:     ${guardRestartedService ? 'restarted after --force stop' : 'NOT restarted (see the warning above; start it with ' + serviceRestartCommand() + ')'}`
-    : serviceStep ? `\n  Service:     ${serviceRegistered ? `${serviceState}${serviceReused ? ' (existing task reused)' : ''}${serviceRunKey ? ' (logon autostart via HKCU Run, no automatic restart)' : ''}` : serviceAwaitsLogin ? 'starts at the next login (see the warning above)' : 'registration skipped'}` : '';
+    : serviceStep ? `\n  Service:     ${serviceRegistered ? `${serviceState}${serviceReused ? ' (existing task reused)' : ''}${serviceRunKey ? ' (logon autostart via HKCU Run, no automatic restart)' : ''}` : serviceAwaitsLogin && serviceDirectLaunch ? `running now (started directly${serviceHealthy === null ? ', health not checked' : ''}: launchd has no login session here); the auto-start loads at the next login`
+      : serviceAwaitsLogin ? 'starts at the next login (see the warning above)' : 'registration skipped'}` : '';
   console.log(`
 Apra Fleet ${serverVersion} installed successfully for ${targetNames}.
   Binary:      ${BIN_DIR}

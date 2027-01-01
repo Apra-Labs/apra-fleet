@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
-import { execSync, execFileSync } from 'node:child_process';
-import { runInstall, _setSeaOverride, _setManifestOverride, MEMBER_INSTALL_NEXT_STEP, resolveMemberInstallPort } from '../src/cli/install.js';
+import { execSync, execFileSync, spawn } from 'node:child_process';
+import { runInstall, _setSeaOverride, _setManifestOverride, MEMBER_INSTALL_NEXT_STEP, resolveMemberInstallPort, _setServiceHealthWaitOverride } from '../src/cli/install.js';
 import { _setPortHolderProbeOverride, PORT_HELD_BY_OTHER_USER_CODE } from '../src/services/port-holder.js';
 
 // `apra-fleet install --member`: server + user-mode auto-start only. Runs
@@ -29,6 +29,14 @@ const { mockPortInUse } = vi.hoisted(() => ({
 vi.mock('../src/services/singleton.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/services/singleton.js')>()),
   isPortInUse: mockPortInUse,
+}));
+
+// The test runner sandboxes APRA_FLEET_DATA_DIR, which makes every run a
+// non-default instance; the default-instance paths need it switchable.
+const { nonDefault } = vi.hoisted(() => ({ nonDefault: { value: false } }));
+vi.mock('../src/paths.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/paths.js')>()),
+  isNonDefaultInstance: () => nonDefault.value,
 }));
 
 vi.mock('node:os', () => ({ default: { homedir: vi.fn(() => '/mock/home'), platform: vi.fn(() => 'linux'), userInfo: vi.fn(() => ({ username: 'installer-user' })) } }));
@@ -96,6 +104,7 @@ beforeEach(() => {
   // The Beads step checks bd --version against the pin; answer with a pinned bd.
   vi.mocked(execFileSync).mockImplementation(((cmd: string) => (String(cmd).endsWith('bd') ? 'bd version 1.3.0 (test)\n' : '')) as any);
   process.exitCode = undefined;
+  nonDefault.value = false;
   mockPortInUse.mockResolvedValue(false);
   _setPortHolderProbeOverride(null);
 });
@@ -182,16 +191,66 @@ describe('install --member', () => {
     const noGui = () => Object.assign(new Error('Command failed: launchctl bootstrap gui/501 x\nBootstrap failed: 125: Domain does not support specified action'), { awaitsLogin: true });
     const said = (m: 'log' | 'warn' | 'error') => vi.mocked(console[m]).mock.calls.flat().join('\n');
 
-    it.each([[[]], [['--force']]])('a member install succeeds with a warning and keeps the service definition (%j)', async (extra) => {
+    const spawnedCalls = () => vi.mocked(spawn).mock.calls;
+    beforeEach(() => {
+      vi.mocked(spawn).mockReturnValue({ unref: vi.fn() } as any);
+    });
+    afterEach(() => { _setServiceHealthWaitOverride(null); });
+
+    it.each([[[]], [['--force']]])('launches the server directly when the health probe answers: exit 0, running now, plist kept (%j)', async (extra) => {
+      _setServiceHealthWaitOverride(async () => true);
       mockSvcMgr.register.mockRejectedValueOnce(noGui());
       await runInstall(['--transport', 'http', '--member', ...extra]);
       expect(process.exitCode ?? 0).toBe(0);
       expect(said('error')).not.toContain('E-MEMBER-AUTOSTART');
-      expect(said('warn')).toContain('nobody is logged in at the screen');
+      expect(spawnedCalls().length).toBe(1);
+      expect(spawnedCalls()[0][1]).toEqual(expect.arrayContaining(['--transport', 'http']));
       expect(said('log')).toContain('installed successfully');
-      expect(said('log')).toContain('Service:     starts at the next login (see the warning above)');
+      expect(said('log')).toContain('Service:     running now');
+      expect(said('log')).not.toContain('starts at the next login');
       expect(mockSvcMgr.start).not.toHaveBeenCalled();
       expect(mockSvcMgr.unregister).not.toHaveBeenCalled();
+    });
+
+    it('exits non-zero naming launchctl 125, the log and apra-fleet start when the health probe never answers', async () => {
+      _setServiceHealthWaitOverride(async () => false);
+      mockSvcMgr.register.mockRejectedValueOnce(noGui());
+      await runInstall(['--transport', 'http', '--member', '--force']);
+      expect(process.exitCode).toBe(1);
+      const err = said('error');
+      expect(err).toContain('launchctl failed with 125');
+      expect(err).toContain('apra-fleet start');
+      expect(err).toContain('.log');
+      expect(said('log')).not.toContain('installed successfully');
+      expect(mockSvcMgr.unregister).not.toHaveBeenCalled();
+    });
+
+    it('a kickstart (start) that fails with 125 after a good bootstrap takes the same direct launch and keeps the plist', async () => {
+      _setServiceHealthWaitOverride(async () => true);
+      mockSvcMgr.start.mockRejectedValueOnce(noGui());
+      await runInstall(['--transport', 'http', '--member', '--force']);
+      expect(process.exitCode ?? 0).toBe(0);
+      expect(spawnedCalls().length).toBe(1);
+      expect(said('log')).toContain('Service:     running now');
+      expect(mockSvcMgr.unregister).not.toHaveBeenCalled();
+    });
+
+    it('a sandboxed instance keeps the warning-only behaviour: no direct launch', async () => {
+      nonDefault.value = true;
+      mockSvcMgr.register.mockRejectedValueOnce(noGui());
+      await runInstall(['--transport', 'http', '--member']);
+      expect(process.exitCode ?? 0).toBe(0);
+      expect(spawnedCalls().length).toBe(0);
+      expect(said('warn')).toContain('nobody is logged in at the screen');
+      expect(said('log')).toContain('Service:     starts at the next login (see the warning above)');
+    });
+
+    it('a launch that throws fails loudly too', async () => {
+      vi.mocked(spawn).mockImplementation((() => { throw new Error('spawn EACCES'); }) as any);
+      mockSvcMgr.register.mockRejectedValueOnce(noGui());
+      await runInstall(['--transport', 'http', '--member']);
+      expect(process.exitCode).toBe(1);
+      expect(said('error')).toContain('spawn EACCES');
     });
 
     it('a full install reports it as any other registration failure', async () => {
