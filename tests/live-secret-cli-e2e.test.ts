@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { clearMemberInstallMarker, writeMemberInstallMarker } from '../src/cli/install-guard.js';
 import { credentialStoreSet } from '../src/tools/credential-store-set.js';
 import { credentialStoreUpdate } from '../src/tools/credential-store-update.js';
@@ -141,8 +142,58 @@ describe('secret --live (real CLI)', { timeout: REAL_CLI_TEST_TIMEOUT_MS }, () =
       expect(usage.status).toBe(1);
       expect(usage.stderr).toContain('Usage:');
       expect(usage.stderr).not.toContain('member-install');
-      const inline = cli(['--live', 'onmemberinline', '--inline', 'node -e "process.exit(1)"']);
-      expect(inline.stderr).not.toMatch(/member-install: /);
+      const failing = cli(['--live', 'onmemberfail', '--inline', 'node -e "process.exit(1)"']);
+      expect(failing.stderr).not.toMatch(/member-install: /);
+
+      // An inline helper that passes registers, with the NOTE line, as the path form does.
+      const s = ranScript();
+      // Windows refuses double quotes in an --inline argument, so there it goes on stdin.
+      const r = process.platform === 'win32'
+        ? cli(['--live', 'onmemberinline', '--inline', '-'], `& '${process.execPath}' '${s.file}'`)
+        : cli(['--live', 'onmemberinline', '--inline', `'${process.execPath}' '${s.file}'`]);
+      expect(r.stderr).toBe('');
+      expect(r.status).toBe(0);
+      const lines = r.stdout.split('\n');
+      expect(lines[0]).toMatch(/^OK: expires \d{4}-\d{2}-\d{2}T[\d:.]+Z$/);
+      expect(lines[1]).toMatch(/^NOTE: member install: this live secret is minted and renewed by this machine's fleet server/);
+      expect(s.ran()).toBe(true);
+      const rec = readRecords().onmemberinline;
+      expect(rec.kind).toBe('live');
+      expect(rec.inline).toContain(s.file);
+      expectNoCanary(r.stdout, r.stderr);
+    });
+
+    it('a pushed static secret can be bound by a member helper, and a later push updates it without breaking the binding', () => {
+      writeMemberInstallMarker('test', 7523);
+      // The arguments provision_kb_auth runs on the member (buildPushSecretCommand).
+      const push = (value: string) => cli(['--set', 'pushedR', '--persist', '--expires-at', 'none', '--allow', '--members', '*', '--provisioned', '-y'], `${value}\n`);
+      expect(push('first-pushed-value').status).toBe(0);
+      const counter = path.join(sandbox, 'bound-runs');
+      // The token carries the bound value's length, so a new value shows in the next token.
+      const file = script('bound.js', `fs.appendFileSync(${JSON.stringify(counter)},"x");process.stdout.write(JSON.stringify({token:"tok-len-"+process.env.X.length,expires_at:future}));`);
+      const reg = cli(['--live', 'membertok', '--env', 'X={{secret.pushedR}}', '--', 'node', file]);
+      expect(reg.status).toBe(0);
+      expect(readRecords().membertok.bindings).toEqual([{ env: 'X', secret: 'pushedR' }]);
+
+      const again = push('second-pushed-value-longer');
+      expect(again.status).toBe(0);
+      expect(again.stderr).not.toContain('member-secret-exists');
+      expect(again.stderr).not.toContain('in use by');
+      const records = readRecords();
+      expect(records.membertok.kind).toBe('live');
+      expect(records.membertok.bindings).toEqual([{ env: 'X', secret: 'pushedR' }]);
+
+      // The member's fleet server, started after the pushes: a node process on the built
+      // modules with this data dir (this test process keeps another data dir's key).
+      const dist = (f: string) => JSON.stringify(pathToFileURL(path.resolve(__dirname, '..', 'dist', 'services', f)).href);
+      const server = spawnSync(process.execPath, ['--input-type=module', '-e',
+        `const { lookupLiveSecret } = await import(${dist('credential-store.js')});` +
+        `const { getLiveToken } = await import(${dist('live-secret-cache.js')});` +
+        `process.stdout.write(await getLiveToken('membertok', lookupLiveSecret('membertok')));`,
+      ], { env: { ...process.env, APRA_FLEET_DATA_DIR: dataDir }, encoding: 'utf-8', timeout: 60_000 });
+      expect(server.stderr).not.toMatch(/Error/);
+      expect(server.stdout).toBe(`tok-len-${'second-pushed-value-longer'.length}`);
+      expect(fs.readFileSync(counter, 'utf8')).toBe('xx');
     });
 
     it('renews: after expiry the next use in the member server mints a new token', async () => {
