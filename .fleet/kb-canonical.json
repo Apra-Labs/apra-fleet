@@ -72,8 +72,8 @@
       "confidence": "CONFIRMED",
       "updated_at": "2027-01-01T07:03:30.673Z",
       "source_file_hashes": {
-        "src/services/credential-store.ts": "f758372d257632ca5cbd0184f405c3147bdc75cd",
-        "src/services/live-secret-cache.ts": "f15f3686ac8bdf2b603192d8d5032132f1da0f91"
+        "src/services/credential-store.ts": "44d1a85800c85fefc4c97f7f03b793d4d06a8701",
+        "src/services/live-secret-cache.ts": "1329c12c299cc85e4247866f999f453191f81842"
       }
     },
     {
@@ -775,9 +775,9 @@
       "confidence": "CONFIRMED",
       "updated_at": "2027-01-01T07:03:34.268Z",
       "source_file_hashes": {
-        "src/cli/secret.ts": "076d3a41e2dd903706772e005235ba23461ddfc6",
-        "src/index.ts": "88fd12761360258f6d25889c2e5f6acd55a5a0fc",
-        "src/services/auth-socket.ts": "88386b2b947113bf5c6cbdfd6086b31acb815f73"
+        "src/cli/secret.ts": "3885f92e2619ac62ef748b7cfe1c9637f19d380b",
+        "src/index.ts": "04c30a6591791f5445c5b0045400f9ba486fa0b4",
+        "src/services/auth-socket.ts": "5a20b399cfba1748536d53c855babc1ed33ff8d1"
       }
     },
     {
