@@ -852,6 +852,31 @@
       }
     },
     {
+      "id": "f3385c77-ccab-4edd-8319-916b43d2cf2e",
+      "type": "knowledge",
+      "title": "Supervisor service names live in supervisor-names.ts; replace-full finds per-project ones by port marker",
+      "summary": "Every fleet-sprint supervisor OS registration name (legacy fixed names and per-project <id> names) is defined in src/services/service-manager/supervisor-names.ts and used by supervisor-service.ts, supervisor-service-cleanup.ts and member-fleet-install.ts. Member replace-full does not know the project dir, so it finds a per-project unit or task by a port marker line in its definition.",
+      "symbols": [
+        "supervisorPortMarker",
+        "isKnownSupervisorServiceName",
+        "parseSupervisorVia",
+        "buildSupervisorStop",
+        "findSupervisorRegistrations"
+      ],
+      "source_files": [
+        "src/services/service-manager/supervisor-names.ts",
+        "src/services/member-fleet-install.ts",
+        "src/services/supervisor-service-cleanup.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T07:40:10.363Z",
+      "source_file_hashes": {
+        "src/services/member-fleet-install.ts": "dc1b091a067e1147612fd2e3ad0aca5c6e9162b1",
+        "src/services/service-manager/supervisor-names.ts": "94f8430d48057af82b353ca41de7c59414244025",
+        "src/services/supervisor-service-cleanup.ts": "f4889e8545e5738be15c14096c83ea261975d36a"
+      }
+    },
+    {
       "id": "f3a5a58e-1d41-4ddd-8705-2b4e1985deab",
       "type": "learning",
       "title": "Mock-timer callbacks lose the workflow run context, so stopSignal() is undefined inside them",
