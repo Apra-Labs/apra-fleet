@@ -406,8 +406,8 @@ another called reviewer. Pair them."</span></pre>
     <div class="q"><h3>Who watches?</h3><p>Durable workflows with watchdogs,
     stall detection, reservations, and live dashboards. Dead agents get
     detected; stalled work gets resumed.</p></div>
-    <div class="q"><h3>Who holds the keys?</h3><p>Secrets entered out-of-band,
-    never visible to any model. Composed, allow-listed permissions per member
+    <div class="q"><h3>Who holds the keys?</h3><p>Secrets entered in your own
+    terminal, never visible to any model. Composed, allow-listed permissions per member
     -- not god-mode.</p></div>
   </div>
 </div>
@@ -478,7 +478,7 @@ another called reviewer. Pair them."</span></pre>
     </article>
     <article>
       <h3>Credentials no model ever sees</h3>
-      <p>Secrets are typed into a <strong>separate terminal</strong>, encrypted
+      <p>Secrets are typed into <strong>your own terminal</strong>, encrypted
       at rest, and resolved server-side at execution time. Credentials scope to
       members, expire on TTL, and carry per-credential network egress policy.
       Members run with composed, provider-native, allow-listed permissions.</p>
@@ -580,8 +580,9 @@ apra-fleet start</pre>
  called reviewer. Pair them."</span>
 <span class="q">"Register 192.168.1.10 as build-server. Username joe,
  work folder /home/joe/projects/myapp."</span></pre>
-      <p>Remote passwords are collected out-of-band -- typed into a separate
-      terminal, used once to set up SSH keys, then forgotten.</p>
+      <p>A remote password is stored first with <code>apra-fleet secret --set
+      NAME</code> in a terminal on the fleet machine, and named in the
+      registration. It is needed only until SSH keys are set up.</p>
     </div></div>
     <div class="step"><div>
       <h3>Run a workflow</h3>
@@ -620,7 +621,7 @@ apra-fleet workflow fleet-sprint \
       <ul>
         <li>Registering and operating a mixed-provider fleet, local and over SSH, on Windows / macOS / Linux</li>
         <li>Single autonomous fleet-sprint runs -- multi-hour, unattended, with stall detection and crash recovery; this is how the project builds itself</li>
-        <li>Out-of-band credentials, {{secret.NAME}} substitution, composed per-member permissions</li>
+        <li>Credentials entered outside the chat, {{secret.NAME}} substitution, composed per-member permissions</li>
         <li>npm install works end to end; standalone installer binaries for each platform</li>
         <li>Tier-based cost routing and cross-provider review</li>
       </ul>

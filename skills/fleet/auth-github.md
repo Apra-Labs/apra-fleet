@@ -64,7 +64,7 @@ After provisioning VCS auth, you can also store the token in the credential stor
 **Store a GitHub PAT for reuse:**
 
 ```
-credential_store_set  name=github_pat
+apra-fleet secret --set github_pat      # the user runs this at the fleet machine
 ```
 
 **Use it in a command on a member:**

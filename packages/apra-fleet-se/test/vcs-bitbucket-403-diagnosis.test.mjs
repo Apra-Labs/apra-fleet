@@ -136,7 +136,7 @@ describe('remedy follows the credential store', () => {
     });
 
     test('the generic authRemedy hint leads with its actionable line too', () => {
-        assert.ok(BitbucketVCS.authRemedy.hint.startsWith('Fix: store an Atlassian API token with credential_store_set name=bitbucket_api_token, then run provision_vcs_auth'), BitbucketVCS.authRemedy.hint);
+        assert.ok(BitbucketVCS.authRemedy.hint.startsWith('Fix: store an Atlassian API token with apra-fleet secret --set bitbucket_api_token, then run provision_vcs_auth'), BitbucketVCS.authRemedy.hint);
     });
 });
 

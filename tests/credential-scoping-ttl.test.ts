@@ -35,19 +35,6 @@ vi.mock('../src/services/cloud/lifecycle.js', () => ({
   ensureCloudReady: vi.fn((member: any) => Promise.resolve(member)),
 }));
 
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobPassword: vi.fn(),
-  collectOobApiKey: vi.fn(),
-  ensureAuthSocket: vi.fn(),
-  createPendingAuth: vi.fn(),
-  hasPendingAuth: vi.fn().mockReturnValue(false),
-  getPendingPassword: vi.fn().mockReturnValue(null),
-  waitForPassword: vi.fn(),
-  cleanupAuthSocket: vi.fn(),
-  getSocketPath: vi.fn().mockReturnValue('/tmp/test.sock'),
-  launchAuthTerminal: vi.fn(),
-}));
-
 // ---------------------------------------------------------------------------
 // Scoping enforcement
 // ---------------------------------------------------------------------------

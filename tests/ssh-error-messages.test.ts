@@ -24,11 +24,6 @@ describe('classifySshError (#150)', () => {
     expect(classifySshError('connect EHOSTUNREACH')).toContain('Host unreachable');
   });
 
-  it('maps OOB/auth-socket error to password prompt message', () => {
-    const msg = classifySshError('OOB password prompt could not be opened');
-    expect(msg).toContain("password directly via the 'password' field");
-  });
-
   it('returns original error for unknown errors', () => {
     const raw = 'some unexpected ssh2 error message';
     expect(classifySshError(raw)).toBe(raw);

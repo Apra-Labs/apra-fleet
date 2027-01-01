@@ -464,7 +464,7 @@ test('azure-devops credentialProbe remedy: names the PAT secret (configured or d
     assert.match(stored, /stored PAT secret team_ado_pat/);
     const missing = remedy({ availableSecrets: [], memberName: 'm1', repoRef: { org: 'other-org' }, local: true });
     assert.match(missing, /the credential store has no PAT secret named azdevops_pat/);
-    assert.ok(missing.includes('credential_store_set name=azdevops_pat'), missing);
+    assert.ok(missing.includes('apra-fleet secret --set azdevops_pat'), missing);
     assert.match(missing, /(?:^|\s)https:\/\/dev\.azure\.com\/other-org\/_settings\/tokens(?:\s|$|[.,)])/);
     assert.match(missing, /this member is LOCAL/);
     const generic = remedy({});

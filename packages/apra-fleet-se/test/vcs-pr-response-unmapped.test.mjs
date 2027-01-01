@@ -194,7 +194,7 @@ test('a secret counts as a remedy when it is the one of its name that is used, l
     assert.notEqual(await said([{ name: 'bitbucket_api_token', scope: 'cloud' }]), none);
     const unusable = await said([{ name: 'bitbucket_api_token', scope: 'cloud', unavailable: 'its value was not fetched' }]);
     assert.match(unusable, /bitbucket_api_token cannot be used now: its value was not fetched\. Once it can, run provision_vcs_auth/);
-    assert.doesNotMatch(unusable, /has no bitbucket_api_token|credential_store_set/);
+    assert.doesNotMatch(unusable, /has no bitbucket_api_token|apra-fleet secret --set/);
     assert.match(await said([{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'cloud' }, { name: 'bitbucket_api_token', scope: 'cloud', wins: 'cloud', unavailable: 'x' }]), /cannot be used now: x\./);
     assert.match(await said([{ name: 'bitbucket_api_token', scope: 'persistent', unavailable: 'the sync could not start' }]), /cannot be used now: the sync could not start\./);
     const local = [{ name: 'bitbucket_api_token', scope: 'persistent', wins: 'local' }];

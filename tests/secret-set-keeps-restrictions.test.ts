@@ -98,7 +98,7 @@ describe('secret --set --persist re-set keeps restrictions', () => {
     expect(out).not.toContain('Network policy: allow');
   });
 
-  it('A+B: OOB-delivered + persist branch keeps restrictions', async () => {
+  it('A+B: --persist branch keeps restrictions', async () => {
     const exp = seed(3600);
     feedStdin('new-value-2');
     mockNetConnect.mockImplementation((_p: string, cb: () => void) => {
@@ -185,17 +185,12 @@ describe('secret --set --persist re-set keeps restrictions', () => {
     expect(stderr()).toContain('--allow');
   });
 
-  it('--set without --persist over an expired persistent record still delivers (the OOB terminal of a persist=true request)', async () => {
-    const exp = seed(-60);
+  it('--set without --persist over an expired persistent record stores it directly and never touches the socket', async () => {
+    seed(-60);
     feedStdin('new-value');
-    mockNetConnect.mockImplementation((_p: string, cb: () => void) => {
-      const s = okSocket();
-      process.nextTick(cb);
-      return s;
-    });
     await runSecret(['--set', NAME, '-y']);
-    expect(mockNetConnect).toHaveBeenCalled();
-    expect(stderr()).toContain('Secret delivered');
-    expect(rec()!.expiresAt).toBe(exp);
+    expect(mockNetConnect).not.toHaveBeenCalled();
+    expect(rec()!.expiresAt).toBeUndefined();
+    expect(credentialResolve(NAME, 'spark')).toMatchObject({ plaintext: 'new-value' });
   });
 });

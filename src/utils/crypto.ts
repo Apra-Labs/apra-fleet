@@ -71,7 +71,7 @@ function createKey(): Buffer | null {
       'crypto',
       '[apra-fleet] Encryption key upgraded to random persistent key. ' +
       'Existing stored credentials could not be migrated and have been backed up to credentials.json.bak. ' +
-      'Please re-enter any stored API keys via credential_store_set.',
+      'Store each secret again with: apra-fleet secret --set NAME.',
     );
   }
 

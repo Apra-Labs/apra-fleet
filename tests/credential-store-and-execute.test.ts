@@ -158,8 +158,8 @@ describe('execute_command: {{secret.NAME}} token resolution', () => {
       timeout_s: 5,
     }));
 
-    expect(result).toContain('not found');
-    expect(result).toContain('nonexistent_cred');
+    expect(result).toContain('Secret nonexistent_cred is not stored');
+    expect(result).toContain('apra-fleet secret --set nonexistent_cred');
     expect(mockExecCommand).not.toHaveBeenCalled();
   });
 
@@ -335,19 +335,6 @@ describe('execute_command: output redaction', () => {
 // ---------------------------------------------------------------------------
 // Network egress policy (allow / deny)
 // ---------------------------------------------------------------------------
-
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobPassword: vi.fn(),
-  collectOobApiKey: vi.fn(),
-  ensureAuthSocket: vi.fn(),
-  createPendingAuth: vi.fn(),
-  hasPendingAuth: vi.fn().mockReturnValue(false),
-  getPendingPassword: vi.fn().mockReturnValue(null),
-  waitForPassword: vi.fn(),
-  cleanupAuthSocket: vi.fn(),
-  getSocketPath: vi.fn().mockReturnValue('/tmp/test.sock'),
-  launchAuthTerminal: vi.fn(),
-}));
 
 describe('execute_command: network egress policy', () => {
   beforeEach(() => {

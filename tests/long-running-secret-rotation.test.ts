@@ -25,9 +25,7 @@ import { makeTestAgent, backupAndResetRegistry, restoreRegistry, resultText } fr
 import { addAgent } from '../src/services/registry.js';
 import { executeCommand, TASK_READY_MARKER } from '../src/tools/execute-command.js';
 import { monitorTask } from '../src/tools/monitor-task.js';
-import { credentialStoreSet } from '../src/tools/credential-store-set.js';
 import { credentialStoreDelete } from '../src/tools/credential-store-delete.js';
-import * as authSocket from '../src/services/auth-socket.js';
 import { credentialSet, credentialDelete, credentialList, prepareLiveSecret, saveLiveSecret } from '../src/services/credential-store.js';
 import { resetLiveTokenCache } from '../src/services/live-secret-cache.js';
 import { encryptPassword } from '../src/utils/crypto.js';
@@ -48,10 +46,6 @@ vi.mock('../src/services/strategy.js', () => ({
 }));
 vi.mock('../src/services/cloud/lifecycle.js', () => ({
   ensureCloudReady: vi.fn((member: unknown) => Promise.resolve(member)),
-}));
-vi.mock('../src/services/auth-socket.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/services/auth-socket.js')>()),
-  collectOobApiKey: vi.fn(),
 }));
 
 // The tools' existing status glyphs, spelled as escapes (ASCII-only repo rule).
@@ -142,7 +136,6 @@ describe('long_running task + secret rotation: loud warning through the real too
   beforeEach(() => {
     backupAndResetRegistry();
     mockExecCommand.mockReset();
-    vi.mocked(authSocket.collectOobApiKey).mockReset();
     seenTexts.length = 0;
     consoleText.length = 0;
     for (const m of ['log', 'error', 'warn', 'info'] as const) {
@@ -210,7 +203,7 @@ describe('long_running task + secret rotation: loud warning through the real too
     credentialDelete(name);
     const r = await monitor(member.id, taskId);
     expect(r.secretChanges).toEqual([{ name, change: 'deleted' }]);
-    expect(String(r.secretWarning)).toContain('set again with credential_store_set');
+    expect(String(r.secretWarning)).toContain('stored again with apra-fleet secret --set NAME');
   });
 
   it('3. unchanged secret -> no field, no warning, same keys as before the change', async () => {
@@ -261,29 +254,19 @@ describe('long_running task + secret rotation: loud warning through the real too
     credentialDelete(name);
   });
 
-  it('6. credential_store_set overwrite and credential_store_delete list the bound task id; unbound output unchanged', async () => {
+  it('6. credential_store_delete lists the bound task id; unbound output unchanged', async () => {
     const name = uniqueName();
     const unbound = uniqueName();
     credentialSet(name, OLD, true, 'allow');
     const member = addMember('linux');
     const taskId = await launch(member.id, name);
 
-    vi.mocked(authSocket.collectOobApiKey).mockResolvedValue({ password: encryptPassword(NEW) });
-    const setOut = await credentialStoreSet({ name, prompt: 'p', persist: true, network_policy: 'allow', members: '*' });
-    seenTexts.push(setOut);
-    expect(setOut.startsWith(`${CHECK} ${name} stored [persistent].`)).toBe(true);
-    expect(setOut).toContain(taskId);
-    expect(setOut).toContain('previous value');
-
     const delOut = await credentialStoreDelete({ name });
     seenTexts.push(delOut);
     expect(delOut.startsWith(`${DONE} Credential "${name}" deleted.`)).toBe(true);
     expect(delOut).toContain(taskId);
 
-    vi.mocked(authSocket.collectOobApiKey).mockResolvedValue({ password: encryptPassword(NEW) });
-    const unboundSet = await credentialStoreSet({ name: unbound, prompt: 'p', persist: true, network_policy: 'allow', members: '*' });
-    seenTexts.push(unboundSet);
-    expect(unboundSet).toBe(`${CHECK} ${unbound} stored [persistent]. Use {{secret.${unbound}}} in commands.`);
+    credentialSet(unbound, OLD, false, 'allow');
     const unboundDel = await credentialStoreDelete({ name: unbound });
     seenTexts.push(unboundDel);
     expect(unboundDel).toBe(`${DONE} Credential "${unbound}" deleted.`);

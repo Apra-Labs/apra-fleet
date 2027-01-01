@@ -26,7 +26,7 @@ import { secretStored } from '../utils/secret-stored.js';
 /**
  * The orchestrator's in-memory cache of live secret tokens, keyed by name.
  *
- * - On access: while remaining >= T the current token is handed off; below T,
+ * - On access: while remaining > T the current token is handed off; from T on,
  *   or expired, a new one is minted and replaces it. T = min(refreshFraction x
  *   lifetime, refreshMaxSeconds), from config.json liveSecrets.*. A script is
  *   never run per request.
@@ -79,6 +79,8 @@ interface CacheEntry {
 export interface LiveTokenDetail {
   token: string;
   expiresAt: string;
+  /** ISO time from which a caller that saved the token should replace it (expires_at minus T); absent when unknown. */
+  refreshAt?: string;
 }
 
 const _entries = new Map<string, CacheEntry>();
@@ -98,14 +100,18 @@ function entryFor(name: string, record: LiveSecretRecord): CacheEntry {
   return entry;
 }
 
-/** The time a token should be replaced: expires_at minus T. */
+/**
+ * The time a token should be replaced: expires_at minus T, in whole milliseconds, so
+ * that a caller that keeps it as an ISO time has the same moment as this cache. A
+ * token is due from that moment on (now >= refreshAt), for the cache and for callers.
+ */
 export function liveRefreshAt(
   obtainedAtMs: number,
   expiresAtMs: number,
   config: { refreshFraction: number; refreshMaxSeconds: number } = getLiveSecretRefreshConfig(),
 ): number {
   const lifetime = Math.max(0, expiresAtMs - obtainedAtMs);
-  return expiresAtMs - Math.min(config.refreshFraction * lifetime, config.refreshMaxSeconds * 1000);
+  return Math.floor(expiresAtMs - Math.min(config.refreshFraction * lifetime, config.refreshMaxSeconds * 1000));
 }
 
 /** Backoff after the n-th consecutive failure (n >= 1). */
@@ -119,7 +125,11 @@ function hasUnexpiredToken(entry: CacheEntry, nowMs: number): boolean {
 }
 
 function cachedDetail(entry: CacheEntry): LiveTokenDetail {
-  return { token: entry.token as string, expiresAt: entry.expiresAt as string };
+  return {
+    token: entry.token as string,
+    expiresAt: entry.expiresAt as string,
+    ...(entry.refreshAtMs !== undefined ? { refreshAt: new Date(entry.refreshAtMs).toISOString() } : {}),
+  };
 }
 
 function backoffError(name: string, entry: CacheEntry): LiveSecretError {
@@ -213,7 +223,7 @@ function startMint(name: string, record: LiveSecretRecord, entry: CacheEntry): P
       entry.consecutiveFailures = 0;
       entry.backoffUntilMs = undefined;
       secretStored();
-      return { token: minted.token, expiresAt: minted.expiresAt };
+      return cachedDetail(entry);
     }, (err: unknown) => {
       const failedAtMs = Date.now();
       // A non-runner error is not quoted: only the runner's reasons are known leak-free.
@@ -243,7 +253,7 @@ export function getLiveTokenDetail(name: string, record: LiveSecretRecord): Prom
   const entry = entryFor(name, record);
   if (entry.inFlight) return entry.inFlight;
   const nowMs = Date.now();
-  if (entry.token !== undefined && entry.refreshAtMs !== undefined && nowMs <= entry.refreshAtMs) {
+  if (entry.token !== undefined && entry.refreshAtMs !== undefined && nowMs < entry.refreshAtMs) {
     return Promise.resolve(cachedDetail(entry));
   }
   if (entry.backoffUntilMs !== undefined && nowMs < entry.backoffUntilMs) {
@@ -251,6 +261,15 @@ export function getLiveTokenDetail(name: string, record: LiveSecretRecord): Prom
     return Promise.reject(backoffError(name, entry));
   }
   return startMint(name, record, entry);
+}
+
+/**
+ * The helper handed out `token` again although it was due: let it run again from
+ * `atMs`, not only when that token is due the next time. The token stays in use.
+ */
+export function askLiveHelperAgain(name: string, token: string, atMs: number): void {
+  const entry = _entries.get(name);
+  if (entry?.token === token && entry.refreshAtMs !== undefined) entry.refreshAtMs = Math.min(entry.refreshAtMs, atMs);
 }
 
 /** The token alone: see getLiveTokenDetail. */
@@ -388,6 +407,7 @@ export type CommandSecretResolution =
   | { plaintext: string; meta: CredentialMeta }
   | { denied: string }
   | { expired: string }
+  /** A failed mint. The text starts with its code (`E-LIVE-SECRET: `), so a caller adds none. */
   | { failed: string }
   | null;
 
@@ -418,12 +438,13 @@ export async function resolveCommandSecret(name: string, callingMember: string):
   try {
     // The token's own expiry, from the same mint, so a long_running task that
     // keeps it can be told when it expires.
-    const { token: plaintext, expiresAt } = await getLiveTokenDetail(name, live);
+    const { token: plaintext, expiresAt, refreshAt } = await getLiveTokenDetail(name, live);
     return {
       plaintext,
       meta: {
         name, scope: 'persistent', kind: 'live', network_policy: live.network_policy,
         created_at: live.created_at, allowedMembers, expiresAt,
+        ...(refreshAt ? { refreshAt } : {}),
         ...(live.migratedFrom ? { migratedFrom: live.migratedFrom } : {}),
       },
     };

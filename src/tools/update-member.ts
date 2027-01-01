@@ -1,9 +1,10 @@
+import { secretInstruction, suggestedSecretName } from '../services/secret-instruction.js';
 import { z } from 'zod';
 import { updateAgent as updateInRegistry, hasDuplicateFolder } from '../services/registry.js';
 import { encryptPassword } from '../utils/crypto.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
-import { collectOobPassword } from '../services/auth-socket.js';
-import { credentialResolve, type CredentialMeta } from '../services/credential-store.js';
+import { resolveCommandSecret } from '../services/live-secret-cache.js';
+import { credentialResolve, isLiveSecret, type CredentialMeta } from '../services/credential-store.js';
 import { cloudSignInsBeforeMove } from '../services/vcs-cloud-sign-in-removal.js';
 import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { isValidIcon, resolveIcon, DEFAULT_ICON } from '../services/icons.js';
@@ -18,6 +19,7 @@ import { validateProviderModelTiers } from '../services/provider-models.js';
 import { getProvider } from '../providers/index.js';
 import { provisionAgents, remoteAgentsDir } from '../services/agent-provisioner.js';
 import { recheckProjectAgentShadows, invalidateProjectAgentShadowCache } from '../services/agent-shadow.js';
+import { asSentence } from '../utils/sentence.js';
 import { getStrategy } from '../services/strategy.js';
 import { seedWorkspaceTrust } from '../utils/workspace-trust.js';
 import { ensureAgyProject } from '../services/agy-project.js';
@@ -41,10 +43,9 @@ export const updateMemberSchema = z.object({
   port: z.number().optional().describe('New SSH port (remote members only)'),
   username: z.string().optional().describe('New SSH username (remote members only)'),
   auth_type: z.enum(['password', 'key']).optional().describe('New auth method (remote members only)'),
-  password: z.string().optional().describe('New SSH password. Omit for out-of-band entry — a password prompt will open in a separate terminal window. Supports {{secret.NAME}} token — value is resolved from the credential store before use. A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
+  password: z.string().optional().describe('New SSH password, as {{secret.NAME}} (store it first with apra-fleet secret --set NAME); without it, password auth fails at once. A live secret must be the whole value: only its name is stored, and a token is minted at each connect. A static one is copied to disk, encrypted, also when the secret itself is memory-only.'),
   rotate_password: z.boolean().optional().describe(
-    'Trigger out-of-band password re-entry for a member already using password auth. '
-    + 'A password prompt will open in a separate terminal window. Ignored if auth_type is not password.'
+    'Rotate the password of a member already using password auth; needs password. Ignored if auth_type is not password.'
   ),
   key_path: z.string().optional().describe('Path to SSH private key. Used for both regular SSH connections and cloud instance lifecycle.'),
   work_folder: z.string()
@@ -159,21 +160,33 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   let resolvedPassword = input.password;
   let passwordLegacyNames: string[] = [];
   let passwordFromCloud: CredentialMeta['cloud'];
+  let livePasswordSecret: string | undefined;
   if (resolvedPassword) {
     const tokens = findSecretTokens(resolvedPassword);
     let resolved = resolvedPassword;
     const tokenNames = new Set(tokens.map((t) => t.name));
     passwordLegacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
     for (const name of tokenNames) {
+      if (isLiveSecret(name)) {
+        // Resolved per use: only the NAME is stored, and every connect mints.
+        if (tokens.length !== 1 || tokens[0].raw !== input.password) {
+          return { text: `[FAIL] '${name}' is a live secret: in the password field it must be the whole value, {{secret.${name}}} and nothing else, because only its name is stored. Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
+        }
+        const live = await resolveCommandSecret(name, existing.friendlyName);
+        if (live && 'failed' in live) return { text: `[FAIL] ${asSentence(live.failed)} Member was NOT updated.`, isError: true, structuredContent: { error: 'E-LIVE-SECRET' } };
+        if (live && 'denied' in live) return { text: `[FAIL] ${asSentence(live.denied)} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
+        livePasswordSecret = name;
+        continue;
+      }
       const entry = credentialResolve(name, existing.friendlyName);
-      if (!entry) return `❌ Credential "${name}" not found. Run credential_store_set first. Member was NOT updated.`;
-      if ('denied' in entry) return { text: `[FAIL] ${entry.denied} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
-      if ('expired' in entry) return `❌ ${entry.expired} Member was NOT updated.`;
+      if (!entry) return `❌ ${secretInstruction(name)} Member was NOT updated.`;
+      if ('denied' in entry) return { text: `[FAIL] ${asSentence(entry.denied)} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
+      if ('expired' in entry) return `❌ ${asSentence(entry.expired)} Member was NOT updated.`;
       passwordFromCloud ??= entry.meta.cloud;
       resolved = resolved.replaceAll(`{{secret.${name}}}`, () => entry.plaintext);
       resolved = resolved.replaceAll(`{{secure.${name}}}`, () => entry.plaintext); // legacy spelling
     }
-    resolvedPassword = resolved;
+    resolvedPassword = livePasswordSecret ? undefined : resolved;
     if (passwordLegacyNames.length > 0) {
       logWarn('update_member', legacyTokenWarning(passwordLegacyNames), { id: existing.id, friendlyName: existing.friendlyName });
     }
@@ -185,10 +198,8 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   let preEncryptedPassword: string | undefined;
   const switchingToPassword = input.auth_type === 'password' && existing.authType !== 'password';
   const rotatingPassword = !!input.rotate_password && existing.authType === 'password';
-  if ((switchingToPassword || rotatingPassword) && !resolvedPassword && existing.agentType === 'remote') {
-    const oob = await collectOobPassword(existing.friendlyName, 'update_member');
-    if ('fallback' in oob) return oob.fallback ?? 'Error: OOB operation cancelled.';
-    preEncryptedPassword = oob.password;
+  if ((switchingToPassword || rotatingPassword) && !resolvedPassword && !livePasswordSecret && existing.agentType === 'remote') {
+    return { text: `[FAIL] ${secretInstruction(suggestedSecretName(existing.friendlyName, 'ssh_password'))} Pass it as password. Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_not_found' } };
   }
 
   const updates: Record<string, unknown> = {};
@@ -253,10 +264,18 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   if (input.port) updates.port = input.port;
   if (input.username) updates.username = input.username;
   if (input.auth_type) updates.authType = input.auth_type;
-  if (preEncryptedPassword) {
+  // A member never holds both a live password name and a stored password.
+  if (livePasswordSecret) {
+    updates.passwordSecret = livePasswordSecret;
+    updates.encryptedPassword = undefined;
+  } else if (preEncryptedPassword) {
     updates.encryptedPassword = preEncryptedPassword;
+    updates.passwordSecret = undefined;
   } else if (resolvedPassword) {
     updates.encryptedPassword = encryptPassword(resolvedPassword);
+    updates.passwordSecret = undefined;
+  } else if (input.auth_type === 'key') {
+    updates.passwordSecret = undefined;
   }
   if (input.key_path) updates.keyPath = input.key_path;
   if (input.work_folder) updates.workFolder = input.work_folder;
@@ -311,7 +330,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   // Invalidate preflight cache when connection or credential identity changes
   const identityChanged = hostChanged || portChanged ||
     input.username !== undefined ||
-    input.auth_type !== undefined || resolvedPassword !== undefined ||
+    input.auth_type !== undefined || resolvedPassword !== undefined || livePasswordSecret !== undefined ||
     preEncryptedPassword !== undefined || input.key_path !== undefined ||
     input.llm_provider !== undefined;
   if (identityChanged) {

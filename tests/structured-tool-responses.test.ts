@@ -52,10 +52,6 @@ vi.mock('../src/services/strategy.js', () => ({
   }),
 }));
 
-const mockCollectOobApiKey = vi.fn<(memberName: string, toolName: string, opts?: any) => Promise<{ password?: string; fallback?: string }>>();
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobApiKey: (memberName: string, toolName: string, opts?: any) => mockCollectOobApiKey(memberName, toolName, opts),
-}));
 
 /** Deep search: does any string anywhere in `payload` contain `secret`? */
 function payloadContains(payload: unknown, secret: string): boolean {
@@ -113,7 +109,6 @@ function posixSplit(command: string): string[] {
 beforeEach(() => {
   backupAndResetRegistry();
   vi.clearAllMocks();
-  mockCollectOobApiKey.mockResolvedValue({ fallback: 'OOB cancelled in test.' });
 });
 afterEach(() => {
   restoreRegistry();
@@ -343,15 +338,16 @@ describe('check 2: provision_vcs_auth reason codes', () => {
     expect(payloadContains(structuredContent, FIXTURE_PAT)).toBe(false);
   });
 
-  it('a cancelled out-of-band collection reports reason=oob_cancelled', async () => {
+  it('a missing secret field reports reason=credential_missing with the store-it instruction', async () => {
     const member = makeTestAgent({ friendlyName: 'vcs-oob' });
     addAgent(member);
     mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
 
-    const { structuredContent } = await provisionVcsAuth({ member_id: member.id, provider: 'bitbucket', workspace: 'ws' });
+    const { structuredContent, text } = await provisionVcsAuth({ member_id: member.id, provider: 'bitbucket', workspace: 'ws' });
 
-    expect(structuredContent.reason).toBe('oob_cancelled');
+    expect(structuredContent.reason).toBe('credential_missing');
     expect(structuredContent.ok).toBe(false);
+    expect(text).toContain('apra-fleet secret --set vcs-oob_');
   });
 
   it('an unknown member reports reason=member_not_found -- three DISTINCT failure codes in all', async () => {

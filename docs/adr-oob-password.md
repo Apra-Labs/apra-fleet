@@ -4,7 +4,7 @@
 
 # ADR: Out-of-Band Password Collection via Unix Domain Socket
 
-**Status:** Implemented
+**Status:** Superseded. Fleet opens no prompt and waits for no secret; see [Secret entry](features/oob-auth.md) for how a password is entered.
 **Date:** 2026-03-21
 **Authors:** wayfaringbit + Claude
 

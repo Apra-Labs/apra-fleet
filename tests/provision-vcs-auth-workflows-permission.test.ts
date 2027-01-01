@@ -36,11 +36,6 @@ import type { SSHExecResult } from '../src/types.js';
 
 const GIT_CONFIG_PATH = path.join(FLEET_DIR, 'git-config.json');
 
-const mockCollectOobApiKey = vi.fn<(memberName: string, toolName: string, opts?: any) => Promise<{ password?: string; fallback?: string }>>();
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobApiKey: (memberName: string, toolName: string, opts?: any) => mockCollectOobApiKey(memberName, toolName, opts),
-}));
-
 const mockExecCommand = vi.fn<(cmd: string, timeout?: number) => Promise<SSHExecResult>>();
 const mockTestConnection = vi.fn<() => Promise<{ ok: boolean; latencyMs: number; error?: string }>>();
 vi.mock('../src/services/strategy.js', () => ({
@@ -77,7 +72,6 @@ describe('provisionVcsAuth wiring: a registered member git_access level -> the r
   beforeEach(() => {
     backupAndResetRegistry();
     vi.clearAllMocks();
-    mockCollectOobApiKey.mockResolvedValue({ fallback: '[FAIL] OOB cancelled in test.' });
     fs.writeFileSync(TEST_KEY_PATH, testPrivateKey);
     if (fs.existsSync(GIT_CONFIG_PATH)) {
       gitConfigBackup = fs.readFileSync(GIT_CONFIG_PATH, 'utf-8');

@@ -22,9 +22,11 @@ import { createOrderSupervisor } from './cloud-order-supervisor.js';
 import { CLOUD_ORDER_WORK_FILE, createOrderWork } from './cloud-order-work.js';
 import { getAgentOS } from '../utils/agent-helpers.js';
 import { remoteKey } from './cloud-sprint-sync.js';
-import { credentialResolve } from './credential-store.js';
+import { credentialResolve, lookupLiveSecret } from './credential-store.js';
+import { liveSecretAllowsMember } from './live-secret-cache.js';
 import { getGitHubApp } from './git-config.js';
-import { loadPrivateKey, readDefaultBranch } from './github-app.js';
+import { readDefaultBranch } from './github-app.js';
+import { loadAppPrivateKey } from './github-app-key.js';
 import { getAgent, getAllAgents } from './registry.js';
 import { hasOpenConnection } from './ssh.js';
 import { getStrategy } from './strategy.js';
@@ -82,6 +84,9 @@ export function mayRenewAccess(agent: Pick<Agent, 'friendlyName' | 'agentType' |
     if (provider === 'github') return getGitHubApp() !== undefined;
     // The token of a local member is its owner's: a sprint never writes it.
     if (agent.agentType === 'local') return false;
+    // A live secret shared with the member counts as present, with no mint: this is a yes/no question.
+    const live = lookupLiveSecret(STORED_TOKEN[provider]);
+    if (live) return liveSecretAllowsMember(live, agent.friendlyName);
     const stored = credentialResolve(STORED_TOKEN[provider], agent.friendlyName);
     return stored !== null && 'plaintext' in stored;
   } catch { return true; }
@@ -98,7 +103,7 @@ export async function askDefaultBranch(url: string, timeoutMs: number, log: (msg
     const app = getGitHubApp();
     if (!app) return null;
     const late = new Promise<null>((_, no) => { timer = setTimeout(() => no(new Error('no answer in time')), timeoutMs); });
-    const name = await Promise.race([readDefaultBranch(app.appId, loadPrivateKey(app.privateKeyPath), app.installationId, repo.join('/')), late]);
+    const name = await Promise.race([readDefaultBranch(app.appId, await loadAppPrivateKey(app), app.installationId, repo.join('/')), late]);
     if (name === null) log(NO_BRANCH_FROM_APP);
     return name;
   } catch (err: any) {

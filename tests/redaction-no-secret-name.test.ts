@@ -21,8 +21,6 @@ vi.mock('../src/services/strategy.js', () => ({
 vi.mock('../src/services/cloud/lifecycle.js', () => ({
   ensureCloudReady: (agent: unknown) => Promise.resolve(agent),
 }));
-vi.mock('../src/services/auth-socket.js', () => ({ collectOobApiKey: vi.fn() }));
-
 const NAME = 'UNIQUE_NAME_MARKER_Zq81';
 const SECRET = 'dummy-secret-value-4c2e9a';
 

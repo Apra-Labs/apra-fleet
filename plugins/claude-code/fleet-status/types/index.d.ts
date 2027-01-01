@@ -38,12 +38,9 @@ export type SecretsView = {
   error?: string
 }
 
-/**
- * The Secrets section's controls. The secret's value is never held here:
- * 'link' carries only the one-time link to the server's own entry form.
- */
+/** The Secrets section's controls. The secret's value is never held here. */
 export type SecretForm = {
-  mode: 'closed' | 'form' | 'link'
+  mode: 'closed' | 'form'
   name: string
   /** '' (all members), '*', or a comma-separated list of member names. */
   members: string
@@ -53,10 +50,6 @@ export type SecretForm = {
   replacing?: boolean
   /** The row's expiry as listed, when replacing. */
   rowExpiry?: string
-  link?: string
-  linkExpires?: string
-  /** Shown beside the link when it is neither https nor loopback. */
-  warning?: string
   /** The secret awaiting a confirm press before it is deleted. */
   confirmDelete?: string
   /** One line about the last action (deleted, failed, ...). */

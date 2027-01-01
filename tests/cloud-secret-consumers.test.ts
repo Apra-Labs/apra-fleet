@@ -124,7 +124,7 @@ describe('tools that take a cloud secret', () => {
     const missing = async (): Promise<string> => JSON.stringify(await provisionVcsAuth({ member_id: m.id, provider: 'github', github_mode: 'pat', token: '{{secret.no_such_name}}', non_interactive: true } as any));
     expect(await missing()).toContain('cloud console');
     setActiveCloudSecretStore(null);
-    expect(await missing()).toContain('not found. Run credential_store_set first.');
+    expect(await missing()).toContain('apra-fleet secret --set no_such_name');
   });
 
   it('kb_setup: a cloud secret that cannot be used now is not called missing', async () => {

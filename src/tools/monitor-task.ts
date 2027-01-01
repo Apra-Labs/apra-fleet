@@ -6,6 +6,7 @@ import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { awsProvider } from '../services/cloud/aws.js';
+import { endLiveVcsTask, keepLiveVcsTask } from '../services/live-vcs-renewal.js';
 import { getTaskCredentials, getTaskSecretChanges, type TaskSecretChange } from '../services/credential-store.js';
 import { parseGpuUtilization } from '../utils/gpu-parser.js';
 import { storedEnvSecrets } from '../utils/auth-env.js';
@@ -81,6 +82,20 @@ export function stopTaskStep(taskId: string, isWindows: boolean): { command: str
 }
 
 /**
+ * A member command that prints `alive` while the task wrapper (task.pid) runs and
+ * `dead` otherwise. The wrapper stays alive across its crash-retry restarts.
+ */
+export function taskAliveCommand(taskId: string, isWindows: boolean): string {
+  if (isWindows) {
+    const winTaskDir = `$env:USERPROFILE\\.fleet-tasks\\${taskId}`;
+    return wrapPowerShellEncoded(`$pidFile = "${winTaskDir}\\task.pid"; if (Test-Path $pidFile) { $p = (Get-Content $pidFile -Raw).Trim() } else { $p = $null }; if ($p -and (Get-Process -Id $p -ErrorAction SilentlyContinue)) { echo alive } else { echo dead }`);
+  }
+  // Not `cat ... | xargs -r kill -0`: with no pid file xargs -r runs nothing
+  // and exits 0, which reported a task that never started as alive.
+  return `p=$(cat ~/.fleet-tasks/${taskId}/task.pid 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo alive || echo dead`;
+}
+
+/**
  * The loud warning monitor_task adds when a secret bound to the task changed
  * after launch. Names only the secrets and the kind of change -- never a
  * value or a fingerprint.
@@ -89,7 +104,7 @@ export function secretChangeWarning(taskId: string, changes: TaskSecretChange[],
   const list = changes.map(c => `${c.name} (${c.change})`).join(', ');
   const step = stopTaskStep(taskId, isWindows);
   const reset = changes.some(c => c.change !== 'rotated' && !c.live)
-    ? ' A deleted or expired secret must be set again with credential_store_set before relaunching, or the relaunch cannot resolve its placeholder.'
+    ? ' A deleted or expired secret must be stored again with apra-fleet secret --set NAME before relaunching, or the relaunch cannot resolve its placeholder.'
     : '';
   const live = changes.some(c => c.live)
     ? ' A live secret needs nothing set: the relaunch mints a fresh token.'
@@ -145,11 +160,7 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
     ? wrapPowerShellEncoded(`if (Test-Path "${winTaskDir}\\status.json") { Get-Content "${winTaskDir}\\status.json" -Raw } else { echo '{}' }`)
     : `cat ${taskDir}/status.json 2>/dev/null || echo '{}'`;
 
-  const pidCmd = isWindows
-    ? wrapPowerShellEncoded(`$pidFile = "${winTaskDir}\\task.pid"; if (Test-Path $pidFile) { $p = (Get-Content $pidFile -Raw).Trim() } else { $p = $null }; if ($p -and (Get-Process -Id $p -ErrorAction SilentlyContinue)) { echo alive } else { echo dead }`)
-    // Not `cat ... | xargs -r kill -0`: with no pid file xargs -r runs nothing
-    // and exits 0, which reported a task that never started as alive.
-    : `p=$(cat ${taskDir}/task.pid 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo alive || echo dead`;
+  const pidCmd = taskAliveCommand(input.task_id, isWindows);
 
   const logCmd = isWindows
     ? wrapPowerShellEncoded(`if (Test-Path "${winTaskDir}\\task.log") { Get-Content "${winTaskDir}\\task.log" -Tail 20 } else { echo '' }`)
@@ -231,6 +242,11 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
 
   const taskStatus = String(statusData.status ?? derivedStatus ?? 'unknown');
   const isCompleted = taskStatus === 'completed' || taskStatus === 'failed';
+  // The task no longer holds a dispatch open for live-secret git sign-in renewal.
+  if (isCompleted || taskStatus === 'launch_failed') endLiveVcsTask(input.task_id);
+  // A task this server does not know of: launched before the server was restarted,
+  // or before the member got its live-secret sign-in. From now on it is renewed.
+  else if (pidAlive) keepLiveVcsTask(agent.id, input.task_id, async () => (await strategy.execCommand(pidCmd, 10000)).stdout.trim() !== 'dead');
 
   // auto_stop: stop cloud instance if task is done
   let autoStopped = false;

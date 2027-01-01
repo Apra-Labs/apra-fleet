@@ -1,3 +1,4 @@
+import { secretInstruction } from './secret-instruction.js';
 import {
   credentialResolve,
   lookupLiveSecret,
@@ -243,7 +244,7 @@ function readSecret(name: string, member: Agent): SecretSource {
   } catch {
     throw unreadable();
   }
-  if (!resolved) throw new ProvisionAuthError('secret-not-found', `secret "${name}" does not exist on the orchestrator`);
+  if (!resolved) throw new ProvisionAuthError('secret-not-found', `secret "${name}" does not exist on the orchestrator. ${secretInstruction(name)}`);
   // Policy before expiry: members, then deny.
   if ('denied' in resolved) {
     // A cloud secret that cannot be used now: the real reason, not a members list.

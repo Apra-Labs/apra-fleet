@@ -13,7 +13,9 @@ import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { removeKnownHost } from '../services/known-hosts.js';
 import { writeStatusline, readMemberStatus } from '../services/statusline.js';
 import { cancelCredentialCleanup } from '../services/credential-cleanup.js';
+import { stopLiveVcsRenewal } from '../services/live-vcs-renewal.js';
 import { listVcsCredentials } from '../services/vcs-credential-record.js';
+import { asPersonsVcsChange } from '../services/vcs-sign-in-guard.js';
 import { authorizedKeysOwner, memberSharingHostUser } from '../services/member-host-user.js';
 import { revokeVcsCredential, describeLegacyGlobalKey } from '../services/vcs-credential-revoke.js';
 import { takeAwayCloudSignIns } from '../services/vcs-cloud-sign-in-removal.js';
@@ -67,6 +69,13 @@ export async function removeMember(input: RemoveMemberInput): Promise<string> {
   const agentOrError = resolveMember(input.member_id, input.member_name);
   if (typeof agentOrError === 'string') return agentOrError;
   const agent = agentOrError as Agent;
+  // Until the member is gone from the registry, no renewal writes one of its
+  // live-secret sign-ins (src/services/live-vcs-renewal.ts) back to it.
+  const liveLabels = listVcsCredentials(agent).filter(e => e.liveSecret).map(e => e.label);
+  return liveLabels.reduce((run, label) => () => asPersonsVcsChange(agent.id, label, run), () => remove(input, agent))();
+}
+
+async function remove(input: RemoveMemberInput, agent: Agent): Promise<string> {
 
   // Idle check: block if the member is currently running a task
   const currentStatus = readMemberStatus(agent.id);
@@ -80,6 +89,7 @@ export async function removeMember(input: RemoveMemberInput): Promise<string> {
 
   // Cancel any pending credential cleanup timer
   cancelCredentialCleanup(agent.id);
+  stopLiveVcsRenewal(agent.id);
 
   // Probe a remote member once. Every member-side step below needs it, and the
   // ORDER matters: all member-side cleanup (composed config, own-install

@@ -40,10 +40,6 @@ vi.mock('../src/services/agent-provisioner.js', () => ({
 vi.mock('../src/utils/workspace-trust.js', () => ({
   seedWorkspaceTrust: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobApiKey: vi.fn(),
-}));
-
 const execCalls: string[] = [];
 const secretFiles: Array<{ path: string; content: string }> = [];
 const removedFiles: string[] = [];

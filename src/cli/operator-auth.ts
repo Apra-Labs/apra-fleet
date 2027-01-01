@@ -171,10 +171,11 @@ export async function getOperatorToken(label: string, now: () => number = Date.n
     }
   }
 
-  const { loadPrivateKey, mintGitToken, mapAccessLevel } = await import('../services/github-app.js');
+  const { mintGitToken, mapAccessLevel } = await import('../services/github-app.js');
+  const { loadAppPrivateKey } = await import('../services/github-app-key.js');
   let minted: { token: string; expiresAt: string };
   try {
-    const key = loadPrivateKey(app.privateKeyPath);
+    const key = await loadAppPrivateKey(app);
     minted = await mintGitToken(app.appId, key, app.installationId,
       record.repos.length > 0 ? record.repos : ['*'], mapAccessLevel(record.access));
   } catch (err) {

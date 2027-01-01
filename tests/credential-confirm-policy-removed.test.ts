@@ -13,19 +13,13 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-const { mockExecCommand, mockCollectApiKey, mockLogLine } = vi.hoisted(() => ({
+const { mockExecCommand, mockLogLine } = vi.hoisted(() => ({
   mockExecCommand: vi.fn(),
-  mockCollectApiKey: vi.fn(),
   mockLogLine: vi.fn(),
 }));
 
 vi.mock('../src/services/strategy.js', () => ({
   getStrategy: () => ({ execCommand: mockExecCommand, testConnection: vi.fn().mockResolvedValue({ ok: true }) }),
-}));
-
-vi.mock('../src/services/auth-socket.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/services/auth-socket.js')>()),
-  collectOobApiKey: mockCollectApiKey,
 }));
 
 vi.mock('../src/utils/log-helpers.js', async (importOriginal) => ({
@@ -69,10 +63,17 @@ function oldLive(name: string, script: string): Record<string, unknown> {
   return { kind: 'live', name, program: process.execPath, args: [script], bindings: [], network_policy: 'confirm', allowedMembers: '*', created_at: '2026-01-01T00:00:00.000Z' };
 }
 
+/** A tool result as the MCP SDK wants it: a refusal ({text, isError}) stays an error result. */
+function toMcpResult(result: string | { text: string; isError?: boolean }) {
+  const text = resultText(result);
+  const isError = typeof result === 'object' && result.isError === true;
+  return { content: [{ type: 'text' as const, text }], ...(isError ? { isError: true } : {}) };
+}
+
 async function mcpClient(): Promise<Client> {
   const server = new McpServer({ name: 'test', version: '0' });
-  server.tool('credential_store_set', 'set', credentialStoreSetSchema.shape, async (input) => ({ content: [{ type: 'text' as const, text: await credentialStoreSet(input as never) }] }));
-  server.tool('credential_store_update', 'update', credentialStoreUpdateSchema.shape, async (input) => ({ content: [{ type: 'text' as const, text: await credentialStoreUpdate(input as never) }] }));
+  server.tool('credential_store_set', 'set', credentialStoreSetSchema.shape, async (input) => toMcpResult(await credentialStoreSet(input as never)));
+  server.tool('credential_store_update', 'update', credentialStoreUpdateSchema.shape, async (input) => toMcpResult(await credentialStoreUpdate(input as never)));
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(a);
   const client = new Client({ name: 'test-client', version: '0' });
@@ -98,7 +99,6 @@ beforeEach(() => {
   resetLiveTokenCache();
   mockExecCommand.mockReset();
   mockExecCommand.mockResolvedValue({ stdout: 'ran', stderr: '', code: 0 });
-  mockCollectApiKey.mockReset();
   mockLogLine.mockReset();
 });
 
@@ -289,7 +289,6 @@ describe('a caller still passing network_policy confirm', () => {
     const client = await mcpClient();
     const text = await callText(client, 'credential_store_set', { name: `set_${RUN}`, prompt: 'x', network_policy: 'confirm' });
     expect(text).toMatch(removed);
-    expect(mockCollectApiKey).not.toHaveBeenCalled();
     expect(fs.existsSync(credPath)).toBe(false);
   });
 
@@ -307,19 +306,17 @@ describe('a caller still passing network_policy confirm', () => {
     const text = await callText(client, 'credential_store_set', { name: `set_${RUN}`, prompt: 'x', network_policy: 'bogus' });
     expect(text).not.toMatch(removed);
     expect(text).toContain('allow');
-    expect(mockCollectApiKey).not.toHaveBeenCalled();
   });
 
-  it('the advertised schema offers only allow and deny, and an omitted call stores with the new defaults', async () => {
+  it('the advertised schema offers only allow and deny, and an omitted call returns the store-it instruction', async () => {
     const client = await mcpClient();
     const { tools } = await client.listTools();
     for (const tool of tools) {
       const policy = (tool.inputSchema.properties as Record<string, { enum?: string[] }>).network_policy;
       expect(policy.enum).toEqual(['allow', 'deny']);
     }
-    mockCollectApiKey.mockResolvedValue({ password: encryptPassword('v') });
     const name = `set_${RUN}_default`;
-    expect(await callText(client, 'credential_store_set', { name, prompt: 'x' })).toContain(`${name} stored [persistent]`);
-    expect(credentialResolve(name)).toMatchObject({ meta: { network_policy: 'allow', allowedMembers: '*' } });
+    expect(await callText(client, 'credential_store_set', { name, prompt: 'x' })).toContain(`apra-fleet secret --set ${name}`);
+    expect(credentialResolve(name)).toBeNull();
   });
 });

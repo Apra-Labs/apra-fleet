@@ -26,10 +26,6 @@ vi.mock('../src/utils/log-helpers.js', () => ({
   logError: (_t: string, m: string) => { logged.push(String(m)); },
 }));
 
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobApiKey: async () => ({ fallback: '[FAIL] OOB cancelled in test.' }),
-}));
-
 const mockExecCommand = vi.fn<(cmd: string, timeout?: number) => Promise<SSHExecResult>>();
 vi.mock('../src/services/strategy.js', () => ({
   getStrategy: () => ({

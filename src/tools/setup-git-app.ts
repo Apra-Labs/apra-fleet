@@ -1,3 +1,4 @@
+import { secretInstruction } from '../services/secret-instruction.js';
 import { z } from 'zod';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,7 +7,8 @@ import crypto from 'node:crypto';
 import { loadPrivateKey, verifyAppConnectivity } from '../services/github-app.js';
 import { setGitHubApp } from '../services/git-config.js';
 import { enforceOwnerOnly } from '../utils/file-permissions.js';
-import { credentialResolve, tryRememberGitSecretNames, type CredentialMeta } from '../services/credential-store.js';
+import { mintLiveAppKey } from '../services/github-app-key.js';
+import { credentialResolve, isLiveSecret, tryRememberGitSecretNames, type CredentialMeta } from '../services/credential-store.js';
 import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { toolRefusal } from './credential-store-set.js';
 import { FLEET_DIR } from '../paths.js';
@@ -15,7 +17,7 @@ const STORED_KEY_PATH = path.join(FLEET_DIR, 'github-app.pem');
 
 export const setupGitAppSchema = z.object({
   app_id: z.string().regex(/^\d+$/, 'App ID must be numeric').describe('The GitHub App ID (numeric string)'),
-  private_key_path: z.string().describe('Path to the GitHub App private key (.pem) file. Supports {{secret.NAME}} token — if the resolved value starts with -----BEGIN it is treated as PEM key content directly (no file needed). A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
+  private_key_path: z.string().describe('Path to the GitHub App private key (.pem) file. Supports {{secret.NAME}} token. A live secret is accepted when it is the whole value and its token is the base64 of the PEM text: only its name is stored and the key is minted at each use. For a static secret, if the resolved value starts with -----BEGIN it is treated as PEM key content directly (no file needed). A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
   installation_id: z.number().describe('The GitHub App installation ID for your organization'),
 });
 
@@ -28,9 +30,24 @@ export async function setupGitApp(input: SetupGitAppInput): Promise<string | { t
   let legacyWarning: string | undefined;
   let fromCloud: CredentialMeta['cloud'];
   const [tokenMatch] = findSecretTokens(input.private_key_path);
-  if (tokenMatch) {
+  let liveKeySecret: string | undefined;
+  let liveKey: string | undefined;
+  if (tokenMatch && isLiveSecret(tokenMatch.name)) {
+    // Resolved per use: only the NAME is saved and no key file is written.
+    if (tokenMatch.raw !== input.private_key_path) {
+      return toolRefusal(`[FAIL] '${tokenMatch.name}' is a live secret: in private_key_path it must be the whole value, {{secret.${tokenMatch.name}}} and nothing else, because only its name is stored. Nothing was changed.`);
+    }
+    try {
+      liveKey = await mintLiveAppKey(tokenMatch.name);
+    } catch (err: any) {
+      return toolRefusal(`[FAIL] ${err.message} Nothing was changed.`);
+    }
+    liveKeySecret = tokenMatch.name;
+    tryRememberGitSecretNames([tokenMatch.name], () => {});
+    if (tokenMatch.legacy) legacyWarning = legacyTokenWarning([tokenMatch.name]);
+  } else if (tokenMatch) {
     const entry = credentialResolve(tokenMatch.name, '*');
-    if (!entry) return `❌ Credential "${tokenMatch.name}" not found. Run credential_store_set first.`;
+    if (!entry) return `❌ ${secretInstruction(tokenMatch.name)}`;
     if ('denied' in entry) return toolRefusal(`[FAIL] ${entry.denied}`);
     if ('expired' in entry) return `❌ ${entry.expired}`;
     if (tokenMatch.legacy) legacyWarning = legacyTokenWarning([tokenMatch.name]);
@@ -56,7 +73,7 @@ export async function setupGitApp(input: SetupGitAppInput): Promise<string | { t
     // Validate and read private key
     let privateKey: string;
     try {
-      privateKey = loadPrivateKey(keyPath);
+      privateKey = liveKey ?? loadPrivateKey(keyPath);
     } catch (err: any) {
       return `❌ ${err.message}`;
     }
@@ -73,18 +90,21 @@ export async function setupGitApp(input: SetupGitAppInput): Promise<string | { t
       return `❌ GitHub App verification failed: ${result.error}`;
     }
 
-    // Copy PEM to fleet dir
-    if (!fs.existsSync(FLEET_DIR)) {
-      fs.mkdirSync(FLEET_DIR, { recursive: true, mode: 0o700 });
+    // Copy PEM to fleet dir (a live secret's key is never written)
+    if (!liveKeySecret) {
+      if (!fs.existsSync(FLEET_DIR)) {
+        fs.mkdirSync(FLEET_DIR, { recursive: true, mode: 0o700 });
+      }
+      fs.writeFileSync(STORED_KEY_PATH, privateKey + '\n', { mode: 0o600 });
+      enforceOwnerOnly(STORED_KEY_PATH);
+      noteCloudSecretCopy(fromCloud, 'github-app-key');
     }
-    fs.writeFileSync(STORED_KEY_PATH, privateKey + '\n', { mode: 0o600 });
-    enforceOwnerOnly(STORED_KEY_PATH);
-    noteCloudSecretCopy(fromCloud, 'github-app-key');
 
     // Store config
     setGitHubApp({
       appId: input.app_id,
-      privateKeyPath: STORED_KEY_PATH,
+      privateKeyPath: liveKeySecret ? '' : STORED_KEY_PATH,
+      ...(liveKeySecret ? { privateKeySecret: liveKeySecret } : {}),
       installationId: input.installation_id,
       createdAt: new Date().toISOString(),
     });
@@ -93,7 +113,7 @@ export async function setupGitApp(input: SetupGitAppInput): Promise<string | { t
       + `  App: ${result.appName} (ID: ${input.app_id})\n`
       + `  Org: ${result.orgName}\n`
       + `  Installation: ${input.installation_id}\n`
-      + `  Private key stored: ${STORED_KEY_PATH}`
+      + (liveKeySecret ? `  Private key: minted from live secret ${liveKeySecret} at each use (not stored)` : `  Private key stored: ${STORED_KEY_PATH}`)
       + (legacyWarning ? `\n${legacyWarning}` : '');
   } finally {
     if (tempKeyPath) {
