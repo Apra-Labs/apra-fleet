@@ -22,11 +22,11 @@
         "packages/apra-fleet-se/fleet-sprint/phases/review.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/dispatch-role.mjs": "0f38e42f6be37b0614983d64ac1cd1754ea182cf",
-        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs": "3e6f07dd8f738bbf9304c2c2462974e31d2a1021",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "d76de74e5ad065c60a643951b1009d76559eb8b7",
+        "packages/apra-fleet-se/fleet-sprint/dispatch-role.mjs": "0ec65ff65560e294bd48e6a1eef739d18534b208",
+        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs": "f2aeaab07bf57c30128ee356a2519f6c3a121cd1",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "c6395d9aa9c1bb7cc54ae5e486c648c047ae0f53",
         "packages/apra-fleet-se/fleet-sprint/tier-policy.mjs": "bfbf057ea1b0808a8ce0242e3b34d41c221af371"
       }
     },
@@ -92,10 +92,10 @@
         "src/tools/provision-auth.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "src/tools/provision-auth.ts": "85d46bbfce6242990e9ddd6bbf567556d5786b82",
-        "src/tools/remove-member.ts": "4f4398800c1b53b88e3401630636badf0c9b3012"
+        "src/tools/provision-auth.ts": "af1e552a233568edb525ac623e66889ea20dafcc",
+        "src/tools/remove-member.ts": "77843dbac3ffebc2ee31ea0c641c546f440d0d88"
       }
     },
     {
@@ -114,10 +114,10 @@
         "memory-contract/v1/tests/roundtrip-harness.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:30:00.093Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
         "memory-contract/v1/tests/roundtrip-harness.mjs": "894b9a366d3156347ba1f3afa39a2e5a2b7341fe",
-        "src/services/tool-registry.ts": "6227bf8b39d6553a33e22a76f65b68eea9679ed9",
+        "src/services/tool-registry.ts": "90d3a697afafa9c88d17c3dd88c9079480784258",
         "src/tools/code-intelligence-readiness.ts": "b4b2573a0eee40645b0c09a59f377858a1d76799"
       }
     },
@@ -168,12 +168,12 @@
         "src/os/os-commands.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "src/cli/auth.ts": "abb9a53c140b68bb6bae7246b21ceac21eeb7c5c",
-        "src/os/linux.ts": "8d7a3c15b48d084a33fbe55e32e15c6d31bcacb3",
+        "src/cli/auth.ts": "bfc835a4cdf3b36ed1d90c9212c69235f62791af",
+        "src/os/linux.ts": "b11e8ffd8953e4c8a3bf4a580934e72f968c0945",
         "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
-        "src/os/os-commands.ts": "5234a9b1384e8a08c5c24dc7129ed0fa5a0987ba"
+        "src/os/os-commands.ts": "b2bedd6ff647e45c2cac7204b279c35807d2be08"
       }
     },
     {
@@ -216,11 +216,11 @@
         "packages/apra-fleet-workflow/src/workflow/index.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "packages/apra-fleet-workflow/src/workflow/index.mjs": "39704b9162f4ccb2644cc95e669ba91300491570",
+        "packages/apra-fleet-workflow/src/workflow/index.mjs": "f869208430af6a2dc5c82ac003e31caa778bf526",
         "src/services/member-busy.ts": "f20f86375afdeeddb3a97ad67a101ddcbb937a49",
-        "src/tools/execute-command.ts": "53284f0a821a54f2b316d985e34796ba4be573fa"
+        "src/tools/execute-command.ts": "34b37efe946f94fe4e34a0c778d635cce60840fc"
       }
     },
     {
@@ -263,9 +263,9 @@
         "src/services/credential-store.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "src/services/credential-store.ts": "24fe6c4fc1b0a46363e927a674803ccded23d303"
+        "src/services/credential-store.ts": "44d1a85800c85fefc4c97f7f03b793d4d06a8701"
       }
     },
     {
@@ -285,9 +285,9 @@
         "src/providers/claude.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "src/providers/claude.ts": "bfdad080bb4bd34f202c67f84757596e12d62664",
+        "src/providers/claude.ts": "e68c8c3ada2a52974ce54d646ca3cf9271356e63",
         "src/services/member-config-io.ts": "da6b0acd828db2b88ad86ed570897b2a0ee31ed6"
       }
     },
@@ -332,10 +332,10 @@
         "src/services/onboarding.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
         "src/services/onboarding.ts": "20513f4211fed7b80c6d86d321a1fcf3afb01382",
-        "src/services/tool-registry.ts": "6227bf8b39d6553a33e22a76f65b68eea9679ed9"
+        "src/services/tool-registry.ts": "90d3a697afafa9c88d17c3dd88c9079480784258"
       }
     },
     {
@@ -355,9 +355,9 @@
         "src/os/os-commands.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "src/os/os-commands.ts": "5234a9b1384e8a08c5c24dc7129ed0fa5a0987ba",
+        "src/os/os-commands.ts": "b2bedd6ff647e45c2cac7204b279c35807d2be08",
         "src/services/vcs-git-env.ts": "1597271fe3c6100afffe0743c756b9b2199beed9"
       }
     },
@@ -530,11 +530,11 @@
         "src/os/os-commands.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "src/os/linux.ts": "8d7a3c15b48d084a33fbe55e32e15c6d31bcacb3",
+        "src/os/linux.ts": "b11e8ffd8953e4c8a3bf4a580934e72f968c0945",
         "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
-        "src/os/os-commands.ts": "5234a9b1384e8a08c5c24dc7129ed0fa5a0987ba"
+        "src/os/os-commands.ts": "b2bedd6ff647e45c2cac7204b279c35807d2be08"
       }
     },
     {
@@ -598,12 +598,12 @@
         "packages/apra-fleet-se/test/dispatch-safety-guard.test.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/beads-children.mjs": "29010c4b251c55373a4fa21e5c7e3874ca70f56f",
+        "packages/apra-fleet-se/fleet-sprint/beads-children.mjs": "9012008d8fc08a4657eab2af7953651749ae9b87",
         "packages/apra-fleet-se/fleet-sprint/explicit-id-create-guard.mjs": "2f23987c7b2c75f47feff528258ba0a2a8455ced",
-        "packages/apra-fleet-se/fleet-sprint/guarded-modules.mjs": "69b13c5f4043df2e7823c74cea8d76a09d6c72e6",
-        "packages/apra-fleet-se/test/dispatch-safety-guard.test.mjs": "161ab8a735214a4cfb8b7591275af86216b718ec"
+        "packages/apra-fleet-se/fleet-sprint/guarded-modules.mjs": "f38bd5cc997ca345880ea6790448c7e8cf7af662",
+        "packages/apra-fleet-se/test/dispatch-safety-guard.test.mjs": "0e37000d47e31692b1ccebea94ea4f551b27cbd3"
       }
     },
     {
@@ -622,11 +622,11 @@
         "src/os/windows-gitbash.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "src/os/linux.ts": "8d7a3c15b48d084a33fbe55e32e15c6d31bcacb3",
+        "src/os/linux.ts": "b11e8ffd8953e4c8a3bf4a580934e72f968c0945",
         "src/os/windows-gitbash.ts": "3e8333c1048e4ccd51939ddf47547f118b6744c6",
-        "src/os/windows.ts": "bc87dec1ec5a6a496bf396577b3cd8925609a676"
+        "src/os/windows.ts": "92dbc7160c92476947b9cf58de203c9a3473d3fc"
       }
     },
     {
@@ -644,10 +644,10 @@
         "src/types.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
         "src/services/member-remote-url.ts": "f691c4d6fc45fee9e5038d19bbff4a7ed6ca6de5",
-        "src/types.ts": "22a8fce77b9218fc5835aef5c6322a642bb63a11"
+        "src/types.ts": "a68a5eb1b96c239df3915d0aa2e7e59beaa8dc4b"
       }
     },
     {
@@ -683,9 +683,9 @@
         "src/os/windows.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "src/os/windows.ts": "bc87dec1ec5a6a496bf396577b3cd8925609a676"
+        "src/os/windows.ts": "92dbc7160c92476947b9cf58de203c9a3473d3fc"
       }
     },
     {
@@ -706,11 +706,11 @@
         "packages/apra-fleet-se/test/long-run-wait-budget.test.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-11-22T22:47:08.174Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/dispatch-role.mjs": "0f38e42f6be37b0614983d64ac1cd1754ea182cf",
+        "packages/apra-fleet-se/fleet-sprint/dispatch-role.mjs": "0ec65ff65560e294bd48e6a1eef739d18534b208",
         "packages/apra-fleet-se/fleet-sprint/long-run-wait.mjs": "269783f8e92ca14595f0423de951368f0f8afbd4",
-        "packages/apra-fleet-se/test/helpers/dispatch-role-harness.mjs": "0b37095856b3c64e5e74452c77bf4f10e0076125",
+        "packages/apra-fleet-se/test/helpers/dispatch-role-harness.mjs": "792a84cc14c8f64a70e05d92eb5272ce2d7f9c23",
         "packages/apra-fleet-se/test/long-run-wait-budget.test.mjs": "45575a2c09b377bd1531555faa98d344e98ce030"
       }
     },
@@ -729,9 +729,9 @@
         "src/tools/execute-command.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "src/tools/execute-command.ts": "53284f0a821a54f2b316d985e34796ba4be573fa"
+        "src/tools/execute-command.ts": "34b37efe946f94fe4e34a0c778d635cce60840fc"
       }
     },
     {
@@ -772,10 +772,10 @@
         "src/tools/execute-prompt.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "src/services/tool-registry.ts": "6227bf8b39d6553a33e22a76f65b68eea9679ed9",
-        "src/tools/execute-prompt.ts": "cf462b00899f66db3abbd2ac6115e94449314f75"
+        "src/services/tool-registry.ts": "90d3a697afafa9c88d17c3dd88c9079480784258",
+        "src/tools/execute-prompt.ts": "0505f65005a0dcfe714567a0dbcc12e7b37526ff"
       }
     },
     {
@@ -794,11 +794,11 @@
         "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "d76de74e5ad065c60a643951b1009d76559eb8b7",
-        "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs": "ce58f85e1c0af46aec37772f783ab84cca9d58bc",
-        "packages/apra-fleet-se/test/planning-role-dispatch-pins.test.mjs": "0b8869267a08c99c70b8779df45efa3847c024a3"
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "c6395d9aa9c1bb7cc54ae5e486c648c047ae0f53",
+        "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs": "0861808b2aea6f6914664067143931c201f20b27",
+        "packages/apra-fleet-se/test/planning-role-dispatch-pins.test.mjs": "bab83076d89bffa20172582c79acb2710b2db477"
       }
     },
     {
@@ -820,11 +820,11 @@
         "packages/apra-fleet-se/fleet-sprint/member-provisioning.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/member-provisioning.mjs": "6ec89869b2a58a944e5cc70aa60f791e48315c33",
         "src/providers/agy.ts": "804b60729b22792c7b0543037b39d957a3fe4323",
-        "src/providers/claude.ts": "bfdad080bb4bd34f202c67f84757596e12d62664",
+        "src/providers/claude.ts": "e68c8c3ada2a52974ce54d646ca3cf9271356e63",
         "src/providers/copilot.ts": "374d593110d86db7016f520c5c620eb865a3d126",
         "src/services/process-kill-rules.ts": "a3884220614d82e7bba0c7905795eea7c1f99828"
       }
@@ -869,12 +869,12 @@
         "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-11T23:19:59.077Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/dispatch-role.mjs": "0f38e42f6be37b0614983d64ac1cd1754ea182cf",
-        "packages/apra-fleet-se/fleet-sprint/role-policies.mjs": "50d5aa19725dee4dafaa386c6d58a33172e8587e",
+        "packages/apra-fleet-se/fleet-sprint/dispatch-role.mjs": "0ec65ff65560e294bd48e6a1eef739d18534b208",
+        "packages/apra-fleet-se/fleet-sprint/role-policies.mjs": "9447b5f5371afec8471ab6d1a7641ced133961f0",
         "packages/apra-fleet-se/test/dispatch-sync-bracket-coverage.test.mjs": "f0dd1306e30c46590e060328edee1509730dce26",
-        "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs": "ce58f85e1c0af46aec37772f783ab84cca9d58bc"
+        "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs": "0861808b2aea6f6914664067143931c201f20b27"
       }
     },
     {
@@ -895,11 +895,11 @@
         "packages/apra-fleet-se/fleet-sprint/phases/final-review.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/phases/deploy.mjs": "298a3568f2d7abe37ac8fa1f9c24b2b5758cbae8",
         "packages/apra-fleet-se/fleet-sprint/phases/final-review.mjs": "5384a926b49fb422ca83a2940d0ab7052d1ea037",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "d76de74e5ad065c60a643951b1009d76559eb8b7"
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "c6395d9aa9c1bb7cc54ae5e486c648c047ae0f53"
       }
     },
     {
@@ -915,9 +915,9 @@
         "packages/apra-fleet-se/test/child-floor-includes-closed-children.test.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-09-29T06:13:11.365Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/beads-children.mjs": "29010c4b251c55373a4fa21e5c7e3874ca70f56f",
+        "packages/apra-fleet-se/fleet-sprint/beads-children.mjs": "9012008d8fc08a4657eab2af7953651749ae9b87",
         "packages/apra-fleet-se/test/child-floor-includes-closed-children.test.mjs": "d1596ac91a2c5e548e514b182afa3aeb8c845d8d"
       }
     },
@@ -1004,10 +1004,10 @@
         "packages/apra-fleet-workflow/src/workflow/index.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/decision-wait.mjs": "03456f75d228f71f81fe79406bc6539511006b1f",
-        "packages/apra-fleet-workflow/src/workflow/index.mjs": "39704b9162f4ccb2644cc95e669ba91300491570"
+        "packages/apra-fleet-se/fleet-sprint/decision-wait.mjs": "065c528678b2b0ae85ef568c95fb7942c73706af",
+        "packages/apra-fleet-workflow/src/workflow/index.mjs": "f869208430af6a2dc5c82ac003e31caa778bf526"
       }
     },
     {
@@ -1026,10 +1026,10 @@
         "tests/kb-code-scope-roots.test.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-11-04T06:17:05.558Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
         "src/services/session-roots.ts": "48741c41796a78755b0bc1f53fc173653c619e56",
-        "src/services/tool-registry.ts": "6227bf8b39d6553a33e22a76f65b68eea9679ed9",
+        "src/services/tool-registry.ts": "90d3a697afafa9c88d17c3dd88c9079480784258",
         "tests/kb-code-scope-roots.test.ts": "35584cde2348cbc59caf0c4cfb7ac8aaafc8b756"
       }
     },
@@ -1049,9 +1049,10 @@
         "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-01T12:30:00.000Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs": "7451e0411d7f818fb6cfa9b38ba8a9e555b45bb6"
+        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs": "4af2d2dd402b5a5d5f1070980c543a81fbcf94b5",
+        "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs": "c99eccc660e43790f5bd3290fe21657075ed8d09"
       }
     },
     {
