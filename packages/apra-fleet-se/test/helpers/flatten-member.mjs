@@ -29,7 +29,7 @@ export function decodePs(cmd) {
 // ---------------------------------------------------------------------------
 // `pullOutput` is what a pull on the original clone fails with (default: the
 // unrelated-history recording).
-export function makeMember({ local, remote, failOn = {}, entries, knownHistory, pullOutput = FIXTURE } = {}) {
+export function makeMember({ local, remote, failOn = {}, entries, knownHistory, pullOutput = FIXTURE, transformFile } = {}) {
     const fsx = new Map();
     if (entries) {
         for (const [k, v] of Object.entries(entries)) fsx.set(k, v);
@@ -45,6 +45,15 @@ export function makeMember({ local, remote, failOn = {}, entries, knownHistory, 
         return i < 0 ? [p, null] : [p.slice(0, i), p.slice(i + 1)];
     };
     const jsonl = (records) => records.map((r) => JSON.stringify(r)).join('\n') + '\n';
+    // The bytes of a folder file, after the caller's `transformFile` (a test's
+    // way to make the member hold other content than bd wrote); null if absent.
+    const fileBytes = (p) => {
+        const [d, f] = split(p);
+        const dir = fsx.get(d);
+        if (!dir || !dir.files.has(f)) return null;
+        const content = dir.files.get(f);
+        return Buffer.from(transformFile ? transformFile(p, content) : content, 'utf8');
+    };
     const ok = (output = '') => ({ ok: true, output, error: null });
     const bad = (error) => ({ ok: false, output: '', error });
 
@@ -89,6 +98,21 @@ export function makeMember({ local, remote, failOn = {}, entries, knownHistory, 
             const dir = fsx.get(d);
             if (!dir || !dir.files.has(f)) return bad(`no such file ${m[1]}`);
             return ok(dir.files.get(f));
+        }
+        if ((m = /^wc -c < '(.+)'$/.exec(text)) || (m = /^.*\(Get-Item -LiteralPath '(.+?)' -Force\)\.Length/.exec(text))) {
+            const bytes = fileBytes(m[1]);
+            return bytes ? ok(`${bytes.length}\n`) : bad(`no such file ${m[1]}`);
+        }
+        let range = null;
+        if ((m = /^\[ -f '(.+?)' \] && tail -c \+(\d+) -- '.+?' \| head -c (\d+) \| base64$/.exec(text))) {
+            range = { path: m[1], offset: Number(m[2]) - 1, length: Number(m[3]) };
+        } else if ((m = /OpenRead\(\(Resolve-Path -LiteralPath '(.+?)'\)\.ProviderPath\).*\.Position = (\d+); .*New-Object byte\[\] (\d+)/.exec(text))) {
+            range = { path: m[1], offset: Number(m[2]), length: Number(m[3]) };
+        }
+        if (range) {
+            const bytes = fileBytes(range.path);
+            if (!bytes) return bad(`no such file ${range.path}`);
+            return ok(bytes.subarray(range.offset, range.offset + range.length).toString('base64'));
         }
         if ((m = /^rm -rf -- '(.+)'$/.exec(text)) || (m = /Test-Path -LiteralPath '([^']+)' -PathType Container\) \{ .*cmd \/d \/c rd \/s \/q/.exec(text))) {
             fsx.delete(m[1]);

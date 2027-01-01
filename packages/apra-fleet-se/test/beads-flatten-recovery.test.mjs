@@ -315,11 +315,8 @@ describe('health gate without the recovery option', () => {
 
 describe('recoverFlattenedClone: failures before anything destructive', () => {
     test('a local export that cannot be read back intact fails before the rename', async () => {
-        const member = makeMember({ local: LOCAL_SAME, remote: REMOTE_SAME });
-        const command = async (cmd, opts) => {
-            if (/^cat -- /.test(cmd)) return { ok: true, output: '{"_type":"issue","id":"p-1"}\n{"_type":"iss', error: null };
-            return member.command(cmd, opts);
-        };
+        const member = makeMember({ local: LOCAL_SAME, remote: REMOTE_SAME, transformFile: () => '{"_type":"issue","id":"p-1"}\n{"_type":"iss' });
+        const { command } = member;
         await assert.rejects(
             () => recoverFlattenedClone({ command, member: 'm1', shell: posix }),
             (err) => err instanceof BeadsFlattenRecoveryFailedError && err.details.step === 'export' && err.details.restored === true,
@@ -328,11 +325,8 @@ describe('recoverFlattenedClone: failures before anything destructive', () => {
     });
 
     test('a read-back count that differs from what bd exported fails before the rename', async () => {
-        const member = makeMember({ local: LOCAL_SAME, remote: REMOTE_SAME });
-        const command = async (cmd, opts) => {
-            if (/^cat -- /.test(cmd)) return { ok: true, output: '{"_type":"issue","id":"p-1"}\n', error: null };
-            return member.command(cmd, opts);
-        };
+        const member = makeMember({ local: LOCAL_SAME, remote: REMOTE_SAME, transformFile: () => '{"_type":"issue","id":"p-1"}\n' });
+        const { command } = member;
         await assert.rejects(() => recoverFlattenedClone({ command, member: 'm1', shell: posix }), /read back 1 record\(s\) but bd exported 3/);
         assert.ok(!member.texts().some((t) => /mv --/.test(t)));
     });
