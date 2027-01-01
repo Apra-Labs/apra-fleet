@@ -41,6 +41,10 @@ export const NOTICES_FILENAME = 'sprint-notices.json';
 export const NOTIFY_ENV = 'FLEET_SPRINT_DECISION_NOTIFY';
 /** Records kept; the oldest finished ones of released sprints go first. */
 export const MAX_NOTICE_RECORDS = 200;
+/** An identical refusal of a launch is told again only after this time. */
+export const REFUSAL_REPEAT_MS = 60 * 60 * 1000;
+/** Refusals remembered for that, in memory only; the oldest go first. */
+export const MAX_REFUSALS = 200;
 /** How much of the end of a sprint log is read for its last error line. */
 export const LOG_TAIL_BYTES = 16 * 1024;
 /** How long stop() waits for messages still being sent. */
@@ -180,6 +184,27 @@ export function createSprintNotices(deps = {}) {
     // Sprints whose record could not be written: nothing is sent for them.
     const unrecorded = new Set();
     const sending = new Set();
+    /** Refused launches that were told: key -> { scope, at }. */
+    const refusals = new Map();
+
+    const issuesOf = (body) => {
+        const issue = body.issue ?? body.target_issue;
+        return typeof issue === 'string' ? issue.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    };
+    const scopeOf = (body) => JSON.stringify([[...new Set(issuesOf(body))].sort(), typeof body.branch === 'string' ? body.branch.trim() : '']);
+
+    /** Whether this refusal (same issues, branch and reason) was told within the last hour; if not, it counts as told now. */
+    function toldBefore(body, reason) {
+        const scope = scopeOf(body);
+        const key = JSON.stringify([scope, reason]);
+        const at = Date.parse(now());
+        const since = at - refusals.get(key)?.at;
+        if (since >= 0 && since < REFUSAL_REPEAT_MS) return true;
+        refusals.delete(key);
+        refusals.set(key, { scope, at });
+        if (refusals.size > MAX_REFUSALS) refusals.delete(refusals.keys().next().value);
+        return false;
+    }
 
     function prune(draft, keep) {
         for (const [id, rec] of draft) {
@@ -384,7 +409,8 @@ export function createSprintNotices(deps = {}) {
          * started, or (`startedPid`) whose process runs without a reservation,
          * so that nothing else would ever report it. Returns at once and never
          * throws. `request` is the raw body.
-         * One message per call, without a record; with `orderSprintId` (a cloud
+         * One message per call, without a record, but an identical refusal
+         * only once per REFUSAL_REPEAT_MS (launchSucceeded() ends that); with `orderSprintId` (a cloud
          * order, which may be asked again with the same sprint id) one per id.
          * That record has a key of its own: the order may still start later,
          * and the end of its sprint is then reported as any other. An order
@@ -396,8 +422,8 @@ export function createSprintNotices(deps = {}) {
                 const body = request && typeof request === 'object' ? request : {};
                 const config = validateDecisionNotify(this.launchConfig(body.decisionNotify));
                 if (!config) return;
-                const issue = body.issue ?? body.target_issue;
-                const issues = typeof issue === 'string' ? lastErrorLine(issue.split(',').map((s) => s.trim()).filter(Boolean).join(', ')) : '';
+                if (!sprintId && !orderSprintId && toldBefore(body, why(error))) return;
+                const issues = lastErrorLine(issuesOf(body).join(', '));
                 const facts = {
                     sprintId: sprintId ?? orderSprintId ?? 'none yet (the launch was refused)',
                     branch: typeof body.branch === 'string' ? lastErrorLine(body.branch) : undefined,
@@ -413,6 +439,13 @@ export function createSprintNotices(deps = {}) {
             } catch (err) {
                 loud(`WARNING: a failed launch could not be reported: ${why(err)}`);
             }
+        },
+
+        /** A launch went through: a later refusal for its issues and branch is news again. Never throws. */
+        launchSucceeded({ request } = {}) {
+            if (refusals.size === 0 || !request || typeof request !== 'object') return;
+            const scope = scopeOf(request);
+            for (const [key, r] of refusals) if (r.scope === scope) refusals.delete(key);
         },
     };
 }

@@ -50,6 +50,7 @@ const ORDER_SPRINT_ID = /^cloud-[0-9A-HJKMNP-TV-Z]{26}$/;
 /** The launch fields an order may set. No field that switches a check off. */
 const ORDER_LAUNCH_FIELDS = new Set(['issue', 'members', 'branch', 'base', 'roleMap', 'goal', 'maxCycles', 'budget', 'phases', 'requirementsFile']);
 const MAX_REQUIREMENTS_BYTES = 256 * 1024;
+const MAX_WAITING = 200;
 
 /** The sprint id of an order: the same one every time. */
 export const orderSprintId = (orderId) => `cloud-${orderId}`;
@@ -151,6 +152,12 @@ export function createCloudOrders(deps) {
     let chain = Promise.resolve();
     /** orderId -> the launch that runs now, in this process. */
     const starting = new Map();
+    /**
+     * orderId -> { runId, report }: orders refused because another sprint has a
+     * member or an item. They may still start, so the message about them waits
+     * for gaveUp(). In memory only: after a restart it is not sent.
+     */
+    const waiting = new Map();
 
     /** Changes the file; it is on disk, flushed, when this resolves. */
     function change(edit) {
@@ -359,6 +366,7 @@ export function createCloudOrders(deps) {
         const sprintId = orderSprintId(orderId);
         let pid = null;
         let reportUnreserved = null;
+        waiting.delete(orderId);
         const writePid = async () => {
             try {
                 await change((s) => { Object.assign(s.orders[orderId], { phase: 'started', pid }); });
@@ -372,6 +380,10 @@ export function createCloudOrders(deps) {
             await controller.launch(launchBody(req), {
                 order: true,
                 sprintId,
+                onWaiting: (report) => {
+                    waiting.set(orderId, { runId: req.runId, report });
+                    if (waiting.size > MAX_WAITING) waiting.delete(waiting.keys().next().value);
+                },
                 // The last step before the spawn. Not written: not spawned.
                 beforeSpawn: async (claim) => {
                     await change((s) => {
@@ -488,6 +500,19 @@ export function createCloudOrders(deps) {
         return { ended: true, sprints, strays: strays() };
     }
 
+    /**
+     * The fleet server gave an order up: it will not ask for its start again.
+     * Sends the message that waited for this, once; none for a stopped run.
+     */
+    async function gaveUp(orderId) {
+        usable();
+        const w = waiting.get(orderId);
+        waiting.delete(orderId);
+        const reported = Boolean(w) && !recordOf(orderId) && !Object.hasOwn(store.stoppedRuns, w.runId);
+        if (reported) w.report();
+        return { reported };
+    }
+
     async function gone(pid, sprintId) {
         const deadline = Date.now() + killWaitMs;
         for (let asked = false; ;) {
@@ -519,6 +544,7 @@ export function createCloudOrders(deps) {
         check,
         startSprint,
         stopRun,
+        gaveUp,
         async state(orderId) { usable(); return { ...(await stateOf(orderId)), storeId: store.storeId }; },
         /** `damaged`: the file that cannot be used. The rest is still right. */
         overview() {
@@ -544,5 +570,6 @@ export function registerCloudOrderRoutes(supervisor, orders) {
     supervisor.route('GET', '/api/cloud-orders/:orderId', answer(async (req, ctx) => orders.state(ctx.params.orderId)));
     supervisor.route('POST', '/api/cloud-orders/:orderId/check', answer(async (req, ctx) => orders.check(ctx.params.orderId, await readJsonBody(req))));
     supervisor.route('POST', '/api/cloud-orders/:orderId/start', answer(async (req, ctx) => orders.startSprint(ctx.params.orderId, await readJsonBody(req))));
+    supervisor.route('POST', '/api/cloud-orders/:orderId/gave-up', answer(async (req, ctx) => orders.gaveUp(ctx.params.orderId)));
     supervisor.route('POST', '/api/cloud-runs/:runId/stop', answer(async (req, ctx) => orders.stopRun(ctx.params.runId, (await readJsonBody(req))?.orderIds)));
 }

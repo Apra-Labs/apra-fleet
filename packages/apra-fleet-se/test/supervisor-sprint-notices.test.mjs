@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import {
-    classifySprintEnd, isLaunchFailed, lastErrorFromLog, storableNotifyConfig, createSprintNotices, LOG_TAIL_BYTES,
+    REFUSAL_REPEAT_MS, MAX_REFUSALS, classifySprintEnd, isLaunchFailed, lastErrorFromLog, storableNotifyConfig, createSprintNotices, LOG_TAIL_BYTES,
 } from '../src/supervisor/sprint-notices.mjs';
 import { createCloudOrders } from '../src/supervisor/cloud-orders.mjs';
 import { createLedger } from '../src/supervisor/ledger.mjs';
@@ -293,6 +293,54 @@ test('a launch whose last check before the start fails starts nothing and sends 
     assert.deepEqual(spawned, []);
 });
 
+test('the same refusal is told once an hour; another reason, or a launch that went through, makes it news', async (t) => {
+    const rig = await createNoticesRig(t);
+    let ms = Date.parse(RESERVED_AT);
+    const s = await rig.boot({ now: () => new Date(ms).toISOString(), alive: new Set([7000]) });
+    const count = async () => { await s.notices.stop(); return titles(rig).length; };
+    const refused = (over) => assert.rejects(s.controller.launch({ ...LAUNCH, ...over }), (err) => err.status >= 400 && err.status < 500);
+    const busy = {};
+    await s.ledger.claim('other', { members: ['alice'], issueRoots: ['bd-9'], childPid: 7000 });
+    await refused(busy);
+    await refused(busy);
+    await refused({ issue: 'PROJ-2,PROJ-1' });
+    assert.equal(await count(), 1, 'an identical refusal is not told again');
+    await refused({ maxCycles: -1 });
+    assert.equal(await count(), 2, 'another reason');
+    await refused({ branch: 'feat/y' });
+    assert.equal(await count(), 3, 'another branch');
+    await refused({ issue: 'PROJ-3' });
+    assert.equal(await count(), 4, 'other issues');
+    ms += REFUSAL_REPEAT_MS - 1;
+    await refused(busy);
+    assert.equal(await count(), 4);
+    ms += 1;
+    await refused(busy);
+    assert.equal(await count(), 5, 'an hour later');
+    await s.ledger.release('other');
+    const { sprintId } = await s.controller.launch(LAUNCH);
+    await s.ledger.release(sprintId);
+    await s.ledger.claim('other', { members: ['alice'], issueRoots: ['bd-9'], childPid: 7000 });
+    await refused(busy);
+    assert.equal(await count(), 6, 'a launch went through in between');
+});
+
+test('the refusals remembered are bounded: the oldest is forgotten first', async () => {
+    const sent = [];
+    const notices = createSprintNotices({
+        dataDir: 'unused', env: {}, logger: { log() {} },
+        createFleetApi: () => ({ sendMessage: async (o) => { sent.push(o); return { content: [] }; }, sendEmail: async () => ({ content: [] }) }),
+    });
+    const refuse = (i) => notices.launchFailed({ request: { ...LAUNCH, issue: `bd-${i}` }, error: new Error('busy') });
+    for (let i = 0; i <= MAX_REFUSALS; i += 1) refuse(i);
+    refuse(MAX_REFUSALS);
+    await notices.stop();
+    assert.equal(sent.length, MAX_REFUSALS + 1);
+    refuse(0);
+    await notices.stop();
+    assert.equal(sent.length, MAX_REFUSALS + 2);
+});
+
 const ORDER = '01KDXR8N0000000000000000A1';
 /** Orders over a supervisor of the rig, whose first `failures` reservations fail. */
 async function startOrder(rig, { failures }) {
@@ -312,8 +360,44 @@ async function startOrder(rig, { failures }) {
     await orders.start();
     const request = { runId: 'run-1', supervisor: 'sup', launch: { issue: 'PROJ-1', members: ['alice'], branch: 'feat/x', base: 'main' } };
     const { storeId } = await orders.check(ORDER, request);
-    return { s, orders, alive, run: () => orders.startSprint(ORDER, { ...request, storeId }) };
+    return { s, orders, alive, check: () => orders.check(ORDER, request), run: () => orders.startSprint(ORDER, { ...request, storeId }) };
 }
+
+test('a cloud order that waits for a member sends nothing; when it is given up, one message; when it starts or is stopped, none', async (t) => {
+    for (const [end, expected] of [['given up', 1], ['starts', 0], ['stopped', 0]]) {
+        const rig = await createNoticesRig(t);
+        const { s, orders, run, alive } = await startOrder(rig, { failures: 0 });
+        await s.ledger.claim('other', { members: ['alice'], issueRoots: ['bd-9'], childPid: 7000 });
+        for (let i = 0; i < 2; i += 1) await assert.rejects(run(), (err) => err.findings.some((f) => f.code === 'member_in_use'));
+        await s.notices.stop();
+        assert.deepEqual(rig.sent(), [], 'it may still start');
+        if (end === 'starts') {
+            await s.ledger.release('other');
+            alive.add(7000);
+            assert.equal((await run()).phase, 'running');
+        }
+        if (end === 'stopped') await orders.stopRun('run-1');
+        assert.deepEqual([await orders.gaveUp(ORDER), await orders.gaveUp(ORDER)], [{ reported: expected === 1 }, { reported: false }], end);
+        await s.notices.stop();
+        assert.deepEqual(titles(rig), expected ? [`Sprint could not start: cloud-${ORDER}`] : [], end);
+        if (expected) assert.match(rig.sent()[0][1].content, /Last error: .*already claims \[alice\]/);
+    }
+});
+
+test('a cloud order whose member is taken just before the start waits too', async (t) => {
+    const rig = await createNoticesRig(t);
+    const s = await rig.boot();
+    const waits = [];
+    const taken = Object.assign(new Error('taken'), { code: 'member_in_use', findings: [{ level: 'error', code: 'member_in_use' }] });
+    const order = { order: true, sprintId: 'order-1', onWaiting: (report) => waits.push(report), beforeSpawn: async () => { throw taken; } };
+    await assert.rejects(s.controller.launch(LAUNCH, order), (e) => e === taken);
+    await s.notices.stop();
+    assert.deepEqual([rig.sent(), waits.length], [[], 1]);
+    // Any other reason is told at once.
+    await assert.rejects(s.controller.launch({ ...LAUNCH, branch: 'main' }, order));
+    await s.notices.stop();
+    assert.deepEqual([titles(rig), waits.length], [['Sprint could not start: order-1'], 1]);
+});
 
 test('a cloud order whose run is stopped just before the start sends nothing', async (t) => {
     const rig = await createNoticesRig(t);

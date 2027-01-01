@@ -27,6 +27,8 @@ export interface OrderSupervisor {
   check(orderId: string, req: OrderStartRequest): Promise<SupervisorAnswer<{ ok: boolean; findings: SupervisorFinding[]; storeId: string }>>;
   /** At most one process per order, however often it is asked. */
   start(orderId: string, req: OrderStartRequest & { storeId: string }): Promise<SupervisorAnswer<SprintPhase>>;
+  /** The order will not be started any more: a message about it that waited for this is sent now. An older supervisor does not know the question. */
+  gaveUp(orderId: string): Promise<SupervisorAnswer<{ reported: boolean }>>;
   stopRun(runId: string, orderIds: string[]): Promise<SupervisorAnswer<StopAnswer>>;
 }
 
@@ -68,6 +70,7 @@ export function createOrderSupervisor(deps: { fetch: typeof fetch; port(): numbe
     state: (orderId) => ask('GET', at(orderId), QUICK_MS, isPhase),
     check: (orderId, req) => ask('POST', `${at(orderId)}/check`, SLOW_MS, (b) => typeof b.ok === 'boolean' && Array.isArray(b.findings) && typeof b.storeId === 'string', req),
     start: (orderId, req) => ask('POST', `${at(orderId)}/start`, SLOW_MS, isPhase, req),
+    gaveUp: (orderId) => ask('POST', `${at(orderId)}/gave-up`, QUICK_MS, (b) => typeof b.reported === 'boolean', {}),
     stopRun: (runId, orderIds) => ask('POST', `/api/cloud-runs/${encodeURIComponent(runId)}/stop`, SLOW_MS, (b) => typeof b.ended === 'boolean' && Array.isArray(b.sprints)
       && b.sprints.every((s) => isObj(s) && typeof s.sprintId === 'string'), { orderIds }),
   };

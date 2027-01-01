@@ -582,8 +582,15 @@ sprint:
 Nothing is sent for PASS or any other FAIL, for a sprint an operator stopped
 (also by force-release, or just before its start), for one blocked on an operator, or for
 `POST /api/sprints/check`. The sprint process sends nothing itself: one sender
-per sprint. A refused launch sends one message per request; a cloud order that
-is asked again after a refusal sends only the first. A cloud order whose
+per sprint. A refused launch sends one message; the same refusal (same issues,
+branch and reason) sends the next one after an hour at the earliest, unless a
+launch for these issues and this branch went through in between. This is kept in
+memory (the last 200 refusals), so a restart of the supervisor forgets it.
+A cloud order that is asked again after a refusal sends only the first. One that
+is refused only because another sprint has a member or an item sends nothing
+while it may still start, and one message when it is given up
+(`POST /api/cloud-orders/:orderId/gave-up`, from the fleet server of this
+computer; not after a restart of the supervisor in between). A cloud order whose
 started process gets its reservation after all sends no such message; its end is
 reported like that of any other sprint.
 

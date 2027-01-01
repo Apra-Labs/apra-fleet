@@ -411,6 +411,12 @@ function overlapCode(err) {
     return err.status === 409 ? 'item_in_use' : 'items_unverified';
 }
 
+/** Whether a launch was refused only because another sprint has a member or an item: that passes. */
+function isInUse(err) {
+    const codes = (Array.isArray(err?.findings) ? err.findings : []).filter((f) => f.level === 'error').map((f) => f.code);
+    return codes.length > 0 && codes.every((c) => c === 'member_in_use' || c === 'item_in_use');
+}
+
 /** Default child HTTP proxy: GET the child's viewer `/state` and JSON-parse it. */
 export function proxyChildState(port, opts = {}) {
     const host = opts.host ?? '127.0.0.1';
@@ -663,7 +669,7 @@ export function defaultBuildVersion() {
  *     Releases one member's fleet-server reservation, conditional on its
  *     holder. launch() calls it only for a holder isProvablyDeadHolder()
  *     proves dead; absent -> no server-side reservation is ever released.
- *   notices?: { launchConfig: Function, launchFailed: Function },
+ *   notices?: { launchConfig: Function, launchFailed: Function, launchSucceeded: Function },
  *     sprint-notices.mjs: the message for a launch that is refused, cannot be
  *     started, or whose started process gets no reservation. Absent -> none is sent.
  *   beadTitles?: (ids: string[]) => Promise<Record<string, string>|Map<string, string>>|Record<string, string>|Map<string, string>,
@@ -1365,11 +1371,18 @@ export function createSprintController(deps = {}) {
 
     // -- POST /api/sprints : validated, goal-forwarding launch ----------------
     async function launch(body = {}, opts = {}) {
+        // A cloud order that only waits for a member or an item may still start:
+        // cloud-orders.mjs sends the message when the order is given up.
+        const reportRefused = (err, sprintId) => {
+            const report = (error = err) => notices?.launchFailed({ request: body, sprintId, orderSprintId: opts?.sprintId, error });
+            if (opts?.onWaiting && isInUse(err)) opts.onWaiting(report);
+            else report();
+        };
         let prepared;
         try {
             prepared = await prepareLaunch(body, { apply: true, order: opts?.order === true });
         } catch (err) {
-            notices?.launchFailed({ request: body, orderSprintId: opts?.sprintId, error: err });
+            reportRefused(err);
             throw err;
         }
         const {
@@ -1441,7 +1454,7 @@ export function createSprintController(deps = {}) {
             if (opts?.beforeSpawn) await opts.beforeSpawn(reservation);
         } catch (err) {
             // `stopped`: an operator stopped the run before its start. Never reported.
-            if (!err || err.code !== 'stopped') notices?.launchFailed({ request: body, sprintId, orderSprintId: opts?.sprintId, error: err });
+            if (!err || err.code !== 'stopped') reportRefused(err, sprintId);
             throw err;
         }
         let spawned;
@@ -1509,6 +1522,7 @@ export function createSprintController(deps = {}) {
             reportUnreserved(err);
             throw err;
         }
+        notices?.launchSucceeded?.({ request: body });
 
         return {
             sprintId,

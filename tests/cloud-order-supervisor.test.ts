@@ -68,6 +68,8 @@ it('check, start twice, follow, stop twice, start after the stop', async () => {
   for (let i = 0; i < 2; i++) expect(await client.start(ORDER, { ...req, storeId: check.body.storeId })).toMatchObject({ ok: true, body: { phase: 'running', sprintId: `cloud-${ORDER}` } });
   expect(children).toHaveLength(1);
   expect(await client.overview()).toMatchObject({ body: { reserved: [{ sprintId: `cloud-${ORDER}`, members: ['doer1'] }] } });
+  // Nothing waited to be told: the route answers all the same.
+  expect(await client.gaveUp(ORDER)).toMatchObject({ ok: true, body: { reported: false } });
   const pid = ledger.get(`cloud-${ORDER}`).childPid;
   for (let i = 0; i < 2; i++) expect(await client.stopRun('run-1', [ORDER])).toMatchObject({ ok: true, body: { ended: true, sprints: [{ orderId: ORDER, sprintId: `cloud-${ORDER}`, stop: { notEnded: ['doer1'] } }] } });
   expect(isPidAlive(pid)).toBe(false);

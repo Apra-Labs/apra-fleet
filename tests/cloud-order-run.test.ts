@@ -128,6 +128,7 @@ class FakeSupervisor {
       if (this.ended) for (const [, s] of mine) if (s.phase === 'running') { s.phase = 'ended'; s.end = { status: 'cancelled', terminalReason: 'stopped' }; }
       return json(200, { ended: this.ended, sprints: mine.map(([orderId]) => ({ orderId, sprintId: `cloud-${orderId}`, stop: { notEnded: this.notEnded } })), strays: this.strays });
     }
+    if (/\/gave-up$/.test(route)) return json(200, { reported: true });
     m = /^(GET|POST) \/api\/cloud-orders\/([^/]+)(?:\/(check|start))?$/.exec(route)!;
     const s = this.sprints.get(m[2]);
     if (m[1] === 'GET' || (m[3] === 'start' && s)) return json(200, s ? { phase: s.phase, sprintId: `cloud-${m[2]}`, end: s.end ?? null } : { phase: 'none' });
@@ -229,6 +230,8 @@ async function ping(n = 1, ms = 11 * 60_000): Promise<void> {
 }
 const log = () => new OrderLog(CREDS, { file: path.join(dir, 'cloud-orders.json'), now: () => clock });
 const start = (over: Record<string, unknown> = {}, body: Record<string, unknown> = {}) => cloud.give(signedOrder(key, 'startSprint', clock, { args: startArgs(over), ...body }));
+/** The orders the supervisor was told were given up. */
+const gaveUp = () => sup.asked.map((a) => a.route).filter((x) => x.endsWith('/gave-up'));
 const stop = (over: Record<string, unknown> = {}) => cloud.give(signedOrder(key, 'stopSprint', clock, { args: stopArgs(over) }));
 /** A prompt of the sprint of an order runs on a member. */
 async function prompt(o: Listed, memberId: string, pid: number, dies = true): Promise<void> {
@@ -419,6 +422,20 @@ describe('a start', () => {
     expect(cloud.says(o)).toBe('refused:tool_missing');
     expect(cloud.requests.findIndex((r) => r.endsWith('/report'))).toBeLessThan(cloud.requests.length - 1);
   });
+  it('a start that waited is refused for good: the supervisor hears that it was given up, once; one that never asked for a start says nothing', async () => {
+    sup.startRefuse = { status: 409, findings: [{ level: 'error', code: 'member_in_use' }] };
+    const o = start();
+    await ping(2);
+    expect(gaveUp()).toEqual([]);
+    sup.startRefuse = { status: 409, findings: [{ level: 'error', code: 'tool_missing' }] };
+    await ping(4, 60_000);
+    expect([cloud.says(o), gaveUp()]).toEqual(['refused:tool_missing', [`POST /api/cloud-orders/${o.orderId}/gave-up`]]);
+    sup.startRefuse = null;
+    sup.findings = [{ level: 'error', code: 'tool_missing' }];
+    start({ runId: 'run-2' });
+    await ping(2);
+    expect(gaveUp()).toHaveLength(1);
+  });
   it('a member got busy between the check and the launch: it stays claimed, waits, and is started once', async () => {
     sup.startRefuse = { status: 409, findings: [{ level: 'error', code: 'member_in_use' }] };
     const o = start();
@@ -427,6 +444,7 @@ describe('a start', () => {
     sup.startRefuse = null;
     await ping(2);
     expect([cloud.says(o), sup.spawned.length]).toEqual(['applied', 1]);
+    expect(gaveUp()).toEqual([]);
   });
 });
 
@@ -580,6 +598,7 @@ describe('exactly once', () => {
     sup.startRefuse = null;
     await ping(2);
     expect([sup.spawned.length, log().get(o.orderId)!.state]).toEqual([0, 'refused']);
+    expect(gaveUp()).toEqual([`POST /api/cloud-orders/${o.orderId}/gave-up`]);
   });
 
   it.each<[string, (o: Listed) => void]>([
