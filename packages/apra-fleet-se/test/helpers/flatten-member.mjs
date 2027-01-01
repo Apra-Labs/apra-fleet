@@ -17,6 +17,17 @@ export const PRUNE_FLATTEN_FIXTURE = fs.readFileSync(path.join(here, '..', 'fixt
     .split(/^---\r?\n/m).slice(1).join('---\n');
 
 
+// execute_command's output cap: past it only the head of stdout is returned,
+// behind a truncation note.
+export const OUTPUT_CAP_BYTES = 10 * 1024 * 1024;
+
+function capped(res) {
+    const bytes = Buffer.from(res.output, 'utf8');
+    if (bytes.length <= OUTPUT_CAP_BYTES) return res;
+    const head = bytes.subarray(0, OUTPUT_CAP_BYTES).toString('utf8');
+    return { ...res, output: `[OUTPUT TRUNCATED -- full stdout saved to /tmp/fleet-stdout-test.txt]\n${head}` };
+}
+
 export function decodePs(cmd) {
     const m = /^powershell -EncodedCommand ([A-Za-z0-9+/=]+)$/.exec(cmd);
     return m ? Buffer.from(m[1], 'base64').toString('utf16le') : null;
@@ -28,8 +39,9 @@ export function decodePs(cmd) {
 // entries: top-level name -> { db?: { records, unrelated }, files: Map }
 // ---------------------------------------------------------------------------
 // `pullOutput` is what a pull on the original clone fails with (default: the
-// unrelated-history recording).
-export function makeMember({ local, remote, failOn = {}, entries, knownHistory, pullOutput = FIXTURE, transformFile } = {}) {
+// unrelated-history recording). `tamper(text, result)` may replace the result
+// of any command (a short, garbled or failing answer) before the output cap.
+export function makeMember({ local, remote, failOn = {}, entries, knownHistory, pullOutput = FIXTURE, transformFile, tamper } = {}) {
     const fsx = new Map();
     if (entries) {
         for (const [k, v] of Object.entries(entries)) fsx.set(k, v);
@@ -57,7 +69,7 @@ export function makeMember({ local, remote, failOn = {}, entries, knownHistory, 
     const ok = (output = '') => ({ ok: true, output, error: null });
     const bad = (error) => ({ ok: false, output: '', error });
 
-    const command = async (cmd, opts = {}) => {
+    const answer = async (cmd, opts) => {
         assert.ok(opts.member_name, `every command names its member: ${cmd}`);
         const text = decodePs(cmd) ?? cmd;
         const dialect = decodePs(cmd) ? 'ps' : 'posix';
@@ -156,6 +168,10 @@ export function makeMember({ local, remote, failOn = {}, entries, knownHistory, 
             return ok('Pull complete.');
         }
         return ok();
+    };
+    const command = async (cmd, opts = {}) => {
+        const res = await answer(cmd, opts);
+        return capped(tamper ? tamper(calls[calls.length - 1].text, res) : res);
     };
     return { command, calls, fsx, texts: () => calls.map((c) => c.text) };
 }
