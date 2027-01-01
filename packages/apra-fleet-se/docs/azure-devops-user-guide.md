@@ -49,7 +49,8 @@ provision_vcs_auth(
 )
 ```
 
-Store the PAT via `credential_store_set` first (name it `azdevops_pat`, or
+Store the PAT first, at the fleet machine, with
+`apra-fleet secret --set azdevops_pat` (or
 anything -- see `auth-azdevops.md`'s "Secret-Name Convention" section) so
 it's referenced as a `{{secret.NAME}}` placeholder here, never typed
 directly into a tool call. The fleet resolves it server-side; the plaintext

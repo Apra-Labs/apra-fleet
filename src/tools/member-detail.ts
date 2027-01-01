@@ -72,6 +72,8 @@ export async function memberDetail(input: MemberDetailInput): Promise<string> {
     vcsCredentials: listVcsCredentials(agent)
       .filter(e => e.label !== undefined)
       .map(e => ({ label: e.label!, provider: e.provider, scopeUrl: e.scopeUrl ?? null, expiresAt: e.expiresAt ?? null, memberScoped: e.memberScoped === true,
+        // Only on a sign-in whose token comes from a live secret: its name. A person set it up, whatever its expiry says.
+        ...(e.liveSecret ? { liveSecret: e.liveSecret } : {}),
         // Only on a sign-in made from a cloud secret: its name, and that the file on the member still has to go.
         ...(e.cloudSecret ? { cloudSecret: e.cloudSecret.name } : {}),
         ...(e.cloudSecret?.removal ? { removalPending: { reason: cloudSignInEndText(e.cloudSecret.removal.why), since: e.cloudSecret.removal.since } } : {}) })),

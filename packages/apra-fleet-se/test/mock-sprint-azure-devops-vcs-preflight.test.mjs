@@ -27,7 +27,7 @@ const check = (cond, msg) => assert.ok(cond, msg);
 //       out-of-band prompt path is ever entered.
 //   (b) the named secret is absent from the credential store: the preflight
 //       never calls provision_vcs_auth and the run's own logs surface the
-//       typed ERROR naming `credential_store_set` (never a prompt).
+//       typed ERROR naming `apra-fleet secret --set` (never a prompt).
 //   (c) a GitHub member is unaffected: its provision_vcs_auth args keep the
 //       GitHub-App shape (git_access/repos), never an Azure DevOps org_url/pat.
 // =============================================================================
@@ -130,7 +130,7 @@ test('mock sprint: an Azure DevOps member is provisioned unattended by the prefl
     });
 });
 
-test("mock sprint: a member whose Azure DevOps PAT secret is absent from the credential store never provisions, and the run's own logs name credential_store_set instead of prompting", async () => {
+test("mock sprint: a member whose Azure DevOps PAT secret is absent from the credential store never provisions, and the run's own logs name apra-fleet secret --set instead of prompting", async () => {
     await withScenarioMarkers('5co8.2.2 ado preflight missing secret', async () => {
         const vcsAuthCalls = [];
         // apra-fleet-3swo.7.19: see the sibling scenario above for why this
@@ -185,11 +185,11 @@ test("mock sprint: a member whose Azure DevOps PAT secret is absent from the cre
             `provision_vcs_auth must never be called when the named secret is absent, got: ${JSON.stringify(vcsAuthCalls)}`,
         );
 
-        // THE acceptance criterion: the typed ERROR names credential_store_set
+        // THE acceptance criterion: the typed ERROR names apra-fleet secret --set
         // (and the secret name) as the remedy -- never a prompt.
         check(
-            scenario.logs.some((l) => /ERROR:.*credential_store_set name=azdevops_pat/.test(l)),
-            `expected the preflight's swallowed failure log to name 'credential_store_set name=azdevops_pat', got logs: ${JSON.stringify(scenario.logs.filter((l) => /preflight/i.test(l)))}`,
+            scenario.logs.some((l) => /ERROR:.*apra-fleet secret --set azdevops_pat/.test(l)),
+            `expected the preflight's swallowed failure log to name 'apra-fleet secret --set azdevops_pat', got logs: ${JSON.stringify(scenario.logs.filter((l) => /preflight/i.test(l)))}`,
         );
 
         // The Publish PR phase no longer re-provisions an Azure DevOps member

@@ -6,7 +6,8 @@ import type { Agent } from '../../types.js';
 import type { OsCommands } from '../../os/os-commands.js';
 import type { VcsProviderService, VcsDeployResult, GitHubCredentials, GitHubAppCredentials, GitHubGhLogin } from './types.js';
 import { getGitHubApp } from '../git-config.js';
-import { loadPrivateKey, mapAccessLevel, mintGitToken } from '../github-app.js';
+import { mapAccessLevel, mintGitToken } from '../github-app.js';
+import { loadAppPrivateKey } from '../github-app-key.js';
 import { memberSharingHostUser } from '../member-host-user.js';
 import { normaliseRepositoryRemote } from '../knowledge/repository-header.js';
 import { detectVcsProviderFromRemoteUrl } from '../../utils/vcs-provider-detect.js';
@@ -106,7 +107,7 @@ async function deployAppToken(
 
   let privateKey: string;
   try {
-    privateKey = loadPrivateKey(ghApp.privateKeyPath);
+    privateKey = await loadAppPrivateKey(ghApp);
   } catch (err: any) {
     return { success: false, message: `Failed to load GitHub App private key: ${err.message}` };
   }

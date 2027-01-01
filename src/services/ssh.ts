@@ -13,6 +13,7 @@ import { completesOnProcessExit, exitDrainMs } from './exit-drain.js';
 import { logWarn } from '../utils/log-helpers.js';
 import { parseKillSurvivors, trackTreeKill } from '../utils/tree-kill-tracker.js';
 import { remoteExecDelivery, type RemoteExecDelivery } from './gitbash-command-delivery.js';
+import { resolveCommandSecret } from './live-secret-cache.js';
 
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -102,6 +103,28 @@ export function getSSHConfig(agent: Agent): ConnectConfig {
   return config;
 }
 
+/** The password of a member could not be taken from its live secret, so no connection was tried. */
+class SshPasswordUnavailableError extends Error {}
+
+/**
+ * The connect config, with the password of a member that names a live secret
+ * minted now (never stored). A failed mint rejects with the leak-free text.
+ */
+export async function resolveSSHConfig(agent: Agent): Promise<ConnectConfig> {
+  const config = getSSHConfig(agent);
+  if (agent.authType === 'password' && agent.passwordSecret) {
+    const entry = await resolveCommandSecret(agent.passwordSecret, agent.friendlyName);
+    if (!entry) throw new SshPasswordUnavailableError(`E-SECRET-NOT-FOUND: the live secret "${agent.passwordSecret}" that supplies the SSH password of "${agent.friendlyName}" does not exist`);
+    if ('denied' in entry) throw new SshPasswordUnavailableError(`E-SECRET-MEMBER-NOT-ALLOWED: ${entry.denied}`);
+    if ('expired' in entry) throw new SshPasswordUnavailableError(`E-SECRET-EXPIRED: ${entry.expired}`);
+    if ('failed' in entry) {
+      throw new SshPasswordUnavailableError(`${entry.failed}. Fix the helper of live secret '${agent.passwordSecret}' on the fleet machine, or give the member another password with update_member, then try again.`);
+    }
+    config.password = entry.plaintext;
+  }
+  return config;
+}
+
 function connectClient(config: ConnectConfig, key: string): Promise<Client> {
   return new Promise<Client>((resolve, reject) => {
     const client = new Client();
@@ -155,7 +178,7 @@ export async function getConnection(agent: Agent): Promise<Client> {
 
   const inFlight = connecting.get(key);
   if (inFlight) return inFlight;
-  const p = connectClient(getSSHConfig(agent), key);
+  const p = resolveSSHConfig(agent).then((config) => connectClient(config, key));
   connecting.set(key, p);
   const clear = () => { if (connecting.get(key) === p) connecting.delete(key); };
   p.then(clear, clear);
@@ -605,7 +628,7 @@ export async function execStream(
   onData: (chunk: string) => void,
   onEnd?: () => void,
 ): Promise<SSHStream> {
-  const config = getSSHConfig(agent);
+  const config = await resolveSSHConfig(agent);
   const client = await new Promise<Client>((resolve, reject) => {
     const c = new Client();
     c.on('ready', () => resolve(c));
@@ -627,14 +650,14 @@ export async function execStream(
   });
 }
 
-export async function testConnection(agent: Agent): Promise<{ ok: boolean; latencyMs: number; error?: string; warning?: string }> {
+export async function testConnection(agent: Agent): Promise<{ ok: boolean; latencyMs: number; error?: string; warning?: string; passwordUnavailable?: boolean }> {
   const start = Date.now();
   try {
     const { warning } = await connectWithTOFU(agent);
     const latencyMs = Date.now() - start;
     return { ok: true, latencyMs, warning };
   } catch (err: any) {
-    return { ok: false, latencyMs: Date.now() - start, error: err.message };
+    return { ok: false, latencyMs: Date.now() - start, error: err.message, ...(err instanceof SshPasswordUnavailableError ? { passwordUnavailable: true } : {}) };
   }
 }
 
@@ -655,7 +678,7 @@ export function closeAllConnections(): void {
  * other agents sharing the same host).
  */
 export async function testAuthConnection(agent: Agent, command: string, timeoutMs = 10000): Promise<SSHExecResult> {
-  const config = getSSHConfig(agent);
+  const config = await resolveSSHConfig(agent);
   const client = await new Promise<Client>((resolve, reject) => {
     const c = new Client();
     c.on('ready', () => resolve(c));

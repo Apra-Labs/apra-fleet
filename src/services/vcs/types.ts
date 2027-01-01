@@ -141,7 +141,7 @@ export interface VcsCredentialInput {
  * no auth-mode knowledge is left at the call site.
  */
 export interface VcsMissingCredentialDescriptor {
-  /** The `VcsCredentialInput` key an out-of-band collected secret fills. */
+  /** The `VcsCredentialInput` key the secret belongs in. */
   field: 'token' | 'api_token' | 'pat';
   /** True when the credential is absent from the payload for THIS input --
    *  provider-specific, e.g. GitHub only needs one in `pat` mode, and Azure

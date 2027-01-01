@@ -4,6 +4,7 @@ import os from 'node:os';
 import { execSync, execFileSync } from 'node:child_process';
 import { runInstall, _setSeaOverride, _setManifestOverride, MEMBER_INSTALL_NEXT_STEP, resolveMemberInstallPort } from '../src/cli/install.js';
 import { _setPortHolderProbeOverride, PORT_HELD_BY_OTHER_USER_CODE } from '../src/services/port-holder.js';
+import path from 'node:path';
 
 // `apra-fleet install --member`: server + user-mode auto-start only. Runs
 // against an in-memory filesystem rooted at a fake HOME (os/fs/child_process
@@ -204,7 +205,8 @@ describe('install --member', () => {
   });
 
   describe('what apra-fleet update runs on a member, through the real installer', () => {
-    const MARKER = `${HOME}/.apra-fleet/data/member-install.json`;
+    // The data dir the installer targets (APRA_FLEET_DATA_DIR in the test sandbox, else under HOME).
+    const MARKER = `${(process.env.APRA_FLEET_DATA_DIR ?? `${HOME}/.apra-fleet/data`).replace(/\\/g, '/')}/member-install.json`;
     const markerRemoved = () => vi.mocked(fs.rmSync).mock.calls.some(c => String(c[0]).replace(/\\/g, '/').endsWith('member-install.json'));
 
     beforeEach(() => { files.set(MARKER, JSON.stringify({ version: 'old', port: 7523 })); });
@@ -216,8 +218,41 @@ describe('install --member', () => {
       expect(files.has(MARKER)).toBe(true);
     });
 
-    it('the full-install arguments update used to pass clear it, so the refusal of secret --live would lift', async () => {
-      await runInstall(['--force', '--llm', 'claude', '--skill', 'none', '--workflows', 'none']);
+    // Both member update paths run these arguments: apra-fleet update on the member
+    // (src/cli/update.ts) and the orchestrator-driven update (buildInstallCommand).
+    it.each(['claude', 'codex'] as const)('keeps credentials.json with a live record byte-identical (%s)', async (llm) => {
+      // The data dir the installer targets (APRA_FLEET_DATA_DIR in the test sandbox).
+      const { getInstallDataDir } = await import('../src/cli/install-guard.js');
+      const CREDS = `${getInstallDataDir().replace(/\\/g, '/')}/credentials.json`;
+      expect(path.posix.dirname(CREDS)).toBe(path.posix.dirname(MARKER));
+      const body = JSON.stringify({
+        version: '2.0',
+        credentials: {
+          R: { kind: undefined, encrypted: 'ciphertext-R' },
+          tok: { kind: 'live', program: '/home/u/helpers/tok.sh', args: [], env: [{ env: 'X', secret: 'R' }] },
+        },
+      }, null, 2);
+      files.set(CREDS, body);
+      const { memberInstallArgs } = await import('../src/services/member-fleet-install.js');
+      await runInstall(memberInstallArgs(llm).slice(1));
+      const norm = (p: unknown) => String(p).replace(/\\/g, '/');
+      // The file itself, or a folder that holds it.
+      const hits = (p: unknown) => CREDS === norm(p) || CREDS.startsWith(`${norm(p).replace(/\/$/, '')}/`);
+      expect(files.get(CREDS)).toBe(body);
+      expect(files.has(MARKER)).toBe(true);
+      expect(vi.mocked(fs.writeFileSync).mock.calls.filter((c) => hits(c[0]))).toEqual([]);
+      expect(vi.mocked(fs.rmSync).mock.calls.filter((c) => hits(c[0]))).toEqual([]);
+      expect(vi.mocked(fs.unlinkSync).mock.calls.filter((c) => hits(c[0]))).toEqual([]);
+      expect(vi.mocked(fs.renameSync).mock.calls.filter((c) => hits(c[0]) || hits(c[1]))).toEqual([]);
+    });
+
+    it('the full-install arguments update used to pass are refused on a member host; converting on purpose clears the marker', async () => {
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('exit'); }) as never);
+      await expect(runInstall(['--force', '--llm', 'claude', '--skill', 'none', '--workflows', 'none'])).rejects.toThrow('exit');
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(markerRemoved()).toBe(false);
+      exit.mockRestore();
+      await runInstall(['--force', '--convert-member-host', '--llm', 'claude', '--skill', 'none', '--workflows', 'none']);
       expect(markerRemoved()).toBe(true);
     });
   });

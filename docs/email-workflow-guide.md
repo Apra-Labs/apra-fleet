@@ -22,16 +22,12 @@ apra-fleet secret --set smtp_password
 apra-fleet secret --set sendgrid_api_key
 ```
 
-An OOB terminal opens, you type the secret, it gets encrypted and stored.
+You type the secret at a hidden prompt, it gets encrypted and stored.
 The secret never appears in any file, log, or chat.
 
-An LLM agent can also store credentials via the MCP tool:
-
-```
-credential_store_set({ name: "smtp_password", prompt: "Enter SMTP password", persist: true })
-```
-
-The OOB prompt still opens for the human -- the agent never sees the secret.
+An LLM agent cannot store a value: `credential_store_set` takes no value and
+returns the instruction to run `apra-fleet secret --set NAME` at the fleet
+machine. The agent never sees the secret.
 
 ## Sending email from a workflow
 
@@ -106,9 +102,8 @@ await fleetApi.sendEmail({
 
 ## Handling missing credentials
 
-A workflow can check if the required credential exists and prompt the user
-to store it if not. This makes the workflow self-contained -- the user does
-not need to run a separate CLI command first.
+A workflow can check if the required credential exists and stop with the
+store-it instruction if not.
 
 ```javascript
 const credentialName = config.provider === 'smtp' ? 'smtp_password' : 'sendgrid_api_key';
@@ -122,17 +117,13 @@ const hasCredential = entries.some(c => !c.unavailable);
 if (entries.length > 0 && !hasCredential) throw new Error(`${credentialName}: ${entries[0].unavailable}`);
 
 if (!hasCredential) {
-  console.log(`Credential "${credentialName}" not found. Prompting...`);
-  await fleetApi.credentialStoreSet({
-    name: credentialName,
-    prompt: `Enter your ${config.provider === 'smtp' ? 'SMTP password' : 'SendGrid API key'}`,
-    persist: true,
-  });
+  // credential_store_set stores nothing: it returns the instruction for the human.
+  throw new Error(`Store ${credentialName} first: apra-fleet secret --set ${credentialName}`);
 }
 ```
 
-The `credential_store_set` call opens the OOB terminal. The user types the
-secret once. All subsequent `send_email` calls resolve it automatically.
+The workflow stops with the instruction; the user stores the secret once with
+the CLI. All subsequent `send_email` calls resolve it automatically.
 
 ## CI / Pipeline: setting credentials programmatically
 
@@ -147,7 +138,7 @@ aws secretsmanager get-secret-value --secret-id smtp-password \
   | apra-fleet secret --set smtp_password -y
 ```
 
-The `-y` flag reads the value from stdin instead of opening the OOB terminal.
+The `-y` flag reads the value from stdin instead of a hidden prompt.
 Swap the left-hand side for however your vault exposes secrets (Azure Key
 Vault, HashiCorp Vault, a CI-masked environment variable, etc.).
 

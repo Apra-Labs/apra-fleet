@@ -74,15 +74,15 @@ If the task you are about to dispatch requires an API key, token, or password (e
 **Why:** `execute_prompt` prompts are visible in the LLM conversation. Passing raw secrets there exposes them in logs and chat history. The credential store keeps the plaintext out of the LLM entirely.
 
 **Steps:**
-1. Call `credential_store_set` with a descriptive name (e.g., `github_pat`, `npm_token`, `openai_key`)  -  Fleet opens an OOB terminal prompt for the value
+1. Ask the user to run `apra-fleet secret --set NAME` at the fleet machine, with a descriptive name (e.g., `github_pat`, `npm_token`, `openai_key`), and to say when it is stored
 2. Reference the credential by NAME only in the task prompt (e.g. `"authenticate using credential github_pat"`)  -  never paste the raw `sec://NAME` handle into a prompt or command; `execute_command` rejects any command containing one. The secret value is only injected server-side when `{{secret.NAME}}` appears in an `execute_command` call  -  never in AI prompt text.
 3. The member uses `{{secret.NAME}}` in `execute_command`  -  Fleet resolves the value server-side and redacts it from output before the LLM sees it
 
 **Example  -  dispatching a member that needs to push code to GitHub:**
 
 ```
-# PM stores the token before dispatch
-credential_store_set  name=github_pat
+# The user stores the token before dispatch, at the fleet machine
+apra-fleet secret --set github_pat
 
 # PM includes in the task prompt  -  reference by name only:
 "When pushing code to GitHub, authenticate using credential github_pat."

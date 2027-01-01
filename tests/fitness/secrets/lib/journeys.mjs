@@ -126,35 +126,38 @@ export async function j2Expiry(ctx) {
   ctx.rec(J, 'J2.4', 'secret --list keeps the expired record and marks it [expired]', 'FIT_TTL row with [expired]',
     /FIT_TTL[^\n]*\[expired\]/.test(list.out), { out: clip(list.out, 600) });
 
-  // Session tier (persist:false): credential_store_set waits for an OOB delivery.
-  if (!ctx.desktop) {
-    const res = await ctx.tool('credential_store_set', { name: 'FIT_S', prompt: 'fitness session secret', persist: false });
-    ctx.rec(J, 'J2.5', 'headless: credential_store_set persist:false says how to store the value instead', 'not stored; text names apra-fleet secret --set',
-      /apra-fleet secret --set/.test(res.text) && !/\[OK\]/.test(res.text), { isError: res.isError, text: clip(res.text, 500) });
-    ctx.rec(J, 'J2.6', 'session secret delivered by the CLI, usable, expires on its TTL', 'needs an interactive desktop (--simulate-desktop)', STATUS.SKIP, { reason: 'headless sandbox: credential_store_set cannot wait for a delivery' });
-  } else {
-    const sv = uniqueValue('session-Value', ctx.tag);
-    ctx.values.push(sv);
-    const r = await ctx.storeViaTool({ name: 'FIT_S', prompt: 'fitness session secret', persist: false, ttl_seconds: 10 }, sv, ['--persist:false']);
-    ctx.rec(J, 'J2.5', 'credential_store_set persist:false + `secret --set FIT_S --persist:false -y` delivery stores a session secret', '[OK] FIT_S stored [session]',
-      /\[OK\] FIT_S stored \[session\]/.test(r.tool.text), { tool: clip(r.tool.text, 300), cli: clip(r.cli.out, 300) });
-    await hashCheck(ctx, J, 'J2.6', 'the session secret resolves in execute_command', 'fit-a', kind, 'FIT_S', sv);
-    const list = await ctx.cli(['secret', '--list']);
-    ctx.rec(J, 'J2.7', 'nothing about the session secret is written to disk (secret --list reads credentials.json)', 'no FIT_S row',
-      !/FIT_S\b/.test(list.out), { out: clip(list.out, 600) });
-    await sleep(11000);
+  // Session tier: the tool waits for nothing and names the command; the CLI hands
+  // the value to the running server, which keeps it in memory only.
+  const t0 = Date.now();
+  const told = await ctx.tool('credential_store_set', { name: 'FIT_S', prompt: 'fitness session secret', persist: false }, 60000);
+  ctx.rec(J, 'J2.5', 'credential_store_set persist:false waits for nothing: it says how to store the value', 'isError at once; names apra-fleet secret --set FIT_S and --persist:false',
+    told.isError && /apra-fleet secret --set FIT_S/.test(told.text) && /--persist:false/.test(told.text) && Date.now() - t0 < 20000, { ms: Date.now() - t0, text: clip(told.text, 500) });
+  const sv = uniqueValue('session-Value', ctx.tag);
+  ctx.values.push(sv);
+  const s1 = await ctx.cli(['secret', '--set', 'FIT_S', '--persist:false', '-y'], { input: sv });
+  ctx.rec(J, 'J2.5b', 'secret --set FIT_S --persist:false -y stores a session secret on the running server', 'exit 0; [OK] FIT_S stored [session]',
+    s1.code === 0 && /\[OK\] FIT_S stored \[session\]/.test(s1.out), { exit: s1.code, out: clip(s1.out, 300) });
+  await hashCheck(ctx, J, 'J2.6', 'the session secret resolves in execute_command', 'fit-a', kind, 'FIT_S', sv);
+  const onDisk = await ctx.cli(['secret', '--list']);
+  ctx.rec(J, 'J2.7', 'nothing about the session secret is written to disk (secret --list reads credentials.json)', 'no FIT_S row',
+    !/FIT_S\b/.test(onDisk.out), { out: clip(onDisk.out, 600) });
+  const ttl = await ctx.tool('credential_store_update', { name: 'FIT_S', ttl_seconds: 5 });
+  await sleep(7000);
+  {
     const { res, out } = await exec(ctx, 'fit-a', `echo {{secret.FIT_S}}`);
     noteError(ctx, 'expired (session)', 'FIT_S', res);
     ctx.rec(J, 'J2.8', 'after its TTL the session secret is refused, naming it', 'not run; FIT_S ... expired',
-      refused(res, out, /FIT_S[\s\S]*expired/i), { isError: res.isError, text: clip(res.text) });
-    const sv2 = uniqueValue('session2-Value', ctx.tag);
-    ctx.values.push(sv2);
-    const r2 = await ctx.storeViaTool({ name: 'FIT_S2', prompt: 'fitness session secret 2', persist: false }, sv2, ['--persist:false']);
-    await hashCheck(ctx, J, 'J2.9', 'a second session secret (no TTL) resolves', 'fit-a', kind, 'FIT_S2', sv2);
-    await ctx.restart();
+      refused(res, out, /FIT_S[\s\S]*expired/i), { ttl: clip(ttl.text, 200), isError: res.isError, text: clip(res.text) });
+  }
+  const sv2 = uniqueValue('session2-Value', ctx.tag);
+  ctx.values.push(sv2);
+  const s2 = await ctx.cli(['secret', '--set', 'FIT_S2', '--persist:false', '-y'], { input: sv2 });
+  await hashCheck(ctx, J, 'J2.9', 'a second session secret (no TTL) resolves', 'fit-a', kind, 'FIT_S2', sv2);
+  await ctx.restart();
+  {
     const after = await exec(ctx, 'fit-a', `echo {{secret.FIT_S2}}`);
-    ctx.rec(J, 'J2.10', 'a session secret is gone after a server restart', 'not run; FIT_S2 not found',
-      refused(after.res, after.out, /FIT_S2[\s\S]*not found/i), { first: clip(r2.tool.text, 120), text: clip(after.res.text) });
+    ctx.rec(J, 'J2.10', 'a session secret is gone after a server restart', 'not run; FIT_S2 is not stored',
+      refused(after.res, after.out, /FIT_S2 is not stored/), { first: clip(s2.out, 120), text: clip(after.res.text) });
   }
 
   // Live secret: a helper mints a token bound to a persistent seed.
@@ -343,7 +346,7 @@ export async function j7UpdateDelete(ctx) {
   {
     const { res, out } = await exec(ctx, 'fit-a', 'echo {{secret.FIT_UPD}}');
     noteError(ctx, 'missing', 'FIT_UPD', res);
-    ctx.rec(J, 'J7.5', 'a deleted secret is refused by name', 'not run; FIT_UPD not found', refused(res, out, /FIT_UPD[\s\S]*not found/i), { isError: res.isError, text: clip(res.text, 300) });
+    ctx.rec(J, 'J7.5', 'a deleted secret is refused by name', 'not run; FIT_UPD is not stored', refused(res, out, /FIT_UPD is not stored/), { isError: res.isError, text: clip(res.text, 300) });
   }
   const cdel = await ctx.cli(['secret', '--delete', 'FIT_V0']);
   const after = await ctx.cli(['secret', '--list']);
@@ -400,31 +403,16 @@ export async function j11RegisterMember(ctx) {
   const J = 'J11';
   const folder = path.join(ctx.root, 'work', 'fit-remote');
   const base = { member_type: 'remote', friendly_name: 'fit-remote', host: '127.0.0.1', port: 1, username: 'nobody', work_folder: process.platform === 'win32' ? 'C:\\fit-remote' : '/tmp/fit-remote', llm_provider: 'none', auth_type: 'password' };
-  // An unknown name in the password field is collected out of band and stored
-  // persistent with policy deny (release notes).
-  if (!ctx.desktop) {
-    const missing = await ctx.tool('register_member', { ...base, password: '{{secret.FIT_NOPE}}' });
-    ctx.rec(J, 'J11.1', 'headless: register_member with an unknown {{secret.NAME}} password says how to store it', 'not registered; names FIT_NOPE and apra-fleet secret --set',
-      /FIT_NOPE/.test(missing.text) && /apra-fleet secret --set/.test(missing.text), { isError: missing.isError, text: clip(missing.text, 400) });
-  } else {
-    const nv = uniqueValue('nope-Value', ctx.tag);
-    ctx.values.push(nv);
-    const pending = ctx.tool('register_member', { ...base, password: '{{secret.FIT_NOPE}}' }, 180000);
-    let cli = null;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      await sleep(3000);
-      cli = await ctx.cli(['secret', '--set', 'FIT_NOPE', '-y'], { input: nv });
-      if (!/No waiting request|Nothing is waiting/i.test(cli.out)) break;
-    }
-    const r = await Promise.race([pending, sleep(150000).then(() => ({ isError: true, text: 'register_member did not return within 150s' }))]);
-    const l = await ctx.cli(['secret', '--list']);
-    ctx.rec(J, 'J11.1', 'register_member collects an unknown {{secret.NAME}} password and stores it persistent + deny', 'delivered; FIT_NOPE persistent deny; registration then fails on the unreachable host',
-      /FIT_NOPE\s+persistent\s+deny/.test(l.out) && /NOT registered|fail|refused|ECONNREFUSED/i.test(r.text), { cli: clip(cli?.out, 200), tool: clip(r.text, 300), row: clip((l.out.match(/FIT_NOPE[^\n]*/) ?? [''])[0]) });
-  }
-  const live = await ctx.tool('register_member', { ...base, password: '{{secret.FIT_LIVE}}' });
-  noteError(ctx, 'register_member live', 'FIT_LIVE', live);
-  ctx.rec(J, 'J11.2', 'register_member refuses a live secret as a password', 'not registered; names FIT_LIVE, live secret',
-    /FIT_LIVE/.test(live.text) && /live/i.test(live.text), { isError: live.isError, text: clip(live.text, 300) });
+  const missing = await ctx.tool('register_member', { ...base, password: '{{secret.FIT_NOPE}}' });
+  ctx.rec(J, 'J11.1', 'register_member with an unknown {{secret.NAME}} password says how to store it', 'not registered; names FIT_NOPE and apra-fleet secret --set',
+    /FIT_NOPE/.test(missing.text) && /apra-fleet secret --set/.test(missing.text), { isError: missing.isError, text: clip(missing.text, 400) });
+  const live = await ctx.tool('register_member', { ...base, password: 'x{{secret.FIT_LIVE}}' });
+  noteError(ctx, 'register_member live', 'FIT_LIVE', live, /must be the whole value/);
+  ctx.rec(J, 'J11.2', 'register_member refuses a live secret that is only a part of the password', 'not registered; names FIT_LIVE and the rule',
+    live.isError && /FIT_LIVE/.test(live.text) && /must be the whole value/.test(live.text), { isError: live.isError, text: clip(live.text, 300) });
+  const whole = await ctx.tool('register_member', { ...base, password: '{{secret.FIT_LIVE}}' });
+  ctx.rec(J, 'J11.2b', 'register_member takes a live secret as the whole password (and then fails to connect: nothing listens)', 'connection refused, no refusal of the secret',
+    /Connection refused|ECONNREFUSED/i.test(whole.text) && !/FIT_LIVE|E-LIVE-SECRET/.test(whole.text), { text: clip(whole.text, 300) });
   const ml = await ctx.tool('list_members', {});
   ctx.rec(J, 'J11.3', 'no member was registered by the refused calls', 'fit-remote absent from list_members', !/fit-remote/.test(ml.text), { folder, text: clip(ml.text, 200) });
 }

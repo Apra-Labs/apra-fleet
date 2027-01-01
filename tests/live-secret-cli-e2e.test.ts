@@ -7,11 +7,12 @@
  * token and echoes the bound value to its own stderr and stdout where the mode
  * says so, so one sweep proves neither reached the CLI's output or the log.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { clearMemberInstallMarker, writeMemberInstallMarker } from '../src/cli/install-guard.js';
 import { credentialStoreSet } from '../src/tools/credential-store-set.js';
 import { credentialStoreUpdate } from '../src/tools/credential-store-update.js';
@@ -110,7 +111,7 @@ describe('secret --live (real CLI)', { timeout: REAL_CLI_TEST_TIMEOUT_MS }, () =
     fs.rmSync(sandbox, { recursive: true, force: true });
   });
 
-  describe('on a remote member install (a limit)', () => {
+  describe('on a remote member install', () => {
     /** A script that leaves a file when it runs. */
     function ranScript(): { file: string; ran: () => boolean } {
       const flag = path.join(sandbox, 'script-ran');
@@ -120,27 +121,120 @@ describe('secret --live (real CLI)', { timeout: REAL_CLI_TEST_TIMEOUT_MS }, () =
       };
     }
 
-    it('refuses, pointing to the orchestrator, runs no script and saves nothing', () => {
+    it('registers, runs the script once, prints OK and the member NOTE, and saves the record', () => {
       writeMemberInstallMarker('test', 7523);
       const s = ranScript();
       const r = register('onmember', s.file);
-      expect(r.status).toBe(1);
-      expect(r.stdout).toBe('');
-      expect(r.stderr).toMatch(/^FAILED: member-install: .*orchestrator/);
-      expect(r.stderr).toContain('rerun apra-fleet install');
-      expect(s.ran()).toBe(false);
-      expect(fs.existsSync(credentialsPath())).toBe(false);
+      expect(r.status).toBe(0);
+      expect(r.stderr).not.toContain('member-install');
+      const lines = r.stdout.split('\n');
+      expect(lines[0]).toMatch(/^OK: expires \d{4}-\d{2}-\d{2}T[\d:.]+Z$/);
+      expect(lines[1]).toMatch(/^NOTE: member install: this live secret is minted and renewed by this machine's fleet server/);
+      expect(lines[1]).toContain("resolved from the orchestrator's own store.");
+      expect(s.ran()).toBe(true);
+      expect(readRecords().onmember.kind).toBe('live');
       expectNoCanary(r.stdout, r.stderr);
     });
 
-    it('refuses the inline form, and args that would be a usage error, the same way', () => {
+    it('registers the inline form too; a usage error stays a usage error', () => {
       writeMemberInstallMarker('test', 7523);
-      for (const args of [['--live', 'onmember', '--inline', 'echo hi'], ['--live']]) {
-        const r = cli(args);
-        expect(r.status).toBe(1);
-        expect(r.stderr).toMatch(/^FAILED: member-install: /);
+      const usage = cli(['--live']);
+      expect(usage.status).toBe(1);
+      expect(usage.stderr).toContain('Usage:');
+      expect(usage.stderr).not.toContain('member-install');
+      const failing = cli(['--live', 'onmemberfail', '--inline', 'node -e "process.exit(1)"']);
+      expect(failing.stderr).not.toMatch(/member-install: /);
+
+      // An inline helper that passes registers, with the NOTE line, as the path form does.
+      const s = ranScript();
+      // Windows refuses double quotes in an --inline argument, so there it goes on stdin.
+      const r = process.platform === 'win32'
+        ? cli(['--live', 'onmemberinline', '--inline', '-'], `& '${process.execPath}' '${s.file}'`)
+        : cli(['--live', 'onmemberinline', '--inline', `'${process.execPath}' '${s.file}'`]);
+      expect(r.stderr).toBe('');
+      expect(r.status).toBe(0);
+      const lines = r.stdout.split('\n');
+      expect(lines[0]).toMatch(/^OK: expires \d{4}-\d{2}-\d{2}T[\d:.]+Z$/);
+      expect(lines[1]).toMatch(/^NOTE: member install: this live secret is minted and renewed by this machine's fleet server/);
+      expect(s.ran()).toBe(true);
+      const rec = readRecords().onmemberinline;
+      expect(rec.kind).toBe('live');
+      expect(rec.inline).toContain(s.file);
+      expectNoCanary(r.stdout, r.stderr);
+    });
+
+    it('a pushed static secret can be bound by a member helper, and a later push updates it without breaking the binding', () => {
+      writeMemberInstallMarker('test', 7523);
+      // The arguments provision_kb_auth runs on the member (buildPushSecretCommand).
+      const push = (value: string) => cli(['--set', 'pushedR', '--persist', '--expires-at', 'none', '--allow', '--members', '*', '--provisioned', '-y'], `${value}\n`);
+      expect(push('first-pushed-value').status).toBe(0);
+      const counter = path.join(sandbox, 'bound-runs');
+      // The token carries the bound value's length, so a new value shows in the next token.
+      const file = script('bound.js', `fs.appendFileSync(${JSON.stringify(counter)},"x");process.stdout.write(JSON.stringify({token:"tok-len-"+process.env.X.length,expires_at:future}));`);
+      const reg = cli(['--live', 'membertok', '--env', 'X={{secret.pushedR}}', '--', 'node', file]);
+      expect(reg.status).toBe(0);
+      expect(readRecords().membertok.bindings).toEqual([{ env: 'X', secret: 'pushedR' }]);
+
+      const again = push('second-pushed-value-longer');
+      expect(again.status).toBe(0);
+      expect(again.stderr).not.toContain('member-secret-exists');
+      expect(again.stderr).not.toContain('in use by');
+      const records = readRecords();
+      expect(records.membertok.kind).toBe('live');
+      expect(records.membertok.bindings).toEqual([{ env: 'X', secret: 'pushedR' }]);
+
+      // The member's fleet server, started after the pushes: a node process on the built
+      // modules with this data dir (this test process keeps another data dir's key).
+      const dist = (f: string) => JSON.stringify(pathToFileURL(path.resolve(__dirname, '..', 'dist', 'services', f)).href);
+      const server = spawnSync(process.execPath, ['--input-type=module', '-e',
+        `const { lookupLiveSecret } = await import(${dist('credential-store.js')});` +
+        `const { getLiveToken } = await import(${dist('live-secret-cache.js')});` +
+        `process.stdout.write(await getLiveToken('membertok', lookupLiveSecret('membertok')));`,
+      ], { env: { ...process.env, APRA_FLEET_DATA_DIR: dataDir }, encoding: 'utf-8', timeout: 60_000 });
+      expect(server.stderr).not.toMatch(/Error/);
+      expect(server.stdout).toBe(`tok-len-${'second-pushed-value-longer'.length}`);
+      expect(fs.readFileSync(counter, 'utf8')).toBe('xx');
+    });
+
+    it('renews: after expiry the next use in the member server mints a new token', async () => {
+      writeMemberInstallMarker('test', 7523);
+      const counter = path.join(sandbox, 'counter');
+      const expiryFile = path.join(sandbox, 'expiry');
+      fs.writeFileSync(counter, '0');
+      const setExpiry = (ms: number) => fs.writeFileSync(expiryFile, new Date(ms).toISOString());
+      setExpiry(Date.now() + 3600_000);
+      const file = script('renew.js', `const n=Number(fs.readFileSync(${JSON.stringify(counter)},"utf8"))+1;fs.writeFileSync(${JSON.stringify(counter)},String(n));process.stdout.write(JSON.stringify({token:"tok-renew-"+n,expires_at:fs.readFileSync(${JSON.stringify(expiryFile)},"utf8")}));`);
+      const r = register('renewme', file);
+      expect(r.status).toBe(0);
+      expect(fs.readFileSync(counter, 'utf8')).toBe('1');
+
+      const { getLiveToken, resetLiveTokenCache } = await import('../src/services/live-secret-cache.js');
+      resetLiveTokenCache();
+      // A server that started after registration reads the record from the store.
+      const record = readRecords().renewme;
+      const realNow = Date.now();
+      const nowSpy = vi.spyOn(Date, 'now');
+      try {
+        nowSpy.mockReturnValue(realNow);
+        expect(await getLiveToken('renewme', record)).toBe('tok-renew-2');
+        expect(await getLiveToken('renewme', record)).toBe('tok-renew-2'); // cached
+        expect(fs.readFileSync(counter, 'utf8')).toBe('2');
+        const later = realNow + 2 * 3600_000;
+        setExpiry(later + 3600_000);
+        nowSpy.mockReturnValue(later);
+        expect(await getLiveToken('renewme', record)).toBe('tok-renew-3');
+        expect(fs.readFileSync(counter, 'utf8')).toBe('3');
+      } finally {
+        nowSpy.mockRestore();
+        resetLiveTokenCache();
       }
-      expect(fs.existsSync(credentialsPath())).toBe(false);
+    });
+
+    it('prints no NOTE without the marker (orchestrator output unchanged)', () => {
+      const r = register('noteless');
+      expect(r.status).toBe(0);
+      expect(r.stdout).toMatch(OK_LINE);
+      expect(r.stdout).not.toContain('NOTE');
     });
 
     it('still takes a static secret: the orchestrator pushes tokens to a member that way', () => {
@@ -577,12 +671,12 @@ describe('secret --live (real CLI)', { timeout: REAL_CLI_TEST_TIMEOUT_MS }, () =
     expect(text).not.toContain(okScript);
   });
 
-  it('register_member with a live secret token refuses and leaves credentials.json byte-identical', async () => {
+  it('register_member with text around a live secret placeholder refuses and leaves credentials.json byte-identical', async () => {
     register('rmlive');
     const before = fs.readFileSync(credentialsPath());
     const out = await registerMember({
       friendly_name: 'rm-target', member_type: 'remote', host: '10.0.0.9', port: 22,
-      username: 'u', auth_type: 'password', password: '{{secret.rmlive}}',
+      username: 'u', auth_type: 'password', password: 'x{{secret.rmlive}}',
       work_folder: '/home/u/work', llm_provider: 'claude', fleet_install: 'skip',
       cloud_region: 'us-east-1', cloud_idle_timeout_min: 30,
     } as any);
@@ -590,6 +684,7 @@ describe('secret --live (real CLI)', { timeout: REAL_CLI_TEST_TIMEOUT_MS }, () =
     expect(out).toMatchObject({ isError: true });
     const text = typeof out === 'string' ? out : out.text;
     expect(text).toContain('live secret');
+    expect(text).toContain('whole value');
     expect(text).toContain('NOT registered');
     expect(fs.readFileSync(credentialsPath()).equals(before)).toBe(true);
   });
@@ -601,13 +696,14 @@ describe('secret --live (real CLI)', { timeout: REAL_CLI_TEST_TIMEOUT_MS }, () =
     expect(typeof out === 'string' ? out : out.text).toContain('live secret');
   });
 
-  it('update_member with a live secret as the password is an MCP error', async () => {
+  it('update_member with text around a live secret placeholder is an MCP error', async () => {
     register('umlive');
     const member = makeTestAgent({ friendlyName: 'um-target' });
     addAgent(member);
-    const out = await updateMember({ member_id: member.id, password: '{{secret.umlive}}' } as any);
+    const out = await updateMember({ member_id: member.id, password: 'x{{secret.umlive}}' } as any);
     expect(out).toMatchObject({ isError: true });
     expect(typeof out === 'string' ? out : out.text).toContain('live secret');
+    expect(typeof out === 'string' ? out : out.text).toContain('whole value');
     expect(typeof out === 'string' ? out : out.text).toContain('NOT updated');
   });
 

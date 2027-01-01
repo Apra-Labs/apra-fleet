@@ -66,8 +66,8 @@ test('mock sprint: a bare Azure DevOps TF401019 G-push failure self-heal surface
             `expected the remedy hint's widen-scope step, got logs: ${JSON.stringify(scenario.logs.filter((l) => /self-heal/.test(l)))}`,
         );
         check(
-            scenario.logs.some((l) => /credential_store_set/.test(l) && /re-run provision_vcs_auth/.test(l)),
-            `expected the remedy hint to name credential_store_set followed by re-running provision_vcs_auth, got logs: ${JSON.stringify(scenario.logs.filter((l) => /self-heal/.test(l)))}`,
+            scenario.logs.some((l) => /apra-fleet secret --set NAME/.test(l) && /re-run provision_vcs_auth/.test(l)),
+            `expected the remedy hint to name apra-fleet secret --set followed by re-running provision_vcs_auth, got logs: ${JSON.stringify(scenario.logs.filter((l) => /self-heal/.test(l)))}`,
         );
     });
 });

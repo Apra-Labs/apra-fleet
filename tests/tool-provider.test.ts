@@ -33,10 +33,6 @@ vi.mock('../src/services/strategy.js', () => ({
   }),
 }));
 
-const mockCollectOobApiKey = vi.fn<() => Promise<{ password: string } | { fallback: string }>>();
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobApiKey: (...args: unknown[]) => mockCollectOobApiKey(...(args as [])),
-}));
 
 // execute_prompt now auto-provisions agent files on first dispatch (see
 // execute-prompt-provisioning.test.ts) -- mock it away here so it doesn't
@@ -240,18 +236,17 @@ describe('provisionAuth — API key per provider', () => {
     expect(cmds.some(c => c.includes('export ANTHROPIC_API_KEY=') && !c.startsWith('sed '))).toBe(false);
     expect(cmds).toContain('unset ANTHROPIC_API_KEY');
   });
-  it('uses OOB API key entry for non-Claude providers without api_key', async () => {
+  it('returns the store-it instruction for non-Claude providers without api_key, and opens nothing', async () => {
     const copilotProvider = providers.getProvider('copilot');
     const spy = vi.spyOn(copilotProvider, 'oauthCredentialFiles').mockReturnValue(null);
 
     const member = makeTestAgent({ friendlyName: 'copilot-oauth', llmProvider: 'copilot' });
     addAgent(member);
     mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
-    mockCollectOobApiKey.mockResolvedValue({ fallback: '🔐 Could not open terminal. Run manually.' });
 
     const { text: result } = await provisionAuth({ member_id: member.id });
-    expect(mockCollectOobApiKey).toHaveBeenCalledWith('copilot-oauth', 'provision_llm_auth', expect.objectContaining({ prompt: expect.stringContaining('copilot') }));
-    expect(result).toContain('Could not open terminal');
+    expect(result).toContain('apra-fleet secret --set copilot-oauth_copilot_api_key');
+    expect(result).toContain('{{secret.copilot-oauth_copilot_api_key}}');
 
     spy.mockRestore();
   });

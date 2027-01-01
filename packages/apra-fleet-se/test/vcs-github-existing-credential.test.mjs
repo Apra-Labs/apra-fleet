@@ -253,6 +253,15 @@ describe('no GitHub App on the server, the member has a GitHub credential', () =
         assert.doesNotMatch(s.text(), /label 'old'/);
     });
 
+    test('an expired credential from a live secret counts: the server renews it at the next dispatch', async () => {
+        const s = fakeServer({ credentials: [{ ...PAT, liveSecret: 'MY_PAT', expiresAt: '2020-01-01T00:00:00.000Z' }] });
+        const preflight = createVcsAuthPreflightCallback({ callTool: s.callTool, command: s.command, log: s.log });
+        await preflight('dev1');
+        await preflight('dev1');
+        assert.equal(s.provision.length, 1, 'its past expiry does not make the member stale');
+        assert.match(s.text(), /going on with the credential recorded on member 'dev1' \(label 'github'/);
+    });
+
     test('a Windows member: the headers are asked for in the PowerShell form and tell the cause', async () => {
         const s = fakeServer({ os: 'windows', create: [403, { message: 'x' }, { 'X-RateLimit-Remaining': '0' }] });
         const r = await raise(s, 'win1'); // the OS is cached per member name

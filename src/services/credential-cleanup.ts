@@ -1,5 +1,5 @@
 import { getAgent, getAllAgents } from './registry.js';
-import { listVcsCredentials, expireVcsCredential } from './vcs-credential-record.js';
+import { changeVcsRecord, listVcsCredentials, expireVcsCredential } from './vcs-credential-record.js';
 import { removeCloudSignInFile, revokeVcsCredential, describeLegacyGlobalKey } from './vcs-credential-revoke.js';
 import { asVcsUpkeep } from './vcs-sign-in-guard.js';
 import { logWarn } from '../utils/log-helpers.js';
@@ -99,6 +99,21 @@ export function scheduleCredentialCleanup(agentId: string, label: string | undef
     });
   };
 
+  /**
+   * The token of a live secret ran out: its file goes, the record stays, because
+   * the next dispatch makes a new one from it (live-vcs-renewal.ts). Nothing is
+   * tried again: a file that could not be removed holds a dead token.
+   */
+  const removeLiveFile = (agent: Agent, liveLabel: string): Promise<void | 'busy'> => asVcsUpkeep(agentId, liveLabel, async () => {
+    const entry = listVcsCredentials(getAgent(agentId) ?? { ...agent, vcsCredentials: {} }).find(e => e.label === liveLabel);
+    if (!entry?.liveSecret || entry.expiresAt !== expiresAt) return;
+    changeVcsRecord(agentId, liveLabel, (r) => (r.liveSecret ? { ...r, liveSecret: { ...r.liveSecret, digest: undefined } } : undefined));
+    const strategy = getStrategy(agent);
+    if (!(await strategy.testConnection()).ok) return;
+    const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
+    await revokeVcsCredential(agent, entry, cmds, async (cmd) => (await strategy.execCommand(cmd, 15000)).stdout);
+  });
+
   const cleanUp = async (): Promise<void> => {
     cleanupTimers.delete(key);
     try {
@@ -129,6 +144,11 @@ export function scheduleCredentialCleanup(agentId: string, label: string | undef
           logWarn('credential_cleanup', `the git sign-in "${label}" has expired, but it could not be removed from the member (it cannot be reached, or another program holds the file); it is tried again until it is gone`, agent);
         }
         arm(Math.min(CLEANUP_RETRY_MAX_MS, CLEANUP_RETRY_MS * 2 ** Math.min(tries++, 10)));
+        return;
+      }
+
+      if (rec?.liveSecret) {
+        if (await removeLiveFile(agent, label!) === 'busy' && !cleanupTimers.has(key)) arm(CLEANUP_RETRY_MS);
         return;
       }
 

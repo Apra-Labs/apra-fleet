@@ -27,7 +27,7 @@
 export const REAL_ADO_E2E_ENABLE_FLAG = 'APRA_FLEET_ALLOW_REAL_ADO_E2E';
 
 /** Names the fleet credential-store secret already holding the ADO PAT
- *  (entered out-of-band via `credential_store_set` -- see the runbook).
+ *  (stored with `apra-fleet secret --set NAME` -- see the runbook).
  *  This module never reads the secret's value, only its name. */
 export const REAL_ADO_E2E_SECRET_ENV = 'APRA_FLEET_ADO_E2E_SECRET_NAME';
 
@@ -68,7 +68,7 @@ export function resolveRealAdoE2eConfig() {
         return {
             skip: `Real Azure DevOps E2E lane is opt-in and OFF by default -- set ${missing.join(' and ')} to enable it ` +
                 `(see azure-devops-real-e2e-runbook.md next to this file). The named secret must already exist in the ` +
-                `fleet credential store via credential_store_set -- this harness never mints, reads, or logs its value.`,
+                `fleet credential store (apra-fleet secret --set NAME) -- this harness never mints, reads, or logs its value.`,
         };
     }
 

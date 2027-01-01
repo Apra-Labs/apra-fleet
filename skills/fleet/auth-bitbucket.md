@@ -8,7 +8,7 @@ are retired (Atlassian CHANGE-3222) and are not supported.
 1. Go to `https://id.atlassian.com/manage-profile/security/api-tokens`
 2. Choose "Create API token with scopes", app Bitbucket, with the required scopes (see below)
 3. Copy token - shown only once
-4. Store the token as the fleet secret `bitbucket_api_token` (`credential_store_set name=bitbucket_api_token`) and provide the workspace slug. The secret name `bitbucket_api_token` is FIXED: it is not configurable and there is no fallback name. No email is needed.
+4. Store the token as the fleet secret `bitbucket_api_token` (the user runs `apra-fleet secret --set bitbucket_api_token` at the fleet machine) and provide the workspace slug. The secret name `bitbucket_api_token` is FIXED: it is not configurable and there is no fallback name. No email is needed.
 
 ## Deploy
 
@@ -50,7 +50,7 @@ After provisioning VCS auth, you can store the Bitbucket API token in the creden
 **Store a Bitbucket token for reuse:**
 
 ```
-credential_store_set  name=bitbucket_api_token
+apra-fleet secret --set bitbucket_api_token      # the user runs this at the fleet machine
 ```
 
 **Use it in a command on a member:**
@@ -70,7 +70,7 @@ The token is resolved server-side and redacted in output (`[REDACTED]`) - it nev
 
 - If you followed the older version of this doc you stored the token as
   `bitbucket_token`. Store it again as `bitbucket_api_token`
-  (`credential_store_set name=bitbucket_api_token`); nothing reads the old name.
+  (`apra-fleet secret --set bitbucket_api_token`); nothing reads the old name.
 - A remote member is re-provisioned automatically the first time its old
   helper fails the sprint's credential probe.
 - A LOCAL member is never re-provisioned automatically. Re-provision each one

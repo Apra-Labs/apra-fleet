@@ -237,7 +237,7 @@ describe('updateMember', () => {
       member_id: member.id,
       password: '{{secret.nonexistent_cred}}',
     });
-    expect(result).toContain('❌ Credential "nonexistent_cred" not found.');
+    expect(result).toContain('Secret nonexistent_cred is not stored');
     expect(result).toContain('Member was NOT updated.');
   });
 

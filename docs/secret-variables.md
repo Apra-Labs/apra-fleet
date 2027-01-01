@@ -5,46 +5,55 @@
 - **Secret variable** - a named value in the credential store.
 - **`{{secret.NAME}}`** - the only reference syntax for a secret variable.
 - **Credential store** - the container holding secret variables (`credential_store_*` tools, `apra-fleet secret` CLI).
-- **Out-of-band (OOB) entry** - how values get into the credential store.
+- **Entering a value** - one way only: `apra-fleet secret --set NAME` at the fleet machine. Fleet never opens a window or page and never waits for a secret.
 - `{{secure.NAME}}` is the deprecated legacy spelling -- still accepted, prints a warning, never use it in new text.
 
 `{{secret.NAME}}` tokens are resolved server-side before execution. The plaintext secret never appears in chat, logs, or LLM context. Only specific tool parameters support resolution - see the supported fields table below.
 
 ## Storing and re-setting a secret
 
-The value is always entered out of band. These rules apply to the `credential_store_set` tool and to `apra-fleet secret --set NAME`, which stores persistently unless `--persist:false` is typed (`--persist` and `--persist:true` say persistent explicitly).
+There is one way to enter a secret: run `apra-fleet secret --set NAME` at the fleet machine. It reads the value with a hidden prompt in a terminal, or from stdin with `-y`, and stores it persistently unless `--persist:false` is typed (`--persist` and `--persist:true` say persistent explicitly). Then reference it as `{{secret.NAME}}` in the call.
+
+A tool that needs a secret that is not stored fails at once with this fixed instruction (NAME is the secret's name):
+
+```
+Secret NAME is not stored. Store it at the fleet machine with: apra-fleet secret --set NAME -- then call again with {{secret.NAME}}.
+```
+
+The tool keeps its usual failure code or reason (for example `E-SECRET-NOT-FOUND`, `secret_variable_not_found`, `credential_missing`); only the text carries the instruction. Nothing is opened and nothing waits. `credential_store_set` takes no value: it never stores anything and returns this instruction for its `name`. With `persist: false` it adds one sentence telling you to add `--persist:false` to the `secret --set` command.
+
+These rules apply to `apra-fleet secret --set NAME`.
 
 ### A new secret
 
 | Field | Default | Change it with |
 |-------|---------|----------------|
-| Tier | persistent | `persist: false` (tool only) |
-| Network policy | `allow` | `network_policy: deny`, or `secret --update NAME --deny` |
-| Members | all (`*`) | `members: alice,bob`, or `secret --update NAME --members alice,bob` |
-| Expiry | none | `ttl_seconds: 3600`, or `secret --update NAME --ttl 3600` |
+| Tier | persistent | `--persist:false` |
+| Network policy | `allow` | `secret --set NAME --deny`, or `secret --update NAME --deny` |
+| Members | all (`*`) | `secret --set NAME --members alice,bob`, or `secret --update NAME --members alice,bob` |
+| Expiry | none | `secret --set NAME --expires-at <time>`, or `secret --update NAME --ttl 3600` |
 
-Example: `credential_store_set name=github_pat` stores a persistent secret, with policy `allow`, for all members.
+Example: `apra-fleet secret --set github_pat` stores a persistent secret, with policy `allow`, for all members.
 
 ### Re-setting an existing secret
 
 Re-setting changes only the value. Anything you leave out stays as stored. An explicit argument changes that field and nothing else.
 
-| Call on a persistent secret stored as `deny`, member `alice` | Value | Policy | Members |
+| Command on a persistent secret stored as `deny`, member `alice` | Value | Policy | Members |
 |---------------------------------------------------|-------|--------|---------|
-| `credential_store_set name=X` | new | `deny` | `alice` |
-| `credential_store_set name=X network_policy=allow` | new | `allow` | `alice` |
-| `credential_store_set name=X members=*` | new | `deny` | all |
 | `apra-fleet secret --set X` | new | `deny` | `alice` |
+| `apra-fleet secret --set X --allow` | new | `allow` | `alice` |
+| `apra-fleet secret --set X --members '*'` | new | `deny` | all |
 
-To change the policy or members without entering a new value, use `credential_store_update` or `secret --update`. `secret --set` also takes `--allow` or `--deny` and `--members <list>` (or `*`); like the tool arguments, each one given replaces that field and nothing else. They are refused with `--persist:false`.
+To change the policy or members without entering a new value, use `credential_store_update` or `secret --update`. `secret --set` also takes `--allow` or `--deny` and `--members <list>` (or `*`); each one given replaces that field and nothing else. They are refused with `--persist:false`.
 
 ### Expiry on a re-set
 
-| Stored expiry | `ttl_seconds` omitted | `ttl_seconds` given |
-|---------------|-----------------------|---------------------|
-| None | stays none | expires after `ttl_seconds` |
-| Not yet passed | stays as stored | expires after `ttl_seconds` |
-| Already passed | no expiry | expires after `ttl_seconds` |
+| Stored expiry | `--expires-at` omitted | `--expires-at` given |
+|---------------|------------------------|----------------------|
+| None | stays none | expires at that time |
+| Not yet passed | stays as stored | expires at that time |
+| Already passed | no expiry | expires at that time |
 
 Example: re-setting a secret that expires tomorrow keeps tomorrow's expiry. Re-setting one that expired yesterday gives a value with no expiry, because keeping the old date would make the new value expired at once.
 
@@ -101,25 +110,25 @@ The KB's refusal is `E-KB-HTTP-AUTH`, reason `policy-deny` or `member-not-allowe
 | Persistent | encrypted in `credentials.json` | kept |
 | Session | in the server's memory only | gone |
 
-`persist: false` keeps the secret in memory only: nothing is written to disk. A session secret stays session when re-set, unless you pass `persist: true`. `persist: false` on a persistent secret is refused (an error result, nothing stored) before any value is asked for, because the persistent record would hide a session value. Either re-set it with `persist: true` (or omit `persist`; CLI: `apra-fleet secret --set NAME`), which keeps its policy and members, or delete the persistent record first (`credential_store_delete` or `apra-fleet secret --delete NAME`) and then set it again. Deleting also drops its policy and members.
+`apra-fleet secret --set NAME --persist:false` keeps the secret in memory only: nothing is written to disk. The CLI sends the value over a local socket to the running fleet HTTP server (the long-lived one `apra-fleet start` runs), which holds it as a session secret and the CLI prints `[OK] NAME stored [session].` Only the HTTP server listens on that socket: a stdio server, which an MCP client starts for one session, never opens it and cannot receive a memory-only secret, and its shutdown leaves the HTTP server's socket in place. Each data folder has its own socket, so the value goes to the server that uses the same data folder as the command. The value can be at most 64 KB. If no server is listening, the running server is an older release without this socket, or the server refuses, the CLI exits 1, prints the reason and stores nothing anywhere. An `apra-fleet` command older than the running server cannot hand over a memory-only value: it stores nothing and prints that it must be updated (on Windows, where it does not find the server's socket, `No waiting request`). The server refuses a session value for a name that has a persistent record, because that record would hide it: delete the record first (`credential_store_delete` or `apra-fleet secret --delete NAME`) or re-set it persistently (leave out `--persist:false`), which keeps its policy and members. `--persist:false` cannot be combined with `--expires-at`, `--allow`, `--deny`, `--members` or `--provisioned`.
 
-Example: `credential_store_set name=one_off persist=false` stores a value that ends at the next server restart.
+Example: `apra-fleet secret --set one_off --persist:false` stores a value that ends at the next server restart.
 
 Three limits:
 
 - Memory only is about the secret itself. What a tool makes of it to do its work is stored: `register_member` and `update_member` keep an SSH password encrypted in the member registry, `provision_llm_auth` writes an AI key on the member, `setup_git_app` keeps the GitHub App key file.
-- A name bound to a live secret must be persistent, so `persist: false` on it is refused before any value is asked for.
-- `apra-fleet secret --set` stores in the persistent tier, and the CLI reads only `credentials.json`. It cannot see a server's session secrets, so for a name that exists only as a session secret it uses the new-secret defaults. That persistent record then takes over from the session value.
+- A name bound to a live secret must be persistent, so `--persist:false` on it is refused.
+- Without `--persist:false`, `apra-fleet secret --set` stores in the persistent tier, and the CLI reads only `credentials.json`. It cannot see a server's session secrets, so for a name that exists only as a session secret it uses the new-secret defaults. That persistent record then takes over from the session value.
 
 ## Supported Fields
 
 | Tool | Parameter | Notes |
 |------|-----------|-------|
-| `register_member` | `password` | SSH password for remote member registration |
-| `update_member` | `password` | SSH password update |
-| `provision_llm_auth` | `api_key` | Provider API key |
-| `provision_vcs_auth` | `token`, `api_token` | GitHub PAT / Azure DevOps PAT, Bitbucket API token |
-| `setup_git_app` | `private_key_path` | If the resolved value starts with `-----BEGIN`, it is used as PEM content directly |
+| `register_member` | `password` | SSH password for remote member registration. A live secret is accepted as the whole value: only its name is stored and a token is minted at each connect |
+| `update_member` | `password` | SSH password update. A live secret as the whole value, as in `register_member` |
+| `provision_llm_auth` | `api_key` | Provider API key. A live secret is refused: the key is stored on the member, where a short-lived token would expire |
+| `provision_vcs_auth` | `token`, `api_token`, `pat` | GitHub PAT / Azure DevOps PAT, Bitbucket API token. A live secret is accepted as the whole value: the fleet server writes a new token to the member's helper file at the start of a dispatch when it is due, and from a timer while a dispatch runs; an idle member is not written to |
+| `setup_git_app` | `private_key_path` | If the resolved value starts with `-----BEGIN`, it is used as PEM content directly. A live secret is accepted as the whole value when its token is the base64 of the PEM text: only its name is stored, no key file is written, and the key is minted at each use |
 | `execute_command` | `command`, `restart_command` | Resolved server-side, then replaced by `[REDACTED]` in the output (the secret name is never shown). An error of a shell can repeat a part of the command: PowerShell cuts or wraps it, and after a quoting mistake bash names a piece of the value as a command it cannot find. So in the output of a failed command, and in any output with stderr or such an error, pieces (8 characters or more) of a secret of 16 characters or more are replaced too. So a file name that shares 8 characters with the secret can lose them there. Of a secret of 8 to 15 characters, only the start or end next to a cut ("...") or a wrap is replaced besides the whole value; a secret under 8 characters is replaced only as a whole. The log of a `long_running` task is masked by the same rules, in every line, as it is written; on a POSIX member that needs `awk`, without which the output is left out of the log. Masking only guards against accidents: a command that may use a secret can always print it in another form, or test guesses against the mask. In other output any secret is replaced only as a whole: a program that prints half of a secret, or wraps it, shows it |
 
 The keys and tokens stored for a member (`provision_llm_auth`) are in the environment of its
@@ -139,16 +148,15 @@ reach an LLM prompt. Use `execute_command` instead.
 
 
 - Without `-y`, `secret --set` needs a terminal: with no terminal it exits 1 before reading any value. Piped or headless runs must pass `-y`.
-- A waiting request can refuse a delivered value, for example a session value for a name that has a persistent record. Nothing is stored; the CLI prints `[FAIL] <reason>` and exits 1, pausing for Enter only when the server launched it (`--launched-by-server`). If the terminal is then closed, the waiting tool reports the refusal rather than `cancelled`. Any other `ok:false` answer is a refusal too: the CLI does not fall back to storing locally. Only `no_pending` (nothing waiting for the name) lets it store locally.
-- Delivery and storage: with no request waiting for NAME, `apra-fleet secret --set NAME` stores the value persistently. With one waiting, the value goes to that request; the CLI also stores it only when `--persist` is typed and the request does not store it itself, and otherwise says it was not stored. `--persist:false` only delivers: with nothing waiting it exits 1 and stores nothing. The `apra-fleet secret --set` window the server opens for a waiting request (`--launched-by-server`) never stores the value itself.
-- `credential_store_set` **blocks** - when called, the tool opens an OOB terminal and waits synchronously for the user to enter the secret. It does not return a "Waiting..." intermediate status or require a second call. On success it returns `[OK] NAME stored [session/persistent]. Use {{secret.NAME}} in commands.`
-- A value typed with `apra-fleet secret --set NAME` while `credential_store_set` waits for NAME goes to that call, which stores it with its own tier, policy, members and expiry. Flags typed on the command do not change them, and the command says so; `apra-fleet secret --update NAME` changes them afterwards. `register_member` stores a new secret with policy `deny`, persistently unless the command said `--persist:false`.
+- The server refuses a `--persist:false` value for a name that has a persistent record. The CLI prints `[FAIL] <reason>`, exits 1 and stores nothing.
+- `--launched-by-server` and `--ask-persist` are still accepted and ignored, so old invocations do not fail: no prompt for the tier, no pause for Enter, and the value goes where it would without the flag. They are not listed in the usage text.
+- `credential_store_set` does not block and stores nothing: it returns the fixed instruction above at once. Fleet opens no terminal window or web page, and no tool waits for a secret.
 - Failed resolution is always explicit - the tool returns an error and aborts. No silent pass-through of the token string.
 - The server and `secret` CLI processes change `credentials.json` one at a time: each change holds `credentials.json.lock` next to it. A writer waits up to 10 seconds for another, then fails naming the lock file. A lock left by a process that is gone, or older than 30 seconds, is taken over.
 
 ## CI / Non-Interactive Usage
 
-For CI pipelines or scripts where interactive input is unavailable, use the `-y` flag with `apra-fleet secret --set` to read the value from stdin instead of opening an OOB terminal:
+For CI pipelines or scripts where no terminal is available, use the `-y` flag with `apra-fleet secret --set` to read the value from stdin:
 
 ```bash
 # Store a secret non-interactively (value from stdin)
@@ -158,7 +166,7 @@ echo "$TOKEN" | apra-fleet secret --set github_pat -y
 cat ~/.token | apra-fleet secret --set deploy_key -y
 ```
 
-The `-y` flag bypasses OOB terminal launch entirely - the value is read from stdin and stored directly. This is safe in CI because stdin is already a controlled, non-LLM channel. The same success message is returned: `[OK] github_pat stored [persistent]. Use {{secret.github_pat}} in commands.`
+With `-y` the value is read from stdin and stored directly. Without `-y` and with stdin not a terminal, the command exits 1 before reading or echoing anything. This is safe in CI because stdin is already a controlled, non-LLM channel. `provision_vcs_auth` accepts `non_interactive` and ignores it: nothing waits for a secret any more, so a missing token always returns at once.
 
 ---
 
@@ -172,15 +180,35 @@ No command, tool or channel returns the value.
 
 > **LIMITS.**
 >
-> 1. **Live secrets work only in `execute_command` and the KB.** Every other
->    `{{secret.NAME}}` field in the table above gives a clear error, because it
->    would keep the value in a file, where a short-lived token expires with no way to
->    renew it.
-> 2. **`secret --live` is refused on a remote member's install,** because renewal comes
->    only from the orchestrator. The error points you there. A remote member's install
->    is one with `data/member-install.json`. A full install clears that marker, so if
->    this machine is your orchestrator and is still refused, rerun `apra-fleet install`.
->    `apra-fleet update` on a member keeps it.
+> 1. **A live secret must be the whole value where only its name is stored or
+>    renewed.** In `register_member` / `update_member` `password`, `provision_vcs_auth`
+>    `token` / `api_token` / `pat` and `setup_git_app` `private_key_path`, text around
+>    `{{secret.NAME}}` is refused. `provision_llm_auth` `api_key` and
+>    `apra-fleet auth` refuse a live secret (they write the value into a file on the
+>    member or this machine, where a short-lived token would expire). The e-mail
+>    provider credential mints per send. A token is never saved on the orchestrator,
+>    never logged and never returned by a tool. A member password cannot contain
+>    whitespace when it comes from a live secret (the helper contract forbids it in
+>    a token). A failed mint at dispatch start does not block the dispatch: the
+>    `execute_command`, `execute_prompt` and `vcs_credential_exec` result carries a
+>    `VCS sign-in <label> could not be renewed` warning. A `long_running` task is
+>    renewed like any dispatch while it runs: a timer keeps the sign-in fresh until
+>    `monitor_task` reports the task finished or the timer finds its wrapper gone. See
+>    [Renewing a git sign-in](#renewing-a-git-sign-in-made-from-a-live-secret).
+>
+> 2. **A live secret registered on a remote member serves only that member.** On a
+>    member's install (one with `data/member-install.json`) `secret --live` registers
+>    as on the orchestrator and prints one extra `NOTE: member install: ...` line. The
+>    token is minted and renewed by that member's own fleet server, with the same
+>    cache, refresh and backoff as on the orchestrator; the orchestrator never reads
+>    or renews it. Only that member's own fleet server uses it (mainly its KB).
+>    `execute_command` on the orchestrator resolves `{{secret.NAME}}` from the
+>    orchestrator's own store, so registering a member live secret through
+>    `execute_command` does not work: register it in a terminal on the member.
+>    A `provision_kb_auth` push to a name that is a member live secret is refused with
+>    `member-secret-exists`; with `overwrite_member_secret` it replaces the record with
+>    a static one and throws the member's helper away. `apra-fleet update` on a member
+>    keeps `credentials.json` and the marker.
 
 ### The two helper forms
 
@@ -325,10 +353,11 @@ A secret a helper reads, through `{{secret.R}}` or `--env`, is bound to it.
 
 ### When a token is minted
 
-On each use: while the remaining lifetime is at least T the current token is handed off;
-below T, or once expired, a new one is minted first and replaces it. The cache has no
-timer; the one timed push is fleet-sprint's, for a remote member's KB token during a
-dispatch (see [Keeping it fresh during a sprint](knowledge-layer.md#keeping-it-fresh-during-a-sprint)).
+On each use: while the remaining lifetime is above T the current token is handed off;
+from T on, or once expired, a new one is minted first and replaces it. The cache has no
+timer of its own. Two things are renewed by a timer while a dispatch runs: a member's git
+sign-in (see [below](#renewing-a-git-sign-in-made-from-a-live-secret)) and, by fleet-sprint, a
+remote member's KB token (see [Keeping it fresh during a sprint](knowledge-layer.md#keeping-it-fresh-during-a-sprint)).
 Concurrent callers share one mint.
 
 T is `min(refreshFraction x lifetime, refreshMaxSeconds)`, from `liveSecrets` in the fleet
@@ -355,6 +384,30 @@ until restarted. `monitor_task` reports it `expired` once that token's expiry pa
 
 A long-running task's command files hold the resolved value, owner-only, while the task runs. On a POSIX member they are `main.cmd`, `restart.cmd`, `mask.list` (the values to mask) and the wrapper script under `~/.fleet-tasks/<id>/`; on a Windows member they are `run.ps1` (and, on a Git Bash member, `main.cmd` and `restart.cmd`) under `%USERPROFILE%\.fleet-tasks\<id>\`. The task's output reaches `task.log` with every form of each substituted value (raw, URL-encoded, base64, shell-escaped) replaced by `[REDACTED]`; a PowerShell error is logged as its message, without the command line. The wrapper deletes them when the task ends, and the stop step in the `monitor_task` warning deletes them after killing it. A task killed by other means (a crash, a power loss) leaves them until you delete the task directory.
 
+### Renewing a git sign-in made from a live secret
+
+`provision_vcs_auth` with a live secret writes the token to the member's helper file and keeps
+the name of the secret with the sign-in. From then on the fleet server renews it:
+
+- **When.** At the start of `execute_command`, `execute_prompt` and `vcs_credential_exec`, when
+  the token is due, and from a timer while any of them runs. An idle member is not written to.
+- **Expiry.** When the token of an idle member expires, its file is removed and the sign-in stays
+  recorded: the next dispatch makes a new token. `member_detail` shows the sign-in as expired
+  until then, with the name of its live secret in `liveSecret`.
+- **Failure.** A renewal is done only when the helper returns a new token, or the same one with a
+  later expiry. Otherwise the sign-in on the member stays as it is, the dispatch goes on, and
+  each failed try gives one warning: in the result of the dispatch, or in the fleet log from the
+  timer. The timer tries again every minute; the helper itself runs no more often than its
+  [backoff](#when-a-token-is-minted) allows.
+- **Revoke.** `revoke_vcs_auth` and `remove_member` end it: a renewal that runs at that moment
+  writes nothing afterwards.
+- **Restart.** After a server restart dispatches renew as before. A `long_running` task started
+  before the restart, or before the sign-in was made from a live secret, is renewed from the next
+  `monitor_task` call on it.
+- `pat_expires_at` is ignored for a live secret: its helper says when each token expires.
+
+Tokens in a warning or log line are replaced by `[REDACTED]`, the new one and the one it replaces.
+
 ### Managing a live secret
 
 A live record has the same policy fields as a static one (see
@@ -367,7 +420,7 @@ for a static secret.
 fields, `--delete` removes it, and `--list` marks it `live`. Registering again under the same name replaces the script,
 starts a fresh cache entry, and keeps the policy fields of the record it replaces. The MCP tools
 `credential_store_set`, `credential_store_update` and `credential_store_delete` refuse a live
-name, and `register_member` refuses one in its password field.
+name.
 
 `fleet_status` lists every live secret on one `live secret NAME` line each (the `liveSecrets`
 array in JSON): the script or path, args and bindings with placeholders only, state (`not run`,
@@ -387,6 +440,10 @@ Before installing such a release:
 1. `apra-fleet secret --list` and note every row marked `live`.
 2. `apra-fleet secret --delete NAME` for each. The secrets bound to them stay.
 3. Check `credentials.json` now says `"version": "1.0"`, then downgrade.
+
+A member's SSH password and a GitHub App key that come from a live secret are unknown to a
+release that takes only static ones there (0.4.7 and earlier): give each a static one first, with
+`update_member` and `setup_git_app`.
 
 Static secrets, their policy, members and expiry survive the downgrade unchanged. A release
 that finds a `credentials.json` version newer than it knows (`3.0` and up for this one)

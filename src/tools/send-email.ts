@@ -119,7 +119,7 @@ function smtpPort(input: SendEmailInput): number {
 const PROVIDER_SPECS: Record<EmailProviderName, ProviderSpec> = {
   smtp: {
     credentialName: 'smtp_password',
-    missingMessage: 'SMTP password not found. Store it with credential_store_set (name: "smtp_password").',
+    missingMessage: 'SMTP password not found. Store it at the fleet machine with: apra-fleet secret --set smtp_password -- then call again.',
     emptyMessage: 'SMTP password is empty.',
     toConfig: (input, secret) => ({
       provider: 'smtp',
@@ -135,7 +135,7 @@ const PROVIDER_SPECS: Record<EmailProviderName, ProviderSpec> = {
   },
   sendgrid: {
     credentialName: 'sendgrid_api_key',
-    missingMessage: 'SendGrid API key not found. Store it with credential_store_set (name: "sendgrid_api_key").',
+    missingMessage: 'SendGrid API key not found. Store it at the fleet machine with: apra-fleet secret --set sendgrid_api_key -- then call again.',
     emptyMessage: 'SendGrid API key is empty.',
     toConfig: (input, secret) => ({
       provider: 'sendgrid',

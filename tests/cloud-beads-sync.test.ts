@@ -855,7 +855,8 @@ describe('the real member runner and secret set', () => {
     const src = path.resolve(__dirname, '../src');
     const users = (fs.readdirSync(src, { recursive: true }) as string[]).map((f) => f.replaceAll('\\', '/'))
       .filter((f) => f.endsWith('.ts') && f !== 'utils/crypto.ts' && /encryptPassword\(/.test(fs.readFileSync(path.join(src, f), 'utf-8'))).sort();
-    expect(users).toEqual(['cli/auth.ts', 'commands/kb-server.ts', 'services/auth-socket.ts', 'services/cloud-secret-store.ts', 'services/credential-store.ts', 'services/member-fleet-install.ts', 'smoke-test.ts', 'tools/kb-setup.ts', 'tools/provision-auth.ts', 'tools/provision-vcs-auth.ts', 'tools/register-member.ts', 'tools/update-member.ts']);
+    // services/live-vcs-renewal.ts: not in cloud-texts-secrets.ts, it encrypts a SHA-256 digest of a token, which is not a usable secret.
+    expect(users).toEqual(['cli/auth.ts', 'commands/kb-server.ts', 'services/cloud-secret-store.ts', 'services/credential-store.ts', 'services/live-vcs-renewal.ts', 'services/member-fleet-install.ts', 'smoke-test.ts', 'tools/kb-setup.ts', 'tools/provision-auth.ts', 'tools/provision-vcs-auth.ts', 'tools/register-member.ts', 'tools/update-member.ts']);
   });
 
   it('the secret set of sprint texts also has what the member registry holds, and throws when a store cannot be read', () => {

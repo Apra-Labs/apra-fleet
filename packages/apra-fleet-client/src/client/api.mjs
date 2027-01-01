@@ -184,7 +184,9 @@
  * @property {string} [fallbackModel] - On an 'invalid_model' failure: the fallback also refused.
  * @property {string[]} [availableModels] - On an 'invalid_model' failure: the models the CLI accepts.
  * @property {string[]} [warnings] - Warnings raised while preparing the dispatch (e.g. the member's
- *   agent project re-created on a fallback model). Also in the text as [WARN] lines.
+ *   agent project re-created on a fallback model, or `VCS sign-in <label> could not be renewed:
+ *   ...` when a live-secret git sign-in failed to renew at dispatch start). Also in the text as
+ *   [WARN] lines.
  * @property {PermissionDenied} [permissionWarning] - Present on a SUCCESSFUL dispatch whose
  *   session refused tool calls without failing it: a healable:false refusal (never grant it),
  *   or any Claude refusal when `fail_on_permission_denial` was not set. A logged warning.
@@ -285,6 +287,9 @@
  *   `Task launched: task_id=...` text only after the task wrapper started on the member;
  *   otherwise it is a failure with `structuredContent.reason: 'launch_failed'` and no task_id.
  *   Poll the task with the monitor_task tool (result shape: {@link MonitorTaskResult}).
+ *   While the task runs, the member's live-secret git sign-ins are renewed by a timer, as
+ *   during any dispatch; that stops once monitor_task reports the task finished or the
+ *   timer finds its wrapper gone.
  * @property {number} [max_retries] - Max crash retries (long_running only)
  * @property {string} [member_id] - UUID of the member
  * @property {string} [member_name] - Friendly name of the member
@@ -545,7 +550,7 @@
  * @property {string} [username] - SSH username
  * @property {number} [port] - SSH port (default: 22)
  * @property {"password" | "key"} [auth_type] - Authentication method
- * @property {string} [password] - SSH password
+ * @property {string} [password] - SSH password; a {{secret.NAME}} naming a live secret must be the whole value (stored by name, minted at each connect)
  * @property {string} [key_path] - Path to SSH private key
  * @property {"read" | "push" | "admin" | "issues" | "security" | "full"} [git_access] - Git access level for this member
  * @property {string[]} [git_repos] - Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"])
@@ -582,8 +587,8 @@
  * @property {string} [username] - New SSH username
  * @property {number} [port] - New SSH port
  * @property {"password" | "key"} [auth_type] - New auth method
- * @property {string} [password] - New SSH password
- * @property {boolean} [rotate_password] - Trigger out-of-band password re-entry for a member already using password auth. Ignored if auth_type is not password.
+ * @property {string} [password] - New SSH password, as a {{secret.NAME}} token; omitting it when one is needed fails at once with the store-it instruction
+ * @property {boolean} [rotate_password] - Rotate the password of a member already using password auth (needs password, a {{secret.NAME}} token). Ignored if auth_type is not password.
  * @property {string} [key_path] - New SSH private key path
  * @property {"read" | "push" | "admin" | "issues" | "security" | "full"} [git_access] - Git access level for this member
  * @property {string[]} [git_repos] - Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"])
@@ -653,9 +658,10 @@
  * @property {string} [repo_remote_url] - Origin URL of the git repo in `folder`, when known
  * @property {string} [vcsProvider] - VCS provider configured for this member
  * @property {Array<{label: string, provider: string, scopeUrl: string|null, expiresAt: string|null,
- *   memberScoped: boolean, cloudSecret?: string, removalPending?: {reason: string, since: string}}>} [vcsCredentials] - Every VCS credential label the member holds (never
+ *   memberScoped: boolean, liveSecret?: string, cloudSecret?: string, removalPending?: {reason: string, since: string}}>} [vcsCredentials] - Every VCS credential label the member holds (never
  *   the token). memberScoped: the helper is the member's own per-member file
  *   (`.fleet-git-credential-<label>.<member id>` in the member home), not the shared legacy one.
+ *   liveSecret: the name of the live secret its token comes from; the server renews it, also after expiresAt.
  *   cloudSecret: the name of the cloud secret it was made from. removalPending: it is no longer used
  *   and its file is still to be removed from the member.
  * @property {Array<{provider: "github", label: string, scopeUrl: string, expiredAt: string,
@@ -853,6 +859,9 @@
  *   credential for the URL when chosen by url; null otherwise.
  * @property {string|null} memberId - Registry id of the resolved member, or null.
  * @property {string|null} memberName - Friendly name of the resolved member, or null.
+ * @property {string[]} [warnings] - Present when a live-secret git sign-in of the member could
+ *   not be renewed before the command ran (`VCS sign-in <label> could not be renewed: ...`).
+ *   The command still ran; the same lines end the text as [WARN] lines.
  *
  * Mirrors src/tools/vcs-credential-exec.ts's VcsCredentialExecStructured field-for-field
  * (apra-fleet-3swo.7.3). The plaintext credential appears in NO field of this payload.
@@ -866,7 +875,7 @@
  *   "secret_variable_denied" | "secret_variable_expired" | "oauth_not_supported" |
  *   "oauth_token_expired_no_refresh" | "oauth_credential_file_missing" |
  *   "oauth_credential_write_failed" | "oauth_settings_merge_failed" | "oauth_copy_failed" |
- *   "oob_cancelled" | "secret_delivery_unavailable" | "stored_credentials_cleared" |
+ *   "secret_delivery_unavailable" | "stored_credentials_cleared" |
  *   "invalid_arguments"} reason - Machine-readable outcome code.
  *   Branch on this, never on the text. secret_delivery_unavailable: the member has no channel
  *   that delivers the key without a command line (relay member, SFTP unavailable).
@@ -906,11 +915,11 @@
  * @property {boolean} ok - True when the credential was actually deployed onto the member.
  * @property {"ok" | "deployed_unverified" | "deployed_verification_skipped" |
  *   "member_not_found" | "member_offline" | "secret_variable_not_found" |
- *   "secret_variable_denied" | "secret_variable_expired" | "oob_cancelled" |
+ *   "secret_variable_denied" | "secret_variable_expired" | "live_secret_failed" |
  *   "credential_missing" | "credential_assembly_unsupported" | "credential_assembly_failed" |
  *   "deploy_threw" | "deploy_failed" | "app_not_configured" | "scope_url_invalid"} reason - Machine-readable outcome
- *   code. Branch on this, never on the text. "credential_missing": non_interactive was set and
- *   the secret field is absent (message names it; nothing was prompted). "scope_url_invalid":
+ *   code. Branch on this, never on the text. "credential_missing": the secret field is absent
+ *   (message names it and carries the store-it instruction; nothing was prompted). "scope_url_invalid":
  *   scope_url is not a plain scheme://host[:port][/path] URL; nothing was deployed.
  *   "credential_assembly_failed": a required field is absent, or the token cannot be written on
  *   the member (a line break or control character in it; message names the field and the secret).
@@ -1009,9 +1018,9 @@
  * @property {string} [member_name] - Friendly name of the member
  * @property {"github" | "bitbucket" | "azure-devops"} provider - VCS provider to configure
  * @property {string} [label] - Credential label (slug, e.g. "work-github"). Defaults to provider name.
- * @property {boolean} [non_interactive] - When true, never prompt out of band: a missing secret
- *   field (api_token / pat / token) returns ok=false with reason "credential_missing" naming the
- *   field. Required non-secret fields are validated before any prompt in both modes. Default false.
+ * @property {boolean} [non_interactive] - Accepted and ignored: nothing waits for a secret any more.
+ *   A missing secret field (api_token / pat / token) always returns ok=false with reason
+ *   "credential_missing" naming the field, with the store-it instruction.
  * @property {string} [scope_url] - Git credential scope URL (e.g. "https://github.com/my-org").
  *   Must be a plain scheme://host[:port][/path] URL, else reason "scope_url_invalid".
  *   Defaults to "https://<host>". For an Azure DevOps repo on the legacy host, pass
@@ -1824,9 +1833,13 @@ export class ApraFleet {
 
     /**
      * Add a machine to the fleet. A `{{secret.NAME}}` password naming a live
-     * secret, or one the secret's policy refuses, is an MCP error (isError).
-     * A name with no secret yet is collected out-of-band and stored with
-     * network policy deny.
+     * secret is accepted when it is the whole value: only its name is stored and a
+     * token is minted at each SSH connect (a failed mint refuses the registration with
+     * `E-LIVE-SECRET`; text around the placeholder is refused). One the secret's policy
+     * refuses is an MCP error (isError).
+     * A password (or {{secret.NAME}} naming a secret that is not stored) that is
+     * missing fails at once with the store-it instruction (`apra-fleet secret
+     * --set NAME`); nothing is registered.
      * @param {RegisterMemberOptions} options
      */
     async registerMember(options) {
@@ -1840,8 +1853,10 @@ export class ApraFleet {
      * docs/api-reference.md).
      * The MCP result has `isError: true` (and the reason in its text and
      * structuredContent) when a requested `fleet_install` did not happen, or
-     * when a `{{secret.NAME}}` password is a live secret or refused by the
-     * secret's policy (structuredContent.error 'secret_variable_denied').
+     * when a `{{secret.NAME}}` password is refused by the secret's policy
+     * (structuredContent.error 'secret_variable_denied'), is a live secret with text
+     * around it, or its live helper fails (structuredContent.error 'E-LIVE-SECRET').
+     * A live secret as the whole password is stored by name and minted at each connect.
      * @param {UpdateMemberOptions} options
      */
     async updateMember(options) {
@@ -1898,6 +1913,13 @@ export class ApraFleet {
     /**
      * Provision VCS (git host) auth -- GitHub App token / PAT, Bitbucket API
      * token, or Azure DevOps PAT -- onto a member.
+     *
+     * A `{{secret.NAME}}` token (`token`, `api_token`, `pat`) may name a live secret
+     * when it is the whole value of the field: the token is minted, deployed, and the
+     * fleet server writes a new one to the member before it expires (at the start of
+     * each dispatch, and from a timer while one runs). The token is never returned
+     * or logged; `structuredContent.expiresAt` is the token's expiry. A failed helper
+     * returns reason "live_secret_failed".
      *
      * Same two-halves result shape as provisionLlmAuth: read
      * `structuredContent.ok`/`.reason` for the outcome and
@@ -2146,22 +2168,13 @@ export class ApraFleet {
     }
 
     /**
-     * Collect a secret from the user out-of-band and store it in the fleet
-     * credential store. The secret value never passes through the caller.
-     * A new name defaults to persist true, network_policy 'allow', members '*'.
-     * On an existing secret only the value and the fields passed change
-     * (same rule as `apra-fleet secret --set`); an already-passed expiry is
-     * dropped, and the result text says when existing restrictions were kept
-     * or an expiry was dropped. Every refusal is an MCP error result
-     * (isError): a live name, persist false on a bound or persistent secret
-     * (the error names both fixes: re-set with persist true, or delete the
-     * persistent record first), or a delivery the waiting call refuses;
-     * nothing is stored. A value the user enters with
-     * `apra-fleet secret --set` is stored with the fields passed here; flags
-     * typed on that command do not change them (docs/secret-variables.md).
-     * With cloud device sync on, a persistent value set here is later
-     * uploaded to the unlocked workspace (or updates the cloud copy this
-     * device uploaded) and then removed locally.
+     * Takes no value and stores nothing: returns at once (an MCP error result,
+     * isError) the instruction to store the secret at the fleet machine with
+     * `apra-fleet secret --set NAME` (add --persist:false for a memory-only
+     * secret), after which {{secret.NAME}} works in other calls. Fleet never opens
+     * a window or waits for a secret. Live-name and persist false on a bound or
+     * persistent secret are refused first, as before (docs/secret-variables.md).
+     * prompt is accepted and ignored.
      * @param {{ name: string, prompt: string, persist?: boolean,
      *           network_policy?: 'allow'|'deny', members?: string,
      *           ttl_seconds?: number }} options

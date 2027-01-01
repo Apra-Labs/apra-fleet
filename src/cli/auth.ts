@@ -104,7 +104,13 @@ async function parseTokenArgs(
 
   let token: string;
   if (storeRef) {
-    const { credentialResolve } = await import('../services/credential-store.js');
+    const { credentialResolve, isLiveSecret } = await import('../services/credential-store.js');
+    if (isLiveSecret(storeRef)) {
+      // Fixed text only: the name comes from the same argument slot a raw token can occupy.
+      console.error('[FAIL] The named credential is a live secret: apra-fleet auth writes the token into a credential file or shell profile, where a short-lived token would expire. Use a static secret. Nothing was written.');
+      process.exit(1);
+      throw new Error(); // unreachable, satisfies TS
+    }
     const entry = credentialResolve(storeRef, '*');
     if (!entry) {
       // Fixed text only: the name comes from the same argument slot a raw token can occupy.

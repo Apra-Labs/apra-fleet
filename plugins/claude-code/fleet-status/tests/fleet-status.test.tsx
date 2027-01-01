@@ -2,8 +2,8 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { McpToolResult, On } from 'claude-code'
 
 import {
-  callErrorText, cells, classifyError, clock, deleteQuestion, entryLinkWarning, expiresSoon, expiryLabel, FOOTER, GUTTER, memberExtras, nameCap, noTtlLabel,
-  paneColumns, paneRows, parseEntryLink, parseSecrets, parseSnapshot, DEFAULT_LAYOUT, removeNote, secretToken, secretsStatus, secretsRows, statusLine, summaryText, withSecrets,
+  callErrorText, cells, classifyError, clock, deleteQuestion, expiresSoon, expiryLabel, FOOTER, GUTTER, memberExtras, nameCap, noTtlLabel,
+  paneColumns, paneRows, parseSecrets, parseSnapshot, DEFAULT_LAYOUT, removeNote, secretToken, secretsStatus, secretsRows, statusLine, summaryText, withSecrets,
 } from '../hooks/register'
 import type { FleetView } from '../types'
 
@@ -255,28 +255,6 @@ describe('fleet-status secrets formatting', () => {
     expect(expiryLabel('expired')).toBe('expired')
   })
 
-  test('the entry link is fine over https or loopback, flagged over plain http elsewhere', async () => {
-    expect(entryLinkWarning('https://fleet.example.com/ui/#/secret-entry/abc')).toBe(undefined)
-    expect(entryLinkWarning('http://127.0.0.1:7601/ui/#/secret-entry/abc')).toBe(undefined)
-    expect(entryLinkWarning('http://localhost:7601/x')).toBe(undefined)
-    expect(entryLinkWarning('http://[::1]:7601/x')).toBe(undefined)
-    expect(entryLinkWarning('http://10.0.0.5:7601/x')?.startsWith('plain http to 10.0.0.5:7601')).toBe(true)
-  })
-
-  test('parseEntryLink reads the link and expiry, or the failure', async () => {
-    const ok = parseEntryLink(['Open this URL to provide the secret for "K" (expires 18:40:00):\nhttp://127.0.0.1:7601/ui/#/secret-entry/t0k'])
-    expect(ok).toEqual({ link: 'http://127.0.0.1:7601/ui/#/secret-entry/t0k', expires: '18:40:00' })
-    expect(parseEntryLink(['[FAIL] name taken'])).toEqual({ error: 'name taken' })
-    // Claude Code hands a plugin the structured reply as JSON text.
-    const LINK = 'http://127.0.0.1:7523/ui/#/secret-entry/abc'
-    expect(parseEntryLink([JSON.stringify({ url: '/ui/#/secret-entry/abc', expiresAt: 'T1', absoluteUrl: LINK })])).toEqual({ link: LINK, expires: 'T1' })
-    expect(parseEntryLink([], { absoluteUrl: LINK, expiresAt: 'T2' })).toEqual({ link: LINK, expires: 'T2' })
-    expect('error' in parseEntryLink(['nothing here'])).toBe(true)
-    // A 0.4.x server has no return_url: it collected the value out of band itself.
-    expect(parseEntryLink(['\u2713 NEW_KEY stored [persistent]. Use {{secret.NEW_KEY}} in commands.'])).toEqual({ stored: true })
-    expect('error' in parseEntryLink(['\uD83D\uDD10 Run this in a separate terminal to provide the credential:\n  ! apra-fleet secret --set NEW_KEY'])).toBe(true)
-  })
-
   test('removeNote reports removal, or the server refusal without the force hint', async () => {
     expect(removeNote('bob', ['\u2705 Member "bob" (2) has been removed.\n\nTo refresh...'])).toBe('Removed bob.')
     expect(removeNote('bob', ['\u26D4 Member "bob" is currently busy. Wait for the task to complete or set force=true to remove anyway.']))
@@ -307,11 +285,8 @@ describe('fleet-status secrets pane', () => {
     await ui.unmount()
   })
 
-  test('add: the terminal command comes first; the browser link sends only name and settings', async ($, on) => {
-    const LINK = 'http://10.0.0.5:7601/ui/#/secret-entry/t0k'
-    const seen = serveSnapshot(on, OK, {
-      credential_store_set: text(`Open this URL to provide the secret for "NEW_KEY" (expires 18:40:00):\n${LINK}`),
-    })
+  test('add: shows the terminal command and never asks the server for the value', async ($, on) => {
+    const seen = serveSnapshot(on, OK)
     await $.command.run(RUN)
     const ui = await $.ui.mount(MOUNT)
     await ui.press({ key: 'fold-secrets' })
@@ -319,51 +294,25 @@ describe('fleet-status secrets pane', () => {
     await ui.input({ key: 'secret-name', text: 'NEW_KEY', kind: 'submit' })
     // All members, persistent, never expiring unless "more options" says otherwise.
     expect(await ui.find({ type: 'Select', key: 'secret-ttl' })).toBe(undefined)
-    await ui.press({ key: 'secret-options' })
-    await ui.select({ key: 'secret-ttl', value: '1d' })
     expect(await ui.find({ type: 'Text', text: 'apra-fleet secret --set NEW_KEY' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /ANOTHER terminal/ })).toBeDefined()
-
-    await ui.press({ key: 'secret-link' })
-    const set = seen.calls.find(c => c.tool === 'credential_store_set')
-    expect(set?.args).toEqual({ name: 'NEW_KEY', prompt: 'Value for NEW_KEY', persist: true, members: '*', return_url: true, ttl_seconds: 86400 })
-    expect(await ui.find({ type: 'Link' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Careful: plain http to 10\.0\.0\.5/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', key: 'secret-link' })).toBe(undefined)
+    await ui.press({ key: 'secret-options' })
+    await ui.select({ key: 'secret-keep', value: 'session' })
+    expect(await ui.find({ type: 'Text', text: 'apra-fleet secret --set NEW_KEY --persist:false' })).toBeDefined()
+    expect(seen.calls.some(c => c.tool === 'credential_store_set')).toBe(false)
     await ui.unmount()
   })
 
-  test('a server without entry links stores out of band; the pane says so and re-lists', async ($, on) => {
-    let listed = '[]'
-    const seen = serveSnapshot(on, OK, {
-      credential_store_list: () => text(listed),
-      credential_store_set: () => {
-        listed = JSON.stringify([{ name: 'NEW_KEY', scope: 'persistent', policy: 'allow', members: '*', expiry: 'none' }])
-        return text('\u2713 NEW_KEY stored [persistent]. Use {{secret.NEW_KEY}} in commands.')
-      },
-    })
-    await $.command.run(RUN)
-    const ui = await $.ui.mount(MOUNT)
-    await ui.press({ key: 'fold-secrets' })
-    await ui.press({ key: 'secret-add' })
-    await ui.input({ key: 'secret-name', text: 'NEW_KEY', kind: 'submit' })
-    await ui.press({ key: 'secret-link' })
-    expect(seen.calls.filter(c => c.tool === 'credential_store_set')).toHaveLength(1)
-    expect(await ui.find({ type: 'Link' })).toBe(undefined)
-    expect(await ui.find({ type: 'Text', text: /NEW_KEY stored\./ })).toBeDefined()
-    expect(await ui.find({ type: 'Button', key: 'secret-insert:NEW_KEY' })).toBeDefined()
-    await ui.unmount()
-  })
-
-  test('add rejects a bad name before calling the server', async ($, on) => {
-    const seen = serveSnapshot(on, OK)
+  test('add shows no command for a bad name', async ($, on) => {
+    serveSnapshot(on, OK)
     await $.command.run(RUN)
     const ui = await $.ui.mount(MOUNT)
     await ui.press({ key: 'fold-secrets' })
     await ui.press({ key: 'secret-add' })
     await ui.input({ key: 'secret-name', text: 'bad name!', kind: 'submit' })
-    await ui.press({ key: 'secret-link' })
-    expect(seen.calls.some(c => c.tool === 'credential_store_set')).toBe(false)
     expect(await ui.find({ type: 'Text', text: /^Name: letters/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', key: 'secret-copy-cmd' })).toBe(undefined)
     await ui.unmount()
   })
 
@@ -388,11 +337,8 @@ describe('fleet-status secrets pane', () => {
     expect(noTtlLabel('12m 3s remaining')).toBe('keep current (12m left)')
   })
 
-  test('replace: the form names the kept expiry, sends no TTL, and a persistent row cannot pick session', async ($, on) => {
-    const seen = serveSnapshot(on, OK, {
-      credential_store_list: text(SECRETS),
-      credential_store_set: text('aws_key stored [session]. Use {{secret.aws_key}} in commands.'),
-    })
+  test('replace: the form names the kept expiry, and a persistent row cannot pick session', async ($, on) => {
+    serveSnapshot(on, OK, { credential_store_list: text(SECRETS) })
     await $.command.run(RUN)
     const ui = await $.ui.mount(MOUNT)
     await ui.press({ key: 'fold-secrets' })
@@ -401,8 +347,7 @@ describe('fleet-status secrets pane', () => {
     const ttl = await ui.find({ type: 'Select', key: 'secret-ttl' }) as { props?: { options?: Array<{ value: string; label: string }> } } | undefined
     expect(ttl?.props?.options?.[0]).toEqual({ value: 'none', label: 'keep current (12m left)' })
     expect(await ui.find({ type: 'Select', key: 'secret-keep' })).toBeDefined()
-    await ui.press({ key: 'secret-link' })
-    expect(seen.calls.find(c => c.tool === 'credential_store_set')?.args).toEqual({ name: 'aws_key', prompt: 'Value for aws_key', persist: false, members: 'alice,bob', return_url: true })
+    expect(await ui.find({ type: 'Text', text: 'apra-fleet secret --set aws_key --persist:false' })).toBeDefined()
 
     await ui.press({ key: 'secret-replace:GITHUB_TOKEN' })
     expect(await ui.find({ type: 'Select', key: 'secret-keep' })).toBe(undefined)

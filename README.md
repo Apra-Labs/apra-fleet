@@ -49,7 +49,7 @@ operations problem nobody else has solved:
 - **Who watches the agents?** Durable workflows with supervisors, watchdogs,
   reservations, and live dashboards. Agents that die get detected. Work that
   stalls gets resumed. Nothing runs silently.
-- **Who holds the keys?** Secrets entered out-of-band, never visible to any
+- **Who holds the keys?** Secrets entered with `apra-fleet secret --set`, never visible to any
   model. Per-provider permission composition. Network egress policy per
   credential.
 
@@ -161,8 +161,9 @@ conversationally through any MCP-capable agent:
 > "Register 192.168.1.10 as `build-server`. Username akhil, work folder
 > `/home/akhil/projects/myapp`."
 
-Remote passwords are collected out-of-band -- typed into a separate
-terminal, never the chat -- used once to set up SSH keys, then forgotten.
+Remote passwords are never typed into the chat: store one with
+`apra-fleet secret --set NAME` and pass `{{secret.NAME}}`; it is used once to
+set up SSH keys, then forgotten.
 
 **4. Run your first workflow:**
 
@@ -416,7 +417,7 @@ When NOT to use it: a one-off single-file change needs no fleet.
 
 ## Security model, in one paragraph
 
-Secrets are entered out-of-band into a credential store and referenced as
+Secrets are entered with `apra-fleet secret --set NAME` into a credential store and referenced as
 `{{secret.NAME}}` -- resolved server-side at execution, never visible to
 any LLM or log; see [docs/secret-variables.md](docs/secret-variables.md).
 Credentials scope to members, expire on TTL, and can carry

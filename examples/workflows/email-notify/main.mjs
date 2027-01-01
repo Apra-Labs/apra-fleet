@@ -14,8 +14,8 @@
  *      (or copy this folder to ~/.apra-fleet/workflows/email-notify to run
  *      it as: apra-fleet workflow email-notify)
  *
- * The workflow checks if the required credential exists. If not, it calls
- * credential_store_set to trigger the OOB prompt so the user can enter it.
+ * The workflow checks if the required credential exists. If not, it stops and
+ * shows the command that stores it.
  */
 
 import { readFileSync, existsSync } from 'node:fs';
@@ -66,7 +66,7 @@ const { fleetApi, transport } = await connectFleet({ env: process.env }).catch(e
 
 console.log('[OK] Connected to fleet server.');
 
-// --- Phase 3: Check credential, prompt if missing ---
+// --- Phase 3: Check credential ---
 
 const credentialName = config.provider === 'smtp' ? 'smtp_password' : 'sendgrid_api_key';
 
@@ -83,17 +83,10 @@ if (entries.length > 0 && !hasCredential) {
 }
 
 if (!hasCredential) {
-  console.log(`[..] Credential "${credentialName}" not found. Prompting for it now...`);
-  const setResult = await fleetApi.credentialStoreSet({
-    name: credentialName,
-    prompt: `Enter your ${config.provider === 'smtp' ? 'SMTP password' : 'SendGrid API key'}`,
-    persist: true,
-  });
-  const setText = (setResult.content ?? []).map(c => c.text).filter(t => t && !t.includes('<apra-fleet-display>')).join(' ');
-  console.log(`[OK] ${setText}`);
-} else {
-  console.log(`[OK] Credential "${credentialName}" found in store.`);
+  console.error(`[FAIL] Credential "${credentialName}" is not stored. Store it at the fleet machine with: apra-fleet secret --set ${credentialName} -- then run this again.`);
+  process.exit(1);
 }
+console.log(`[OK] Credential "${credentialName}" found in store.`);
 
 // --- Phase 4: Send email ---
 //

@@ -30,7 +30,9 @@ function coversGithub({ label, scopeUrl }) {
  * Why the member's refused sign-in is NOT certain to be the App's, or null
  * when it is. The record has no field that names the App. The certain sign is
  * a recorded expiry on a GitHub credential: the server records one for a
- * minted App token and never for a personal access token. When that token
+ * minted App token and never for a personal access token, except for one that
+ * comes from a live secret, which the record names (liveSecret): a person set
+ * that up, and the server renews it itself. When an App token
  * expires the server removes it and leaves a mark (expiredAppSignIns); the
  * mark counts only while no GitHub credential is recorded.
  * @param {string} originUrl
@@ -47,6 +49,7 @@ export function whyNotAppSignIn(originUrl, record) {
             ? null
             : 'no GitHub credential is recorded for it';
     }
+    if (github.some((c) => c.liveSecret)) return 'a recorded GitHub credential comes from a live secret that a person set up';
     if (!github.every((c) => c.memberScoped === true && !Number.isNaN(Date.parse(c.expiresAt)))) {
         return 'a recorded GitHub credential has no expiry or is an older shared one, so a person may have deployed it';
     }

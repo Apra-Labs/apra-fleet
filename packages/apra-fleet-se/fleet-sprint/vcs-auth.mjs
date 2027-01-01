@@ -560,9 +560,9 @@ async function provisionVcsAuthForMember({ fleetApi, command, member, log = () =
         mismatchErr.code = VCS_PROVIDER_MISMATCH;
         throw mismatchErr;
     }
-    // apra-fleet-d1pk.3: fleet-sprint runs unattended, so it never lets
-    // provision_vcs_auth fall into its out-of-band secret prompt -- a missing
-    // secret comes back as reason credential_missing instead.
+    // apra-fleet-d1pk.3: a missing secret comes back at once as reason
+    // credential_missing. non_interactive says so to an older server, which
+    // would otherwise open a prompt in an unattended sprint.
     const provisionRes = await fleetApi.provisionVcsAuth({ ...provisionArgs, non_interactive: true });
     const provisionText = resultText(provisionRes);
     // provision_vcs_auth NEVER throws on failure -- it reports failure via
@@ -581,11 +581,13 @@ async function provisionVcsAuthForMember({ fleetApi, command, member, log = () =
             record = await readMemberRecord(member, fleetApi);
         } catch { /* unknown: reported like a member with no credential */ }
         const deployed = (record && Array.isArray(record.vcsCredentials) ? record.vcsCredentials : [])
-            .filter((c) => c && c.provider === provider && !c.removalPending && !(Date.parse(c.expiresAt) <= Date.now()));
+            .filter((c) => c && c.provider === provider && !c.removalPending
+                // The server renews a sign-in from a live secret at the next dispatch, also after it expired.
+                && (c.liveSecret || !(Date.parse(c.expiresAt) <= Date.now())));
         if (deployed.length > 0) {
             const existingCredential = deployed.map((c) => `label '${c.label}', scope ${redactUrlUserinfo(c.scopeUrl) || 'unknown'}`).join('; ');
             log(`${logPrefix}: no '${provider}' app is configured on the fleet server; going on with the credential recorded on member '${member}' (${existingCredential}), as far as its scope covers the repository.`);
-            const expiries = deployed.map((c) => Date.parse(c.expiresAt)).filter((t) => !Number.isNaN(t));
+            const expiries = deployed.filter((c) => !c.liveSecret).map((c) => Date.parse(c.expiresAt)).filter((t) => !Number.isNaN(t));
             return { expiresAt: expiries.length > 0 ? new Date(Math.min(...expiries)) : null, repo: derivedRepo, provider, provisionSkipped: true, existingCredential };
         }
         const impl = getVcsProvider(provider);

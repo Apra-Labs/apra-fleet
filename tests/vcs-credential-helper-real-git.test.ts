@@ -103,10 +103,6 @@ vi.mock('../src/services/github-app.js', async () => {
 const mockMint = vi.mocked(mintGitToken);
 const GIT_APP_CONFIG_PATH = path.join(FLEET_DIR, 'git-config.json');
 
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobApiKey: vi.fn().mockResolvedValue({ fallback: '[FAIL] OOB cancelled in test.' }),
-}));
-
 /** What `git credential fill` in the member's own clone, with its dispatch environment, returns for a host. */
 function gitFill(agent: Agent, host: string): string {
   const prefix = vcsGitEnvPrefix(getAgent(agent.id)!);

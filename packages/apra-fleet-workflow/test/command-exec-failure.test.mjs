@@ -67,7 +67,7 @@ describe('command(): exec timeout / transport failure is a typed failure', () =>
     }
 
     test('a refused {{secret.NAME}} throws CommandError with reason secret_refused and its code', async () => {
-        const text = '[FAIL] E-SECRET-NOT-FOUND: Credential "TOK" not found. Run credential_store_set first.';
+        const text = '[FAIL] E-SECRET-NOT-FOUND: Secret TOK is not stored. Store it at the fleet machine with: apra-fleet secret --set TOK -- then call again with {{secret.TOK}}.';
         const wf = wfReturning({
             isError: true,
             content: [{ type: 'text', text }],

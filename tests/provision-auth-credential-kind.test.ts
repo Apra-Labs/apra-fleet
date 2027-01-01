@@ -24,10 +24,6 @@ import { spawnSync } from 'node:child_process';
 const FAKE_OAUTH = 'sk-ant-oat01-FAKE';
 const FAKE_API = 'sk-ant-api03-FAKE';
 
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobApiKey: vi.fn(),
-}));
-
 const mockExecCommand = vi.fn<(cmd: string, timeout?: number, maxTotal?: number) => Promise<SSHExecResult>>();
 const mockTestConnection = vi.fn<() => Promise<{ ok: boolean; latencyMs: number; error?: string }>>();
 

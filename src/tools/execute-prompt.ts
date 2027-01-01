@@ -1,4 +1,5 @@
 import { escapePowerShellArgInner } from '../utils/shell-escape.js';
+import { beginLiveVcsDispatch, renewLiveVcsSignIns } from '../services/live-vcs-renewal.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -2032,6 +2033,13 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     };
   }
   if (preStaged.path) stagedEnvPaths.push(preStaged.path);
+  // A git sign-in whose token came from a live secret is written again when it is due
+  // (a failure is logged and carried as a warning on the result), and kept fresh by a
+  // timer while this dispatch runs.
+  for (const line of await renewLiveVcsSignIns(agent)) {
+    (resolution.warnings ??= []).push(line.replace(/^\[WARN\] /, ''));
+  }
+  const endLiveVcs = beginLiveVcsDispatch(agent.id);
 
   try {
     refuseIfEnded();
@@ -2182,7 +2190,8 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     // The member's git credential helpers reach every git the LLM session
     // starts through the dispatch environment (src/services/vcs-git-env.ts).
     const { prefix } = staged;
-    return maskStoredEnv(agent, () => strategy.execCommand(vcsGitEnvPrefix(agent) + prefix + cmd, attemptTimeoutMs, attemptMaxTotalMs, onPidCaptured, dispatchSignal, { llmDispatch: true }));
+    // Read again: the sign-in may have been revoked while the renewal waited for its helper.
+    return maskStoredEnv(agent, () => strategy.execCommand(vcsGitEnvPrefix(getAgent(agent.id) ?? agent) + prefix + cmd, attemptTimeoutMs, attemptMaxTotalMs, onPidCaptured, dispatchSignal, { llmDispatch: true }));
   };
   const isMaxTotalKill = (err: unknown): boolean => {
     const msg = (err as { message?: unknown })?.message;
@@ -3001,6 +3010,7 @@ session: ${repliedSid}`;
     if (_epExitCode === 'error') scope.abort(`${_epError ?? 'exception'}${_epTok}`);
     else if (_epExitCode !== 0) scope.fail(`exit=${_epExitCode}${_epTok}`);
     else scope.ok(`exit=0${_epTok}`);
+    endLiveVcs();
     // Before the release: the next run writes the same prompt file.
     await deletePromptFile(agent, strategy, promptFilePath, [...(durablePath ? [durablePath] : []), ...stagedEnvPaths, ...sessionMcpCleanup], heldByNewerRun());
     // A stall already released the lock and wrote its own status.

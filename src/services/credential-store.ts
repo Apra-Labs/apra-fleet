@@ -68,6 +68,8 @@ export interface CredentialMeta {
   expiresAt?: string;
   /** Present on a live secret: its value is minted on demand, so scope and expiresAt do not describe a stored value. */
   kind?: 'live';
+  /** On a live secret's mint: the time from which a caller that saved the token should replace it. */
+  refreshAt?: string;
   /**
    * The record was stored with the removed network policy confirm and now
    * reads as allow. Kept on the record across saves until the network policy
@@ -509,7 +511,7 @@ export function sessionSetBlockedByExpiredPersistent(name: string, persist: bool
   if (!rec?.expiresAt || !isExpired(rec.expiresAt)) return null;
   return `Secret '${name}' was NOT stored: the persistent tier holds an expired record for this name ` +
     `(expired ${rec.expiresAt}), and it would hide a session-tier value. Either re-set it in the persistent tier ` +
-    `(credential_store_set with persist=true, or apra-fleet secret --set ${name}), which keeps its policy and members, ` +
+    `(apra-fleet secret --set ${name}), which keeps its policy and members, ` +
     `or delete it first (credential_store_delete or apra-fleet secret --delete ${name}) and then set it again.`;
 }
 
@@ -1632,7 +1634,7 @@ function credentialResolveLocal(
   const file = loadCredentialFile();
   const stored = file.credentials[name];
   if (isLiveRecord(stored)) {
-    return { denied: `Credential '${name}' is a live secret: only execute_command and the KB provider can use it, because its value must never be kept in a file.` };
+    return { denied: `Credential '${name}' is a live secret, and this field does not take one: the value would be kept where a short-lived token expires with no way to renew it. Use a static secret here, or see docs/secret-variables.md for the fields that take a live secret.` };
   }
   const persistent = stored;
   if (persistent) {
@@ -1650,7 +1652,7 @@ function credentialResolveLocal(
       if (consumers.length > 0) {
         return { expired: `Credential '${name}' has expired and is in use by: ${consumers.join(', ')}. Update its value: apra-fleet secret --set ${name}` };
       }
-      return { expired: `Credential '${name}' (persistent) has expired. Re-set it in the persistent tier (credential_store_set with persist=true, or apra-fleet secret --set ${name}), extend it (credential_store_update ttl_seconds, or apra-fleet secret --update ${name} --ttl N), or delete it (apra-fleet secret --delete ${name}) and set it again.` };
+      return { expired: `Credential '${name}' (persistent) has expired. Re-set it in the persistent tier (apra-fleet secret --set ${name}), extend it (credential_store_update ttl_seconds, or apra-fleet secret --update ${name} --ttl N), or delete it (apra-fleet secret --delete ${name}) and set it again.` };
     }
 
     return {
@@ -1678,7 +1680,7 @@ function credentialResolveLocal(
 
     // TTL check
     if (session.expiresAt && Date.now() > new Date(session.expiresAt).getTime()) {
-      return { expired: `Credential '${name}' (session) has expired. Re-set it with credential_store_set, or extend it with credential_store_update ttl_seconds.` };
+      return { expired: `Credential '${name}' (session) has expired. Re-set it with apra-fleet secret --set ${name} --persist:false, or extend it with credential_store_update ttl_seconds.` };
     }
 
     return {
