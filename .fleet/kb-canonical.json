@@ -31,6 +31,31 @@
       }
     },
     {
+      "id": "06276d12-6e61-4c6e-9173-7bccda1b22c7",
+      "type": "knowledge",
+      "title": "A long_running task holds live VCS renewal open until monitor_task or an alive probe ends it",
+      "summary": "execute_command long_running registers the task with beginLiveVcsTask after a confirmed launch, so the live-secret git sign-in renewal timer stays armed. It ends when monitor_task reads completed, failed or launch_failed, when a timer firing finds the task wrapper dead via taskAliveCommand, or on remove_member.",
+      "symbols": [
+        "beginLiveVcsTask",
+        "endLiveVcsTask",
+        "pruneEndedTasks",
+        "taskAliveCommand",
+        "liveVcsTasksOf"
+      ],
+      "source_files": [
+        "src/services/live-vcs-renewal.ts",
+        "src/tools/execute-command.ts",
+        "src/tools/monitor-task.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T08:45:14.298Z",
+      "source_file_hashes": {
+        "src/services/live-vcs-renewal.ts": "529ed2044e2d096a0a2a866bbc4fba3797982689",
+        "src/tools/execute-command.ts": "8b545a2e84da519c13fece5fb2247be3be98cfdd",
+        "src/tools/monitor-task.ts": "e7308434567330b4f483bb2a703daf6e2c560907"
+      }
+    },
+    {
       "id": "0e9ea9d8-558d-4f95-b92c-ca97187a6b1d",
       "type": "knowledge",
       "title": "credentials.json is re-read on every lookup, so a running server sees a new live record at once",
@@ -149,6 +174,30 @@
         "src/os/linux.ts": "8d7a3c15b48d084a33fbe55e32e15c6d31bcacb3",
         "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
         "src/os/os-commands.ts": "5234a9b1384e8a08c5c24dc7129ed0fa5a0987ba"
+      }
+    },
+    {
+      "id": "2a0df7bf-ebb6-469b-a9ea-8468d59aa734",
+      "type": "knowledge",
+      "title": "Live VCS renewal redeploys from stored provision inputs minus token/api_token/pat",
+      "summary": "A provision_vcs_auth sign-in whose token is a live secret stores LiveVcsSecret.inputs on the registry record: the provision input with token, api_token, pat, member_id, member_name and non_interactive removed. renewNow in live-vcs-renewal.ts rebuilds credentials from those inputs plus the new token and calls the provider deploy directly.",
+      "symbols": [
+        "renewLiveVcsSignIn",
+        "LiveVcsSecret",
+        "provisionVcsAuthSchema",
+        "vcsProviders"
+      ],
+      "source_files": [
+        "src/tools/provision-vcs-auth.ts",
+        "src/services/live-vcs-renewal.ts",
+        "src/types.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T08:45:17.848Z",
+      "source_file_hashes": {
+        "src/services/live-vcs-renewal.ts": "529ed2044e2d096a0a2a866bbc4fba3797982689",
+        "src/tools/provision-vcs-auth.ts": "49549eb817a6eb8ce642aca3346d72d1c9c8a871",
+        "src/types.ts": "ee37dced4192b13f94eddaefae46211d064b45f9"
       }
     },
     {
@@ -625,6 +674,27 @@
       }
     },
     {
+      "id": "a26298a0-24b8-4b56-952c-52b9f2ee4e85",
+      "type": "learning",
+      "title": "Tests cannot decrypt secrets a CLI child wrote to another data dir: SALT_PATH is fixed at module load",
+      "summary": "src/utils/crypto.ts computes SALT_PATH from FLEET_DIR when the module loads. A vitest process that later points APRA_FLEET_DATA_DIR at a per-test dir still uses the sandbox key, so lookupServerSecret on a value written by a CLI child with the per-test dir fails with 'Unsupported state or unable to authenticate data'.",
+      "symbols": [
+        "getOrCreateKey",
+        "decryptWith",
+        "lookupServerSecret"
+      ],
+      "source_files": [
+        "src/utils/crypto.ts",
+        "tests/live-secret-cli-e2e.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T08:45:25.142Z",
+      "source_file_hashes": {
+        "src/utils/crypto.ts": "9c6d10a9607711d6f4ae07cfeecee00410174fa4",
+        "tests/live-secret-cli-e2e.test.ts": "251b300003edd353422807e259f63b72baad6ad7"
+      }
+    },
+    {
       "id": "a3021f69-daed-4cb7-9be6-b97e77444c5e",
       "type": "knowledge",
       "title": "Windows PowerShell cannot set an empty env var; use GIT_CONFIG_PARAMETERS for the git helper reset",
@@ -872,6 +942,30 @@
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/beads-children.mjs": "29010c4b251c55373a4fa21e5c7e3874ca70f56f",
         "packages/apra-fleet-se/test/child-floor-includes-closed-children.test.mjs": "d1596ac91a2c5e548e514b182afa3aeb8c845d8d"
+      }
+    },
+    {
+      "id": "e1e935b5-e0df-4af4-8233-35b0972d8b0d",
+      "type": "learning",
+      "title": "Installer tests must build the data-dir path from APRA_FLEET_DATA_DIR, not HOME",
+      "summary": "getInstallDataDir returns APRA_FLEET_DATA_DIR when set, and the test sandbox (scripts/run-all-tests.mjs) sets it. A test that seeds data/member-install.json under a mocked HOME is never seen by the installer and passes without checking anything.",
+      "symbols": [
+        "getInstallDataDir",
+        "readMemberInstallMarker",
+        "CONVERT_MEMBER_HOST_FLAG",
+        "runInstall"
+      ],
+      "source_files": [
+        "src/cli/install-guard.ts",
+        "src/cli/install.ts",
+        "tests/install-member.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T08:45:21.509Z",
+      "source_file_hashes": {
+        "src/cli/install-guard.ts": "1c13cead6360778911947b3215882f0c79d5b126",
+        "src/cli/install.ts": "9ddf3651b46a750d67f39dbcd3db188b77c55758",
+        "tests/install-member.test.ts": "8f894de4b7d8ba8340d2c1c2142df3f7b0acc0ce"
       }
     },
     {
