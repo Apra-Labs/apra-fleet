@@ -34,7 +34,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 const mockExecCommand = vi.fn();
 const mockTestConnection = vi.fn();
 vi.mock('../src/services/strategy.js', () => ({
-  getStrategy: () => ({ execCommand: mockExecCommand, testConnection: mockTestConnection, transferFiles: vi.fn(), close: vi.fn(), writeSecretFile: vi.fn(), removeSecretFile: vi.fn() }),
+  getStrategy: () => ({ execCommand: mockExecCommand, testConnection: mockTestConnection, transferFiles: async (paths: string[]) => ({ success: paths, failed: [] }), close: vi.fn(), writeSecretFile: async () => '/home/testuser/.apra-fleet-secret', removeSecretFile: async () => undefined }),
 }));
 vi.mock('../src/services/cloud/lifecycle.js', () => ({ ensureCloudReady: (a: unknown) => Promise.resolve(a) }));
 
@@ -47,11 +47,12 @@ import { registerMember } from '../src/tools/register-member.js';
 import { updateMember } from '../src/tools/update-member.js';
 import { setupGitApp } from '../src/tools/setup-git-app.js';
 import { executeCommand } from '../src/tools/execute-command.js';
-import { addAgent } from '../src/services/registry.js';
-import { credentialResolve, credentialList } from '../src/services/credential-store.js';
+import { addAgent, getAllAgents } from '../src/services/registry.js';
+import { decryptPassword } from '../src/utils/crypto.js';
+import { credentialDelete, credentialResolve, credentialSet, credentialSetValue, credentialList, findCredentialInTier } from '../src/services/credential-store.js';
 import { ensureAuthSocket, cleanupAuthSocket } from '../src/services/auth-socket.js';
 import { runSecret } from '../src/cli/secret.js';
-import { backupAndResetRegistry, restoreRegistry, makeTestAgent, resultText } from './test-helpers.js';
+import { backupAndResetRegistry, restoreRegistry, makeConfigAwareExec, makeTestAgent, resultText } from './test-helpers.js';
 
 const text = (r: unknown): string => typeof r === 'string' ? r : resultText(r as never);
 const WITHIN_MS = 2000;
@@ -76,7 +77,7 @@ describe('every secret-needing tool returns the store-it instruction at once', (
   afterEach(() => {
     restoreRegistry();
     // Nothing asked for a secret by launching a terminal, a browser or any other process.
-    expect(spawned.filter((s) => !/\bgit\b/.test(s))).toEqual([]);
+    expect(spawned.filter((s) => !/\b(git|icacls|whoami)\b/.test(s))).toEqual([]);
   });
 
   const member = (over = {}) => { const m = makeTestAgent({ friendlyName: 'nowin-m', ...over }); addAgent(m); return m; };
@@ -155,6 +156,44 @@ describe('every secret-needing tool returns the store-it instruction at once', (
     expect(text(r)).toContain(secretInstruction('NOWIN_EXEC'));
     expect(text(r)).toContain('E-SECRET-NOT-FOUND');
     expect(mockExecCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe('register_member with a stored password', () => {
+  beforeEach(() => {
+    backupAndResetRegistry();
+    mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
+    mockExecCommand.mockImplementation(makeConfigAwareExec());
+  });
+  afterEach(() => { credentialDelete('NOWIN_PW'); restoreRegistry(); });
+  const register = (friendly_name: string, password: string) => registerMember({
+    friendly_name, member_type: 'remote', host: 'h.example', username: 'u', auth_type: 'password', password, work_folder: `/w/${friendly_name}`,
+  } as never);
+
+  it.each(['secret', 'secure'])('{{%s.NAME}}: a value with dollar signs is stored as it is', async (word) => {
+    const value = "pa$$w$&rd$1$'x";
+    credentialSet('NOWIN_PW', value, true, 'deny');
+    const r = text(await register(`nowin-${word}`, `{{${word}.NOWIN_PW}}`));
+    expect(r).toContain('Member registered successfully');
+    expect(decryptPassword(getAllAgents().find((a) => a.friendlyName === `nowin-${word}`)!.encryptedPassword!)).toBe(value);
+    expect(r.includes('[deprecated]')).toBe(word === 'secure');
+  });
+
+  it('an expired secret is an MCP error with E-SECRET-EXPIRED', async () => {
+    credentialSet('NOWIN_PW', 'old', true, 'deny', '*', undefined, new Date(Date.now() - 3600_000).toISOString());
+    const r = await register('nowin-expired', '{{secret.NOWIN_PW}}') as unknown as { text: string; isError?: boolean };
+    expect(r.isError).toBe(true);
+    expect(r.text.startsWith('[FAIL] E-SECRET-EXPIRED: ')).toBe(true);
+    expect(r.text).toContain('Member was NOT registered.');
+  });
+});
+
+describe('a session secret that is stored persistently', () => {
+  it('moves to the file with its policy and members', () => {
+    credentialSet('nowin_promote', 'old', false, 'deny', ['a']);
+    credentialSetValue('nowin_promote', 'new', { persist: true });
+    expect(findCredentialInTier('nowin_promote', true)).toMatchObject({ scope: 'persistent', network_policy: 'deny', allowedMembers: ['a'] });
+    credentialDelete('nowin_promote');
   });
 });
 
