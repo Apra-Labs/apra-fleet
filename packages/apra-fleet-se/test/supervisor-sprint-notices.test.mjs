@@ -315,6 +315,17 @@ async function startOrder(rig, { failures }) {
     return { s, orders, alive, run: () => orders.startSprint(ORDER, { ...request, storeId }) };
 }
 
+test('a cloud order whose run is stopped just before the start sends nothing', async (t) => {
+    const rig = await createNoticesRig(t);
+    const { s, orders, run } = await startOrder(rig, { failures: 0 });
+    // The launch has passed its first look at the stopped runs when the stop is written.
+    const [started, stopped] = await Promise.allSettled([run(), orders.stopRun('run-1')]);
+    assert.equal(started.reason?.code, 'stopped');
+    assert.equal(stopped.value?.ended, true);
+    await s.notices.stop();
+    assert.deepEqual([rig.sent(), s.ledger.list()], [[], []]);
+});
+
 test('a cloud order that gets its reservation at the second try runs: no could-not-start message, and its crash is reported', async (t) => {
     const rig = await createNoticesRig(t);
     const { s, alive, run } = await startOrder(rig, { failures: 1 });

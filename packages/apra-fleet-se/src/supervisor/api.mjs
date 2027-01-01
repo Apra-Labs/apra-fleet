@@ -1440,7 +1440,8 @@ export function createSprintController(deps = {}) {
         try {
             if (opts?.beforeSpawn) await opts.beforeSpawn(reservation);
         } catch (err) {
-            notices?.launchFailed({ request: body, sprintId, orderSprintId: opts?.sprintId, error: err });
+            // `stopped`: an operator stopped the run before its start. Never reported.
+            if (!err || err.code !== 'stopped') notices?.launchFailed({ request: body, sprintId, orderSprintId: opts?.sprintId, error: err });
             throw err;
         }
         let spawned;
