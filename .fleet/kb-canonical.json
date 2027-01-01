@@ -76,6 +76,29 @@
       }
     },
     {
+      "id": "211ab4c4-8976-4c65-8378-0a84da6021a0",
+      "type": "knowledge",
+      "title": "A fleet-sprint member call throws on a kb tool error result, so engine catch blocks see tool failures",
+      "summary": "createMemberCall turns an isError tool result into a thrown MemberCallError. A damaged knowledge file therefore reaches the priming client's catch around kb_import as an exception, not as an empty result.",
+      "symbols": [
+        "createMemberCall",
+        "createKbPrimingClient",
+        "kbImport"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/member-call.mjs",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs",
+        "src/tools/kb-import.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T09:55:23.303Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "8ce5ca5fb986335ef40c6df3729243903d7786f3",
+        "packages/apra-fleet-se/fleet-sprint/member-call.mjs": "d7834ed2bf0a80bd9c649c66f34e014ab2e2eac4",
+        "src/tools/kb-import.ts": "ea4858060b85621ef8d18eb7fb31c34d678a73a7"
+      }
+    },
+    {
       "id": "252f47de-fa7b-4eba-bd6e-8a4a52cb8ca5",
       "type": "knowledge",
       "title": "Bumping the pinned bd version: change every pin site, not only src/cli/beads-pin.ts",
@@ -534,6 +557,32 @@
         "packages/apra-fleet-se/fleet-sprint/explicit-id-create-guard.mjs": "2f23987c7b2c75f47feff528258ba0a2a8455ced",
         "packages/apra-fleet-se/fleet-sprint/guarded-modules.mjs": "69b13c5f4043df2e7823c74cea8d76a09d6c72e6",
         "packages/apra-fleet-se/test/dispatch-safety-guard.test.mjs": "161ab8a735214a4cfb8b7591275af86216b718ec"
+      }
+    },
+    {
+      "id": "89feaf8b-70f4-4832-b972-40324929d827",
+      "type": "knowledge",
+      "title": "Read large member files in base64 byte ranges, never through one command output",
+      "summary": "Command output is capped at 10 MB and gets an OUTPUT TRUNCATED line in front, so a large file read with readFile never parses. Use the SE shell primitives fileSize and readFilePart.",
+      "symbols": [
+        "readInParts",
+        "readFilePart",
+        "fileSize",
+        "FLATTEN_EXPORT_PART_BYTES"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs",
+        "packages/apra-fleet-se/fleet-sprint/se-posix.mjs",
+        "packages/apra-fleet-se/fleet-sprint/se-windows.mjs",
+        "packages/apra-fleet-se/test/helpers/flatten-member.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T09:55:22.361Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "92bf590bd7868b077b838d645271d042b5fcd206",
+        "packages/apra-fleet-se/fleet-sprint/se-posix.mjs": "9bee00508ebb0b86778d8447704470fbc9f7d4d0",
+        "packages/apra-fleet-se/fleet-sprint/se-windows.mjs": "9d4973cae1182de82ddf7c86a0d855341ef77f0f",
+        "packages/apra-fleet-se/test/helpers/flatten-member.mjs": "02f085b4b33c36b6279cfbac044604ab6afab340"
       }
     },
     {
