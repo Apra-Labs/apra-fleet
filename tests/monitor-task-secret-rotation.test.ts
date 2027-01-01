@@ -24,9 +24,6 @@ vi.mock('../src/services/strategy.js', () => ({
 vi.mock('../src/services/cloud/lifecycle.js', () => ({
   ensureCloudReady: (agent: unknown) => Promise.resolve(agent),
 }));
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobApiKey: vi.fn(),
-}));
 vi.mock('../src/utils/log-helpers.js', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../src/utils/log-helpers.js')>();
   const capture = (...args: unknown[]) => { logged.push(args.map(a => String(a)).join(' ')); };
@@ -34,10 +31,7 @@ vi.mock('../src/utils/log-helpers.js', async (importOriginal) => {
 });
 
 import { monitorTask } from '../src/tools/monitor-task.js';
-import { credentialStoreSet } from '../src/tools/credential-store-set.js';
 import { credentialStoreDelete } from '../src/tools/credential-store-delete.js';
-import * as authSocket from '../src/services/auth-socket.js';
-import { encryptPassword } from '../src/utils/crypto.js';
 import {
   credentialSet,
   credentialDelete,
@@ -189,33 +183,19 @@ describe('monitor_task / credential_store secret rotation warning', () => {
     credentialDelete(name);
   });
 
-  it('credential_store_set overwrite and credential_store_delete name the bound task id; unbound output unchanged', async () => {
+  it('credential_store_delete names the bound task id; unbound output unchanged', async () => {
     const name = uniqueName();
     const unbound = uniqueName();
     const taskId = uniqueTaskId();
     credentialSet(name, OLD, true, 'allow');
     registerTaskCredentials(taskId, [{ name, plaintext: OLD }]);
 
-    // Same value again: nothing changed for the task -> no notice.
-    vi.mocked(authSocket.collectOobApiKey).mockResolvedValue({ password: encryptPassword(OLD) });
-    const same = await credentialStoreSet({ name, prompt: 'p', persist: true, network_policy: 'allow', members: '*' });
-    expect(same).toBe(`${CHECK} ${name} stored [persistent]. Use {{secret.${name}}} in commands.`);
-
-    vi.mocked(authSocket.collectOobApiKey).mockResolvedValue({ password: encryptPassword(NEW) });
-    const setOut = await credentialStoreSet({ name, prompt: 'p', persist: true, network_policy: 'allow', members: '*' });
-    expect(setOut).toContain(taskId);
-    expect(setOut).toContain('previous value');
-    expect(setOut).toContain('monitor_task');
-    assertNoLeak(setOut);
-
-    const unboundSet = await credentialStoreSet({ name: unbound, prompt: 'p', persist: false, network_policy: 'allow', members: '*' });
-    expect(unboundSet).toBe(`${CHECK} ${unbound} stored [session]. Use {{secret.${unbound}}} in commands.`);
-
     const delOut = await credentialStoreDelete({ name });
     expect(delOut.startsWith(`${DONE} Credential "${name}" deleted.`)).toBe(true);
     expect(delOut).toContain(taskId);
     assertNoLeak(delOut);
 
+    credentialSet(unbound, OLD, false, 'allow');
     expect(await credentialStoreDelete({ name: unbound })).toBe(`${DONE} Credential "${unbound}" deleted.`);
   });
 });

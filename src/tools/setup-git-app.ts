@@ -1,3 +1,4 @@
+import { secretInstruction } from '../services/secret-instruction.js';
 import { z } from 'zod';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,7 +31,7 @@ export async function setupGitApp(input: SetupGitAppInput): Promise<string | { t
   const [tokenMatch] = findSecretTokens(input.private_key_path);
   if (tokenMatch) {
     const entry = credentialResolve(tokenMatch.name, '*');
-    if (!entry) return `❌ Credential "${tokenMatch.name}" not found. Run credential_store_set first.`;
+    if (!entry) return `❌ ${secretInstruction(tokenMatch.name)}`;
     if ('denied' in entry) return toolRefusal(`[FAIL] ${entry.denied}`);
     if ('expired' in entry) return `❌ ${entry.expired}`;
     if (tokenMatch.legacy) legacyWarning = legacyTokenWarning([tokenMatch.name]);

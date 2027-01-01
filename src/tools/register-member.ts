@@ -4,13 +4,13 @@ import { z } from 'zod';
 import { v4 as uuid } from 'uuid';
 import type { Agent } from '../types.js';
 import type { CloudConfig } from '../services/cloud/types.js';
-import { encryptPassword, decryptPassword } from '../utils/crypto.js';
+import { encryptPassword } from '../utils/crypto.js';
 import { detectOS } from '../utils/platform.js';
 import { getOsCommands } from '../os/index.js';
 import { shouldProbeShell, probeWindowsShell } from '../services/shell-probe.js';
 import { getProvider } from '../providers/index.js';
 import { addAgent, getAgent, getAllAgents, hasDuplicateFolder, updateAgent } from '../services/registry.js';
-import { credentialResolve, credentialSet, isLiveSecret, sessionSetBlockedByExpiredPersistent, type CredentialMeta } from '../services/credential-store.js';
+import { credentialResolve, isLiveSecret, type CredentialMeta } from '../services/credential-store.js';
 import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { toolRefusal } from './credential-store-set.js';
 import { getStrategy } from '../services/strategy.js';
@@ -19,7 +19,7 @@ import { ownLaunchEnv, prepareLaunchSettings, removeLaunchSettings } from '../se
 import { assignIcon } from '../services/icons.js';
 import { writeStatusline } from '../services/statusline.js';
 import { awsProvider } from '../services/cloud/aws.js';
-import { collectOobPassword, collectOobApiKey } from '../services/auth-socket.js';
+import { secretInstruction, suggestedSecretName } from '../services/secret-instruction.js';
 import { classifySshError } from '../utils/ssh-error-messages.js';
 import { logLine, logWarn } from '../utils/log-helpers.js';
 import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.js';
@@ -49,7 +49,7 @@ export const registerMemberSchema = z.object({
   port: z.number().default(22).describe('SSH port (default: 22, remote members only)'),
   username: z.string().optional().describe('SSH username (required for remote members). Spaces are allowed (e.g. "tester tester" on Windows) — passed directly to SSH, never shell-interpolated.'),
   auth_type: z.enum(['password', 'key']).optional().describe('Authentication method (required for non-cloud remote members; cloud members default to "key")'),
-  password: z.string().optional().describe('SSH password. Omit for out-of-band entry — a password prompt will open in a separate terminal window. Supports {{secret.NAME}} token — value is resolved from the credential store before use. A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
+  password: z.string().optional().describe('SSH password. Pass it as {{secret.NAME}} (store it first with apra-fleet secret --set NAME): omitting it for password auth fails at once with that instruction. Supports {{secret.NAME}} token — value is resolved from the credential store before use. A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
   key_path: z.string().optional().describe('Path to SSH private key. Used for both regular SSH connections and cloud instance lifecycle.'),
   work_folder: z.string().regex(/^[^<>\n\r]+$/, 'work_folder must not contain angle brackets or newlines').describe('Working directory on the target machine. For remote members, must be a fully-qualified/absolute path (e.g. "/home/bella/repo" or "C:\\Users\\bella\\repo") -- "~" and relative paths are rejected, since they are never resolved for a remote member. A folder may hold at most one LLM member and one LLM-less (llm_provider none) member.'),
   git_access: z.enum(['read', 'push', 'admin', 'issues', 'security', 'full']).optional().describe('Git access level for this member'),
@@ -307,30 +307,8 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
         resolved = resolved.replaceAll(`{{secure.${name}}}`, () => entry.plaintext); // legacy spelling
         continue;
       }
-      // Credential not found — auto-create via OOB
-      // The validator refuses a delivery whose tier choice cannot be stored, so the
-      // operator sees the refusal at delivery time instead of 'delivered'.
-      const oob = await collectOobApiKey(name, 'register_member', {
-        // The field is the SSH password: never ask for it as an "API key".
-        prompt: `Enter the SSH password for ${input.username ?? 'the member'}@${input.host ?? input.friendly_name} (stored as secret ${name})`,
-        storesSecret: true,
-        tierFromDelivery: true,
-        validator: (persist) => sessionSetBlockedByExpiredPersistent(name, persist),
-      });
-      // A refusal fallback (the terminal ended after the validator refused the
-      // delivered value) carries the refusal text; say the member was not added.
-      if (oob.refused && oob.fallback) return `${oob.fallback} Member was NOT registered.`;
-      if ('fallback' in oob) return oob.fallback ?? 'Error: OOB operation cancelled.';
-      if (!oob.password) return `❌ No credential received for "${name}". Member was NOT registered.`;
-      // Kept after delivery: the persistent record can expire after the validator ran.
-      // The tier comes with the delivery: persistent unless --persist:false was typed.
-      const persist = oob.persist !== false;
-      const blocked = sessionSetBlockedByExpiredPersistent(name, persist);
-      if (blocked) return `[FAIL] ${blocked} Member was NOT registered.`;
-      const plaintext = decryptPassword(oob.password);
-      credentialSet(name, plaintext, persist, 'deny');
-      resolved = resolved.replaceAll(`{{secret.${name}}}`, () => plaintext);
-      resolved = resolved.replaceAll(`{{secure.${name}}}`, () => plaintext); // legacy spelling
+      // Credential not stored: nothing is collected or awaited.
+      return toolRefusal(`[FAIL] ${secretInstruction(name)} Member was NOT registered.`);
     }
     resolvedPassword = resolved;
     if (passwordLegacyNames.length > 0) {
@@ -339,14 +317,10 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
     }
   }
 
-  // Out-of-band password collection for remote password auth without inline password
+  // A remote password member needs the password from the secret store; nothing is collected or awaited.
   let preEncryptedPassword: string | undefined;
   if (!isLocal && input.auth_type === 'password' && !input.password) {
-    const oob = await collectOobPassword(input.friendly_name, 'register_member', {
-      prompt: `  Enter SSH password for ${input.username}@${input.host}: `,
-    });
-    if ('fallback' in oob) return oob.fallback ?? 'Error: OOB operation cancelled.';
-    preEncryptedPassword = oob.password;
+    return toolRefusal(`[FAIL] ${secretInstruction(suggestedSecretName(input.friendly_name, 'ssh_password'))} Pass it as password. Member was NOT registered.`);
   }
 
   // --- model_tiers validation ---

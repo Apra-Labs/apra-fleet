@@ -5,46 +5,55 @@
 - **Secret variable** - a named value in the credential store.
 - **`{{secret.NAME}}`** - the only reference syntax for a secret variable.
 - **Credential store** - the container holding secret variables (`credential_store_*` tools, `apra-fleet secret` CLI).
-- **Out-of-band (OOB) entry** - how values get into the credential store.
+- **Entering a value** - one way only: `apra-fleet secret --set NAME` at the fleet machine. Fleet never opens a window or page and never waits for a secret.
 - `{{secure.NAME}}` is the deprecated legacy spelling -- still accepted, prints a warning, never use it in new text.
 
 `{{secret.NAME}}` tokens are resolved server-side before execution. The plaintext secret never appears in chat, logs, or LLM context. Only specific tool parameters support resolution - see the supported fields table below.
 
 ## Storing and re-setting a secret
 
-The value is always entered out of band. These rules apply to the `credential_store_set` tool and to `apra-fleet secret --set NAME`, which stores persistently unless `--persist:false` is typed (`--persist` and `--persist:true` say persistent explicitly).
+There is one way to enter a secret: run `apra-fleet secret --set NAME` at the fleet machine. It reads the value with a hidden prompt in a terminal, or from stdin with `-y`, and stores it persistently unless `--persist:false` is typed (`--persist` and `--persist:true` say persistent explicitly). Then reference it as `{{secret.NAME}}` in the call.
+
+A tool that needs a secret that is not stored fails at once with this fixed instruction (NAME is the secret's name):
+
+```
+Secret NAME is not stored. Store it at the fleet machine with: apra-fleet secret --set NAME -- then call again with {{secret.NAME}}.
+```
+
+The tool keeps its usual failure code or reason (for example `E-SECRET-NOT-FOUND`, `secret_variable_not_found`, `credential_missing`); only the text carries the instruction. Nothing is opened and nothing waits. `credential_store_set` takes no value: it never stores anything and returns this instruction for its `name`. With `persist: false` it adds one sentence telling you to add `--persist:false` to the `secret --set` command.
+
+These rules apply to `apra-fleet secret --set NAME`.
 
 ### A new secret
 
 | Field | Default | Change it with |
 |-------|---------|----------------|
-| Tier | persistent | `persist: false` (tool only) |
-| Network policy | `allow` | `network_policy: deny`, or `secret --update NAME --deny` |
-| Members | all (`*`) | `members: alice,bob`, or `secret --update NAME --members alice,bob` |
-| Expiry | none | `ttl_seconds: 3600`, or `secret --update NAME --ttl 3600` |
+| Tier | persistent | `--persist:false` |
+| Network policy | `allow` | `secret --set NAME --deny`, or `secret --update NAME --deny` |
+| Members | all (`*`) | `secret --set NAME --members alice,bob`, or `secret --update NAME --members alice,bob` |
+| Expiry | none | `secret --set NAME --expires-at <time>`, or `secret --update NAME --ttl 3600` |
 
-Example: `credential_store_set name=github_pat` stores a persistent secret, with policy `allow`, for all members.
+Example: `apra-fleet secret --set github_pat` stores a persistent secret, with policy `allow`, for all members.
 
 ### Re-setting an existing secret
 
 Re-setting changes only the value. Anything you leave out stays as stored. An explicit argument changes that field and nothing else.
 
-| Call on a persistent secret stored as `deny`, member `alice` | Value | Policy | Members |
+| Command on a persistent secret stored as `deny`, member `alice` | Value | Policy | Members |
 |---------------------------------------------------|-------|--------|---------|
-| `credential_store_set name=X` | new | `deny` | `alice` |
-| `credential_store_set name=X network_policy=allow` | new | `allow` | `alice` |
-| `credential_store_set name=X members=*` | new | `deny` | all |
 | `apra-fleet secret --set X` | new | `deny` | `alice` |
+| `apra-fleet secret --set X --allow` | new | `allow` | `alice` |
+| `apra-fleet secret --set X --members '*'` | new | `deny` | all |
 
-To change the policy or members without entering a new value, use `credential_store_update` or `secret --update`. `secret --set` also takes `--allow` or `--deny` and `--members <list>` (or `*`); like the tool arguments, each one given replaces that field and nothing else. They are refused with `--persist:false`.
+To change the policy or members without entering a new value, use `credential_store_update` or `secret --update`. `secret --set` also takes `--allow` or `--deny` and `--members <list>` (or `*`); each one given replaces that field and nothing else. They are refused with `--persist:false`.
 
 ### Expiry on a re-set
 
-| Stored expiry | `ttl_seconds` omitted | `ttl_seconds` given |
-|---------------|-----------------------|---------------------|
-| None | stays none | expires after `ttl_seconds` |
-| Not yet passed | stays as stored | expires after `ttl_seconds` |
-| Already passed | no expiry | expires after `ttl_seconds` |
+| Stored expiry | `--expires-at` omitted | `--expires-at` given |
+|---------------|------------------------|----------------------|
+| None | stays none | expires at that time |
+| Not yet passed | stays as stored | expires at that time |
+| Already passed | no expiry | expires at that time |
 
 Example: re-setting a secret that expires tomorrow keeps tomorrow's expiry. Re-setting one that expired yesterday gives a value with no expiry, because keeping the old date would make the new value expired at once.
 
@@ -101,15 +110,15 @@ The KB's refusal is `E-KB-HTTP-AUTH`, reason `policy-deny` or `member-not-allowe
 | Persistent | encrypted in `credentials.json` | kept |
 | Session | in the server's memory only | gone |
 
-`persist: false` keeps the secret in memory only: nothing is written to disk. A session secret stays session when re-set, unless you pass `persist: true`. `persist: false` on a persistent secret is refused (an error result, nothing stored) before any value is asked for, because the persistent record would hide a session value. Either re-set it with `persist: true` (or omit `persist`; CLI: `apra-fleet secret --set NAME`), which keeps its policy and members, or delete the persistent record first (`credential_store_delete` or `apra-fleet secret --delete NAME`) and then set it again. Deleting also drops its policy and members.
+`apra-fleet secret --set NAME --persist:false` keeps the secret in memory only: nothing is written to disk. The CLI sends the value over a local socket to the running fleet server, which holds it as a session secret and the CLI prints `[OK] NAME stored [session].` If no server is listening, or the server refuses, the CLI exits 1, prints the reason and stores nothing anywhere. The server refuses a session value for a name that has a persistent record, because that record would hide it: delete the record first (`credential_store_delete` or `apra-fleet secret --delete NAME`) or re-set it persistently (leave out `--persist:false`), which keeps its policy and members. `--persist:false` cannot be combined with `--expires-at`, `--allow`, `--deny`, `--members` or `--provisioned`.
 
-Example: `credential_store_set name=one_off persist=false` stores a value that ends at the next server restart.
+Example: `apra-fleet secret --set one_off --persist:false` stores a value that ends at the next server restart.
 
 Three limits:
 
 - Memory only is about the secret itself. What a tool makes of it to do its work is stored: `register_member` and `update_member` keep an SSH password encrypted in the member registry, `provision_llm_auth` writes an AI key on the member, `setup_git_app` keeps the GitHub App key file.
-- A name bound to a live secret must be persistent, so `persist: false` on it is refused before any value is asked for.
-- `apra-fleet secret --set` stores in the persistent tier, and the CLI reads only `credentials.json`. It cannot see a server's session secrets, so for a name that exists only as a session secret it uses the new-secret defaults. That persistent record then takes over from the session value.
+- A name bound to a live secret must be persistent, so `--persist:false` on it is refused.
+- Without `--persist:false`, `apra-fleet secret --set` stores in the persistent tier, and the CLI reads only `credentials.json`. It cannot see a server's session secrets, so for a name that exists only as a session secret it uses the new-secret defaults. That persistent record then takes over from the session value.
 
 ## Supported Fields
 
@@ -139,16 +148,15 @@ reach an LLM prompt. Use `execute_command` instead.
 
 
 - Without `-y`, `secret --set` needs a terminal: with no terminal it exits 1 before reading any value. Piped or headless runs must pass `-y`.
-- A waiting request can refuse a delivered value, for example a session value for a name that has a persistent record. Nothing is stored; the CLI prints `[FAIL] <reason>` and exits 1, pausing for Enter only when the server launched it (`--launched-by-server`). If the terminal is then closed, the waiting tool reports the refusal rather than `cancelled`. Any other `ok:false` answer is a refusal too: the CLI does not fall back to storing locally. Only `no_pending` (nothing waiting for the name) lets it store locally.
-- Delivery and storage: with no request waiting for NAME, `apra-fleet secret --set NAME` stores the value persistently. With one waiting, the value goes to that request; the CLI also stores it only when `--persist` is typed and the request does not store it itself, and otherwise says it was not stored. `--persist:false` only delivers: with nothing waiting it exits 1 and stores nothing. The `apra-fleet secret --set` window the server opens for a waiting request (`--launched-by-server`) never stores the value itself.
-- `credential_store_set` **blocks** - when called, the tool opens an OOB terminal and waits synchronously for the user to enter the secret. It does not return a "Waiting..." intermediate status or require a second call. On success it returns `[OK] NAME stored [session/persistent]. Use {{secret.NAME}} in commands.`
-- A value typed with `apra-fleet secret --set NAME` while `credential_store_set` waits for NAME goes to that call, which stores it with its own tier, policy, members and expiry. Flags typed on the command do not change them, and the command says so; `apra-fleet secret --update NAME` changes them afterwards. `register_member` stores a new secret with policy `deny`, persistently unless the command said `--persist:false`.
+- The server refuses a `--persist:false` value for a name that has a persistent record. The CLI prints `[FAIL] <reason>`, exits 1 and stores nothing.
+- `--launched-by-server` and `--ask-persist` are still accepted and ignored, so old invocations do not fail: no prompt for the tier, no pause for Enter, and the value goes where it would without the flag. They are not listed in the usage text.
+- `credential_store_set` does not block and stores nothing: it returns the fixed instruction above at once. Fleet opens no terminal window or web page, and no tool waits for a secret.
 - Failed resolution is always explicit - the tool returns an error and aborts. No silent pass-through of the token string.
 - The server and `secret` CLI processes change `credentials.json` one at a time: each change holds `credentials.json.lock` next to it. A writer waits up to 10 seconds for another, then fails naming the lock file. A lock left by a process that is gone, or older than 30 seconds, is taken over.
 
 ## CI / Non-Interactive Usage
 
-For CI pipelines or scripts where interactive input is unavailable, use the `-y` flag with `apra-fleet secret --set` to read the value from stdin instead of opening an OOB terminal:
+For CI pipelines or scripts where no terminal is available, use the `-y` flag with `apra-fleet secret --set` to read the value from stdin:
 
 ```bash
 # Store a secret non-interactively (value from stdin)
@@ -158,7 +166,7 @@ echo "$TOKEN" | apra-fleet secret --set github_pat -y
 cat ~/.token | apra-fleet secret --set deploy_key -y
 ```
 
-The `-y` flag bypasses OOB terminal launch entirely - the value is read from stdin and stored directly. This is safe in CI because stdin is already a controlled, non-LLM channel. The same success message is returned: `[OK] github_pat stored [persistent]. Use {{secret.github_pat}} in commands.`
+With `-y` the value is read from stdin and stored directly. Without `-y` and with stdin not a terminal, the command exits 1 before reading or echoing anything. This is safe in CI because stdin is already a controlled, non-LLM channel. `provision_vcs_auth` accepts `non_interactive` and ignores it: nothing waits for a secret any more, so a missing token always returns at once.
 
 ---
 

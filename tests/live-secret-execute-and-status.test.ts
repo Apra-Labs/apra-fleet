@@ -144,7 +144,7 @@ describe('execute_command with a live secret', () => {
   });
 
   it('an unknown name still reports not found', async () => {
-    expect(await run('echo {{secret.nosuchname}}')).toContain('Credential "nosuchname" not found');
+    expect(await run('echo {{secret.nosuchname}}')).toContain("Secret nosuchname is not stored");
   });
 });
 

@@ -29,19 +29,15 @@ const LIVE_USAGE_INLINE = "  apra-fleet secret --live <name> --inline '<script w
 const LIVE_USAGE_FILE = "  apra-fleet secret --live <name> [--env 'VAR={{secret.R}}']... <script file> [args]";
 
 export async function runSecret(args: string[]): Promise<void> {
-  // Title the OOB credential-entry console the server opened on Windows
-  // (env name = OOB_WINDOW_TITLE_ENV in services/auth-socket.ts).
-  const oobTitle = process.env.APRA_FLEET_OOB_WINDOW_TITLE;
-  if (oobTitle && process.platform === 'win32') {
-    try { process.title = oobTitle; } catch { /* cosmetic only */ }
-  }
-
   // After `--live <name>` the args belong to the script, or are its inline text.
   const ownArgs = args[0] === '--live' ? args.slice(0, 2) : args;
   if (ownArgs.includes('--help') || ownArgs.includes('-h') || args.length === 0) {
     console.error('Usage:');
     console.error('  apra-fleet secret --set <name> [--expires-at <ISO 8601 time>|none] [--allow|--deny] [--members <list>|*] [-y]');
     console.error('  apra-fleet secret --set <name> --persist:false [-y]');
+    console.error('    Value: hidden prompt in a terminal, or stdin with -y (stdin not a terminal and no -y exits 1).');
+    console.error('    --persist:false hands the value to the running fleet server, which keeps it in memory only;');
+    console.error('    with no server listening it exits 1 and stores nothing.');
     console.error(LIVE_USAGE_INLINE);
     console.error(LIVE_USAGE_FILE);
     console.error('  apra-fleet secret --list');
@@ -409,12 +405,6 @@ function policyNote(name: string, policy: NetworkPolicy): string {
 
 async function handleSet(args: string[]): Promise<void> {
   const name = args[0];
-  // Set when the fleet server opened this terminal for a waiting request
-  // (SERVER_LAUNCHED_FLAG in services/auth-socket.ts). A refusal then waits for
-  // Enter before exiting so the operator can read it; a manual run never pauses.
-  // --ask-persist is what an older server passes when it opens the window.
-  const askPersist = args.includes('--ask-persist');
-  const serverLaunched = args.includes('--launched-by-server') || askPersist;
   const nonInteractive = args.includes('-y');
   const promptIdx = args.indexOf('--prompt');
   const customPrompt = promptIdx !== -1 ? args[promptIdx + 1] : undefined;
@@ -432,8 +422,8 @@ async function handleSet(args: string[]): Promise<void> {
   }
 
   // Validate flags before prompting for user input
-  // --ask-persist: an older server passes it when it opens this window, and
-  // stores the value in the tier the delivery names (asked below).
+  // --launched-by-server and --ask-persist are accepted and ignored: an older server
+  // passed them when it opened a window. They are kept only so old invocations do not fail.
   const knownFlagExact = new Set(['--launched-by-server', '--ask-persist', '-y', '--prompt', '--expires-at', '--allow', '--deny', '--members', '--provisioned', '--overwrite']);
   for (const a of args.slice(1)) {
     if (!a.startsWith('-')) continue; // positional value (e.g. value for --prompt)
@@ -447,8 +437,7 @@ async function handleSet(args: string[]): Promise<void> {
     process.exit(1);
     return;
   }
-  const { explicit: explicitPersist } = tier;
-  let persist = tier.persist;
+  const persist = tier.persist;
   // Checked before the value is read, so a bad expiry stores nothing.
   let expiresAt: string | null | undefined;
   if (expiresIdx !== -1) {
@@ -534,177 +523,60 @@ async function handleSet(args: string[]): Promise<void> {
     secretValue = await collectSecret(displayPrompt);
   }
 
-  // An older server's window: it keeps the value persistently only if asked to,
-  // so ask, as it expects, instead of defaulting to persistent.
-  if (askPersist && explicitPersist === undefined) {
-    persist = nonInteractive ? false : await askYesNo('  Persist this secret? (y/n): ');
+  if (!persist) {
+    await storeSessionOnServer(name, secretValue);
+    return;
   }
 
-  const sockPath = getSocketPath();
-  // Captured before the socket handler below wipes secretValue, so the local
-  // store (which runs after that wipe, once we know whether the OOB delivery
-  // succeeded) still has a value to store instead of silently persisting an
-  // empty string.
-  let persistValue = secretValue;
-  // Outcomes: 'delivered' (stored: the waiting tool stores the value itself,
-  // with its own tier, policy and members); 'no_server' (nothing answered on
-  // the socket); 'no_pending' (a live server has no request waiting for this
-  // name -- the value is still stored locally below unless --persist:false);
-  // 'refused' (a live server answered ok:false for any other reason, e.g. the
-  // waiting request refused the value). A refusal is printed and never
-  // reported as delivered.
-  type ServerOutcome =
-    | { kind: 'delivered'; stored?: boolean; tierFromDelivery?: true }
-    | { kind: 'no_server' }
-    | { kind: 'no_pending'; error: string }
-    | { kind: 'refused'; error: string };
-  const waitForServer = new Promise<ServerOutcome>((resolve) => {
-    const client = net.connect(sockPath, () => {
-      const msg = JSON.stringify({
-        type: 'auth', member_name: name, password: secretValue, persist,
-      }) + '\n';
-      secretValue = '';
-      client.write(msg);
-    });
+  try {
+    const result = credentialSetValue(name, secretValue, { persist: true, ...fields, ...(expiresAt !== undefined ? { expiresAt } : {}), ...(provisioned ? { provisioned: true } : {}) });
+    console.error(`✓ Secret stored for ${name}.`);
+    reportStored(name, result);
+  } catch (err: any) {
+    console.error(`✗ Failed to store secret: ${err.message}`);
+    process.exit(1);
+  }
+}
 
+/**
+ * --persist:false: hand the value to the running server over the local socket,
+ * which holds it in memory only. With no server listening, or a refusal, exit 1
+ * and store nothing anywhere.
+ */
+async function storeSessionOnServer(name: string, value: string): Promise<void> {
+  type Outcome = { ok: true } | { ok: false; error: string };
+  let pending: string | undefined = value;
+  const outcome = await new Promise<Outcome>((resolve) => {
+    let settled = false;
+    const done = (o: Outcome): void => { if (!settled) { settled = true; resolve(o); } };
+    const client = net.connect(getSocketPath(), () => {
+      client.write(JSON.stringify({ type: 'session', name, value: pending }) + '\n');
+      pending = undefined;
+    });
     let buffer = '';
     client.on('data', (chunk) => {
       buffer += chunk.toString();
       const nl = buffer.indexOf('\n');
       if (nl === -1) return;
-
-      const line = buffer.slice(0, nl);
       try {
-        const resp = JSON.parse(line);
-        if (resp.ok) {
-          console.error(`✓ Secret delivered for ${name}. You can close this window.`);
-          // No stored field (an older server): no claim either way about where the value went.
-          resolve(resp.stored === true
-            ? { kind: 'delivered', stored: true, ...(resp.tierFromDelivery === true ? { tierFromDelivery: true } : {}) }
-            : resp.stored === false ? { kind: 'delivered', stored: false } : { kind: 'delivered' });
-        } else {
-          const error = typeof resp.error === 'string' && resp.error ? resp.error : 'The server refused the value.';
-          // An older server sends no reason; its no-pending text is recognised.
-          const noPending = resp.reason === 'no_pending'
-            || (resp.reason === undefined && error.startsWith('No pending auth for '));
-          resolve(noPending ? { kind: 'no_pending', error } : { kind: 'refused', error });
-        }
+        const resp = JSON.parse(buffer.slice(0, nl));
+        done(resp.ok === true
+          ? { ok: true }
+          : { ok: false, error: typeof resp.error === 'string' && resp.error ? resp.error : 'The server refused the value.' });
       } catch {
-        resolve({ kind: 'refused', error: 'Invalid response from server.' });
+        done({ ok: false, error: 'Invalid response from server.' });
       }
       client.end();
     });
-
-    client.on('error', () => {
-      // No server listening: stored locally below unless --persist:false
-      resolve({ kind: 'no_server' });
-    });
-
-    client.on('close', () => {
-      // If we haven't resolved yet, the server wasn't listening
-      resolve({ kind: 'no_server' });
-    });
+    client.on('error', () => done({ ok: false, error: 'No fleet server is listening, so a memory-only secret cannot be stored. Start it (apra-fleet start) and try again; nothing was stored.' }));
+    client.on('close', () => done({ ok: false, error: 'The fleet server closed the connection without storing the value; nothing was stored.' }));
   });
-
-  const outcome = await waitForServer;
-  const delivered = outcome.kind === 'delivered';
-
-  if (outcome.kind === 'refused') {
-    persistValue = '';
+  if (!outcome.ok) {
     console.error(`[FAIL] ${outcome.error}`);
-    // Pause only for an attended window: with no TTY on stdin there is nobody
-    // to press Enter (readline on an ended stdin would never settle).
-    if (serverLaunched && process.stdin.isTTY) await waitForEnterToClose();
     process.exit(1);
+    return;
   }
-
-  if (!delivered) {
-    if (!persist) {
-      const hint = 'A --persist:false value only goes to a waiting request; leave out --persist:false to store it.';
-      if (outcome.kind === 'no_pending') {
-        console.error(`[FAIL] ${outcome.error}. Nothing is waiting for this value. ${hint}`);
-      } else {
-        console.error(`[FAIL] No waiting request. ${hint}`);
-      }
-      process.exit(1);
-    }
-
-    // Nothing took the value: store it
-    try {
-      const result = credentialSetValue(name, persistValue, { persist: true, ...fields, ...(expiresAt !== undefined ? { expiresAt } : {}), ...(provisioned ? { provisioned: true } : {}) });
-      console.error(`✓ Secret stored for ${name}.`);
-      reportStored(name, result);
-    } catch (err: any) {
-      console.error(`✗ Failed to store secret: ${err.message}`);
-      process.exit(1);
-    }
-  } else if (outcome.kind === 'delivered' && outcome.stored) {
-    // The waiting tool stores it; a write here would race its own. It keeps its
-    // own policy, members and expiry; a request that takes the tier from the
-    // delivery (tierFromDelivery) uses this command's persistent/memory-only choice.
-    if (outcome.tierFromDelivery && explicitPersist !== undefined) {
-      console.error(`  Stored by the waiting request as ${persist ? 'persistent' : 'memory-only'}, as this command asked.`);
-    }
-    const notApplied = [
-      ...(explicitPersist !== undefined && !outcome.tierFromDelivery ? [explicitPersist ? '--persist' : '--persist:false'] : []),
-      ...(fields.network_policy !== undefined ? [`--${fields.network_policy}`] : []),
-      ...(fields.allowedMembers !== undefined ? ['--members'] : []),
-      ...(expiresAt !== undefined ? ['--expires-at'] : []),
-    ];
-    if (notApplied.length > 0) {
-      console.error(`  Stored by the waiting request with its own settings; ${notApplied.join(', ')} on this command ${notApplied.length === 1 ? 'was' : 'were'} not applied. Change them with: apra-fleet secret --update ${name}`);
-    }
-  } else if (outcome.kind === 'delivered' && outcome.stored === false && explicitPersist === undefined && !serverLaunched) {
-    // A hand-typed --set answered a request that said it only uses the value.
-    console.error(`  Not kept as secret ${name}: the waiting request only uses this value. Add --persist to also keep it as secret ${name}.`);
-  } else if (explicitPersist) {
-    // Delivered to a request that does not store it. Only a typed --persist
-    // also stores it here: a server-launched window (no flag) must not keep a
-    // password or API key it was asked to deliver.
-    try {
-      const result = credentialSetValue(name, persistValue, { persist: true, ...fields, ...(expiresAt !== undefined ? { expiresAt } : {}), ...(provisioned ? { provisioned: true } : {}) });
-      console.error(`✓ Secret also stored for future use.`);
-      reportStored(name, result);
-    } catch (err: any) {
-      console.error(`✗ Failed to store secret: ${err.message}`);
-      process.exit(1);
-    }
-  }
-  persistValue = '';
-}
-
-/** Ask a y/n question on stderr; only y or yes is a yes, and an ended stdin is a no. */
-function askYesNo(question: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
-    let answered = false;
-    rl.on('close', () => { if (!answered) resolve(false); });
-    rl.question(question, (ans) => {
-      answered = true;
-      rl.close();
-      const a = ans.trim().toLowerCase();
-      resolve(a === 'y' || a === 'yes');
-    });
-  });
-}
-
-/**
- * Hold a server-launched window open until the operator presses Enter (or
- * stdin ends), so a refusal printed just before exit can be read.
- */
-function waitForEnterToClose(): Promise<void> {
-  return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      rl.close();
-      resolve();
-    };
-    rl.on('close', finish);
-    rl.question('Press Enter to close', () => finish());
-  });
+  console.error(`[OK] ${name} stored [session].`);
 }
 
 /**

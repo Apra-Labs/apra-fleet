@@ -555,10 +555,9 @@ secret the tool exists to protect.
 - **Host recognition.** `bitbucket.org` and `ssh.bitbucket.org` are both
   recognised as Bitbucket (anchored matches) for detection and repo parsing.
 - **Validate before asking.** Non-secret required fields are validated before
-  any out-of-band secret prompt. `non_interactive: true` turns a missing
-  secret into a typed `credential_missing` result instead of a prompt;
-  fleet-sprint always sets it. The headless fallback never offers a member
-  name as a secret name.
+  a missing secret is reported. A missing secret always returns a typed
+  `credential_missing` result with the store-it instruction; `non_interactive`
+  is accepted and ignored because nothing waits for a secret any more.
 - **Probe before provisioning.** For members whose credential cannot be
   re-minted (Bitbucket, Azure DevOps) and for local members, the sprint
   preflight probes the existing credential with a non-interactive

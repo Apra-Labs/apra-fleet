@@ -1,8 +1,8 @@
+import { secretInstruction, suggestedSecretName } from '../services/secret-instruction.js';
 import { z } from 'zod';
 import { updateAgent as updateInRegistry, hasDuplicateFolder } from '../services/registry.js';
 import { encryptPassword } from '../utils/crypto.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
-import { collectOobPassword } from '../services/auth-socket.js';
 import { credentialResolve, type CredentialMeta } from '../services/credential-store.js';
 import { cloudSignInsBeforeMove } from '../services/vcs-cloud-sign-in-removal.js';
 import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
@@ -41,10 +41,10 @@ export const updateMemberSchema = z.object({
   port: z.number().optional().describe('New SSH port (remote members only)'),
   username: z.string().optional().describe('New SSH username (remote members only)'),
   auth_type: z.enum(['password', 'key']).optional().describe('New auth method (remote members only)'),
-  password: z.string().optional().describe('New SSH password. Omit for out-of-band entry — a password prompt will open in a separate terminal window. Supports {{secret.NAME}} token — value is resolved from the credential store before use. A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
+  password: z.string().optional().describe('New SSH password. Pass it as {{secret.NAME}} (store it first with apra-fleet secret --set NAME): omitting it when one is needed fails at once with that instruction. Supports {{secret.NAME}} token — value is resolved from the credential store before use. A copy stays on disk, also when the secret is kept in memory only (a local one stored without persist, or a temporary cloud secret).'),
   rotate_password: z.boolean().optional().describe(
-    'Trigger out-of-band password re-entry for a member already using password auth. '
-    + 'A password prompt will open in a separate terminal window. Ignored if auth_type is not password.'
+    'Rotate the password of a member already using password auth; needs password (a {{secret.NAME}} token). '
+    + 'Without it the call fails at once with the store-it instruction. Ignored if auth_type is not password.'
   ),
   key_path: z.string().optional().describe('Path to SSH private key. Used for both regular SSH connections and cloud instance lifecycle.'),
   work_folder: z.string()
@@ -166,7 +166,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
     passwordLegacyNames = tokens.filter((t) => t.legacy).map((t) => t.name);
     for (const name of tokenNames) {
       const entry = credentialResolve(name, existing.friendlyName);
-      if (!entry) return `❌ Credential "${name}" not found. Run credential_store_set first. Member was NOT updated.`;
+      if (!entry) return `❌ ${secretInstruction(name)} Member was NOT updated.`;
       if ('denied' in entry) return { text: `[FAIL] ${entry.denied} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
       if ('expired' in entry) return `❌ ${entry.expired} Member was NOT updated.`;
       passwordFromCloud ??= entry.meta.cloud;
@@ -186,9 +186,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
   const switchingToPassword = input.auth_type === 'password' && existing.authType !== 'password';
   const rotatingPassword = !!input.rotate_password && existing.authType === 'password';
   if ((switchingToPassword || rotatingPassword) && !resolvedPassword && existing.agentType === 'remote') {
-    const oob = await collectOobPassword(existing.friendlyName, 'update_member');
-    if ('fallback' in oob) return oob.fallback ?? 'Error: OOB operation cancelled.';
-    preEncryptedPassword = oob.password;
+    return { text: `[FAIL] ${secretInstruction(suggestedSecretName(existing.friendlyName, 'ssh_password'))} Pass it as password. Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_not_found' } };
   }
 
   const updates: Record<string, unknown> = {};

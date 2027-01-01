@@ -1,3 +1,4 @@
+import { secretInstruction, suggestedSecretName } from '../services/secret-instruction.js';
 import { z } from 'zod';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,7 +14,6 @@ import { credentialResolve, type CredentialMeta } from '../services/credential-s
 import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { encryptPassword, decryptPassword } from '../utils/crypto.js';
 import { updateAgent, getAgent } from '../services/registry.js';
-import { collectOobApiKey } from '../services/auth-socket.js';
 import { logLine, logWarn } from '../utils/log-helpers.js';
 import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.js';
 import { invalidatePreflightCache } from '../services/preflight-check.js';
@@ -76,8 +76,6 @@ export type ProvisionAuthReason =
   | 'oauth_settings_merge_failed'
   /** Reading/copying a local credential file threw. */
   | 'oauth_copy_failed'
-  /** Out-of-band API-key collection was cancelled or returned no key. */
-  | 'oob_cancelled'
   /** The member has no channel that delivers a key without a command line
    *  (relay member, or SFTP unavailable); nothing was stored. */
   | 'secret_delivery_unavailable'
@@ -709,7 +707,7 @@ export async function provisionAuth(input: ProvisionAuthInput): Promise<Provisio
       const entry = credentialResolve(name, agent.friendlyName);
       const secretFailure = { ...who, provider: provider.name };
       if (!entry) {
-        return authResult(`[FAIL] Credential "${name}" not found. Run credential_store_set first.`,
+        return authResult(`[FAIL] ${secretInstruction(name)}`,
           { ...secretFailure, reason: 'secret_variable_not_found' });
       }
       if ('denied' in entry) {
@@ -765,13 +763,8 @@ export async function provisionAuth(input: ProvisionAuthInput): Promise<Provisio
     return onSuccess(copied);
   }
 
-  // Fallback: OOB key collection for non-OAuth or non-copyable providers
-  const oob = await collectOobApiKey(agent.friendlyName, 'provision_llm_auth', {
-    prompt: `Enter API key for ${provider.name} on ${agent.friendlyName}`,
-  });
-  if ('fallback' in oob) {
-    return authResult(oob.fallback ?? 'Error: OOB operation cancelled.',
-      { ...who, provider: provider.name, reason: 'oob_cancelled' });
-  }
-  return onSuccess(await provisionApiKey(agent, decryptPassword(oob.password!), provider));
+  // Fallback (non-OAuth or non-copyable provider): nothing is collected or awaited;
+  // the caller stores the key and calls again with {{secret.NAME}} as api_key.
+  return authResult(`[FAIL] ${secretInstruction(suggestedSecretName(agent.friendlyName, provider.name, 'api_key'))}`,
+    { ...who, provider: provider.name, reason: 'secret_variable_not_found' });
 }

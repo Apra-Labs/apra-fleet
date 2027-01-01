@@ -158,8 +158,8 @@ describe('execute_command: {{secret.NAME}} token resolution', () => {
       timeout_s: 5,
     }));
 
-    expect(result).toContain('not found');
-    expect(result).toContain('nonexistent_cred');
+    expect(result).toContain('Secret nonexistent_cred is not stored');
+    expect(result).toContain('apra-fleet secret --set nonexistent_cred');
     expect(mockExecCommand).not.toHaveBeenCalled();
   });
 

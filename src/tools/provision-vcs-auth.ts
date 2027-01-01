@@ -1,3 +1,4 @@
+import { secretInstruction, suggestedSecretName } from '../services/secret-instruction.js';
 import { z } from 'zod';
 import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
@@ -13,8 +14,7 @@ import { credentialResolve, tryRememberGitSecretNames, type CredentialMeta } fro
 import { cutLineEnd } from '../os/git-sign-in-value.js';
 import { cloudSecretsInUse, cloudSignInsChanged } from '../services/cloud-secret-gate.js';
 import { asPersonsVcsChange } from '../services/vcs-sign-in-guard.js';
-import { collectOobApiKey } from '../services/auth-socket.js';
-import { decryptPassword, encryptPassword, sha256Hex } from '../utils/crypto.js';
+import { encryptPassword, sha256Hex } from '../utils/crypto.js';
 import { githubProvider } from '../services/vcs/github.js';
 import { mapAccessLevel } from '../services/github-app.js';
 import { bitbucketProvider } from '../services/vcs/bitbucket.js';
@@ -44,7 +44,7 @@ function resolveSecretField(value: string, callingMember: string): { resolved: s
   const localNames: string[] = [];
   for (const name of tokenNames) {
     const entry = credentialResolve(name, callingMember);
-    if (!entry) return { error: `Credential "${name}" not found. Run credential_store_set first${cloudSecretsInUse() ? ', or give this computer the secret in the cloud console' : ''}.`, code: 'secret_variable_not_found' };
+    if (!entry) return { error: `${secretInstruction(name)}${cloudSecretsInUse() ? ' Or give this computer the secret in the cloud console.' : ''}`, code: 'secret_variable_not_found' };
     if ('denied' in entry) return { error: entry.denied, code: 'secret_variable_denied' };
     if ('expired' in entry) return { error: entry.expired, code: 'secret_variable_expired' };
     if (entry.meta.cloud) {
@@ -132,7 +132,7 @@ export const provisionVcsAuthSchema = z.object({
   ...memberIdentifier,
   provider: z.enum(['github', 'bitbucket', 'azure-devops']).describe('VCS provider to configure'),
   label: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).optional().describe('Credential label (slug, e.g. "work-github"). Defaults to provider name. Enables multiple credentials per provider.'),
-  non_interactive: z.boolean().optional().describe('When true, never prompt out of band: a missing secret field (api_token / pat / token) returns ok=false with reason credential_missing naming the field. Use from automation that has no operator at a terminal. Default false.'),
+  non_interactive: z.boolean().optional().describe('Accepted and ignored: nothing waits for a secret any more. A missing secret field (api_token / pat / token) always returns ok=false with reason credential_missing and the store-it instruction.'),
   scope_url: z.string().optional().describe('Git credential scope URL (e.g. "https://github.com/my-org"). Defaults to "https://<host>". For an Azure DevOps repo on the legacy host, pass "https://ORG.visualstudio.com" so the PAT is bound to the host the member actually pushes to. Must be a plain scheme://host[:port][/path] URL (no quotes, spaces, dollar signs, equals signs, query, fragment or backslashes).'),
 
   // GitHub fields
@@ -196,9 +196,7 @@ export type ProvisionVcsAuthReason =
   | 'secret_variable_denied'
   /** A {{secret.NAME}} token resolved to an expired credential. */
   | 'secret_variable_expired'
-  /** Out-of-band credential collection was cancelled or returned nothing. */
-  | 'oob_cancelled'
-  /** non_interactive was set and the secret field is absent; nothing was prompted. */
+  /** The secret field is absent; the result carries the store-it instruction and nothing was prompted. */
   | 'credential_missing'
   /** The resolved provider implements no buildCredentials hook (a wiring bug). */
   | 'credential_assembly_unsupported'
@@ -435,20 +433,11 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
   }
   const missing = service.missingCredential;
   if (missing && missing.isMissing(resolvedInput)) {
-    if (input.non_interactive) {
-      return vcsResult(
-        `[FAIL] The "${missing.field}" field is missing and non_interactive is set, so it was not prompted for. Pass it (e.g. as {{secret.NAME}}).`,
-        { ...who, reason: 'credential_missing' },
-      );
-    }
-    const oob = await collectOobApiKey(agent.friendlyName, 'provision_vcs_auth', {
-      prompt: missing.promptFor(agent.friendlyName),
-    });
-    if ('fallback' in oob) {
-      return vcsResult(oob.fallback ?? 'Error: OOB operation cancelled.', { ...who, reason: 'oob_cancelled' });
-    }
-    resolvedInput[missing.field] = cutLineEnd(decryptPassword(oob.password!));
-    knownSecrets.push(resolvedInput[missing.field] as string);
+    // Nothing waits: non_interactive is accepted and ignored.
+    return vcsResult(
+      `[FAIL] The "${missing.field}" field is missing. ${secretInstruction(suggestedSecretName(agent.friendlyName, missing.field))}`,
+      { ...who, reason: 'credential_missing' },
+    );
   }
 
   // buildCredentials is still optional on VcsProviderService while the seam is

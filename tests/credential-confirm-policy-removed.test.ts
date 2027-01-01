@@ -310,16 +310,15 @@ describe('a caller still passing network_policy confirm', () => {
     expect(mockCollectApiKey).not.toHaveBeenCalled();
   });
 
-  it('the advertised schema offers only allow and deny, and an omitted call stores with the new defaults', async () => {
+  it('the advertised schema offers only allow and deny, and an omitted call returns the store-it instruction', async () => {
     const client = await mcpClient();
     const { tools } = await client.listTools();
     for (const tool of tools) {
       const policy = (tool.inputSchema.properties as Record<string, { enum?: string[] }>).network_policy;
       expect(policy.enum).toEqual(['allow', 'deny']);
     }
-    mockCollectApiKey.mockResolvedValue({ password: encryptPassword('v') });
     const name = `set_${RUN}_default`;
-    expect(await callText(client, 'credential_store_set', { name, prompt: 'x' })).toContain(`${name} stored [persistent]`);
-    expect(credentialResolve(name)).toMatchObject({ meta: { network_policy: 'allow', allowedMembers: '*' } });
+    expect(await callText(client, 'credential_store_set', { name, prompt: 'x' })).toContain(`apra-fleet secret --set ${name}`);
+    expect(credentialResolve(name)).toBeNull();
   });
 });

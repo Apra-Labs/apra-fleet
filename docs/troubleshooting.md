@@ -254,14 +254,14 @@ A dispatch can end in two distinct ways:
 
 **A token or password appeared in command output**
 
-Store the secret with `credential_store_set`, then reference it as
+Store the secret with `apra-fleet secret --set NAME`, then reference it as
 `{{secret.NAME}}` in `execute_command`. Fleet redacts it to `[REDACTED]`
 before the LLM ever sees the output. See
 [docs/features/oob-auth.md](features/oob-auth.md).
 
 **Rotate a credential without re-provisioning**
 
-Run `credential_store_set name=<NAME>` again. Only the value changes (see
+Run `apra-fleet secret --set <NAME>` again. Only the value changes (see
 [Storing and re-setting a secret](secret-variables.md#storing-and-re-setting-a-secret)).
 The new value is picked up immediately on the next
 `execute_command` that references `{{secret.NAME}}`.

@@ -533,6 +533,14 @@ async function startHttpServer() {
     logLine('startup', 'Another fleet instance is starting up -- exiting');
     process.exit(0);
   }
+  // The local socket `apra-fleet secret --set NAME --persist:false` uses to hand a
+  // memory-only secret to this server. Without it that command fails; nothing else needs it.
+  try {
+    const { ensureAuthSocket } = await import('./services/auth-socket.js');
+    await ensureAuthSocket();
+  } catch (err) {
+    logError('startup', `secret socket not started: ${err instanceof Error ? err.message : String(err)}`);
+  }
 
   let handle: Awaited<ReturnType<typeof createHttpTransport>>;
   try {

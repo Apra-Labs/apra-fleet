@@ -9,7 +9,6 @@ import { logLine } from '../utils/log-helpers.js';
 import { inFlightAgents, runningDispatches, type RunningDispatch } from './execute-prompt.js';
 import { writeStatusline } from '../services/statusline.js';
 import { getStallDetector } from '../services/stall/index.js';
-import { cancelPendingAuth } from '../services/auth-socket.js';
 import type { Agent } from '../types.js';
 
 export const stopPromptSchema = z.object({
@@ -77,7 +76,6 @@ async function stopSprintPrompt(agent: Agent, sprintId: string): Promise<StopPro
   }
   running.stopped = true;
   const storedPid = getStoredPid(agent.id);
-  cancelPendingAuth(agent.friendlyName);
 
   const outOfReach = agent.agentType === 'relay' || running.interactive === true;
   const limitMs = outOfReach ? UNREACHABLE_RUN_CONFIRM_MS : STOP_CONFIRM_MS;
@@ -128,7 +126,6 @@ export async function stopPrompt(input: StopPromptInput): Promise<string | StopP
 
   const pid = getStoredPid(agent.id);
 
-  cancelPendingAuth(agent.friendlyName);
   // Before the kill: the run ends the moment its process dies.
   const running = runningDispatches.get(agent.id);
   if (running) running.stopped = true;

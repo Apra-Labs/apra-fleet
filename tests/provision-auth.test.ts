@@ -215,8 +215,7 @@ describe('provisionAuth', () => {
 
     const { text: result } = await provisionAuth({ member_id: member.id, api_key: '{{secret.NONEXISTENT_KEY}}' });
     expect(result).toContain('[FAIL]');
-    expect(result).toContain('NONEXISTENT_KEY');
-    expect(result).toContain('not found');
+    expect(result).toContain('Secret NONEXISTENT_KEY is not stored. Store it at the fleet machine with: apra-fleet secret --set NONEXISTENT_KEY');
   });
 
   it('resolves a legacy {{secure.NAME}} token in api_key field and appends a deprecation warning', async () => {
@@ -234,19 +233,15 @@ describe('provisionAuth', () => {
     credentialDelete('LEGACY_API_KEY');
   });
 
-  it('prompts OOB when api_key is absent for non-OAuth provider', async () => {
+  it('returns the store-it instruction when api_key is absent for a non-OAuth provider', async () => {
     const member = makeTestAgent({ friendlyName: 'codex-member', llmProvider: 'codex' });
     addAgent(member);
-    mockCollectOobApiKey.mockResolvedValueOnce({ password: encryptPassword('sk-openai-oob-collected') });
     mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
-    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
 
-    const { text: result } = await provisionAuth({ member_id: member.id });
-    expect(result).toContain('API key provisioned');
-    expect(mockCollectOobApiKey).toHaveBeenCalledWith(
-      'codex-member', 'provision_llm_auth',
-      expect.objectContaining({ prompt: 'Enter API key for codex on codex-member' }),
-    );
+    const { text: result, structuredContent } = await provisionAuth({ member_id: member.id });
+    expect(result).toContain('apra-fleet secret --set codex-member_codex_api_key');
+    expect(structuredContent.reason).toBe('secret_variable_not_found');
+    expect(mockExecCommand).not.toHaveBeenCalled();
   });
 
   it('deploys with near-expiry warning when token is close to expiry', async () => {

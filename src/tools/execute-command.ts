@@ -1,3 +1,4 @@
+import { secretInstruction } from '../services/secret-instruction.js';
 import os from 'node:os';
 import { gzipSync } from 'node:zlib';
 import { z } from 'zod';
@@ -159,7 +160,7 @@ async function resolveSecretTokens(
   for (const name of tokenNames) {
     const entry = await resolveCommandSecret(name, callingMember);
     if (!entry) {
-      return { code: 'E-SECRET-NOT-FOUND', error: `Credential "${name}" not found. Run credential_store_set first.` };
+      return { code: 'E-SECRET-NOT-FOUND', error: secretInstruction(name) };
     }
     if ('denied' in entry) return { code: 'unavailable' in entry && entry.unavailable ? 'E-SECRET-UNAVAILABLE' : 'E-SECRET-MEMBER-NOT-ALLOWED', error: entry.denied };
     if ('expired' in entry) return { code: 'E-SECRET-EXPIRED', error: entry.expired };
