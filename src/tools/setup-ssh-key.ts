@@ -102,7 +102,7 @@ export async function setupSSHKey(input: SetupSSHKeyInput): Promise<string> {
     // Step 3: Test key-based login with a dedicated non-pooled connection.
     // This avoids reusing the cached password-based session from the pool
     // and avoids TOCTOU races with other agents sharing the same host.
-    const testAgent = { ...agent, authType: 'key' as const, keyPath: privateKeyPath, encryptedPassword: undefined };
+    const testAgent = { ...agent, authType: 'key' as const, keyPath: privateKeyPath, encryptedPassword: undefined, passwordSecret: undefined };
     try {
       const testResult = await testAuthConnection(testAgent, 'echo "key-auth-ok"', 10000);
       if (!testResult.stdout.includes('key-auth-ok')) {
@@ -119,6 +119,7 @@ export async function setupSSHKey(input: SetupSSHKeyInput): Promise<string> {
       authType: 'key',
       keyPath: privateKeyPath,
       encryptedPassword: undefined,
+      passwordSecret: undefined,
     });
     invalidatePreflightCache(agent.id);
     logLine('setup_ssh_key', `id=${agent.id} name=${agent.friendlyName}`, agent);
