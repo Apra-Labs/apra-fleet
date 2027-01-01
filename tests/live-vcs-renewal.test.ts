@@ -6,6 +6,7 @@
  * the member is a stand-in that records commands.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -76,8 +77,9 @@ function helper(label: string): Helper {
   };
 }
 
-const OLD = `old-token-${RUN}-aaaaaaaa`;
-const NEW = `new-token-${RUN}-bbbbbbbb`;
+// No common part: a piece of one that is masked must not hide that the other is not.
+const OLD = randomUUID();
+const NEW = randomUUID();
 
 const rec = (id: string) => getVcsCredentials(getAgent(id)!).lbl;
 const writes = () => mockExecCommand.mock.calls.map(([c]) => tokenInSignInWrite(c)).filter((t): t is string => t !== undefined);
