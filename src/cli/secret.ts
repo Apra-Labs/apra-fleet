@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import net from 'node:net';
 import readline from 'node:readline';
 import { getSocketPath } from '../services/auth-socket.js';
@@ -22,6 +23,8 @@ import {
 import { mintLiveSecret } from '../services/live-secret-cache.js';
 import { helperScriptAclWarning, helperScriptFiles, LiveSecretError } from '../services/live-secret-runner.js';
 import { hasMemberInstallMarker } from './install-guard.js';
+import { SERVER_INFO_PATH } from '../paths.js';
+import { isPidAlive } from '../utils/process-utils.js';
 
 const NAME_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -116,13 +119,13 @@ function parseLiveArgs(args: string[]): LiveSecretSpec | { failure: string | nul
   return { program: args[i], args: args.slice(i + 1), env };
 }
 
+const MEMBER_INSTALL_NOTE = "NOTE: member install: this live secret is minted and renewed by this machine's fleet server and serves only this machine (its KB). The orchestrator never reads or renews it; names in execute_command are resolved from the orchestrator's own store.";
+
 /**
  * Register a live secret: check the bindings, run the script once in this
  * process, and save it only if that worked. The token is discarded and the
  * script's output is never shown. No failure path echoes the script text.
  */
-const MEMBER_INSTALL_NOTE = "NOTE: member install: this live secret is minted and renewed by this machine's fleet server and serves only this machine (its KB). The orchestrator never reads or renews it; names in execute_command are resolved from the orchestrator's own store.";
-
 async function handleLive(args: string[]): Promise<void> {
   const name = args[0];
   const spec = parseLiveArgs(args.slice(1));
@@ -529,11 +532,27 @@ async function handleSet(args: string[]): Promise<void> {
     const result = credentialSetValue(name, secretValue, { persist: true, ...fields, ...(expiresAt !== undefined ? { expiresAt } : {}), ...(provisioned ? { provisioned: true } : {}) });
     console.error(`✓ Secret stored for ${name}.`);
     reportStored(name, result);
+    if (args.includes('--launched-by-server')) {
+      console.error('  This window was opened by a fleet server that is older than this command: restart it (apra-fleet restart), then run the call that asked for this secret again.');
+    }
   } catch (err: any) {
     console.error(`✗ Failed to store secret: ${err.message}`);
     process.exit(1);
   }
 }
+
+/** Why nothing answers on the socket: no server of this data folder, or one that has no such socket. */
+function noSocketReason(): string {
+  let server: { pid?: unknown; version?: unknown } = {};
+  try { server = JSON.parse(fs.readFileSync(SERVER_INFO_PATH, 'utf-8')); } catch { /* no server.json */ }
+  if (typeof server.pid === 'number' && isPidAlive(server.pid)) {
+    const version = typeof server.version === 'string' ? ` (${server.version.replace(/[^\w.+-]/g, '').slice(0, 40)})` : '';
+    return `The running fleet server${version} takes no memory-only secret: it is an older release, or its secret socket did not start (see its log). Restart it with this release (apra-fleet restart) and try again; nothing was stored.`;
+  }
+  return 'No fleet server is listening, so a memory-only secret cannot be stored. Start it (apra-fleet start) and try again; nothing was stored.';
+}
+
+const OLDER_SERVER = 'The running fleet server is older than this command and takes no memory-only secret. Restart it with this release (apra-fleet restart) and try again; nothing was stored.';
 
 /**
  * --persist:false: hand the value to the running server over the local socket,
@@ -545,8 +564,13 @@ async function storeSessionOnServer(name: string, value: string): Promise<void> 
   let pending: string | undefined = value;
   const outcome = await new Promise<Outcome>((resolve) => {
     let settled = false;
+    let connected = false;
     const done = (o: Outcome): void => { if (!settled) { settled = true; resolve(o); } };
+    const lost = (): void => done({ ok: false, error: connected
+      ? `The fleet server closed the connection without an answer. Check with credential_store_list whether ${name} is stored, and try again.`
+      : noSocketReason() });
     const client = net.connect(getSocketPath(), () => {
+      connected = true;
       client.write(JSON.stringify({ type: 'session', name, value: pending }) + '\n');
       pending = undefined;
     });
@@ -557,16 +581,17 @@ async function storeSessionOnServer(name: string, value: string): Promise<void> 
       if (nl === -1) return;
       try {
         const resp = JSON.parse(buffer.slice(0, nl));
+        // 'Invalid message' is what a server that does not know this message says.
         done(resp.ok === true
           ? { ok: true }
-          : { ok: false, error: typeof resp.error === 'string' && resp.error ? resp.error : 'The server refused the value.' });
+          : { ok: false, error: resp.error === 'Invalid message' ? OLDER_SERVER : typeof resp.error === 'string' && resp.error ? resp.error : 'The server refused the value.' });
       } catch {
         done({ ok: false, error: 'Invalid response from server.' });
       }
       client.end();
     });
-    client.on('error', () => done({ ok: false, error: 'No fleet server is listening, so a memory-only secret cannot be stored. Start it (apra-fleet start) and try again; nothing was stored.' }));
-    client.on('close', () => done({ ok: false, error: 'The fleet server closed the connection without storing the value; nothing was stored.' }));
+    client.on('error', lost);
+    client.on('close', lost);
   });
   if (!outcome.ok) {
     console.error(`[FAIL] ${outcome.error}`);

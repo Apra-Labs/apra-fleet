@@ -348,6 +348,51 @@ describe('runSecret --set', () => {
       expect(msg).toContain("[FAIL] Secret 'my_secret' was NOT stored: a persistent record exists");
       expect(msg).not.toContain('[session]');
     });
+
+    it('an older server that does not know the message: says to restart it, never its raw answer', async () => {
+      serve({ ok: false, error: 'Invalid message' });
+      await expect(runSecret(['--set', 'my_secret', '--persist:false'])).rejects.toThrow(ExitError);
+      const msg = errSpy.mock.calls.flat().join('\n');
+      expect(msg).toContain('running fleet server is older than this command');
+      expect(msg).toContain('apra-fleet restart');
+      expect(msg).not.toContain('Invalid message');
+    });
+
+    it('a connection lost after the value was sent is not called "no server"', async () => {
+      mockNetConnect.mockImplementation((_path: string, connectCb?: () => void) => {
+        const socket = new EventEmitter() as any;
+        socket.end = vi.fn();
+        socket.write = vi.fn(() => process.nextTick(() => socket.emit('error', new Error('write EPIPE'))));
+        if (connectCb) process.nextTick(connectCb);
+        return socket;
+      });
+      await expect(runSecret(['--set', 'my_secret', '--persist:false'])).rejects.toThrow(ExitError);
+      const msg = errSpy.mock.calls.flat().join('\n');
+      expect(msg).toContain('closed the connection without an answer');
+      expect(msg).not.toContain('No fleet server is listening');
+    });
+
+    it('nothing on the socket but a live server: says it is older or has no socket, and to restart it', async () => {
+      const { SERVER_INFO_PATH } = await import('../src/paths.js');
+      const fs = await import('node:fs');
+      const path = await import('node:path');
+      fs.mkdirSync(path.dirname(SERVER_INFO_PATH), { recursive: true });
+      fs.writeFileSync(SERVER_INFO_PATH, JSON.stringify({ pid: process.pid, version: 'v0.4.7' }));
+      try {
+        mockNetConnect.mockImplementation(() => makeErrorSocket());
+        await expect(runSecret(['--set', 'my_secret', '--persist:false'])).rejects.toThrow(ExitError);
+      } finally { fs.rmSync(SERVER_INFO_PATH, { force: true }); }
+      const msg = errSpy.mock.calls.flat().join('\n');
+      expect(msg).toContain('(v0.4.7)');
+      expect(msg).toContain('apra-fleet restart');
+      expect(msg).not.toContain('No fleet server is listening');
+    });
+  });
+
+  it('a window that an older server opened says that the server must be restarted', async () => {
+    await runSecret(['--set', 'my_secret', '--launched-by-server']);
+    expect(mockCredentialSet).toHaveBeenCalled();
+    expect(errSpy.mock.calls.flat().join('\n')).toContain('older than this command: restart it');
   });
 
   // An older server opened its window with these flags. They are accepted and

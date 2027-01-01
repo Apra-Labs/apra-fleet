@@ -479,11 +479,9 @@ instead of retrying blindly. No values file = "nothing to tear down", exit 0,
 so it is safe to run as a sweep. It ends by re-checking production's pids and
 uptime against the `init` snapshot and warns on any change.
 
-Windows caveat: the fleet server's auth named pipe
-(`\\.\pipe\apra-fleet-auth-<username>`, `src/services/auth-socket.ts`) has no
-per-instance suffix outside tests, so a sandbox and production collide on it
-the first time either opens the pipe (lazy, on a secret prompt). Tracked
-separately; it does not affect the lifecycle above.
+On Windows the named pipe that takes memory-only secrets
+(`src/services/auth-socket.ts`) has the data folder in its name, so a sandbox
+and production each have their own.
 
 ## Smoke test
 

@@ -36,11 +36,9 @@
 //                        (an upgrade/downgrade test on one data dir)
 //   --no-supervisor      start only the fleet server
 //   --isolate-home       point HOME, USERPROFILE, APPDATA, LOCALAPPDATA,
-//                        XDG_* and GIT_CONFIG_GLOBAL inside the sandbox root, and
-//                        give the Windows auth pipe its own name (it is derived
-//                        from USERNAME, src/services/auth-socket.ts), so nothing
-//                        the server or its CLI writes reaches the real user
-//                        profile and no OOB delivery can reach production's pipe
+//                        XDG_* and GIT_CONFIG_GLOBAL inside the sandbox root, so
+//                        nothing the server or its CLI writes reaches the real
+//                        user profile
 //   --simulate-desktop   with --isolate-home on Windows: SESSIONNAME=Console, so
 //                        a tool that collects a secret waits for a delivery (the
 //                        window it opens is never seen from an SSH session);
@@ -348,9 +346,8 @@ export function sandboxEnv(values, base = process.env, platform = process.platfo
     GIT_CONFIG_GLOBAL: d.gitConfig,
   });
   if (platform === 'win32') {
-    // The auth pipe is apra-fleet-auth-<USERNAME> for every
-    // instance; a sandbox-only name keeps a sandbox server (any version) and
-    // its CLI off production's pipe.
+    // In older releases every server of one USERNAME shares the secret pipe;
+    // a sandbox-only name keeps a sandbox of such a version off production's.
     env.USERNAME = `${base.USERNAME || 'user'}-${values.SANDBOX_ID || 'sandbox'}`;
     // Headless unless asked: a server that sees an interactive desktop opens
     // credential windows on it.
