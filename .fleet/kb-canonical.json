@@ -31,6 +31,52 @@
       }
     },
     {
+      "id": "06276d12-6e61-4c6e-9173-7bccda1b22c7",
+      "type": "knowledge",
+      "title": "A long_running task holds live VCS renewal open until monitor_task or an alive probe ends it",
+      "summary": "execute_command long_running registers the task with beginLiveVcsTask after a confirmed launch, so the live-secret git sign-in renewal timer stays armed. It ends when monitor_task reads completed, failed or launch_failed, when a timer firing finds the task wrapper dead via taskAliveCommand, or on remove_member.",
+      "symbols": [
+        "beginLiveVcsTask",
+        "endLiveVcsTask",
+        "pruneEndedTasks",
+        "taskAliveCommand",
+        "liveVcsTasksOf"
+      ],
+      "source_files": [
+        "src/services/live-vcs-renewal.ts",
+        "src/tools/execute-command.ts",
+        "src/tools/monitor-task.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T12:00:00.000Z",
+      "source_file_hashes": {
+        "src/services/live-vcs-renewal.ts": "89a29a5e489e6b6434e9a7dbb541d1060257ef36",
+        "src/tools/execute-command.ts": "34b37efe946f94fe4e34a0c778d635cce60840fc",
+        "src/tools/monitor-task.ts": "c6a41587d5021213ee4d95a7ea33da6e7d89a8fe"
+      }
+    },
+    {
+      "id": "0e9ea9d8-558d-4f95-b92c-ca97187a6b1d",
+      "type": "knowledge",
+      "title": "credentials.json is re-read on every lookup, so a running server sees a new live record at once",
+      "summary": "loadCredentialFile in src/services/credential-store.ts reads and parses credentials.json on every call, with no in-memory cache. A live or static secret registered by the secret CLI is therefore seen by an already running fleet server (orchestrator or member install) on its next lookup, with no restart.",
+      "symbols": [
+        "loadCredentialFile",
+        "lookupLiveSecret",
+        "persistentRecordOwner"
+      ],
+      "source_files": [
+        "src/services/credential-store.ts",
+        "src/services/live-secret-cache.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T12:00:00.000Z",
+      "source_file_hashes": {
+        "src/services/credential-store.ts": "44d1a85800c85fefc4c97f7f03b793d4d06a8701",
+        "src/services/live-secret-cache.ts": "536a2cc27d288b6264d7e18707860617109a3196"
+      }
+    },
+    {
       "id": "17c99eee-11cb-4b90-adf6-ab7e8bf9e43e",
       "type": "knowledge",
       "title": "Every LLM credential delivery must call recordLlmAuthDelivery, or remove_member leaves it behind",
@@ -128,6 +174,30 @@
         "src/os/linux.ts": "8d7a3c15b48d084a33fbe55e32e15c6d31bcacb3",
         "src/os/macos.ts": "52541862d1075aed3a8b1a70311debb7ae9d98fd",
         "src/os/os-commands.ts": "5234a9b1384e8a08c5c24dc7129ed0fa5a0987ba"
+      }
+    },
+    {
+      "id": "2a0df7bf-ebb6-469b-a9ea-8468d59aa734",
+      "type": "knowledge",
+      "title": "Live VCS renewal redeploys from stored provision inputs minus token/api_token/pat",
+      "summary": "A provision_vcs_auth sign-in whose token is a live secret stores LiveVcsSecret.inputs on the registry record: the provision input with token, api_token, pat, pat_expires_at, member_id, member_name and non_interactive removed. renewNow in live-vcs-renewal.ts rebuilds credentials from those inputs plus the new token and calls the provider deploy directly.",
+      "symbols": [
+        "renewLiveVcsSignIn",
+        "LiveVcsSecret",
+        "provisionVcsAuthSchema",
+        "vcsProviders"
+      ],
+      "source_files": [
+        "src/tools/provision-vcs-auth.ts",
+        "src/services/live-vcs-renewal.ts",
+        "src/types.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T12:00:00.000Z",
+      "source_file_hashes": {
+        "src/tools/provision-vcs-auth.ts": "147b13bc679af9c30951439fc25bd8dbb70f9c9f",
+        "src/services/live-vcs-renewal.ts": "89a29a5e489e6b6434e9a7dbb541d1060257ef36",
+        "src/types.ts": "a68a5eb1b96c239df3915d0aa2e7e59beaa8dc4b"
       }
     },
     {
@@ -581,6 +651,27 @@
       }
     },
     {
+      "id": "a26298a0-24b8-4b56-952c-52b9f2ee4e85",
+      "type": "learning",
+      "title": "Tests cannot decrypt secrets a CLI child wrote to another data dir: SALT_PATH is fixed at module load",
+      "summary": "src/utils/crypto.ts computes SALT_PATH from FLEET_DIR when the module loads. A vitest process that later points APRA_FLEET_DATA_DIR at a per-test dir still uses the sandbox key, so lookupServerSecret on a value written by a CLI child with the per-test dir fails with 'Unsupported state or unable to authenticate data'.",
+      "symbols": [
+        "getOrCreateKey",
+        "decryptWith",
+        "lookupServerSecret"
+      ],
+      "source_files": [
+        "src/utils/crypto.ts",
+        "tests/live-secret-cli-e2e.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T12:00:00.000Z",
+      "source_file_hashes": {
+        "src/utils/crypto.ts": "6d209710d3061744aef96f06fc85a5a40f7e47ef",
+        "tests/live-secret-cli-e2e.test.ts": "251b300003edd353422807e259f63b72baad6ad7"
+      }
+    },
+    {
       "id": "a3021f69-daed-4cb7-9be6-b97e77444c5e",
       "type": "knowledge",
       "title": "Windows PowerShell cannot set an empty env var; use GIT_CONFIG_PARAMETERS for the git helper reset",
@@ -641,6 +732,29 @@
       "updated_at": "2026-12-29T16:40:31.859Z",
       "source_file_hashes": {
         "src/tools/execute-command.ts": "53284f0a821a54f2b316d985e34796ba4be573fa"
+      }
+    },
+    {
+      "id": "ae5c3475-6bf9-45dc-b19b-60e558a56253",
+      "type": "knowledge",
+      "title": "auth-socket.ts now serves only secret --set --persist:false",
+      "summary": "After the no-window change, src/services/auth-socket.ts only accepts {type:'session', name, value} and stores it as a session secret. An old client's {type:'auth'} message gets ok:false, reason no_pending, telling it to update. The HTTP server starts the socket at startup; nothing else opens it.",
+      "symbols": [
+        "storeSessionSecret",
+        "ensureAuthSocket",
+        "storeSessionOnServer"
+      ],
+      "source_files": [
+        "src/services/auth-socket.ts",
+        "src/cli/secret.ts",
+        "src/index.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T12:00:00.000Z",
+      "source_file_hashes": {
+        "src/services/auth-socket.ts": "84a39db196accda5d8e67c6c57cd0c9017f2b949",
+        "src/cli/secret.ts": "1566e4b9ff540c4923564dfe2fe42f3ef4e2f7be",
+        "src/index.ts": "9e86864d0dc328062b28752d78ef521eac1b22c7"
       }
     },
     {
@@ -805,6 +919,30 @@
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/beads-children.mjs": "29010c4b251c55373a4fa21e5c7e3874ca70f56f",
         "packages/apra-fleet-se/test/child-floor-includes-closed-children.test.mjs": "d1596ac91a2c5e548e514b182afa3aeb8c845d8d"
+      }
+    },
+    {
+      "id": "e1e935b5-e0df-4af4-8233-35b0972d8b0d",
+      "type": "learning",
+      "title": "Installer tests must build the data-dir path from APRA_FLEET_DATA_DIR, not HOME",
+      "summary": "getInstallDataDir returns APRA_FLEET_DATA_DIR when set, and the test sandbox (scripts/run-all-tests.mjs) sets it. A test that seeds data/member-install.json under a mocked HOME is never seen by the installer and passes without checking anything.",
+      "symbols": [
+        "getInstallDataDir",
+        "readMemberInstallMarker",
+        "CONVERT_MEMBER_HOST_FLAG",
+        "runInstall"
+      ],
+      "source_files": [
+        "src/cli/install-guard.ts",
+        "src/cli/install.ts",
+        "tests/install-member.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T12:00:00.000Z",
+      "source_file_hashes": {
+        "src/cli/install-guard.ts": "1c13cead6360778911947b3215882f0c79d5b126",
+        "src/cli/install.ts": "9ddf3651b46a750d67f39dbcd3db188b77c55758",
+        "tests/install-member.test.ts": "580a236fcca61617a7008093e7977a28dc56a280"
       }
     },
     {
