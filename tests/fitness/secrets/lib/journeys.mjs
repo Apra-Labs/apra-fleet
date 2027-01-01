@@ -156,8 +156,8 @@ export async function j2Expiry(ctx) {
   await ctx.restart();
   {
     const after = await exec(ctx, 'fit-a', `echo {{secret.FIT_S2}}`);
-    ctx.rec(J, 'J2.10', 'a session secret is gone after a server restart', 'not run; FIT_S2 not found',
-      refused(after.res, after.out, /FIT_S2[\s\S]*not found/i), { first: clip(s2.out, 120), text: clip(after.res.text) });
+    ctx.rec(J, 'J2.10', 'a session secret is gone after a server restart', 'not run; FIT_S2 is not stored',
+      refused(after.res, after.out, /FIT_S2 is not stored/), { first: clip(s2.out, 120), text: clip(after.res.text) });
   }
 
   // Live secret: a helper mints a token bound to a persistent seed.
@@ -346,7 +346,7 @@ export async function j7UpdateDelete(ctx) {
   {
     const { res, out } = await exec(ctx, 'fit-a', 'echo {{secret.FIT_UPD}}');
     noteError(ctx, 'missing', 'FIT_UPD', res);
-    ctx.rec(J, 'J7.5', 'a deleted secret is refused by name', 'not run; FIT_UPD not found', refused(res, out, /FIT_UPD[\s\S]*not found/i), { isError: res.isError, text: clip(res.text, 300) });
+    ctx.rec(J, 'J7.5', 'a deleted secret is refused by name', 'not run; FIT_UPD is not stored', refused(res, out, /FIT_UPD is not stored/), { isError: res.isError, text: clip(res.text, 300) });
   }
   const cdel = await ctx.cli(['secret', '--delete', 'FIT_V0']);
   const after = await ctx.cli(['secret', '--list']);
@@ -406,10 +406,13 @@ export async function j11RegisterMember(ctx) {
   const missing = await ctx.tool('register_member', { ...base, password: '{{secret.FIT_NOPE}}' });
   ctx.rec(J, 'J11.1', 'register_member with an unknown {{secret.NAME}} password says how to store it', 'not registered; names FIT_NOPE and apra-fleet secret --set',
     /FIT_NOPE/.test(missing.text) && /apra-fleet secret --set/.test(missing.text), { isError: missing.isError, text: clip(missing.text, 400) });
-  const live = await ctx.tool('register_member', { ...base, password: '{{secret.FIT_LIVE}}' });
-  noteError(ctx, 'register_member live', 'FIT_LIVE', live);
-  ctx.rec(J, 'J11.2', 'register_member refuses a live secret as a password', 'not registered; names FIT_LIVE, live secret',
-    /FIT_LIVE/.test(live.text) && /live/i.test(live.text), { isError: live.isError, text: clip(live.text, 300) });
+  const live = await ctx.tool('register_member', { ...base, password: 'x{{secret.FIT_LIVE}}' });
+  noteError(ctx, 'register_member live', 'FIT_LIVE', live, /must be the whole value/);
+  ctx.rec(J, 'J11.2', 'register_member refuses a live secret that is only a part of the password', 'not registered; names FIT_LIVE and the rule',
+    live.isError && /FIT_LIVE/.test(live.text) && /must be the whole value/.test(live.text), { isError: live.isError, text: clip(live.text, 300) });
+  const whole = await ctx.tool('register_member', { ...base, password: '{{secret.FIT_LIVE}}' });
+  ctx.rec(J, 'J11.2b', 'register_member takes a live secret as the whole password (and then fails to connect: nothing listens)', 'connection refused, no refusal of the secret',
+    /Connection refused|ECONNREFUSED/i.test(whole.text) && !/FIT_LIVE|E-LIVE-SECRET/.test(whole.text), { text: clip(whole.text, 300) });
   const ml = await ctx.tool('list_members', {});
   ctx.rec(J, 'J11.3', 'no member was registered by the refused calls', 'fit-remote absent from list_members', !/fit-remote/.test(ml.text), { folder, text: clip(ml.text, 200) });
 }

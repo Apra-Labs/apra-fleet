@@ -2,7 +2,7 @@
 // Secrets fitness suite: user journeys for apra-fleet's secrets features,
 // run against a SANDBOXED fleet server (scripts/sandbox-deploy.mjs with
 // --isolate-home: own data dir, port, HOME/USERPROFILE/APPDATA/LOCALAPPDATA/
-// TEMP and auth pipe), driven only through the server's `secret` CLI and its
+// and auth pipe), driven only through the server's `secret` CLI and its
 // MCP tools over HTTP. See README.md for the journeys and how to run it.
 //
 //   node tests/fitness/secrets/run.mjs --binary <candidate SEA binary>
@@ -208,7 +208,7 @@ async function phaseCandidate(o, rec) {
     ctx = makeContext(id, v, rec, o);
     await ctx.connect();
     const h = await ctx.health();
-    rec.add('J0', 'J0.sandbox', 'sandboxed candidate server is up, isolated', 'health answers with the sandbox pid; HOME/USERPROFILE/APPDATA/LOCALAPPDATA/TEMP inside the sandbox',
+    rec.add('J0', 'J0.sandbox', 'sandboxed candidate server is up, isolated', 'health answers with the sandbox pid; HOME/USERPROFILE/APPDATA/LOCALAPPDATA inside the sandbox',
       !!h && String(h.pid) === v.MCP_PID && Object.values(isolation(v)).every(Boolean), { version: h?.version, pid: h?.pid, port: v.APRA_FLEET_PORT, root: v.SANDBOX_ROOT, isolated: isolation(v) });
     ctx.shells = await registerMembers(ctx);
     if (!ctx.shells.length) throw new Error('no member could run commands');
@@ -228,7 +228,7 @@ async function phaseCandidate(o, rec) {
 function isolation(v) {
   const env = sbx.sandboxEnv(v);
   const out = {};
-  for (const k of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'APRA_FLEET_DATA_DIR']) out[k] = String(env[k] ?? '').startsWith(v.SANDBOX_ROOT);
+  for (const k of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'APRA_FLEET_DATA_DIR']) out[k] = String(env[k] ?? '').startsWith(v.SANDBOX_ROOT);
   if (process.platform === 'win32') {
     out.ownAuthPipe = env.USERNAME !== process.env.USERNAME;
     out.headlessOrSimulated = env.SESSIONNAME === undefined || v.SIMULATE_DESKTOP === '1';

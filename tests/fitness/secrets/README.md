@@ -13,7 +13,7 @@ called in-process.
 
 `scripts/sandbox-deploy.mjs` (deploy.md `## Sandbox Deploy`) with
 `--no-supervisor --isolate-home`: own data dir and port, and HOME, USERPROFILE,
-APPDATA, LOCALAPPDATA, TEMP/TMP, XDG_* and GIT_CONFIG_GLOBAL inside the sandbox
+APPDATA, LOCALAPPDATA, XDG_* and GIT_CONFIG_GLOBAL inside the sandbox
 root; on Windows a sandbox-only auth pipe name. The binaries under test are
 copied into the sandbox root, so its teardown also stops anything still running
 from them. Production's server, data dir, user profile and credentials are
@@ -61,7 +61,7 @@ Exit 0 = no FAIL, 1 = a FAIL, 2 = the suite could not run. The last line is
 | J10 | every refusal above | a missing/expired/misused secret names the secret and a fix; a deny, member or live-helper refusal names the secret and the exact rule or cause (never how to lift it: a member does not escalate its own access); every refusal is an MCP error result; an `execute_command` refusal starts with `[FAIL] <code>: ` (`E-SECRET-...` or `E-LIVE-SECRET`) |
 | J12 | live helper whose seed holds quotes, `$`, a backtick, `%`, operators and a backslash; three more uses; a long_running task outliving a 15s token | token byte-exact; helper not re-run while the token is valid; `monitor_task` warns `NAME (expired)`, a new command mints a fresh token (POSIX only: on Windows the task wrapper starts through WMI; its task folder is the sandbox one, but its environment is the real user profile, so it is SKIP) |
 | J13 | `credential_store_set persist:false` over a persistent name; `kb-setup` with a token secret later set to deny, then `kb_query`; `provision_kb_auth` with that secret | refused at once, value untouched; KB call and `kb-setup` refused naming the secret and deny; `provision_kb_auth` refused `policy-deny` (remote 0.4.6 vs 0.4.7 members: SKIP, needs an SSH-reachable member) |
-| J11 | `register_member` with `{{secret.NAME}}` password: unknown (names `apra-fleet secret --set`), live (refused) | nothing registered |
+| J11 | `register_member` with `{{secret.NAME}}` password: unknown (names `apra-fleet secret --set`), live as a part of the value (refused), live as the whole value (accepted; the connection then fails) | nothing registered |
 
 ## Review journeys -> checks
 

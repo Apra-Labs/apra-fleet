@@ -422,7 +422,7 @@ subcommand applies them:
   upgrade/downgrade tests.
 - `--no-supervisor` starts the fleet server only.
 - `--isolate-home` also points HOME, USERPROFILE, APPDATA, LOCALAPPDATA,
-  TEMP/TMP, XDG_* and GIT_CONFIG_GLOBAL into the sandbox root and, on Windows,
+  XDG_* and GIT_CONFIG_GLOBAL into the sandbox root and, on Windows,
   sets a sandbox-only USERNAME (the secret pipe of v0.4.7 and older is named
   after it alone). Required for anything that stores secrets or registers
   members: without it the sandbox server and its CLI write the real user
