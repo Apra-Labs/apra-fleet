@@ -17,7 +17,7 @@ describe('CI npm-publish job validation', () => {
   it('npm-publish job needs the build-and-test check of every OS', () => {
     const npmPublishSection = workflowContent.match(/npm-publish:[\s\S]*?(?=\n  [a-z-]+:|$)/)?.[0];
     expect(npmPublishSection).toBeDefined();
-    expect(npmPublishSection).toMatch(/needs:\s*\[build-and-test-ubuntu, build-and-test-macos, build-and-test-windows\]/);
+    expect(npmPublishSection).toMatch(/needs:\s*\[build-and-test-ubuntu, build-and-test-macos, build-and-test-windows(, release-regression-gate)?\]/);
   });
 
   it('npm-publish job has if: startsWith(github.ref, \'refs/tags/v\')', () => {

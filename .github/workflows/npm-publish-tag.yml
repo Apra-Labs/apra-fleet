@@ -20,6 +20,7 @@ jobs:
     # No id-token: this one-off publishes without provenance (see Publish).
     permissions:
       contents: read
+      actions: read
     environment: npm
     env:
       # Input passed via env, never interpolated into shell text.
@@ -60,6 +61,11 @@ jobs:
             exit 1
           fi
           echo "HEAD $HEAD_SHA == $INPUT_TAG"
+
+      - name: Require a green regression run on the tag commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/check-release-regression.mjs "$GITHUB_REPOSITORY" "$(git rev-parse HEAD)"
 
       - name: Setup Node.js 22.x
         uses: actions/setup-node@v4

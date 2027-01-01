@@ -69,6 +69,16 @@ smoke tests): dispatch it on main (`gh workflow run
 macos-arm-nightly.yml --ref main`) and check that the run's headSha is the
 release commit (`gh run list --workflow=macos-arm-nightly.yml --limit 1 --json headSha,conclusion`).
 
+Stable releases are gated on the regression proof run: a stable `vX.Y.Z` tag
+publishes only when the latest `regression.yml` run on the release commit is
+green (`scripts/ci/check-release-regression.mjs`, job `release-regression-gate`
+in `ci.yml`; `npm-publish-tag.yml` runs the same check). Dispatch it before
+tagging (`gh workflow run regression.yml --ref main`) and check that the run's
+headSha is the release commit (`gh run list --workflow=regression.yml --limit 1
+--json headSha,conclusion`). A missing, running or red run refuses the release;
+fix or re-run it on that commit, then re-run the release. Prerelease (`*`) tags
+are not gated.
+
 Releases are tag-triggered. Pushing a `v*` tag kicks off the `release` job
 in `.github/workflows/ci.yml`, which builds the binaries and creates the
 GitHub release.
