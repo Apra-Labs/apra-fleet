@@ -416,6 +416,16 @@ export function createSprintNotices(deps = {}) {
          * and the end of its sprint is then reported as any other. An order
          * with a `startedPid` takes the record of the sprint itself: if it is
          * reserved again later, its end is not a second message.
+         *
+         * For a cloud order the callers (launch() in api.mjs, cloud-orders.mjs)
+         * decide when to call this:
+         * - a refusal by its last check before the start is told like any other;
+         * - refused only because another sprint has a member or an item:
+         *   nothing while it may still start, one message when it is given up
+         *   (POST /api/cloud-orders/:orderId/gave-up, from the fleet server of
+         *   this computer; not after a supervisor restart in between);
+         * - a started process that gets its reservation after all: nothing, the
+         *   end of its sprint is reported like that of any other.
          */
         launchFailed({ request, sprintId, orderSprintId, error, logPath, startedPid } = {}) {
             try {
