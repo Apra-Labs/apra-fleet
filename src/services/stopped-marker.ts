@@ -57,6 +57,40 @@ export function clearStoppedMarker(file = STOPPED_MARKER_PATH): void {
   try { fs.unlinkSync(file); } catch { /* absent */ }
 }
 
+/**
+ * Writes the uninstall's marker and takes it back if the process ends before
+ * keep() is called: an exit, an error, or an interruption. A marker that an
+ * `apra-fleet stop` left is not touched.
+ *
+ * With a listener, Node turns Ctrl-C (SIGINT), Ctrl-Break (SIGBREAK) and a closed
+ * console window (SIGHUP) into events on Windows too; without one they end the
+ * process with no exit event. Windows has no SIGTERM: a kill from outside there
+ * runs no handler. A POSIX SIGHUP keeps its default, or `nohup` would stop working.
+ */
+export function holdUninstallMarker(file = STOPPED_MARKER_PATH): { keep: () => Promise<void>; release: () => void } {
+  const before = readStoppedMarker(file);
+  if (before && before.by !== UNINSTALL) return { keep: async () => {}, release: () => {} };
+  const signals: [NodeJS.Signals, number][] = [['SIGINT', 2], ['SIGTERM', 15], ...(process.platform === 'win32' ? [['SIGBREAK', 21], ['SIGHUP', 1]] as [NodeJS.Signals, number][] : [])];
+  const listeners = signals.map(([name, n]) => [name, () => {
+    release();
+    console.error('\nUninstall interrupted: nothing was removed. The apra-fleet server and registered supervisors may have been stopped; `apra-fleet status` shows them.');
+    process.exit(128 + n);
+  }] as const);
+  const disarm = (): void => {
+    process.removeListener('exit', release);
+    for (const [name, fn] of listeners) process.removeListener(name, fn);
+  };
+  const release = (): void => { disarm(); clearStoppedMarker(file); };
+  process.on('exit', release);
+  for (const [name, fn] of listeners) process.on(name, fn);
+  writeStoppedMarker(UNINSTALL, file);
+  return {
+    // A signal that came during synchronous work is delivered first.
+    keep: async () => { await new Promise(r => setTimeout(r, 0)); await new Promise(r => setImmediate(r)); disarm(); },
+    release,
+  };
+}
+
 /** One-line description for status output. */
 export function describeStoppedMarker(m: StoppedMarker): string {
   return `stopped by ${m.user} at ${m.stoppedAt} via '${m.by}' -- run '${m.by === UNINSTALL ? 'apra-fleet install' : 'apra-fleet start'}'`;

@@ -11,7 +11,7 @@ import type { LlmProvider } from '../types.js';
 import { agentInstallRecordPath, isApraFleetRunning, loadAgentAssets } from './install.js';
 import { installedAgentRelPath } from './agent-transform.js';
 import { readSupervisorRegistry } from '../services/service-manager/supervisor-registry.js';
-import { clearStoppedMarker, readStoppedMarker, writeStoppedMarker, UNINSTALL } from '../services/stopped-marker.js';
+import { holdUninstallMarker } from '../services/stopped-marker.js';
 import { getServiceManager } from '../services/service-manager/index.js';
 import { clearKbRulesNotes } from '../services/knowledge/kb-rules-notice.js';
 import {
@@ -809,12 +809,13 @@ Options:
   // (3) Full uninstall: the mark comes first, so that no supervisor or sprint
   // starts the server again while it is being removed; the next install clears
   // it. Then the registered supervisors, which use the server, then the server.
-  const markIsOurs = isFullUninstall && !dryRun && readStoppedMarker() === null;
-  if (markIsOurs) writeStoppedMarker(UNINSTALL);
+  // An end before the first removal takes it back.
+  const installed = serverRunning || recordedProviders.length > 0 || fs.existsSync(BIN_DIR) || fs.existsSync(WORKFLOWS_DIR);
+  const mark = isFullUninstall && !dryRun && installed ? holdUninstallMarker() : null;
   const stoppedSupervisors = isFullUninstall && !dryRun ? await stopOwnedSupervisors() : [];
   // A refusal below leaves everything installed: take the mark back and say what was stopped.
   const undoStop = (): void => {
-    if (markIsOurs) clearStoppedMarker();
+    mark?.release();
     if (serverRunning) console.error('  The apra-fleet server was stopped above; bring it back with: apra-fleet start');
     for (const s of stoppedSupervisors) console.error(`  The supervisor for ${s.beadsDir} was stopped above; start it again with: ${registerCommand(s.beadsDir)}`);
   };
@@ -893,6 +894,7 @@ Options:
   // (4) Remove the service unit (idempotent -- tolerates "not installed"),
   // only on a full uninstall: a partial one leaves the service registered.
   if (!dryRun && isFullUninstall) {
+    await mark?.keep();
     try { await svcMgr.unregister(); } catch {}
   }
 

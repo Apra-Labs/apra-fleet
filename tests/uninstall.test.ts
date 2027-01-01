@@ -869,6 +869,17 @@ describe('uninstall', () => {
         expect(removed.has(file(ID_OTHER))).toBe(false);
       });
 
+      it('nothing installed: no stopped mark is written', async () => {
+        setPlatform('linux');
+        mockFs({});
+        vi.spyOn(fs, 'existsSync').mockReturnValue(false);
+        vi.spyOn(fs, 'readFileSync').mockImplementation(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
+        mockExec(() => undefined);
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        await runUninstall(['--yes']);
+        expect(vi.mocked(fs.writeFileSync).mock.calls.filter(c => c[0] === STOPPED_MARKER_PATH)).toEqual([]);
+      });
+
       it.each([false, true])('full uninstall: the stopped mark, then the supervisors, then the server; a refusal (%s) takes the mark back', async (refused) => {
         setPlatform('linux');
         vi.mocked(install.isApraFleetRunning).mockReturnValueOnce(true);

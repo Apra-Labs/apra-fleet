@@ -102,6 +102,8 @@ fleet data dir), so a supervisor or sprint that it leaves running fails its next
 with a clear message and does not start the server again. The next install clears the mark. Then
 it asks each registered supervisor that runs the installed tree to shut down and waits for it,
 stops the server, and removes each definition and record. If it has to refuse because
-`apra-fleet.exe` is in use, it takes the mark back and prints how to start again what it stopped. A registration that runs something
+`apra-fleet.exe` is in use, it takes the mark back and prints how to start again what it stopped.
+An interruption or an error before the first removal takes the mark back too, unless an
+`apra-fleet stop` had written it. With nothing installed no mark is written. A registration that runs something
 else is kept and reported. A supervisor of the installed tree that is not registered (any
 more) is left running; uninstall names its pid and port and how to stop it. `apra-fleet status` lists every registration.

@@ -56,7 +56,7 @@ export function readStoppedByUser(dataDir) {
 export function stoppedByUserError(marker) {
     return new FleetAutoStartError(
         `apra-fleet was stopped by the user at ${marker.stoppedAt}${marker.user ? ` (${marker.user}, via '${marker.by || 'apra-fleet stop'}')` : ''}; ` +
-            `run '${marker.by === 'apra-fleet uninstall' ? 'apra-fleet install' : 'apra-fleet start'}' to start it again. ` +
+            `run ${marker.by === 'apra-fleet uninstall' ? "'apra-fleet install' (or 'apra-fleet start' if it is still installed)" : "'apra-fleet start'"} to start it again. ` +
             "Clients do not restart a server that was stopped on purpose.",
         { code: 'SERVER_STOPPED_BY_USER', details: marker },
     );
