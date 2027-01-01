@@ -376,14 +376,18 @@ export function createSprintNotices(deps = {}) {
         },
 
         /**
-         * A requested launch that was refused, or whose process could not be
-         * started. Returns at once and never throws. `request` is the raw body.
+         * A requested launch that was refused, whose process could not be
+         * started, or (`startedPid`) whose process runs without a reservation,
+         * so that nothing else would ever report it. Returns at once and never
+         * throws. `request` is the raw body.
          * One message per call, without a record; with `orderSprintId` (a cloud
          * order, which may be asked again with the same sprint id) one per id.
          * That record has a key of its own: the order may still start later,
-         * and the end of its sprint is then reported as any other.
+         * and the end of its sprint is then reported as any other. An order
+         * with a `startedPid` takes the record of the sprint itself: if it is
+         * reserved again later, its end is not a second message.
          */
-        launchFailed({ request, sprintId, orderSprintId, error, logPath } = {}) {
+        launchFailed({ request, sprintId, orderSprintId, error, logPath, startedPid } = {}) {
             try {
                 const body = request && typeof request === 'object' ? request : {};
                 const config = validateDecisionNotify(this.launchConfig(body.decisionNotify));
@@ -394,13 +398,14 @@ export function createSprintNotices(deps = {}) {
                     sprintId: sprintId ?? orderSprintId ?? 'none yet (the launch was refused)',
                     branch: typeof body.branch === 'string' ? lastErrorLine(body.branch) : undefined,
                     issueRoots: issues ? [issues] : [],
-                    lastError: why(error),
+                    lastError: startedPid === undefined ? why(error)
+                        : lastErrorLine(`the sprint process (pid ${startedPid}) was started and may still run, but it has no reservation: ${why(error)}`),
                     logPath,
                     noLog: 'none (no sprint process was started)',
                     dashboardUrl: deps.serviceUrl,
                 };
                 const send = () => deliver(config, RUN_END.COULD_NOT_START, facts);
-                track(orderSprintId ? sendOnce(`${orderSprintId}#launch`, RUN_END.COULD_NOT_START, send) : send());
+                track(orderSprintId ? sendOnce(startedPid === undefined ? `${orderSprintId}#launch` : orderSprintId, RUN_END.COULD_NOT_START, send) : send());
             } catch (err) {
                 loud(`WARNING: a failed launch could not be reported: ${why(err)}`);
             }

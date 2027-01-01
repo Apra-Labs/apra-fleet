@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
     classifySprintEnd, isLaunchFailed, lastErrorFromLog, storableNotifyConfig, createSprintNotices, LOG_TAIL_BYTES,
 } from '../src/supervisor/sprint-notices.mjs';
+import { createCloudOrders } from '../src/supervisor/cloud-orders.mjs';
 import { createLedger } from '../src/supervisor/ledger.mjs';
 import { createSpawner } from '../src/supervisor/spawner.mjs';
 import { createNoticesRig, reservation, savedRun, until, NOTIFY, TOKEN, TOKEN_PART, RESERVED_AT } from './helpers/sprint-notices-rig.mjs';
@@ -245,6 +246,101 @@ test('a cloud order that is asked again after a refusal sends one message, and i
     alive.clear();
     await second.pass();
     assert.deepEqual(rig.sent().filter(([c]) => c === 'message').map(([, o]) => o.content.split('\n')[0]), ['Sprint could not start: order-1', 'Sprint crashed: order-1']);
+});
+
+const diskFull = () => Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+const titles = (rig) => rig.sent().filter(([c]) => c === 'message').map(([, o]) => o.content.split('\n')[0]);
+
+for (const [name, fail] of [
+    ['whose reservation cannot be written', (s, err) => { s.ledger.claim = async () => { throw err; }; return {}; }],
+    ['whose hook after the start fails', (s, err) => ({ afterSpawn: async () => { throw err; } })],
+]) {
+    test(`a launch ${name} sends one message that names the running process, and answers with the same error`, async (t) => {
+        const rig = await createNoticesRig(t);
+        const alive = new Set([7000]);
+        const s = await rig.boot({ alive });
+        const err = diskFull();
+        await assert.rejects(s.controller.launch(LAUNCH, fail(s, err)), (e) => e === err);
+        await s.notices.stop();
+        assertBoth(rig.sent(), ['Sprint could not start: PROJ-1-', 'Branch: feat/x', 'Issues: PROJ-1, PROJ-2',
+            'Last error: the sprint process (pid 7000) was started and may still run, but it has no reservation: no space left', `Log: ${rig.dir}`]);
+        assert.deepEqual([s.killed, s.ledger.list()], [[], []], 'the process is left alone');
+        alive.clear();
+        await s.pass();
+        assert.equal(rig.sent().length, 2);
+    });
+
+    test(`a launch ${name} sends nothing without a setting`, async (t) => {
+        const rig = await createNoticesRig(t);
+        const s = await rig.boot();
+        const { decisionNotify, ...plain } = LAUNCH;
+        const err = diskFull();
+        await assert.rejects(s.controller.launch(plain, fail(s, err)), (e) => e === err);
+        await s.notices.stop();
+        assert.deepEqual(rig.sent(), []);
+    });
+}
+
+test('a launch whose last check before the start fails starts nothing and sends one message, also when the order is asked again', async (t) => {
+    const rig = await createNoticesRig(t);
+    const spawned = [];
+    const s = await rig.boot({ spawn: (...a) => { spawned.push(a); } });
+    const err = diskFull();
+    const order = { order: true, sprintId: 'order-1', beforeSpawn: async () => { throw err; } };
+    for (let i = 0; i < 2; i += 1) await assert.rejects(s.controller.launch(LAUNCH, order), (e) => e === err);
+    await s.notices.stop();
+    assertBoth(rig.sent(), ['Sprint could not start: order-1\n', 'Last error: no space left', 'Log: none (no sprint process was started)']);
+    assert.deepEqual(spawned, []);
+});
+
+const ORDER = '01KDXR8N0000000000000000A1';
+/** Orders over a supervisor of the rig, whose first `failures` reservations fail. */
+async function startOrder(rig, { failures }) {
+    const alive = new Set([7000]);
+    const s = await rig.boot({ alive, noticesEnv: { FLEET_SPRINT_DECISION_NOTIFY: JSON.stringify(NOTIFY) } });
+    await s.history.start();
+    const claim = s.ledger.claim.bind(s.ledger);
+    let left = failures;
+    s.ledger.claim = async (...a) => { if (left > 0) { left -= 1; throw diskFull(); } return claim(...a); };
+    const orders = createCloudOrders({
+        controller: s.controller, ledger: s.ledger, history: s.history, reconciler: s.reconciler,
+        dataDir: rig.dir, repoRoot: rig.dir, logger: { log() {}, error() {} },
+        backlogMember: { get: () => ({ status: 'ready', member: { name: 'sup' } }) },
+        readTerminalState: () => null, checkRequirementsFile: async () => null,
+        verifyChild: async (pid) => ({ status: alive.has(pid) ? 'match' : 'gone' }),
+    });
+    await orders.start();
+    const request = { runId: 'run-1', supervisor: 'sup', launch: { issue: 'PROJ-1', members: ['alice'], branch: 'feat/x', base: 'main' } };
+    const { storeId } = await orders.check(ORDER, request);
+    return { s, orders, alive, run: () => orders.startSprint(ORDER, { ...request, storeId }) };
+}
+
+test('a cloud order that gets its reservation at the second try runs: no could-not-start message, and its crash is reported', async (t) => {
+    const rig = await createNoticesRig(t);
+    const { s, alive, run } = await startOrder(rig, { failures: 1 });
+    assert.equal((await run()).phase, 'running');
+    await s.notices.stop();
+    assert.deepEqual(rig.sent(), []);
+    alive.clear();
+    await s.pass();
+    assert.deepEqual(titles(rig), [`Sprint crashed: cloud-${ORDER}`]);
+});
+
+test('a cloud order that stays without a reservation sends one message, also after an earlier refusal and when it is reserved later', async (t) => {
+    const rig = await createNoticesRig(t);
+    const { s, orders, alive, run } = await startOrder(rig, { failures: 2 });
+    await assert.rejects(s.controller.launch({ ...LAUNCH, branch: 'main' }, { order: true, sprintId: `cloud-${ORDER}` }));
+    await s.notices.stop();
+    assert.equal(titles(rig).length, 1, 'the refusal');
+    await assert.rejects(run(), /no space left/);
+    await s.notices.stop();
+    assert.equal(titles(rig).length, 2);
+    assert.match(rig.sent().filter(([c]) => c === 'message')[1][1].content, /process \(pid 7000\) was started/);
+    assert.equal((await orders.state(ORDER)).phase, 'running');
+    assert.ok(s.ledger.get(`cloud-${ORDER}`), 'reserved by the later question');
+    alive.clear();
+    await s.pass();
+    assert.equal(titles(rig).length, 2);
 });
 
 test('a launch stores the mark and the setting, and no answer of the API shows the setting', async (t) => {

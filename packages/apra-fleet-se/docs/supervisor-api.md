@@ -573,13 +573,18 @@ sprint:
 - **crashed** without a saved state: its process was killed or died;
 - **could not start**: it failed before the sprint work began, its process
   died within the launch window (60 seconds), its process could not be
-  started, or the launch request was refused.
+  started, the launch request was refused (also by a cloud order's last check
+  before the start), or its process was started but could not be reserved. In
+  that last case the message names the pid: the process may still run, holds no
+  member or issue, and is not stopped by the supervisor.
 
 Nothing is sent for PASS or any other FAIL, for a sprint an operator stopped
 (also by force-release), for one blocked on an operator, or for
 `POST /api/sprints/check`. The sprint process sends nothing itself: one sender
 per sprint. A refused launch sends one message per request; a cloud order that
-is asked again after a refusal sends only the first.
+is asked again after a refusal sends only the first. A cloud order whose
+started process gets its reservation after all sends no such message; its end is
+reported like that of any other sprint.
 
 **Configuration.** The `decisionNotify` of the request, else
 `FLEET_SPRINT_DECISION_NOTIFY` in the supervisor's environment. Without one
@@ -616,9 +621,8 @@ supervisor's start, the answer of a launch or the release of a reservation.
   (`FLEET_SPRINT_FAILURE_GRACE_MS`, default 5 minutes), so a stalled or crashed
   message can arrive that much later, and a force-release in that window means
   none is sent.
-- A launch that fails in the reservation claim or in a cloud order hook, rather
-  than in its checks or the process start, sends no message. If the claim fails
-  after the process started, that sprint's end is not reported either.
+- After a message about a process that could not be reserved, the end of that
+  sprint is not reported.
 
 ## Sprint names
 

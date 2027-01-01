@@ -664,8 +664,8 @@ export function defaultBuildVersion() {
  *     holder. launch() calls it only for a holder isProvablyDeadHolder()
  *     proves dead; absent -> no server-side reservation is ever released.
  *   notices?: { launchConfig: Function, launchFailed: Function },
- *     sprint-notices.mjs: the message for a launch that is refused or cannot
- *     be started. Absent -> none is sent.
+ *     sprint-notices.mjs: the message for a launch that is refused, cannot be
+ *     started, or whose started process gets no reservation. Absent -> none is sent.
  *   beadTitles?: (ids: string[]) => Promise<Record<string, string>|Map<string, string>>|Record<string, string>|Map<string, string>,
  *     Looks up the root beads' titles for the default sprint name (used
  *     only when the launch body has no `name`). Absent, or failing, the
@@ -1437,7 +1437,12 @@ export function createSprintController(deps = {}) {
             ...(notifyConfig ? { decisionNotify: notifyConfig } : {}),
         };
         // Only for a cloud order (cloud-orders.mjs): written down before the spawn.
-        if (opts?.beforeSpawn) await opts.beforeSpawn(reservation);
+        try {
+            if (opts?.beforeSpawn) await opts.beforeSpawn(reservation);
+        } catch (err) {
+            notices?.launchFailed({ request: body, sprintId, orderSprintId: opts?.sprintId, error: err });
+            throw err;
+        }
         let spawned;
         try {
             spawned = await spawner.spawnSprint(spawnOpts);
@@ -1452,7 +1457,21 @@ export function createSprintController(deps = {}) {
             console.error(`[supervisor] launch of '${sprintId}' failed at step 'spawn sprint child':`, err && err.stack ? err.stack : err);
             throw new ApiError(500, `sprint launch failed at step 'spawn sprint child': ${code}${detail}`);
         }
-        if (opts?.afterSpawn) await opts.afterSpawn(spawned);
+        // The process runs, but without a reservation no watchdog pass meets its
+        // end, and it sends nothing itself: this is the only message about it. A
+        // cloud order may still get its reservation back, so cloud-orders.mjs
+        // decides (`onUnreserved`) whether the message goes out.
+        const reportUnreserved = (err) => {
+            const report = () => notices?.launchFailed({ request: body, sprintId, orderSprintId: opts?.sprintId, error: err, logPath: spawned.logPath, startedPid: spawned.pid });
+            if (opts?.onUnreserved) opts.onUnreserved(report);
+            else report();
+        };
+        try {
+            if (opts?.afterSpawn) await opts.afterSpawn(spawned);
+        } catch (err) {
+            reportUnreserved(err);
+            throw err;
+        }
         // apra-fleet-gey.2: best-effort stale-process detection -- compare
         // the build this supervisor process STAMPED at startup against
         // what's on disk RIGHT NOW. A mismatch means code changed after this
@@ -1479,11 +1498,16 @@ export function createSprintController(deps = {}) {
         // apra-fleet-k7b.2: also record the launch branch on the reservation --
         // hasTerminalState()'s legacy fallback needs it as a lookup key for
         // reservations claimed before k7b.1's run-id plumbing shipped.
-        await ledger.claim(sprintId, {
-            ...reservation,
-            childPid: spawned.pid,
-            logPath: spawned.logPath,
-        });
+        try {
+            await ledger.claim(sprintId, {
+                ...reservation,
+                childPid: spawned.pid,
+                logPath: spawned.logPath,
+            });
+        } catch (err) {
+            reportUnreserved(err);
+            throw err;
+        }
 
         return {
             sprintId,

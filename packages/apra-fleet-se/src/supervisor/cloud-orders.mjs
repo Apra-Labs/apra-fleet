@@ -358,6 +358,7 @@ export function createCloudOrders(deps) {
         if (refusal) throw refusal;
         const sprintId = orderSprintId(orderId);
         let pid = null;
+        let reportUnreserved = null;
         const writePid = async () => {
             try {
                 await change((s) => { Object.assign(s.orders[orderId], { phase: 'started', pid }); });
@@ -392,20 +393,27 @@ export function createCloudOrders(deps) {
                 // Nothing slow between the spawn and the reservation, which has
                 // the pid as well: it is written here after that.
                 afterSpawn: (spawned) => { pid = spawned.pid; },
+                onUnreserved: (report) => { reportUnreserved = report; },
             });
             await writePid();
         } catch (err) {
-            const rec = recordOf(orderId);
-            if (!rec) throw err;
-            if (pid === null) {
-                await change((s) => { Object.assign(s.orders[orderId], notStarted(s, req.runId)); });
-                throw err;
+            try {
+                const rec = recordOf(orderId);
+                if (!rec) throw err;
+                if (pid === null) {
+                    await change((s) => { Object.assign(s.orders[orderId], notStarted(s, req.runId)); });
+                    throw err;
+                }
+                await writePid();
+                // Spawned, but the launch did not finish: the sprint is what counts.
+                (logger.error ?? logger.log)?.(`[cloud-orders] the launch of '${sprintId}' ended with an error after its process was started: ${err && err.message ? err.message : err}`);
+                starting.delete(orderId);
+                return await stateOf(orderId);
+            } finally {
+                // With a reservation (stateOf() may have made it again) the
+                // watchdog reports how the sprint ends; without one nobody does.
+                if (reportUnreserved && !ledger.get(sprintId)) reportUnreserved();
             }
-            await writePid();
-            // Spawned, but the launch did not finish: the sprint is what counts.
-            (logger.error ?? logger.log)?.(`[cloud-orders] the launch of '${sprintId}' ended with an error after its process was started: ${err && err.message ? err.message : err}`);
-            starting.delete(orderId);
-            return stateOf(orderId);
         }
         return { phase: 'running', sprintId };
     }
