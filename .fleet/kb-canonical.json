@@ -1037,7 +1037,7 @@
       "id": "f880d635-d311-4003-85ba-0fb5a72e08e1",
       "type": "knowledge",
       "title": "Tier escalation is recorded as tierEscalatedFrom/To metadata; metadata.model is never rewritten",
-      "summary": "tier-escalation.mjs redoes a reviewer-reopened or verify-failed bead at a higher tier, only under a policy with escalation on (never quality). The target is the next tier above the declared one that a doer serves, capped at tierOverrides.doerCeiling. It is written as metadata tierEscalatedFrom=<declared> (plus tierEscalatedTo when it is not the next tier); nothing clears that metadata, so a bead escalates once, also across later sprints. metadata.model keeps the planner tier: read the running tier with effectiveBeadTier, never metadata.model.",
+      "summary": "tier-escalation.mjs redoes a bead one tier higher after a reviewer reopen, a verify failure, or the doer first hitting max_total_time (phases/develop.mjs), only under a policy with escalation on (never quality). The target is the next tier above the declared one, capped at tierOverrides.doerCeiling; for a reopen or verify failure it must also be a tier some doer serves. It is written as metadata tierEscalatedFrom=<declared> (plus tierEscalatedTo when it is not the next tier); nothing clears that metadata, so a bead escalates once, also across later sprints. metadata.model keeps the planner tier: read the running tier with effectiveBeadTier, never metadata.model.",
       "symbols": [
         "planEscalations",
         "beadWasEscalated",
@@ -1045,7 +1045,8 @@
         "escalationCommand"
       ],
       "source_files": [
-        "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs"
+        "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs",
+        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs"
       ],
       "confidence": "CONFIRMED",
       "updated_at": "2026-12-29T16:40:31.859Z",
