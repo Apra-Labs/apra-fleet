@@ -54,7 +54,7 @@ export async function resolveSecret(credentialName: string, callingMember: strin
     if (!minted) return undefined;
     if ('denied' in minted) throw new Error(minted.denied);
     if ('expired' in minted) throw new Error(minted.expired);
-    if ('failed' in minted) throw new Error(`E-LIVE-SECRET: ${minted.failed}`);
+    if ('failed' in minted) throw new Error(minted.failed);
     return minted.plaintext;
   }
   const resolved = credentialResolve(credentialName, callingMember);

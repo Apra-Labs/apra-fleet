@@ -138,7 +138,8 @@ export interface AgentStrategy {
   writeSecretFile(fileName: string, content: string): Promise<string>;
   /** Best-effort removal of a file written by writeSecretFile. */
   removeSecretFile(filePath: string): Promise<void>;
-  testConnection(): Promise<{ ok: boolean; latencyMs: number; error?: string }>;
+  /** passwordUnavailable: the SSH password's live secret failed, so no connection was tried. */
+  testConnection(): Promise<{ ok: boolean; latencyMs: number; error?: string; passwordUnavailable?: boolean }>;
   close(): void;
 }
 
@@ -196,7 +197,7 @@ class RemoteStrategy implements AgentStrategy {
     await sftpRemoveSecretFile(this.agent, filePath);
   }
 
-  async testConnection(): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
+  async testConnection(): Promise<{ ok: boolean; latencyMs: number; error?: string; passwordUnavailable?: boolean }> {
     return sshTestConnection(this.agent);
   }
 

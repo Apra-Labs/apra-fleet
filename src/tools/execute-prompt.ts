@@ -2190,7 +2190,8 @@ async function executePromptImpl(input: ExecutePromptInput, extra: any, tap: Dis
     // The member's git credential helpers reach every git the LLM session
     // starts through the dispatch environment (src/services/vcs-git-env.ts).
     const { prefix } = staged;
-    return maskStoredEnv(agent, () => strategy.execCommand(vcsGitEnvPrefix(agent) + prefix + cmd, attemptTimeoutMs, attemptMaxTotalMs, onPidCaptured, dispatchSignal, { llmDispatch: true }));
+    // Read again: the sign-in may have been revoked while the renewal waited for its helper.
+    return maskStoredEnv(agent, () => strategy.execCommand(vcsGitEnvPrefix(getAgent(agent.id) ?? agent) + prefix + cmd, attemptTimeoutMs, attemptMaxTotalMs, onPidCaptured, dispatchSignal, { llmDispatch: true }));
   };
   const isMaxTotalKill = (err: unknown): boolean => {
     const msg = (err as { message?: unknown })?.message;

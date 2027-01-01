@@ -407,6 +407,7 @@ export type CommandSecretResolution =
   | { plaintext: string; meta: CredentialMeta }
   | { denied: string }
   | { expired: string }
+  /** A failed mint. The text starts with its code (`E-LIVE-SECRET: `), so a caller adds none. */
   | { failed: string }
   | null;
 

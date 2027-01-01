@@ -3,6 +3,7 @@ import { z } from 'zod';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { connectionFailureText } from '../utils/connection-failure.js';
 import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getProvider } from '../providers/index.js';
@@ -675,7 +676,7 @@ export async function provisionAuth(input: ProvisionAuthInput): Promise<Provisio
   const strategy = getStrategy(agent);
   const conn = await strategy.testConnection();
   if (!conn.ok) {
-    return authResult(`[FAIL] Member "${agent.friendlyName}" is offline: ${conn.error}`,
+    return authResult(`[FAIL] ${connectionFailureText(agent.friendlyName, conn)}`,
       { ...who, reason: 'member_offline', provider: safeProviderName(agent.llmProvider) });
   }
 

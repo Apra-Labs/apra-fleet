@@ -18,7 +18,7 @@ export async function mintLiveAppKey(name: string): Promise<string> {
   if (!entry) throw new Error(`E-SECRET-NOT-FOUND: the live secret ${name} that holds the GitHub App private key does not exist`);
   if ('denied' in entry) throw new Error(entry.denied);
   if ('expired' in entry) throw new Error(entry.expired);
-  if ('failed' in entry) throw new Error(`E-LIVE-SECRET: ${entry.failed}`);
+  if ('failed' in entry) throw new Error(entry.failed);
   return decodeLiveAppKey(name, entry.plaintext);
 }
 

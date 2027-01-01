@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { connectionFailureText } from '../utils/connection-failure.js';
 import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell, touchAgent } from '../utils/agent-helpers.js';
@@ -31,7 +32,7 @@ export async function revokeVcsAuth(input: RevokeVcsAuthInput): Promise<string> 
 
   const strategy = getStrategy(agent);
   const conn = await strategy.testConnection();
-  if (!conn.ok) return `[FAIL] Member "${agent.friendlyName}" is offline: ${conn.error}`;
+  if (!conn.ok) return `[FAIL] ${connectionFailureText(agent.friendlyName, conn)}`;
 
   const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
   const exec = async (cmd: string): Promise<string> => {

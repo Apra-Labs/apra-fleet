@@ -303,7 +303,7 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
           return toolRefusal(`[FAIL] '${name}' is a live secret: in the password field it must be the whole value, {{secret.${name}}} and nothing else, because only its name is stored. Member was NOT registered.`);
         }
         const live = await resolveCommandSecret(name, input.friendly_name);
-        if (live && 'failed' in live) return toolRefusal(`[FAIL] E-LIVE-SECRET: ${live.failed} Member was NOT registered.`);
+        if (live && 'failed' in live) return toolRefusal(`[FAIL] ${live.failed} Member was NOT registered.`);
         if (live && 'denied' in live) return toolRefusal(`[FAIL] E-SECRET-MEMBER-NOT-ALLOWED: ${live.denied} Member was NOT registered.`);
         livePasswordSecret = name;
         continue;

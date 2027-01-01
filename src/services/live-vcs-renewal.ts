@@ -105,7 +105,7 @@ async function renewNow(agentId: string, label: string): Promise<Renewal> {
   if (!entry) return { ok: false, reason: `the live secret ${name} no longer exists` };
   if ('denied' in entry) return { ok: false, reason: entry.denied };
   if ('expired' in entry) return { ok: false, reason: entry.expired };
-  if ('failed' in entry) return { ok: false, reason: `E-LIVE-SECRET: ${entry.failed}` };
+  if ('failed' in entry) return { ok: false, reason: entry.failed };
   if (entry.meta.kind !== 'live') return { ok: false, reason: `${name} is no longer a live secret; run provision_vcs_auth again` };
 
   const token = entry.plaintext;

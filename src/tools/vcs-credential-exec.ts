@@ -491,7 +491,8 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
     // execCommand kills the remote process tree explicitly and the caller
     // gets "Command timed out ..." (reason dispatch_failed) -- a git push or
     // clone is never left running, or cut mid-operation, unreported.
-    const res = await strategy.execCommand(vcsGitEnvPrefix(agent, cmds) + cmds.wrapPidCapture(finalCommand), (input.timeout_s ?? 120) * 1000);
+    // Read again: the sign-in may have been revoked while the renewal waited for its helper.
+    const res = await strategy.execCommand(vcsGitEnvPrefix(getAgent(agent.id) ?? agent, cmds) + cmds.wrapPidCapture(finalCommand), (input.timeout_s ?? 120) * 1000);
     code = res.code;
     stdout = res.stdout ?? '';
     stderr = res.stderr ?? '';

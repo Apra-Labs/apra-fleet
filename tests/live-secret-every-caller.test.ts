@@ -362,6 +362,39 @@ describe('setup_git_app with a live private key', () => {
   });
 });
 
+describe('a failed helper: the code is in each message exactly once', () => {
+  const ssh = (extra: Record<string, unknown>) => makeTestAgent({ friendlyName: `once-${RUN}`, authType: 'password', encryptedPassword: 'fake-encrypted', ...extra } as never);
+  const message = async (p: Promise<unknown>) => p.then(() => 'no error', (e: Error) => e.message);
+  const cases: [string, (name: string) => Promise<unknown>][] = [
+    ['provision_vcs_auth', async (name) => { const m = ssh({}); addAgent(m); return vcs(m.id, name); }],
+    ['register_member', (name) => registerMember({ member_type: 'remote', friendly_name: `reg-${RUN}`, host: '192.0.2.9', port: 22, username: 'u', auth_type: 'password', work_folder: '/w/once', llm_provider: 'none', password: `{{secret.${name}}}` } as never)],
+    ['update_member', async (name) => { const m = ssh({}); addAgent(m); return updateMember({ member_id: m.id, password: `{{secret.${name}}}` } as never); }],
+    ['an SSH connection', (name) => message(resolveSSHConfig(ssh({ encryptedPassword: undefined, passwordSecret: name })))],
+    ['send_email', (name) => message(resolveSecret(name, '*'))],
+    ['the GitHub App key', (name) => message(loadAppPrivateKey({ privateKeyPath: '', privateKeySecret: name }))],
+    ['execute_command', async (name) => {
+      const { executeCommand } = await import('../src/tools/execute-command.js');
+      const m = ssh({}); addAgent(m);
+      const r = await executeCommand({ member_id: m.id, command: `echo {{secret.${name}}}` } as never) as { structuredContent: { code: string; stderr: string } };
+      expect(r.structuredContent.code).toBe('E-LIVE-SECRET');
+      expect(r.structuredContent.stderr.split('E-LIVE-SECRET')).toHaveLength(2);
+      return r;
+    }],
+    ['the renewal of a git sign-in', async (name) => {
+      const m = ssh({ vcsCredentials: { lbl: { provider: 'github', scopeUrl: 'https://github.com', memberScoped: true, liveSecret: { name, field: 'token', refreshAt: new Date(0).toISOString(), inputs: {} } } } });
+      addAgent(m);
+      return (await renewLiveVcsSignIns(getAgent(m.id)!)).join('\n');
+    }],
+  ];
+  it.each(cases)('%s', async (_who, run) => {
+    const h = liveHelper('once', { fail: true });
+    const r = await run(h.name);
+    const text = typeof r === 'string' ? r : (r as { text: string }).text;
+    expect(text).toContain(`E-LIVE-SECRET: live secret '${h.name}' failed: exit code 3`);
+    expect(text.split('E-LIVE-SECRET')).toHaveLength(2);
+  });
+});
+
 describe('e-mail credential, mayRenewAccess, and the callers that stay refused', () => {
   it('send_email resolves a live credential by minting per use; deny refuses before any helper run', async () => {
     const h = liveHelper('mail');
@@ -515,6 +548,50 @@ describe('dispatch-start renewal through the tools that dispatch', () => {
 
     expect(signInTokens()).toEqual([]);
   });
+
+  // The tool waits for the helper of a due sign-in, which is revoked meanwhile.
+  it.each([
+    ['execute_command', runExecuteCommand, (c: string) => c.includes(MARK)],
+    ['execute_command long_running', async (member: string) => {
+      const { executeCommand } = await import('../src/tools/execute-command.js');
+      return executeCommand({ member_id: member, command: `echo ${MARK}`, long_running: true, timeout_s: 1 } as never);
+    }, (c: string) => c.includes('run.sh')],
+    ['vcs_credential_exec', runVcsExec, (c: string) => c.includes(MARK)],
+    ['execute_prompt', runExecutePrompt, (c: string) => /--output-format/.test(c)],
+  ] as [string, (member: string) => Promise<unknown>, (cmd: string) => boolean][])('%s does not point git at a sign-in revoked while the renewal waited', async (tool, run, isExec) => {
+    const { revokeVcsAuth } = await import('../src/tools/revoke-vcs-auth.js');
+    const label = `race${tool.replace(/\W/g, '')}`;
+    // What the dispatch sends, with its base64 parts (the long_running script, and the command in it) readable.
+    const readable = (c: string): string => c + [...c.matchAll(/[A-Za-z0-9+/]{200,}={0,2}/g)].map((m) => readable(Buffer.from(m[0], 'base64').toString('utf-8'))).join('\n');
+    const sent = () => everyCommand().filter(isExec).map(readable).join('\n');
+
+    const control = await signedIn(`${label}ok`, true);
+    await run(control.member.id);
+    expect(sent()).toContain('.fleet-git-credential-lbl');
+
+    const { h, member } = await signedIn(label, true);
+    const js = path.join(tmp, `${label}.js`);
+    const hold = path.join(tmp, `${label}.hold`);
+    const started = path.join(tmp, `${label}.started`);
+    fs.writeFileSync(hold, '');
+    fs.writeFileSync(js, `
+      const fs = require('fs');
+      fs.writeFileSync(${JSON.stringify(started)}, '');
+      const t = setInterval(() => {
+        if (fs.existsSync(${JSON.stringify(hold)})) return;
+        clearInterval(t);
+        process.stdout.write(JSON.stringify({ token: ${JSON.stringify(h.tokenOf(2))}, expires_at: new Date(Date.now() + 3600000).toISOString() }));
+      }, 20);
+    `);
+    const running = run(member.id);
+    await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true), { timeout: 10_000, interval: 20 });
+    expect(await revokeVcsAuth({ member_id: member.id, provider: 'github', label: 'lbl' } as never)).toContain('[OK]');
+    mockExecCommand.mockClear();
+    fs.rmSync(hold);
+    await running;
+    expect(sent()).not.toBe('');
+    expect(sent()).not.toContain('.fleet-git-credential-lbl');
+  }, 30_000);
 });
 
 describe('a long_running task keeps the renewal timer armed while it runs', () => {

@@ -9,6 +9,7 @@ import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { maskResult, stageAuthEnv, removeMemberSecretFile, SecretDeliveryError, type StagedAuthEnv } from '../services/member-secret-env.js';
 import { markBusy, noteDetachedTask } from '../services/member-busy.js';
 import { beginLiveVcsDispatch, beginLiveVcsTask, renewLiveVcsSignIns } from '../services/live-vcs-renewal.js';
+import { getAgent } from '../services/registry.js';
 import { taskAliveCommand } from './monitor-task.js';
 import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { generateTaskWrapper, generateTaskWrapperWindows } from '../services/cloud/task-wrapper.js';
@@ -514,7 +515,8 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     // The member's git credential helpers (src/services/vcs-git-env.ts),
     // inside the wrapper so the detached task inherits them, in the syntax
     // of the shell that runs the command (resolveCommandShell).
-    const gitEnv = vcsGitEnvPrefix(agent, cmds);
+    // Read again: the sign-in may have been revoked while the renewal waited for its helper.
+    const gitEnv = vcsGitEnvPrefix(getAgent(agent.id) ?? agent, cmds);
 
     const readyPollMs = launchReadyPollMs(input.timeout_s ?? 120);
     let launchCmd: string;
@@ -736,7 +738,8 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     // The member's git credential helpers are registered for this one command
     // through its environment (src/services/vcs-git-env.ts).
     const maxTotalMs = input.max_total_s !== undefined ? input.max_total_s * 1000 : undefined;
-    const result = await strategy.execCommand(vcsGitEnvPrefix(agent, cmds) + staged.prefix + wrapped, timeoutMs, maxTotalMs, onPidCaptured);
+    // Read again: the sign-in may have been revoked while the renewal waited for its helper.
+    const result = await strategy.execCommand(vcsGitEnvPrefix(getAgent(agent.id) ?? agent, cmds) + staged.prefix + wrapped, timeoutMs, maxTotalMs, onPidCaptured);
     stagedEnvConsumed = result.code === 0;
     detachedEnd = { outcome: result.code === 0 ? 'ok' : 'failed', exitCode: result.code };
     touchAgent(agent.id); // T7: idle manager resets its timer via touchAgent

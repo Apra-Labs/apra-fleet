@@ -172,7 +172,7 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
           return { text: `[FAIL] '${name}' is a live secret: in the password field it must be the whole value, {{secret.${name}}} and nothing else, because only its name is stored. Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
         }
         const live = await resolveCommandSecret(name, existing.friendlyName);
-        if (live && 'failed' in live) return { text: `[FAIL] E-LIVE-SECRET: ${live.failed} Member was NOT updated.`, isError: true, structuredContent: { error: 'E-LIVE-SECRET' } };
+        if (live && 'failed' in live) return { text: `[FAIL] ${live.failed} Member was NOT updated.`, isError: true, structuredContent: { error: 'E-LIVE-SECRET' } };
         if (live && 'denied' in live) return { text: `[FAIL] ${live.denied} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
         livePasswordSecret = name;
         continue;
