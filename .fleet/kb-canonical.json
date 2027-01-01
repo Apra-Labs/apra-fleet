@@ -31,6 +31,27 @@
       }
     },
     {
+      "id": "0e9ea9d8-558d-4f95-b92c-ca97187a6b1d",
+      "type": "knowledge",
+      "title": "credentials.json is re-read on every lookup, so a running server sees a new live record at once",
+      "summary": "loadCredentialFile in src/services/credential-store.ts reads and parses credentials.json on every call, with no in-memory cache. A live or static secret registered by the secret CLI is therefore seen by an already running fleet server (orchestrator or member install) on its next lookup, with no restart.",
+      "symbols": [
+        "loadCredentialFile",
+        "lookupLiveSecret",
+        "persistentRecordOwner"
+      ],
+      "source_files": [
+        "src/services/credential-store.ts",
+        "src/services/live-secret-cache.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T07:03:30.673Z",
+      "source_file_hashes": {
+        "src/services/credential-store.ts": "f758372d257632ca5cbd0184f405c3147bdc75cd",
+        "src/services/live-secret-cache.ts": "f15f3686ac8bdf2b603192d8d5032132f1da0f91"
+      }
+    },
+    {
       "id": "17c99eee-11cb-4b90-adf6-ab7e8bf9e43e",
       "type": "knowledge",
       "title": "Every LLM credential delivery must call recordLlmAuthDelivery, or remove_member leaves it behind",
@@ -641,6 +662,29 @@
       "updated_at": "2026-12-29T16:40:31.859Z",
       "source_file_hashes": {
         "src/tools/execute-command.ts": "53284f0a821a54f2b316d985e34796ba4be573fa"
+      }
+    },
+    {
+      "id": "ae5c3475-6bf9-45dc-b19b-60e558a56253",
+      "type": "knowledge",
+      "title": "auth-socket.ts now serves only secret --set --persist:false",
+      "summary": "After the no-window change, src/services/auth-socket.ts only accepts {type:'session', name, value} and stores it as a session secret. The HTTP server starts it at startup; nothing else opens the socket.",
+      "symbols": [
+        "storeSessionSecret",
+        "ensureAuthSocket",
+        "storeSessionOnServer"
+      ],
+      "source_files": [
+        "src/services/auth-socket.ts",
+        "src/cli/secret.ts",
+        "src/index.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T07:03:34.268Z",
+      "source_file_hashes": {
+        "src/cli/secret.ts": "076d3a41e2dd903706772e005235ba23461ddfc6",
+        "src/index.ts": "88fd12761360258f6d25889c2e5f6acd55a5a0fc",
+        "src/services/auth-socket.ts": "88386b2b947113bf5c6cbdfd6086b31acb815f73"
       }
     },
     {
