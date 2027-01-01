@@ -69,6 +69,7 @@ export const COMMAND_GROUPS: readonly Group[] = [
           ['install --skill pm', 'Install PM skill (also installs fleet -- PM depends on fleet)'],
           ['install --skill none', 'Skip skill installation'],
           ['install --no-skill', 'Same as --skill none'],
+          ['install --supervisor-autostart --beads-dir <dir> [--supervisor-port <n>]', 'Also start the sprint supervisor of a project at every login/boot'],
         ],
       },
       { name: 'uninstall', summary: 'Remove binary, hooks, and MCP registration' },

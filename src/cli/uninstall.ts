@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { parseSupervisorAutostartFlags, uninstallSupervisorAutostart, SUPERVISOR_AUTOSTART_FLAG, BEADS_DIR_FLAG } from './supervisor-autostart.js';
+import { unregisterAllSupervisorServices } from '../services/service-manager/supervisor-service.js';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, execSync, spawn } from 'node:child_process';
@@ -689,7 +691,11 @@ Options:
                       leaving any user-authored workflows/<name>/ directories in place.
   --dry-run          Preview the uninstall process without modifying anything.
   --force            Automatically stop the running server before uninstalling.
-  --yes              Bypass confirmation prompt.`);
+  --yes              Bypass confirmation prompt.
+  --supervisor-autostart --beads-dir <dir>
+                     Remove only the supervisor auto-start registration of that project (the running
+                     supervisor keeps running; stop it with POST /api/shutdown). Nothing else is
+                     uninstalled. A full uninstall removes every recorded registration.`);
     process.exit(0);
     return;
   }
@@ -728,14 +734,34 @@ Options:
   const skillMode = skill as SkillMode;
 
   // Reject unknown flags before any prompting
-  const knownFlagPrefixes = ['--llm=', '--skill='];
-  const knownFlagExact = new Set(['--llm', '--skill', '--dry-run', '--force', '--yes', '--help', '-h']);
+  const knownFlagPrefixes = ['--llm=', '--skill=', `${BEADS_DIR_FLAG}=`];
+  const knownFlagExact = new Set(['--llm', '--skill', '--dry-run', '--force', '--yes', '--help', '-h', SUPERVISOR_AUTOSTART_FLAG, BEADS_DIR_FLAG]);
   for (const a of args) {
     if (knownFlagExact.has(a)) continue;
     if (knownFlagPrefixes.some(p => a.startsWith(p))) continue;
     if (!a.startsWith('-')) continue; // positional value (e.g. provider name after --llm)
     console.error(`Error: Unknown option "${a}". Run 'apra-fleet uninstall --help' for usage.`);
     process.exit(1);
+  }
+
+  // De-register one project's supervisor auto-start only: nothing else is touched.
+  const autostartParsed = parseSupervisorAutostartFlags(args, 'uninstall', false);
+  if ('error' in autostartParsed) {
+    console.error(`Error: ${autostartParsed.error}`);
+    process.exitCode = 1;
+    return;
+  }
+  if (autostartParsed.flags.enabled) {
+    if (llm !== undefined || skillValues.length > 0 || force) {
+      console.error(`Error: ${SUPERVISOR_AUTOSTART_FLAG} removes one supervisor registration only; it cannot be combined with --llm, --skill or --force. Nothing was done.`);
+      process.exitCode = 1;
+      return;
+    }
+    const outcome = await uninstallSupervisorAutostart(autostartParsed.flags, { dryRun });
+    for (const l of outcome.out) console.log(l);
+    for (const l of outcome.err) console.error(l);
+    process.exitCode = outcome.exitCode;
+    return;
   }
 
   console.log(`\nUninstalling Apra Fleet ${serverVersion}...${dryRun ? ' (DRY RUN)' : ''}\n`);
@@ -961,6 +987,19 @@ Options:
     // tree is deleted -- and unconditionally here, not inside
     // cleanupWorkflows(), which returns early when the tree is already gone
     // (a re-run after an uninstall that left the unit behind).
+    if (isFullUninstall && !dryRun) {
+      // Every recorded per-project registration goes first; anything it could
+      // not remove is retried and reported by cleanupSupervisorService below.
+      try {
+        const all = await unregisterAllSupervisorServices();
+        if (all.removed.length > 0) {
+          anythingRemoved = true;
+          console.log(`  - Removed ${all.removed.length} supervisor auto-start registration(s)`);
+        }
+      } catch (err) {
+        console.error(`  Warning: not every supervisor auto-start registration could be removed: ${(err as Error).message}`);
+      }
+    }
     supervisorCleanup = cleanupSupervisorService(dryRun);
     if (supervisorCleanup.removed.length > 0 || supervisorCleanup.failed.length > 0) anythingRemoved = true;
     // A full uninstall reports foreign registrations in its Kept section

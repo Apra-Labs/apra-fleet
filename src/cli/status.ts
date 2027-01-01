@@ -15,6 +15,7 @@ import { BIN_DIR, readInstallConfig } from './config.js';
 import { findExecutableOnPath } from '../utils/find-on-path.js';
 import { bdPinWarning } from './beads-install.js';
 import { DEFAULT_PORT } from '../paths.js';
+import { supervisorAutostartStatusLines } from './supervisor-autostart.js';
 import { readSupervisorLiveness, formatSupervisorLine } from './supervisor-liveness.js';
 
 function versionCore(v: string | undefined): string | null {
@@ -108,7 +109,12 @@ function bdWarning(): string | null {
   } catch { return null; }
 }
 
-export async function runStatus(_args: string[]): Promise<void> {
+export async function runStatus(args: string[]): Promise<void> {
+  await runStatusBase(args);
+  for (const line of await supervisorAutostartStatusLines()) console.log(line);
+}
+
+async function runStatusBase(_args: string[]): Promise<void> {
   // Guidance a detached install (apra-fleet update) could not show.
   showPendingServiceNotice();
   const instance = await checkRunningInstance();

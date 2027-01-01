@@ -40,6 +40,7 @@ import {
   writeMemberInstallMarker, clearMemberInstallMarker, recordFullInstallPort, FORCE_STOP_FULL_INSTALL_FLAG,
   CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_FULL_INSTALL_CODE, readMemberInstallMarker, memberHostRefusalText,
 } from './install-guard.js';
+import { parseSupervisorAutostartFlags, installSupervisorAutostart, SUPERVISOR_AUTOSTART_FLAG, SUPERVISOR_PORT_FLAG, BEADS_DIR_FLAG } from './supervisor-autostart.js';
 import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, realFleetSeProbes, installFleetSeTarget, IGNORE_RUNNING_SPRINTS_FLAG, type FleetSeProbes } from './fleet-se-guard.js';
 import { clearKbRulesNotes, saveKbRulesNote, type KbRulesNote } from '../services/knowledge/kb-rules-notice.js';
 import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, SERVICE_NOTICE_PATH } from '../services/service-notice.js';
@@ -1853,6 +1854,9 @@ Usage:
   apra-fleet install --no-skill        Same as --skill none
   apra-fleet install --workflows none  Skip installing the workflow runtime + built-in workflows
   apra-fleet install --member          Member install: server + user-mode auto-start only (see below)
+  apra-fleet install --supervisor-autostart --beads-dir <dir> [--supervisor-port <n>]
+                                       Also start the fleet-sprint supervisor for the project in <dir>
+                                       at every login/boot (see below)
   apra-fleet install --force           Stop a running server before installing
   apra-fleet install --no-path         Only take apra-fleet off PATH; installs nothing (see below)
   apra-fleet install --path            Only put apra-fleet on PATH again; installs nothing
@@ -1903,6 +1907,11 @@ Options:
   --force-stop-full-install
                           With --member --force: also stop a running server that was not started
                           by a member install (e.g. a full install on a shared machine).
+  --supervisor-autostart  Register (and start now) a per-project fleet-sprint supervisor with the OS
+                          service manager (launchd, systemd --user or Task Scheduler). Opt-in: a plain
+                          install registers nothing. Needs --beads-dir <dir>, a project folder that
+                          holds .beads; --supervisor-port <n> picks its port (default 8787). Remove it
+                          with: apra-fleet uninstall --supervisor-autostart --beads-dir <dir>
   --convert-member-host   Without --member: install a full install over a fleet member host (one
                           whose data dir holds member-install.json), removing the member install.
                           Without it a full install there refuses (E-MEMBER-HOST-FULL-INSTALL);
@@ -2027,13 +2036,29 @@ Options:
     workflowsMode = 'none';
   }
 
-  const knownFlagPrefixes = ['--llm=', '--skill=', '--transport=', '--workflows=', '--port='];
-  const knownFlagExact = new Set(['--member', '--llm', '--skill', '--no-skill', '--workflows', '--path', '--no-path', '--force', FORCE_STOP_FULL_INSTALL_FLAG, CONVERT_MEMBER_HOST_FLAG, IGNORE_RUNNING_SPRINTS_FLAG, '--transport', '--port', '--help', '-h']);
+  const knownFlagPrefixes = ['--llm=', '--skill=', '--transport=', '--workflows=', '--port=', `${SUPERVISOR_PORT_FLAG}=`, `${BEADS_DIR_FLAG}=`];
+  const knownFlagExact = new Set(['--member', '--llm', '--skill', '--no-skill', '--workflows', '--path', '--no-path', '--force', FORCE_STOP_FULL_INSTALL_FLAG, CONVERT_MEMBER_HOST_FLAG, IGNORE_RUNNING_SPRINTS_FLAG, '--transport', '--port', '--help', '-h', SUPERVISOR_AUTOSTART_FLAG, SUPERVISOR_PORT_FLAG, BEADS_DIR_FLAG]);
   for (const a of args) {
     if (knownFlagExact.has(a)) continue;
     if (knownFlagPrefixes.some(p => a.startsWith(p))) continue;
     if (!a.startsWith('-')) continue; // non-flag positional (e.g. value token for --skill)
     console.error(`Error: Unknown option "${a}". Run apra-fleet install --help for usage.`);
+    process.exit(1);
+  }
+
+  // Supervisor auto-start (opt-in): every check runs before anything is written.
+  const autostartParsed = parseSupervisorAutostartFlags(args, 'install', true);
+  if ('error' in autostartParsed) {
+    console.error(`Error: ${autostartParsed.error}`);
+    process.exit(1);
+  }
+  const supervisorAutostart = autostartParsed.flags;
+  if (supervisorAutostart.enabled && memberMode) {
+    console.error(`Error: ${SUPERVISOR_AUTOSTART_FLAG} is not valid with --member (a member install carries the server only). Nothing was done.`);
+    process.exit(1);
+  }
+  if (supervisorAutostart.enabled && workflowsMode === 'none') {
+    console.error(`Error: ${SUPERVISOR_AUTOSTART_FLAG} needs the installed fleet-sprint workflow, which --workflows none skips. Nothing was done.`);
     process.exit(1);
   }
 
@@ -3139,6 +3164,16 @@ ${restartHint}
     }
   }
 
+  // --- Supervisor auto-start (opt-in) ---
+  let supervisorLine = '';
+  if (supervisorAutostart.enabled) {
+    const outcome = await installSupervisorAutostart(supervisorAutostart);
+    for (const n of outcome.notes) console.log(n);
+    for (const e of outcome.errors) console.error(e);
+    if (!outcome.ok) process.exitCode = 1;
+    supervisorLine = outcome.line;
+  }
+
   // --- Done ---
   if (!memberMode) {
     clearMemberInstallMarker();
@@ -3195,7 +3230,7 @@ Apra Fleet ${serverVersion} installed successfully for ${targetNames}.
   Hooks:       ${HOOKS_DIR}
   Scripts:     ${SCRIPTS_DIR}${providerLines}
   Beads:       ${beadsVersion}
-  Dolt:        ${doltVersion}${claudeModLine}${serviceLine}
+  Dolt:        ${doltVersion}${claudeModLine}${serviceLine}${supervisorLine}
 
 ${instructions}${forceNote}${accessNote}${kbRulesNotes.map((n) => `\n\n${n}`).join('')}
 `);

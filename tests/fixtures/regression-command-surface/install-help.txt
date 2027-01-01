@@ -11,6 +11,9 @@ Usage:
   apra-fleet install --no-skill        Same as --skill none
   apra-fleet install --workflows none  Skip installing the workflow runtime + built-in workflows
   apra-fleet install --member          Member install: server + user-mode auto-start only (see below)
+  apra-fleet install --supervisor-autostart --beads-dir <dir> [--supervisor-port <n>]
+                                       Also start the fleet-sprint supervisor for the project in <dir>
+                                       at every login/boot (see below)
   apra-fleet install --force           Stop a running server before installing
   apra-fleet install --no-path         Only take apra-fleet off PATH; installs nothing (see below)
   apra-fleet install --path            Only put apra-fleet on PATH again; installs nothing
@@ -61,6 +64,11 @@ Options:
   --force-stop-full-install
                           With --member --force: also stop a running server that was not started
                           by a member install (e.g. a full install on a shared machine).
+  --supervisor-autostart  Register (and start now) a per-project fleet-sprint supervisor with the OS
+                          service manager (launchd, systemd --user or Task Scheduler). Opt-in: a plain
+                          install registers nothing. Needs --beads-dir <dir>, a project folder that
+                          holds .beads; --supervisor-port <n> picks its port (default 8787). Remove it
+                          with: apra-fleet uninstall --supervisor-autostart --beads-dir <dir>
   --convert-member-host   Without --member: install a full install over a fleet member host (one
                           whose data dir holds member-install.json), removing the member install.
                           Without it a full install there refuses (E-MEMBER-HOST-FULL-INSTALL);

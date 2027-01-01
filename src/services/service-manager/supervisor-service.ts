@@ -688,7 +688,8 @@ export async function unregisterAllSupervisorServices(opts: SupervisorServiceOpt
       failures.push(`${r.beadsDir}: ${(err as Error).message}`);
     }
   }
-  writeSupervisorRegistry(readSupervisorRegistry(dataDir).filter(r => !removed.includes(r.instance)), dataDir);
+  // Nothing recorded, nothing rewritten: a full uninstall on a machine that never registered one touches no file.
+  if (removed.length > 0) writeSupervisorRegistry(readSupervisorRegistry(dataDir).filter(r => !removed.includes(r.instance)), dataDir);
   if (failures.length > 0) throw new SupervisorAutostartError('unregister-failed', failures.join('; '));
   return { removed };
 }
