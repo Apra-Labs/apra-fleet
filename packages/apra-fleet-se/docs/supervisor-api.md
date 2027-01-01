@@ -609,6 +609,17 @@ message sent, and the file records whether that worked. So:
 A fleet server that is down or does not answer never delays or changes the
 supervisor's start, the answer of a launch or the release of a reservation.
 
+**Limits.**
+
+- The supervisor reports only once the sprint process is gone. A failed sprint
+  process stays up for its failure grace window
+  (`FLEET_SPRINT_FAILURE_GRACE_MS`, default 5 minutes), so a stalled or crashed
+  message can arrive that much later, and a force-release in that window means
+  none is sent.
+- A launch that fails in the reservation claim or in a cloud order hook, rather
+  than in its checks or the process start, sends no message. If the claim fails
+  after the process started, that sprint's end is not reported either.
+
 ## Sprint names
 
 A sprint id (`<first-root>-<count>-<hash>-<uuid8>`) is unique and bounded but

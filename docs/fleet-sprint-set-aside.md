@@ -183,6 +183,13 @@ forever or burning cycles on it.
   dispatch whose bead is still open sets that bead aside; in a larger
   dispatch a bead the doer did not name is never set aside. Notes text is
   never parsed.
+- The doer's stated reason is saved on each bead its report blocked, so a later
+  plan or re-plan, in this sprint or another, reads it with `bd show`. The note
+  is appended, never replacing existing notes, as
+  `Blocked (doer, <date>): <reason>`. Secrets are masked before the reason is
+  capped, so the cap cannot expose part of one. A bead that already holds the
+  same reason, under any date, gets no second note; a reworded reason adds one.
+  A failed read, write or push is one log line and changes nothing else.
 - Dependent traversal follows only `blocks` edges. `parent-child` edges are
   grouping, not ordering, and closed beads are skipped (see
   [GRAPH-SEMANTICS.md](../packages/apra-fleet-se/apra-pm/agents/_shared/GRAPH-SEMANTICS.md)).
