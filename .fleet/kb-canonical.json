@@ -31,29 +31,6 @@
       }
     },
     {
-      "id": "0b8c0a7d-1d35-43ff-a174-cc7d39dafad6",
-      "type": "knowledge",
-      "title": "apra-fleet supervisor calls serveMain in-process, so serve.mjs does not own process handlers",
-      "summary": "src/cli/supervisor.ts imports the installed serve.mjs and calls serveMain(argv) without touching process.argv, so isMainModule() is false. serve.mjs then neither auto-boots (no double boot) nor installs its exit logging and fatal handlers, and never detaches on a console.",
-      "symbols": [
-        "runSupervisor",
-        "serveMain",
-        "isMainModule"
-      ],
-      "source_files": [
-        "src/cli/supervisor.ts",
-        "packages/apra-fleet-se/bin/serve.mjs",
-        "src/index.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T09:00:43.676Z",
-      "source_file_hashes": {
-        "packages/apra-fleet-se/bin/serve.mjs": "313dd463eb6eda392fb9f6cc134d0196752f15b5",
-        "src/cli/supervisor.ts": "bad59833e494b08aacb3137438e7ee3932430fd8",
-        "src/index.ts": "683096a252530eb8cba22ae9f4ed6a2c53c30e0e"
-      }
-    },
-    {
       "id": "17c99eee-11cb-4b90-adf6-ab7e8bf9e43e",
       "type": "knowledge",
       "title": "Every LLM credential delivery must call recordLlmAuthDelivery, or remove_member leaves it behind",
@@ -583,33 +560,6 @@
       }
     },
     {
-      "id": "930f8d98-474a-4346-920b-81993564aa2b",
-      "type": "knowledge",
-      "title": "Git Bash tree kill walks MSYS /proc because MSYS exec breaks taskkill /T",
-      "summary": "On Git for Windows, an MSYS->MSYS exec starts a new Windows process and the forking process exits, so the exec'd process's Windows parent is dead and taskkill /T cannot reach it. gitBashTreeKill walks /proc/<pid>/ppid from the root's MSYS pid instead, and pidWrapGitBash keeps the subshell a live bash.",
-      "symbols": [
-        "gitBashTreeKill",
-        "pidWrapGitBash",
-        "WindowsGitBashCommands.killPid",
-        "killLocalProcessTree",
-        "killRemoteTree"
-      ],
-      "source_files": [
-        "src/os/windows-gitbash.ts",
-        "src/services/strategy.ts",
-        "src/services/ssh.ts",
-        "tests/gitbash-tree-kill-timeout.test.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T09:00:46.908Z",
-      "source_file_hashes": {
-        "src/os/windows-gitbash.ts": "3e8333c1048e4ccd51939ddf47547f118b6744c6",
-        "src/services/ssh.ts": "78d8b7f702a8d4ddf2c744a16daac790b547a47e",
-        "src/services/strategy.ts": "a07c5843f2e95c803bd7dd781b92404e37abfe4e",
-        "tests/gitbash-tree-kill-timeout.test.ts": "6d55474eb7d5304bd6aae786a0e950c9fea2fafa"
-      }
-    },
-    {
       "id": "96a63862-eb7a-43f3-8352-4cd686412d43",
       "type": "knowledge",
       "title": "gitRepos is an access list; only a single URL-shaped entry is a usable origin",
@@ -691,31 +641,6 @@
       "updated_at": "2026-12-29T16:40:31.859Z",
       "source_file_hashes": {
         "src/tools/execute-command.ts": "53284f0a821a54f2b316d985e34796ba4be573fa"
-      }
-    },
-    {
-      "id": "b1cd4f82-0892-49c9-91dc-f36554789f9b",
-      "type": "knowledge",
-      "title": "deploy.md Teardown relies on .fleet-sandbox-current written by sandbox-deploy up in the cwd",
-      "summary": "The engine runs the deploy.md '## Teardown' section as written, with no sprint id. It calls 'node scripts/sandbox-deploy.mjs teardown --recorded', which reads the sprint id from .fleet-sandbox-current in the current working folder; up() writes that file only after a successful start.",
-      "symbols": [
-        "teardownRecorded",
-        "writeRecord",
-        "clearRecord",
-        "NO_RECORD_TEXT",
-        "RECORD_FILE"
-      ],
-      "source_files": [
-        "scripts/sandbox-deploy.mjs",
-        "deploy.md",
-        "tests/deploy-md-teardown.test.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T08:57:19.642Z",
-      "source_file_hashes": {
-        "deploy.md": "ee663b9c1ffbfb66cb921d8fd204d2accb38b334",
-        "scripts/sandbox-deploy.mjs": "aa0daa8afa01139294cc3e3cf1e93c64ddc1fc74",
-        "tests/deploy-md-teardown.test.ts": "1e68b54936f1b9f383c484f3cc2507486e6fe0d0"
       }
     },
     {
@@ -924,31 +849,6 @@
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs": "79e4a6ef4e8a3509d5475d011d611e2a7ae77129",
         "packages/apra-fleet-se/fleet-sprint/worklists.mjs": "d139c75d8543f316ffdeb05d53d38372f18ce4bf"
-      }
-    },
-    {
-      "id": "f3385c77-ccab-4edd-8319-916b43d2cf2e",
-      "type": "knowledge",
-      "title": "Supervisor service names live in supervisor-names.ts; replace-full finds per-project ones by port marker",
-      "summary": "Every fleet-sprint supervisor OS registration name (legacy fixed names and per-project <id> names) is defined in src/services/service-manager/supervisor-names.ts and used by supervisor-service.ts, supervisor-service-cleanup.ts and member-fleet-install.ts. Member replace-full does not know the project dir, so it finds a per-project unit or task by a port marker line in its definition.",
-      "symbols": [
-        "supervisorPortMarker",
-        "isKnownSupervisorServiceName",
-        "parseSupervisorVia",
-        "buildSupervisorStop",
-        "findSupervisorRegistrations"
-      ],
-      "source_files": [
-        "src/services/service-manager/supervisor-names.ts",
-        "src/services/member-fleet-install.ts",
-        "src/services/supervisor-service-cleanup.ts"
-      ],
-      "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T07:40:10.363Z",
-      "source_file_hashes": {
-        "src/services/member-fleet-install.ts": "dc1b091a067e1147612fd2e3ad0aca5c6e9162b1",
-        "src/services/service-manager/supervisor-names.ts": "94f8430d48057af82b353ca41de7c59414244025",
-        "src/services/supervisor-service-cleanup.ts": "f4889e8545e5738be15c14096c83ea261975d36a"
       }
     },
     {
