@@ -2767,8 +2767,10 @@ command: on Windows a `.cmd` shim such as npm needs an explicit `cmd /c`.
 apra-fleet operator-auth exec -- gh pr list
 ```
 
-A gh login made by `provision_vcs_auth` (`gh_login: true`) is a snapshot and is not
-refreshed.
+A gh login made by `provision_vcs_auth` is a snapshot and is not refreshed, except
+when the token comes from a live secret: each renewal that writes a new token to the
+member also logs gh in with it. `revoke_vcs_auth` does not sign gh out: gh keeps the
+last token until that token expires.
 
 Alternative (manual, not refreshing beyond the member's own 1-hour token file):
 register a member's own helper file in the global config yourself. Fleet rewrites

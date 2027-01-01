@@ -1,6 +1,7 @@
 import { secretInstruction, suggestedSecretName } from '../services/secret-instruction.js';
 import { z } from 'zod';
 import { connectionFailureText } from '../utils/connection-failure.js';
+import { asSentence } from '../utils/sentence.js';
 import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell, touchAgent, checkVcsTokenExpiry } from '../utils/agent-helpers.js';
@@ -51,7 +52,7 @@ async function resolveSecretField(value: string, callingMember: string): Promise
     if (!entry) return { error: `${secretInstruction(name)}${cloudSecretsInUse() ? ' Or give this computer the secret in the cloud console.' : ''}`, code: 'secret_variable_not_found' };
     if ('denied' in entry) return { error: entry.denied, code: 'secret_variable_denied' };
     if ('expired' in entry) return { error: entry.expired, code: 'secret_variable_expired' };
-    if ('failed' in entry) return { error: `${entry.failed} Nothing was deployed.`, code: 'live_secret_failed' };
+    if ('failed' in entry) return { error: `${asSentence(entry.failed)} Nothing was deployed.`, code: 'live_secret_failed' };
     if (entry.meta.kind === 'live') {
       // Only a whole value can be written again when the token is renewed.
       if (tokens[0].raw !== value || tokenNames.size !== 1) {

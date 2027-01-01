@@ -14,6 +14,7 @@ import { resolveCommandSecret } from '../services/live-secret-cache.js';
 import { credentialResolve, isLiveSecret, type CredentialMeta } from '../services/credential-store.js';
 import { noteCloudSecretCopy } from '../services/cloud-secret-gate.js';
 import { toolRefusal } from './credential-store-set.js';
+import { asSentence } from '../utils/sentence.js';
 import { getStrategy } from '../services/strategy.js';
 import { decryptAuthEnvVars } from '../utils/auth-env.js';
 import { ownLaunchEnv, prepareLaunchSettings, removeLaunchSettings } from '../services/launch-settings.js';
@@ -303,14 +304,14 @@ export async function registerMember(input: RegisterMemberInput, opts: RegisterM
           return toolRefusal(`[FAIL] '${name}' is a live secret: in the password field it must be the whole value, {{secret.${name}}} and nothing else, because only its name is stored. Member was NOT registered.`);
         }
         const live = await resolveCommandSecret(name, input.friendly_name);
-        if (live && 'failed' in live) return toolRefusal(`[FAIL] ${live.failed} Member was NOT registered.`);
-        if (live && 'denied' in live) return toolRefusal(`[FAIL] E-SECRET-MEMBER-NOT-ALLOWED: ${live.denied} Member was NOT registered.`);
+        if (live && 'failed' in live) return toolRefusal(`[FAIL] ${asSentence(live.failed)} Member was NOT registered.`);
+        if (live && 'denied' in live) return toolRefusal(`[FAIL] E-SECRET-MEMBER-NOT-ALLOWED: ${asSentence(live.denied)} Member was NOT registered.`);
         livePasswordSecret = name;
         continue;
       }
       const entry = credentialResolve(name, input.friendly_name);
-      if (entry && 'denied' in entry) return toolRefusal(`[FAIL] ${entry.unavailable ? 'E-SECRET-UNAVAILABLE' : 'E-SECRET-MEMBER-NOT-ALLOWED'}: ${entry.denied} Member was NOT registered.`);
-      if (entry && 'expired' in entry) return toolRefusal(`[FAIL] E-SECRET-EXPIRED: ${entry.expired} Member was NOT registered.`);
+      if (entry && 'denied' in entry) return toolRefusal(`[FAIL] ${entry.unavailable ? 'E-SECRET-UNAVAILABLE' : 'E-SECRET-MEMBER-NOT-ALLOWED'}: ${asSentence(entry.denied)} Member was NOT registered.`);
+      if (entry && 'expired' in entry) return toolRefusal(`[FAIL] E-SECRET-EXPIRED: ${asSentence(entry.expired)} Member was NOT registered.`);
       if (entry) {
         passwordFromCloud ??= entry.meta.cloud;
         resolved = resolved.replaceAll(`{{secret.${name}}}`, () => entry.plaintext);

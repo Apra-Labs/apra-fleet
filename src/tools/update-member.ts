@@ -19,6 +19,7 @@ import { validateProviderModelTiers } from '../services/provider-models.js';
 import { getProvider } from '../providers/index.js';
 import { provisionAgents, remoteAgentsDir } from '../services/agent-provisioner.js';
 import { recheckProjectAgentShadows, invalidateProjectAgentShadowCache } from '../services/agent-shadow.js';
+import { asSentence } from '../utils/sentence.js';
 import { getStrategy } from '../services/strategy.js';
 import { seedWorkspaceTrust } from '../utils/workspace-trust.js';
 import { ensureAgyProject } from '../services/agy-project.js';
@@ -172,15 +173,15 @@ export async function updateMember(input: UpdateMemberInput): Promise<string | U
           return { text: `[FAIL] '${name}' is a live secret: in the password field it must be the whole value, {{secret.${name}}} and nothing else, because only its name is stored. Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
         }
         const live = await resolveCommandSecret(name, existing.friendlyName);
-        if (live && 'failed' in live) return { text: `[FAIL] ${live.failed} Member was NOT updated.`, isError: true, structuredContent: { error: 'E-LIVE-SECRET' } };
-        if (live && 'denied' in live) return { text: `[FAIL] ${live.denied} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
+        if (live && 'failed' in live) return { text: `[FAIL] ${asSentence(live.failed)} Member was NOT updated.`, isError: true, structuredContent: { error: 'E-LIVE-SECRET' } };
+        if (live && 'denied' in live) return { text: `[FAIL] ${asSentence(live.denied)} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
         livePasswordSecret = name;
         continue;
       }
       const entry = credentialResolve(name, existing.friendlyName);
       if (!entry) return `❌ ${secretInstruction(name)} Member was NOT updated.`;
-      if ('denied' in entry) return { text: `[FAIL] ${entry.denied} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
-      if ('expired' in entry) return `❌ ${entry.expired} Member was NOT updated.`;
+      if ('denied' in entry) return { text: `[FAIL] ${asSentence(entry.denied)} Member was NOT updated.`, isError: true, structuredContent: { error: 'secret_variable_denied' } };
+      if ('expired' in entry) return `❌ ${asSentence(entry.expired)} Member was NOT updated.`;
       passwordFromCloud ??= entry.meta.cloud;
       resolved = resolved.replaceAll(`{{secret.${name}}}`, () => entry.plaintext);
       resolved = resolved.replaceAll(`{{secure.${name}}}`, () => entry.plaintext); // legacy spelling

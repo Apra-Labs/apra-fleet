@@ -393,6 +393,17 @@ describe('a failed helper: the code is in each message exactly once', () => {
     expect(text).toContain(`E-LIVE-SECRET: live secret '${h.name}' failed: exit code 3`);
     expect(text.split('E-LIVE-SECRET')).toHaveLength(2);
   });
+
+  it.each(cases.slice(0, 3))('%s: a full stop ends the cause, for a failed helper and for a member without access', async (_who, run) => {
+    const end = /[^.]\. (Member was NOT (registered|updated)|Nothing was deployed)\./;
+    const h = liveHelper('stop', { fail: true });
+    expect((await run(h.name) as { text: string }).text).toMatch(end);
+    if (_who === 'provision_vcs_auth') return; // its refusal for a member without access has no second sentence
+    const name = `stopdenied_${RUN}`; names.push(name);
+    saveLiveSecret({ ...prepareLiveSecret(name, { program: process.execPath, args: [path.join(tmp, 'stop.js')], env: [] }), allowedMembers: ['someone-else'] });
+    restoreRegistry(); backupAndResetRegistry();
+    expect((await run(name) as { text: string }).text).toMatch(/Allowed: someone-else\. Member was NOT/);
+  });
 });
 
 describe('e-mail credential, mayRenewAccess, and the callers that stay refused', () => {
