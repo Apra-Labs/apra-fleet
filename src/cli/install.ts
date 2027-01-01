@@ -36,7 +36,7 @@ import { DOLT_VERSION } from './dolt-install.js';
 import { checkPinnedVersion } from './version-pin.js';
 import { runUserPathStep, type UserPathStepOptions, type UserPathStepResult } from './user-path.js';
 import {
-  classifyRunningServer, relevantServerPids, getInstallDataDir, getProcessApraFleet, liveInstancePidForDataDir, memberForceMayStop, fullInstallRefusalText, selfInvocationLines,
+  classifyRunningServer, relevantServerPids, getInstallDataDir, getProcessApraFleet, liveInstancePidForDataDir, memberForceMayStop, fullInstallRefusalText, selfInvocationLines, fleetCommand,
   writeMemberInstallMarker, clearMemberInstallMarker, recordFullInstallPort, FORCE_STOP_FULL_INSTALL_FLAG,
   CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_FULL_INSTALL_CODE, readMemberInstallMarker, memberHostRefusalText,
 } from './install-guard.js';
@@ -3122,7 +3122,7 @@ Error: E-MEMBER-AUTOSTART: launchctl failed with 125 (Domain does not support sp
 no login session for this user, e.g. over SSH) and ${launchErr}. The server binary is
 installed and the auto-start loads at the next login, but the server is NOT running now.
 Check ${LOG_FILE_PATH}, then start it with:
-    apra-fleet start
+    ${fleetCommand(['start'])}
 `);
             recordPathNotice();
             process.exitCode = 1;

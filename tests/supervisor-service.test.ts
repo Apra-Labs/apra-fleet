@@ -157,6 +157,11 @@ describe('macOS launchd LaunchAgent', () => {
   const project = "/Users/u/My Proj & <x>'s";
   beforeEach(() => { onExec((_c, args) => { if (args[0] === 'bootout' || args[0] === 'print') throw new Error('No such process'); return undefined; }); });
 
+  it('a de-registered supervisor that launchd still has loaded: its port is known, so a new registration cannot move it unseen', async () => {
+    onExec((_c, args) => (args[0] === 'print' ? 'state = running\n\targuments = {\n\t\t--beads-dir\n\t\t/p\n\t\t--port\n\t\t18787\n\t}' : undefined));
+    expect(await querySupervisorService(project, opts)).toMatchObject({ installed: false, running: false, definedPort: 18787 });
+  });
+
   it('writes a plist whose ProgramArguments carry the path as one element, escaped, with no respawn', async () => {
     mem.dirs.add(project);
     const r = await registerSupervisorService(project, {}, opts);

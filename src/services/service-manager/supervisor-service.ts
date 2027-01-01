@@ -827,7 +827,7 @@ export interface SupervisorQueryResult {
   pid?: number;
   /** The recorded registration, when there is one. */
   record?: SupervisorServiceRecord;
-  /** The port its definition starts it on: known also when the record is lost. */
+  /** The port its definition (macOS: also the loaded job) starts it on: known also when the record is lost. */
   definedPort?: number;
 }
 
@@ -846,7 +846,12 @@ export async function querySupervisorService(beadsDir: string, opts: SupervisorS
   const port = definedPort(ip.definitionPath);
   const out = { instance: id, name: ip.name, record, ...(port === undefined ? {} : { definedPort: port }) };
   if (platform === 'darwin') {
-    if (!fs.existsSync(ip.definitionPath)) return { ...out, installed: false, running: false };
+    if (!fs.existsSync(ip.definitionPath)) {
+      // De-registered, but launchd keeps the job until the supervisor ends, and a new registration unloads it.
+      let loaded: RegExpExecArray | null = null;
+      try { loaded = /--port\s+(\d+)/.exec(String(execFileSync('launchctl', ['print', `gui/${uid()}/${ip.name}`], { ...QUIET, encoding: 'utf8' }) ?? '')); } catch { /* not loaded */ }
+      return { ...out, installed: false, running: false, ...(loaded ? { definedPort: Number(loaded[1]) } : {}) };
+    }
     try {
       const text = String(execFileSync('launchctl', ['print', `gui/${uid()}/${ip.name}`], { ...QUIET, encoding: 'utf8' }) ?? '');
       const pid = /\bpid\s*=\s*(\d+)/.exec(text);
