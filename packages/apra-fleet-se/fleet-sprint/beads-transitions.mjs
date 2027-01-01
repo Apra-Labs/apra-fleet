@@ -38,6 +38,8 @@
 // =============================================================================
 
 import { sanitizePrText } from './sprint-report.mjs';
+import { redactCommandSecrets } from './vcs-providers/index.mjs';
+import { redactUrlUserinfo } from './vcs-auth.mjs';
 
 /**
  * Detects the reviewer contract violation described on
@@ -444,6 +446,56 @@ export function buildReasonedReopenCommand({ id, reason }, { noteLabel, label })
     return {
         cmd: `bd update ${id} --status=open --append-notes "[${noteLabel}] Reopened -- ${safe}"`,
         label: `Reopen ${id} ${label}`,
+    };
+}
+
+/** Most characters of a doer's notes handed to the secret masking. */
+const DOER_REASON_INPUT_MAX = 8000;
+const DOER_BLOCKED_NOTE_RE = /^Blocked \(doer, \d{4}-\d{2}-\d{2}\): (.*)$/;
+
+/**
+ * The reason of a doer BLOCKED report as saved on a bead: secrets masked,
+ * then made safe for a command string and capped (sanitizeReopenReason).
+ * Masking comes first, so the cap can never expose part of a secret; an
+ * over-long input loses its half-cut last word before it is masked.
+ *
+ * @param {unknown} notes the report's notes
+ * @returns {string}
+ */
+export function doerBlockedReason(notes) {
+    let text = typeof notes === 'string' ? notes : '';
+    if (text.length > DOER_REASON_INPUT_MAX) text = text.slice(0, DOER_REASON_INPUT_MAX).replace(/\S+$/, '');
+    // The sanitizer drops '*', so the mask is spelled out.
+    const masked = redactCommandSecrets(redactUrlUserinfo(text)).replace(/\*\*\*/g, '(redacted)');
+    return sanitizeReopenReason(masked) || 'no reason was given';
+}
+
+/**
+ * Whether bead notes already hold a doer BLOCKED note with this reason,
+ * whatever its date.
+ *
+ * @param {unknown} notes the bead's notes
+ * @param {string} reason a doerBlockedReason() value
+ * @returns {boolean}
+ */
+export function hasDoerBlockedNote(notes, reason) {
+    return String(notes ?? '').split(/\r?\n/).some((line) => {
+        const m = DOER_BLOCKED_NOTE_RE.exec(line.trimEnd());
+        return m !== null && m[1] === reason;
+    });
+}
+
+/**
+ * The command that APPENDS (never replaces) a doer BLOCKED note to a bead.
+ *
+ * @param {{ id: string, reason: string, date: string }} o `reason` from
+ *   doerBlockedReason(), `date` as YYYY-MM-DD
+ * @returns {{ cmd: string, label: string }}
+ */
+export function buildDoerBlockedNoteCommand({ id, reason, date }) {
+    return {
+        cmd: `bd update ${id} --append-notes "Blocked (doer, ${date}): ${reason}"`,
+        label: `Save the doer BLOCKED reason on ${id}`,
     };
 }
 

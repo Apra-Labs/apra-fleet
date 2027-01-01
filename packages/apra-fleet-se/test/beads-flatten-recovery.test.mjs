@@ -30,6 +30,8 @@ import {
     FLATTEN_PENDING_PREFIX,
     FLATTEN_DISCARD_PREFIX,
     FLATTEN_LOCAL_EXPORT,
+    FLATTEN_FRESH_EXPORT,
+    FLATTEN_EXPORT_PART_BYTES,
     FLATTEN_RECOVERY_WARNING_PREFIX,
 } from '../fleet-sprint/beads-flatten-recovery.mjs';
 import { preflightBeadsHealthGate, repair } from '../fleet-sprint/dolt-sync.mjs';
@@ -42,9 +44,10 @@ import {
 } from '../fleet-sprint/errors.mjs';
 import { getSeCommands } from '../fleet-sprint/se-os-commands.mjs';
 
-import { FIXTURE, REMOTE, decodePs, makeMember } from './helpers/flatten-member.mjs';
+import { FIXTURE, REMOTE, OUTPUT_CAP_BYTES, decodePs, makeMember } from './helpers/flatten-member.mjs';
 const posix = getSeCommands({ os: 'linux', shell: 'bash' });
 const powershell = getSeCommands({ os: 'windows', shell: 'powershell' });
+const gitbash = getSeCommands({ os: 'windows', shell: 'gitbash' });
 
 const issue = (id, updatedAt) => ({ _type: 'issue', id, title: id, status: 'open', updated_at: updatedAt });
 const memory = (key, value) => ({ _type: 'memory', key, value });
@@ -315,11 +318,8 @@ describe('health gate without the recovery option', () => {
 
 describe('recoverFlattenedClone: failures before anything destructive', () => {
     test('a local export that cannot be read back intact fails before the rename', async () => {
-        const member = makeMember({ local: LOCAL_SAME, remote: REMOTE_SAME });
-        const command = async (cmd, opts) => {
-            if (/^cat -- /.test(cmd)) return { ok: true, output: '{"_type":"issue","id":"p-1"}\n{"_type":"iss', error: null };
-            return member.command(cmd, opts);
-        };
+        const member = makeMember({ local: LOCAL_SAME, remote: REMOTE_SAME, transformFile: () => '{"_type":"issue","id":"p-1"}\n{"_type":"iss' });
+        const { command } = member;
         await assert.rejects(
             () => recoverFlattenedClone({ command, member: 'm1', shell: posix }),
             (err) => err instanceof BeadsFlattenRecoveryFailedError && err.details.step === 'export' && err.details.restored === true,
@@ -328,11 +328,8 @@ describe('recoverFlattenedClone: failures before anything destructive', () => {
     });
 
     test('a read-back count that differs from what bd exported fails before the rename', async () => {
-        const member = makeMember({ local: LOCAL_SAME, remote: REMOTE_SAME });
-        const command = async (cmd, opts) => {
-            if (/^cat -- /.test(cmd)) return { ok: true, output: '{"_type":"issue","id":"p-1"}\n', error: null };
-            return member.command(cmd, opts);
-        };
+        const member = makeMember({ local: LOCAL_SAME, remote: REMOTE_SAME, transformFile: () => '{"_type":"issue","id":"p-1"}\n' });
+        const { command } = member;
         await assert.rejects(() => recoverFlattenedClone({ command, member: 'm1', shell: posix }), /read back 1 record\(s\) but bd exported 3/);
         assert.ok(!member.texts().some((t) => /mv --/.test(t)));
     });
@@ -585,4 +582,121 @@ describe('flatten-recovery primitives on Windows PowerShell',{ skip: process.pla
         assert.ok(!fs.existsSync(path.join(dir, `${name}.gate.lock`)));
         assert.equal(ps(dir, powershell.removeDirectory('.absent')).status, 0, 'a missing path is a no-op');
     });
+});
+
+describe('recoverFlattenedClone: an export larger than the command output limit', () => {
+    const PART = FLATTEN_EXPORT_PART_BYTES;
+    const T = '2026-11-20T10:00:00Z';
+    const sized = (id, n) => ({ ...issue(id, T), description: 'x'.repeat(n) });
+    const jsonlBytes = (records) => Buffer.from(records.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    // Over OUTPUT_CAP_BYTES in records of about 1 MB each.
+    const BULK = Array.from({ length: 11 }, (_, i) => sized(`p-bulk-${i}`, 1024 * 1024));
+    const partOffsets = (texts, exportName) => texts
+        .filter((t) => t.includes(exportName) && (/head -c \d+/.test(t) || t.includes('OpenRead')))
+        .map((t) => (/tail -c \+(\d+)/.test(t) ? Number(/tail -c \+(\d+)/.exec(t)[1]) - 1 : Number(/Position = (\d+)/.exec(t)[1])));
+
+    // A member that records the size of every output it answers with.
+    const measured = (member, sizes) => async (cmd, opts) => {
+        const res = await member.command(cmd, opts);
+        sizes.push(Buffer.byteLength(res.output));
+        return res;
+    };
+
+    async function assertRecovered(member, shell) {
+        const original = member.fsx.get('.beads');
+        const sizes = [];
+        const res = await recoverFlattenedClone({ command: measured(member, sizes), member: 'm1', shell });
+        assert.equal(res.recovered, true);
+        assert.strictEqual(member.fsx.get(res.backup), original, 'the original clone is kept as the backup');
+        assert.equal(member.fsx.get('.beads').db.original, false);
+        assert.deepEqual([...member.fsx.keys()].sort(), ['.beads', res.backup].sort());
+        assert.ok(Math.max(...sizes) < OUTPUT_CAP_BYTES, `largest output ${Math.max(...sizes)}`);
+    }
+
+    async function assertReadFails(member, shell, step, why) {
+        const original = member.fsx.get('.beads');
+        await assert.rejects(
+            () => recoverFlattenedClone({ command: member.command, member: 'm1', shell }),
+            (err) => {
+                assert.ok(err instanceof BeadsFlattenRecoveryFailedError, err && err.stack);
+                assert.equal(err.details.step, step, err.message);
+                assert.equal(err.details.restored, true);
+                assert.match(err.message, why);
+                return true;
+            },
+        );
+        assert.strictEqual(member.fsx.get('.beads'), original, 'the original .beads is in place');
+        assert.equal(original.db.original, true);
+        assert.deepEqual([...member.fsx.keys()], ['.beads']);
+        if (step === 'export') assert.ok(!member.texts().some((t) => /mv --|Move-Item/.test(t)), 'never renamed');
+    }
+
+    for (const [form, shell] of [['POSIX', posix], ['PowerShell', powershell], ['Git Bash', gitbash]]) {
+        test(`${form}: both exports are over 10 MB and recovery succeeds, no output reaching the limit`, async () => {
+            const records = [...LOCAL_SAME, ...BULK];
+            assert.ok(jsonlBytes(records).length > OUTPUT_CAP_BYTES);
+            const member = makeMember({ local: records, remote: records });
+            await assertRecovered(member, shell);
+            const expected = Array.from({ length: Math.ceil(jsonlBytes(records).length / PART) }, (_, i) => i * PART);
+            assert.deepEqual(partOffsets(member.texts(), FLATTEN_LOCAL_EXPORT), expected);
+            assert.deepEqual(partOffsets(member.texts(), FLATTEN_FRESH_EXPORT), expected);
+        });
+
+        test(`${form}: a multibyte character across a part boundary survives unchanged`, async () => {
+            // A local-only memory whose key has a 3-byte character starting one
+            // byte before the end of the first part: the refusal names the key.
+            const key = 'k-\u20ac-end';
+            const straddling = { _type: 'memory', key, value: 'v' };
+            const line = JSON.stringify(straddling);
+            const inLine = Buffer.byteLength(line.slice(0, line.indexOf('\u20ac')));
+            const pad = PART - 1 - inLine - jsonlBytes([sized('p-pad', 0)]).length;
+            const local = [sized('p-pad', pad), straddling, ...BULK];
+            assert.equal(jsonlBytes(local).indexOf('\u20ac'), PART - 1, 'the character straddles the boundary');
+            const member = makeMember({ local, remote: [sized('p-pad', pad), ...BULK] });
+            const original = member.fsx.get('.beads');
+            await assert.rejects(
+                () => recoverFlattenedClone({ command: member.command, member: 'm1', shell }),
+                (err) => {
+                    assert.ok(err instanceof BeadsFlattenRecoveryRefusedError, err && err.stack);
+                    assert.deepEqual(err.details.localOnly.map((w) => w.id), [`memory:${key}`]);
+                    return true;
+                },
+            );
+            assert.strictEqual(member.fsx.get('.beads'), original);
+            assert.deepEqual([...member.fsx.keys()], ['.beads']);
+        });
+
+        test(`${form}: one record larger than a part`, async () => {
+            const records = [sized('p-big', PART + 1024), ...LOCAL_SAME];
+            await assertRecovered(makeMember({ local: records, remote: records }), shell);
+        });
+
+        test(`${form}: a file ending exactly on a part boundary asks for no trailing part`, async () => {
+            const pad = 2 * PART - jsonlBytes([sized('p-pad', 0)]).length;
+            const records = [sized('p-pad', pad)];
+            assert.equal(jsonlBytes(records).length, 2 * PART);
+            const member = makeMember({ local: records, remote: records });
+            await assertRecovered(member, shell);
+            assert.deepEqual(partOffsets(member.texts(), FLATTEN_LOCAL_EXPORT), [0, PART]);
+            assert.deepEqual(partOffsets(member.texts(), FLATTEN_FRESH_EXPORT), [0, PART]);
+        });
+
+        // The second of two parts is the bad one.
+        const TWO_PARTS = [sized('p-big', PART + 1024), ...LOCAL_SAME];
+        const faults = [
+            ['fails', () => ({ ok: false, output: '', error: 'connection lost' }), /connection lost/],
+            ['is short', (res) => ({ ...res, output: res.output.slice(0, -8) }), /byte\(s\) instead of/],
+            ['is empty', (res) => ({ ...res, output: '' }), /0 byte\(s\) instead of/],
+            ['is garbled', (res) => ({ ...res, output: `!!!!${res.output.slice(4)}` }), /not base64/],
+            ['carries the truncation marker', (res) => ({ ...res, output: `[OUTPUT TRUNCATED -- full stdout saved to /tmp/x.txt]\n${res.output}` }), /the output was truncated/],
+        ];
+        for (const [name, fault, why] of faults) {
+            for (const [step, exportName] of [['export', FLATTEN_LOCAL_EXPORT], ['export-fresh', FLATTEN_FRESH_EXPORT]]) {
+                test(`${form}: a part that ${name} fails at step ${step}, the original clone in place`, async () => {
+                    const tamper = (text, res) => (partOffsets([text], exportName)[0] === PART ? fault(res) : res);
+                    await assertReadFails(makeMember({ local: TWO_PARTS, remote: TWO_PARTS, tamper }), shell, step, why);
+                });
+            }
+        }
+    }
 });

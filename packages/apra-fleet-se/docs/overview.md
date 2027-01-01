@@ -48,10 +48,13 @@ runs as a loop of **cycles**, up to `--max-cycles`. Each cycle is:
    the whole sprint.
 2. **Develop & Review** -- ready beads are grouped into "streaks" (chains of
    beads that should be worked by the same doer sequentially; independent
-   beads become separate streaks so different doers can work them in
-   parallel). Each streak is dispatched to a `doer` agent, which implements
-   and closes its assigned bead(s). A `reviewer` agent then reviews the diff
-   against every closed bead's acceptance criteria and returns `APPROVED` or
+   beads become separate streaks). Streaks run one at a time: the engine
+   serializes doer turns within a sprint, so only one `doer` is active at a
+   time. Each streak is dispatched to a `doer` agent, which implements and
+   closes its assigned bead(s). To use more machines, run more sprints (one
+   member per sprint), not more members in one sprint. A `reviewer` agent
+   then reviews the diff against every closed bead's acceptance criteria and
+   returns `APPROVED` or
    `CHANGES_NEEDED` (with specific beads to reopen and/or new follow-up
    tasks). The orchestrator (not the LLM) applies every state transition:
    reopening beads, creating new tasks. This loop repeats (up to 3 rounds)
@@ -118,7 +121,7 @@ explicitly).
 |---|---|---|---|
 | `planner` | Plan phase, and Develop phase's streak-assignment step | 1 (Plan) + 1 per Develop round | `premium` |
 | `plan-reviewer` | Plan phase | 1 per planning round (up to 3) | `premium` |
-| `doer` | Develop phase | 1 per streak (parallel) | per-bead metadata tier (see `docs/architecture.md`) |
+| `doer` | Develop phase | 1 per streak (one at a time within a sprint) | per-bead metadata tier (see `docs/architecture.md`) |
 | `reviewer` | Develop/Review phase, Cycle Evaluation re-review, Finalization | 1 per develop round + conditional re-review + 1 final | `premium` |
 | `deployer` | Deploy phase (conditional on `deploy.md`) | 0 or 1 | `standard` |
 | `integ-test-runner` | Integration phase (conditional on `deploy.md` + `integ-test-playbook.md` + successful deploy) | 0 or 1 | `standard` |

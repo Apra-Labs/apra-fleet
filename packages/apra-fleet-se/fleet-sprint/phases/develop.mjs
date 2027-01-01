@@ -71,7 +71,8 @@ import { isPostDispatchSyncFailure, MemberPermissionDeniedError, PERMISSION_DENI
 import { isPermissionScopePostDispatchSyncFailure } from '../dispatch-failure.mjs';
 import { policyFor } from '../role-policies.mjs';
 import { CLAIMED_ELSEWHERE_REASON } from '../orphan-reclaim.mjs';
-import { openBlocksDependents, LIVE_EVIDENCE_LABEL } from '../beads-scope.mjs';
+import { openBlocksDependents, parseBdJson, LIVE_EVIDENCE_LABEL } from '../beads-scope.mjs';
+import { doerBlockedReason, hasDoerBlockedNote, buildDoerBlockedNoteCommand } from '../beads-transitions.mjs';
 import { classifyBlockedReport, VERIFY_NO_CHANGE_KIND, VERIFY_NO_CHANGE_REASON, REPEATED_TIMEOUT_KIND } from '../set-aside.mjs';
 import { NEEDS_DECISION, validateDecisionRequest, recordPendingDecision } from '../decisions.mjs';
 import { attributionMismatchLine, verifiedPresentUnclosed, engineCloseCommand } from '../streak-attribution.mjs';
@@ -414,6 +415,7 @@ export async function runDevelopPhase({
                 '(open prerequisite(s) in this sprint) -- not set aside; it is not dispatched again until they close.'
             );
         }
+        await saveDoerBlockedReason({ ids: [...new Set([...blockedIds, ...labelFailedById.keys()])], notes: report.notes, streakIds });
         if (fresh.length === 0) return;
         let dependents = new Map();
         if (typeof bdListScoped === 'function') {
@@ -435,6 +437,41 @@ export async function runDevelopPhase({
             `other open bead(s) of streak [${streakIds.join(', ')}] return to the ready pool. Entries: ` +
             JSON.stringify(Object.fromEntries([...fresh, ...freshDependents].map((id) => [id, doctorBlockedIds.get(id)])))
         );
+    };
+
+    // Saves the doer's stated reason as a note on each bead its report
+    // blocked (waiting or set aside), where the planner and re-planner read it
+    // with `bd show`. A bead that already holds the same reason, from any
+    // round or sprint, gets no second note. A failed read, write or push is
+    // one log line and changes nothing else. `args.now` is the injectable
+    // clock for the note's date.
+    const saveDoerBlockedReason = async ({ ids, notes, streakIds }) => {
+        const failed = (what, err) => log(
+            `Doer BLOCKED note C${cycle} R${devRounds}: could not ${what} (streak [${streakIds.join(', ')}], continuing): ` +
+            `${String(err && err.message ? err.message : err).replace(/\s+/g, ' ')}`
+        );
+        try {
+            const reason = doerBlockedReason(notes);
+            const date = (typeof args?.now === 'function' ? args.now() : new Date()).toISOString().slice(0, 10);
+            let written = 0;
+            await gitSync.withOpenSyncBracket(async () => {
+                for (const id of ids) {
+                    try {
+                        const read = `bd show ${id} --json`;
+                        const bead = [parseBdJson(await command(read, { member_name: backlogMember, silent: true }), read)].flat()[0];
+                        if (hasDoerBlockedNote(bead?.notes, reason)) continue;
+                        const note = buildDoerBlockedNoteCommand({ id, reason, date });
+                        await command(note.cmd, { member_name: backlogMember, silent: true, label: note.label });
+                        written += 1;
+                    } catch (err) {
+                        failed(`save the reason on bead ${id}`, err);
+                    }
+                }
+            });
+            if (written > 0) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
+        } catch (err) {
+            failed('save the reason', err);
+        }
     };
 
     // A doer that must refuse a bead because its acceptance needs LIVE
@@ -1588,7 +1625,7 @@ export async function runDevelopPhase({
         const applied = await gitSync.withOpenSyncBracket(() => applyEscalations({
             beads: currentReady.filter((b) => timedOutFirstIds.has(String(b.id)) && !verifyFailedIds.has(String(b.id))),
             policy: tierPolicy, escalations, reason: ESCALATION_REASONS.DOER_TIMEOUT,
-            command, member: backlogMember, log,
+            command, member: backlogMember, log, servedTiers: sprintState.doerServedTiers || null,
         }));
         if (applied.length > 0) await gitSync.syncBeadsAfter(backlogMember, { pushBeads: true });
     }

@@ -16,6 +16,8 @@ import {
     getServerInfoPath,
     getFleetDataDir,
 } from '@apralabs/apra-fleet-client/server-resolution';
+import { validateDecisionNotify } from '../fleet-sprint/decision-notify.mjs';
+import { createSprintEventSender, classifyRunEnd, lastErrorLine } from '../fleet-sprint/sprint-events.mjs';
 import { beadsExtension, kbCodeIntelExtension, decisionsExtension } from '../fleet-sprint/viewer-extensions.mjs';
 import { DECISION_PAUSE_SOURCE } from '../fleet-sprint/decision-wait.mjs';
 import { validateIssueId, validateBranchName, validateBranchPair, validateSprintName, validateDispatchTimeoutS, createMemberReservationClient, resyncReacquiredMember, commandResultToSoftGit } from '../fleet-sprint/runner.js';
@@ -27,6 +29,7 @@ import { createAppSignInRenewal } from '../fleet-sprint/app-sign-in-renewal.mjs'
 import { ROLE_BACKLOG, resolveBacklogRoleAlias, selectBacklogMember, formatBacklogSelection } from '../fleet-sprint/backlog-role.mjs';
 import { createMemberLookup, pruneMissingRoleMembers, describeEmptiedRoles } from '../fleet-sprint/role-members.mjs';
 import { beadsSizeLaunchLine } from '../src/supervisor/beads-size.mjs';
+import { noteStartFailure } from '../src/supervisor/start-failure-note.mjs';
 import { attachPromptTexts } from '../src/sprint-texts.mjs';
 import { BEADS_IDENTITY_PROBES, parseBeadsIdentity, formatBeadsIdentity, parseExpectedIdentity } from '../fleet-sprint/beads-identity.mjs';
 
@@ -174,6 +177,9 @@ export function buildOptionsSpec() {
         // Operator-notification config for a pending decision (JSON; env
         // fallback FLEET_SPRINT_DECISION_NOTIFY). See decision-notify.mjs.
         'decision-notify': { type: 'string' },
+        // Passed by the supervisor's spawner only: the supervisor reports a
+        // stalled or crashed sprint, so this process does not.
+        supervised: { type: 'boolean' },
         budget: { type: 'string' },
         // Stabilization Issue 32: per-dispatch time budget in seconds
         // (timeout_s == max_total_s at every dispatch; integ ceiling 2x).
@@ -232,6 +238,8 @@ Options:
                                 enabling the HTTP-backed dolt-mutex/id-allocator clients. Normally
                                 set automatically when the supervisor spawns this sprint; omit for
                                 a directly-launched sprint (falls back to the no-op clients).
+      --supervised             Set by the supervisor for the sprints it starts: this process
+                                then sends no stalled/crashed message (the supervisor does).
       --run-id <id>            Incarnation-unique run identity for engine run-state persistence
                                 and the dashboard viewer (running/<id>.json -> old_runs/<id>.json).
                                 Normally set automatically to the supervisor's sprintId when this
@@ -866,10 +874,13 @@ export function releaseOnStopSigint({ releaseReservation, closeTransport, stateS
 export async function finishFailedSprint({
     err, server, closeTransport = async () => {}, viewerPort,
     graceMs = failureGraceMs(), exit = (code) => process.exit(code), proc = process,
-    out = console,
+    out = console, report = async () => {},
 } = {}) {
     out.error('Sprint failed:', err);
     proc.exitCode = 1;
+    // Before the grace window and the transport close. A run the runner
+    // already reported is not reported again (one sender per run).
+    await report(err);
     const initFailure = Boolean(err && typeof err === 'object' && err.sprintInitFailure === true);
     const stopped = Boolean(err && typeof err === 'object' && err.sprintStopped === true);
     if (stopped) {
@@ -894,6 +905,9 @@ export async function finishFailedSprint({
     await closeTransport();
     exit(proc.exitCode || 1);
 }
+
+// Set by main() once it has a fleet connection to send through.
+let reportMainFailure = async () => {};
 
 async function main() {
     const { values } = parseCliArgs(process.argv.slice(2));
@@ -937,6 +951,12 @@ async function main() {
     // for a direct/standalone CLI launch, which has no supervisor sprintId
     // (unchanged pre-existing behavior in that case).
     const effectiveRunId = values['run-id'] || branchName;
+    // The supervisor reports how this process ends. Every exit before the run
+    // begins leaves word that the sprint never started (not Ctrl-C).
+    let runBegan = false;
+    if (values.supervised && values['run-id'] && (values['decision-notify'] || process.env.FLEET_SPRINT_DECISION_NOTIFY)) {
+        process.once('exit', (code) => { if (!runBegan && code !== 0 && code !== 130) noteStartFailure(effectiveRunId); });
+    }
     const dispatchTimeoutS = values['dispatch-timeout-s'] !== undefined ? Number(values['dispatch-timeout-s']) : undefined;
     // apra-fleet-hzeb.4.2: the CLI-overridable usage-limit pause budgets.
     const usageLimitMaxWaitS = values['usage-limit-max-wait-s'] !== undefined ? Number(values['usage-limit-max-wait-s']) : undefined;
@@ -1072,6 +1092,29 @@ async function main() {
     const mcpClient = new McpClient(transport);
 
     const fleetApi = new ApraFleet(mcpClient);
+    // One message when this sprint cannot start, stalls or crashes
+    // (fleet-sprint/sprint-events.mjs), shared with the runner. A malformed
+    // decision_notify sends nothing here; the runner rejects the launch.
+    let notifyConfig;
+    try {
+        notifyConfig = validateDecisionNotify((values['decision-notify'] || process.env.FLEET_SPRINT_DECISION_NOTIFY || '').trim());
+    } catch { /* rejected by the runner's arg check */ }
+    const sprintEvents = createSprintEventSender({
+        config: notifyConfig,
+        supervised: Boolean(values.supervised),
+        getFleetApi: () => fleetApi,
+        log: (msg) => console.log(msg),
+    });
+    const reportLaunchFailure = (error) => sprintEvents.settle(
+        classifyRunEnd({ err: error, failed: true, initFailure: true }).event,
+        {
+            sprintId: memberReservationHolder(values),
+            branch: branchName,
+            issueRoots: targetIssues,
+            lastError: lastErrorLine(error && error.message ? error.message : error),
+        },
+    );
+    reportMainFailure = reportLaunchFailure;
 
     // 2. Validate members exist via the fleet's list_members tool.
     let validMembers = [];
@@ -1091,6 +1134,7 @@ async function main() {
         const result = resolveMemberValidation({ rawMembers, registeredNames, allowMissingMembers });
         if (!result.ok) {
             console.error(result.message);
+            await reportLaunchFailure(result.message);
             await closeFleetTransport();
             process.exit(1);
         }
@@ -1110,6 +1154,7 @@ async function main() {
                 else console.warn(`Warning: ${e.sentence}`);
             }
             if (emptied.some((e) => e.fatal)) {
+                await reportLaunchFailure(emptied.filter((e) => e.fatal).map((e) => e.sentence).join(' '));
                 await closeFleetTransport();
                 process.exit(1);
             }
@@ -1117,6 +1162,7 @@ async function main() {
         }
     } catch (err) {
         console.error(`Error: Failed to list fleet members: ${err.message}`);
+        await reportLaunchFailure(`Failed to list fleet members: ${err.message}`);
         await closeFleetTransport();
         process.exit(1);
     }
@@ -1162,6 +1208,7 @@ async function main() {
     });
     if (!issueCheck.ok) {
         console.error(issueCheck.message);
+        await reportLaunchFailure(issueCheck.message);
         await closeFleetTransport();
         process.exit(1);
     }
@@ -1278,6 +1325,7 @@ async function main() {
     }) });
     if (!topology.ok) {
         console.error(`Error: ${topology.message}`);
+        await reportLaunchFailure(topology.message);
         await closeFleetTransport();
         process.exit(1);
     }
@@ -1303,7 +1351,10 @@ async function main() {
     if (values['run-id']) attachPromptTexts(workflow, { dataDir: getFleetDataDir(), runId: effectiveRunId });
     const engine = new WorkflowEngine(workflow);
 
-    const server = await createViewerOrRelease({ sprintReservation, closeTransport: closeFleetTransport, create: () => createDashboardViewer(workflow, {
+    const server = await createViewerOrRelease({ sprintReservation, closeTransport: async () => {
+        await reportLaunchFailure('the dashboard viewer failed to start');
+        await closeFleetTransport();
+    }, create: () => createDashboardViewer(workflow, {
         port: viewerPort,
         name: 'Fleet-Sprint',
         // kbCodeIntelExtension: its own tab (per-member, per-dispatch kb_* and
@@ -1354,6 +1405,7 @@ async function main() {
             sprintReservation.releaseAll()
                 .catch((err) => console.error('[member-reservation] release on viewer failure failed:', err && err.message ? err.message : err))
                 .finally(async () => {
+                    await reportLaunchFailure(message);
                     await closeFleetTransport();
                     process.exit(1);
                 });
@@ -1473,6 +1525,7 @@ async function main() {
 
     try {
         const scriptPath = resolveRunnerScriptPath();
+        runBegan = true;
         const res = await engine.executeFile(scriptPath, {
             ...buildRunnerArgs({
                 targetIssues,
@@ -1508,6 +1561,7 @@ async function main() {
             // still-alive prior process before spawning a second one.
             // Mirrors createMemberReservationClient's callTool wiring above.
             callTool: (name, toolArgs) => mcpClient.callTool(name, toolArgs),
+            sprintEvents,
             // Same id the prompts are dispatched under (memberReservationHolder).
             endPrompts: () => {
                 stopped = true;
@@ -1534,7 +1588,7 @@ async function main() {
         process.removeListener('SIGINT', onSigint);
         await releaseMembers();
         dropStopSigint();
-        await finishFailedSprint({ err, server, closeTransport: closeFleetTransport, viewerPort });
+        await finishFailedSprint({ err, server, closeTransport: closeFleetTransport, viewerPort, report: reportLaunchFailure });
     }
 }
 
@@ -1590,8 +1644,9 @@ function isMainModule() {
 export const selfExecuting = true;
 
 if (isMainModule()) {
-    main().catch(err => {
+    main().catch(async (err) => {
         console.error(err);
+        await reportMainFailure(err);
         process.exit(1);
     });
 }

@@ -61,6 +61,17 @@ export function assertSafeExcludePattern(entry, what = 'git-exclude entry') {
   return e;
 }
 
+/**
+ * Validate a byte range before it is interpolated into a member-bound command.
+ * @param {number} offset non-negative integer
+ * @param {number} length positive integer
+ */
+export function assertByteRange(offset, length) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length <= 0) {
+    throw new Error(`Refusing to build a member command for unsafe byte range (offset '${offset}', length '${length}').`);
+  }
+}
+
 /** Markers printed by every dialect's fileExistsProbe(). */
 export const FILE_PROBE_PRESENT = 'present';
 export const FILE_PROBE_ABSENT = 'absent';
@@ -489,6 +500,36 @@ export class SePosixCommands {
   readFile(relPath) {
     const p = assertSafeRelativePath(relPath, 'file path');
     return this.wrapForMember(`cat -- '${p}'`);
+  }
+
+  /**
+   * Print a work-folder-relative file's size in bytes (BSD wc pads it with
+   * blanks). Read-only; fails when the file is missing.
+   * Caller: beads-flatten-recovery.mjs (reads a `bd export` file in parts).
+   * @param {string} relPath validated
+   * @returns {string}
+   */
+  fileSize(relPath) {
+    const p = assertSafeRelativePath(relPath, 'file path');
+    return this.wrapForMember(`wc -c < '${p}'`);
+  }
+
+  /**
+   * Print `length` bytes of a work-folder-relative file, starting at byte
+   * `offset` (0-based), as base64 (possibly line-wrapped). Fewer bytes come
+   * out at the end of the file. Only flags GNU and BSD tools both accept. The
+   * pipeline hides a failing `tail`, so the caller must check the length.
+   * Read-only; fails when the file is missing.
+   * Caller: beads-flatten-recovery.mjs (reads a `bd export` file in parts).
+   * @param {string} relPath validated
+   * @param {number} offset non-negative integer
+   * @param {number} length positive integer
+   * @returns {string}
+   */
+  readFilePart(relPath, offset, length) {
+    const p = assertSafeRelativePath(relPath, 'file path');
+    assertByteRange(offset, length);
+    return this.wrapForMember(`[ -f '${p}' ] && tail -c +${offset + 1} -- '${p}' | head -c ${length} | base64`);
   }
 
   /**

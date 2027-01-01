@@ -1417,6 +1417,22 @@ paths:
         "400": { $ref: "#/components/responses/CloudOrderRefused" }
         "409": { $ref: "#/components/responses/CloudOrderRefused" }
         "503": { $ref: "#/components/responses/CloudOrderRefused" }
+  /api/cloud-orders/{orderId}/gave-up:
+    post:
+      tags: [cloud-orders]
+      summary: The order will not be started any more; sends its could-not-start message if that waited
+      parameters: [{ $ref: "#/components/parameters/OrderId" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reported]
+                properties:
+                  reported: { type: boolean, description: a message that waited was handed over for sending }
+        "503": { $ref: "#/components/responses/CloudOrderRefused" }
   /api/cloud-runs/{runId}/stop:
     post:
       tags: [cloud-orders]

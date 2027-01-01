@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runDevelopLoopScenario, withScenarioMarkers, MOCK_BRANCH_TIPS } from './helpers/mock-sprint-harness.mjs';
+import { defaultMockCallTool, runDevelopLoopScenario, withScenarioMarkers, MOCK_BRANCH_TIPS } from './helpers/mock-sprint-harness.mjs';
 import {
     invalidateSyncRemoteCache, clearLastSyncedTip, clearTipProbeFailures,
 } from '../fleet-sprint/dolt-sync.mjs';
@@ -16,9 +16,9 @@ import { FIXED_ROLE_TIER } from '../fleet-sprint/runner.js';
 // phases/review.mjs and phases/develop.mjs) and policy-driven role tiers
 // (tier-policy.mjs roleTierTable / roleTier 'reviewer-round').
 //
-// balanced unless stated: a reviewer reopen or a verify failure redoes the
-// bead one tier up, once per bead per sprint, recorded on the bead as
-// tierEscalatedFrom; dispatch failures never escalate. The reviewer round is
+// balanced unless stated: a reviewer reopen, a verify failure or a first doer
+// timeout redoes the bead one tier up, once per bead per sprint, recorded on
+// the bead as tierEscalatedFrom; other dispatch failures never escalate. The reviewer round is
 // premium only when it holds a premium or escalated bead; final review and
 // plan-reviewer are premium; the planner is premium in balanced and standard
 // in economy. quality never escalates and reviews every round at premium.
@@ -45,13 +45,14 @@ const roundReviews = (scenario) => scenario.dispatched.filter((d) => d.agent ===
 const finalReview = (scenario) => scenario.dispatched.find((d) => d.agent === 'reviewer' && d.label === 'Final Review');
 
 /** A one-bead sprint whose bead declares `model`, driven by the given handlers. */
-async function oneBead(tag, title, model, handlers, { tierPolicy, onWorkflow } = {}) {
+async function oneBead(tag, title, model, handlers, { tierPolicy, onWorkflow, callToolFactory } = {}) {
     const seen = { id: null };
     const scenario = await runDevelopLoopScenario(tag, {
         members: ['local'],
         taskSpecs: [{ title }],
         ...(tierPolicy ? { tierPolicy } : {}),
         ...(onWorkflow ? { onWorkflow } : {}),
+        ...(callToolFactory ? { callToolFactory } : {}),
         beforeSprint: async ({ runCmd: rc, tempDir: td, tasks }) => {
             seen.id = tasks[0].id;
             await rc(`bd update ${seen.id} --set-metadata streak=lane-1 --set-metadata streakOrder=1 --set-metadata model=${model}`, td);
@@ -226,6 +227,39 @@ test('mock sprint (balanced): a real verify failure on a standard bead is redone
         assert.ok(scenario.logs.some((l) => l.includes(`[tier-escalation] bead ${id} escalated standard -> premium (verify failure)`)));
         // The round reviewing the escalated bead is premium.
         assert.deepEqual(roundReviews(scenario).map((d) => d.model), ['premium']);
+    });
+});
+
+test('mock sprint (balanced): a timed-out cheap bead skips the tier no doer serves and is redone at premium', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('tier escalation timeout served tiers', async () => {
+        let calls = 0;
+        const { scenario, id, bead: final } = await oneBead('tesc-timeout-gap', '[impl] esc timeout cheap', 'cheap', {
+            doerHandler: async (ctx) => {
+                calls += 1;
+                return calls === 1
+                    ? { content: [{ text: 'execute_prompt exceeded max_total_s -- the dispatch was stopped.' }], structuredContent: { isError: true, reason: 'max_total_time' } }
+                    : closeAll(ctx);
+            },
+            reviewerHandler: async () => approveVerdict(),
+        }, {
+            // The only member serves cheap and premium, not standard.
+            callToolFactory: (executeCommand) => {
+                const base = defaultMockCallTool({ executeCommand });
+                return async (name, toolArgs, opts) => (name === 'list_members'
+                    ? { content: [{ text: JSON.stringify({ members: [{ name: 'local', modelTiers: { cheap: 'model-c', premium: 'model-p' } }] }) }] }
+                    : base(name, toolArgs, opts));
+            },
+        });
+        // The log, not the redo's model: routing would also run a bead raised to standard at premium.
+        assert.deepEqual(
+            scenario.logs.filter((l) => l.includes(`[tier-escalation] bead ${id} escalated`)).map((l) => l.match(/escalated (\S+ -> \S+ \([^)]*\))/)[1]),
+            ['cheap -> premium (doer timeout)'],
+        );
+        assert.equal(calls, 2);
+        assert.equal(final.status, 'closed');
+        assert.equal(final.metadata.tierEscalatedFrom, 'cheap');
+        assert.equal(final.metadata.tierEscalatedTo, 'premium');
     });
 });
 

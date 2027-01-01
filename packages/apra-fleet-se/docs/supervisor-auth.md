@@ -213,6 +213,7 @@ role):
 | GET | `/api/cloud-orders/:orderId` |
 | POST | `/api/cloud-orders/:orderId/check` |
 | POST | `/api/cloud-orders/:orderId/start` |
+| POST | `/api/cloud-orders/:orderId/gave-up` |
 | POST | `/api/cloud-runs/:runId/stop` |
 
 Rules:

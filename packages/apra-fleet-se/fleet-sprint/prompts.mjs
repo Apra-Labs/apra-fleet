@@ -721,6 +721,49 @@ export function buildReviewerPrompt({ beadIds, acceptanceCriteriaJson, baseBranc
     ].join('\n\n');
 }
 
+// How many closed beads the Final Review prompt lists, and how much of each
+// close reason it shows.
+const CLOSED_BEADS_LISTED = 50;
+const CLOSE_REASON_MAX_CHARS = 300;
+
+/**
+ * The closed beads the Final Review is shown so it does not file them again:
+ * newest closed first, then by id, rows without a close time last. The bead
+ * lines are agent/human free text and go inside the untrusted block; the
+ * instruction and the omitted count are the engine's own and stay outside it.
+ * @param {Array<{ id: string, title?: string, closed_at?: string, close_reason?: string }>} closedBeads
+ * @returns {string[]} prompt paragraphs; empty when nothing is closed
+ */
+function closedBeadsBlock(closedBeads) {
+    const rows = (Array.isArray(closedBeads) ? closedBeads : []).filter((b) => b && b.id);
+    if (rows.length === 0) return [];
+    const oneLine = (text) => (typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '');
+    const closedTime = (b) => {
+        const time = Date.parse(b.closed_at);
+        return Number.isNaN(time) ? -Infinity : time;
+    };
+    const sorted = [...rows].sort((a, b) => {
+        const [ta, tb] = [closedTime(a), closedTime(b)];
+        if (ta !== tb) return ta > tb ? -1 : 1;
+        return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
+    });
+    const listed = sorted.slice(0, CLOSED_BEADS_LISTED).map((b) => {
+        const full = oneLine(b.close_reason);
+        const reason = full.length > CLOSE_REASON_MAX_CHARS
+            ? `${full.slice(0, CLOSE_REASON_MAX_CHARS)} [...truncated]`
+            : full || '(no reason recorded)';
+        return `- ${b.id}: ${oneLine(b.title) || '(no title)'} -- close reason: ${reason}`;
+    });
+    const omitted = sorted.length - listed.length;
+    return [
+        'Closed beads, most recently closed first. Do not file a `newTasks` entry that repeats one of ' +
+        'them unless you have new evidence, and state that evidence in the new task: a closed bead may ' +
+        'have been closed on purpose by a person.' +
+        (omitted > 0 ? ` ${omitted} more closed bead(s) are not listed.` : ''),
+        wrapUntrustedBlock('closed-beads', listed.join('\n')),
+    ];
+}
+
 /**
  * Builds the self-contained Final Review prompt (finalVerdict schema),
  * embedding the evidence the orchestrator gathered over the run -- sprint
@@ -740,7 +783,7 @@ export function buildReviewerPrompt({ beadIds, acceptanceCriteriaJson, baseBranc
  * }} opts
  * @returns {string}
  */
-export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, mergeBaseSha, goal, cyclesRun, closedCount, openAtGoalCount, deployFailures, integFailures, rejectedNewTasks = [], unclosedVerifyIds = [], deferredAtGoalIds = [], kbCandidates, kbDemoteCandidates, kbKnowledge, kbBlock, requirementsFile, requirementsContent, cycleLedger = '' }) {
+export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, mergeBaseSha, goal, cyclesRun, closedCount, openAtGoalCount, deployFailures, integFailures, rejectedNewTasks = [], unclosedVerifyIds = [], deferredAtGoalIds = [], kbCandidates, kbDemoteCandidates, kbKnowledge, kbBlock, requirementsFile, requirementsContent, closedBeads = [], cycleLedger = '' }) {
     const range = reviewDiffRange(mergeBaseSha, branch);
     const lines = [
         `Final review for sprint scope issue id(s): ${targetIssues.join(', ')}.`,
@@ -858,6 +901,7 @@ export function buildFinalVerdictPrompt({ targetIssues, branch, baseBranch, merg
         'missing reason is useless to whoever reads it later. Do not use reopenIds for beads that were ' +
         'never closed -- that is what `newTasks` is for.'
     );
+    lines.push(...closedBeadsBlock(closedBeads));
     lines.push(
         'NEVER touch beads yourself (no bd create/update/reopen) -- the orchestrator applies your ' +
         'newTasks and reopenIds.'

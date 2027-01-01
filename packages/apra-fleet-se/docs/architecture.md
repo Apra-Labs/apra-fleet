@@ -130,16 +130,22 @@ Within one cycle, `devRounds` runs up to 3 times. Each round:
 2. Dispatches a `planner`-typed "streak assignment" call (schema
    `streakAssignment`) asking the LLM to group ready bead ids into streaks --
    chains that must be worked sequentially by the same doer, versus
-   independent beads that become their own (parallelizable) streak.
+   independent beads that become their own streak. Streaks do not run in
+   parallel: each waits its turn (see step 3).
    `selectStreaks()` validates the candidate: every ready bead id must appear
    in exactly one streak, no unknown/duplicate ids. Any invalid or
    schema-repair-exhausted candidate falls back deterministically to
-   **one-bead-per-streak** -- always correct by construction, just less
-   parallel.
+   **one-bead-per-streak** -- always correct by construction. Grouping
+   changes only how many turns a sprint takes, not how many run at once.
 3. Dispatches each streak to a `doer` (via `parallel()`, `continueOnError:
    true` so one streak's failure/exception cannot abort sibling streaks).
-   Streaks round-robin across the doer pool (`doerPool[index %
-   doerPool.length]`). A doer dispatch that throws is retried once. **The
+   Streak turns are serialized through `globalDoerTurn` in `phases/develop.mjs`:
+   each turn awaits the previous one, so at most one doer dispatch is in
+   flight per sprint. `parallel()` only hands out the streaks and collects
+   their outcomes; it does not run them concurrently. Streaks are assigned
+   across the doer pool (`doerPool[index % doerPool.length]`), but a second
+   member does not add concurrency within one sprint. To use more machines,
+   run more sprints. A doer dispatch that throws is retried once. **The
    doer's own claimed status is never trusted**: after dispatch, the
    orchestrator runs `bd show <ids> --json` and only counts a bead as closed
    if `status === 'closed'` there -- a doer that reports success but leaves a

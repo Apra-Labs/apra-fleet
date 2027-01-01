@@ -2,6 +2,7 @@ import { ApraFleet } from '@apralabs/apra-fleet-client';
 import { resolveMemberTarget } from './member-target.mjs';
 import { createMemberVcsProviderResolver } from './vcs-auth.mjs';
 import { createKbUsageTracker } from './kb-usage.mjs';
+import { createRunWarnings } from './sprint-events.mjs';
 
 // =============================================================================
 // PER-SPRINT RESOLVED STATE (apra-fleet-3swo.6.1).
@@ -177,7 +178,7 @@ export async function resolveSettleShellWith({ fleetApi, member, log = () => {} 
  * engine replays the recorded dispatch/command results through the same code
  * path, so the same ids are added in the same order.
  */
-export function createSprintState({ callTool, log = () => {}, createFleetApi, publishState } = {}) {
+export function createSprintState({ callTool, log = () => {}, createFleetApi, publishState, warnings = createRunWarnings() } = {}) {
     const active = typeof callTool === 'function';
     const fleetApi = active ? sprintScopedFleetApi({ callTool, log, createFleetApi }) : null;
     // The RELOCATED single construction (see this file's header, point 2).
@@ -205,6 +206,8 @@ export function createSprintState({ callTool, log = () => {}, createFleetApi, pu
             return resolveSettleShellWith({ fleetApi, member, log: callLog });
         },
         dispatchToolCalls: [],
+        // The run's warnings (sprint-events.mjs createRunWarnings()).
+        warnings,
         memberInit: [],
         reviewedScopeIds: new Set(),
         // Every reviewer / Re-Review reopen actually applied this run, as

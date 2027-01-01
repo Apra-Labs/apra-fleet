@@ -411,6 +411,7 @@ export async function runFinalReviewPhase({
             unclosedVerifyIds: finalUnclosedVerifyIds,
             deferredAtGoalIds: finalDeferredAtGoalIds,
             cycleLedger: renderCycleLedger(ledgerOf(sprintState)),
+            closedBeads: finalClosedBeads,
             kbCandidates: finalKbCandidates,
             kbDemoteCandidates: finalKbDemoteCandidates,
             kbKnowledge: kbInjection ? undefined : finalKbKnowledgeMinusOffered(kbPriming.knowledgeOf(getMemberForRole('reviewer'))),

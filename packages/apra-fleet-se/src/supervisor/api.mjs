@@ -411,6 +411,12 @@ function overlapCode(err) {
     return err.status === 409 ? 'item_in_use' : 'items_unverified';
 }
 
+/** Whether a launch was refused only because another sprint has a member or an item: that passes. */
+function isInUse(err) {
+    const codes = (Array.isArray(err?.findings) ? err.findings : []).filter((f) => f.level === 'error').map((f) => f.code);
+    return codes.length > 0 && codes.every((c) => c === 'member_in_use' || c === 'item_in_use');
+}
+
 /** Default child HTTP proxy: GET the child's viewer `/state` and JSON-parse it. */
 export function proxyChildState(port, opts = {}) {
     const host = opts.host ?? '127.0.0.1';
@@ -663,6 +669,9 @@ export function defaultBuildVersion() {
  *     Releases one member's fleet-server reservation, conditional on its
  *     holder. launch() calls it only for a holder isProvablyDeadHolder()
  *     proves dead; absent -> no server-side reservation is ever released.
+ *   notices?: { launchConfig: Function, launchFailed: Function, launchSucceeded: Function },
+ *     sprint-notices.mjs: the message for a launch that is refused, cannot be
+ *     started, or whose started process gets no reservation. Absent -> none is sent.
  *   beadTitles?: (ids: string[]) => Promise<Record<string, string>|Map<string, string>>|Record<string, string>|Map<string, string>,
  *     Looks up the root beads' titles for the default sprint name (used
  *     only when the launch body has no `name`). Absent, or failing, the
@@ -717,6 +726,7 @@ export function createSprintController(deps = {}) {
     const releaseMemberReservation = typeof deps.releaseMemberReservation === 'function' ? deps.releaseMemberReservation : null;
     const checkMembers = typeof deps.checkMembers === 'function' ? deps.checkMembers : null;
     const beadsSnapshot = typeof deps.beadsSnapshot === 'function' ? deps.beadsSnapshot : null;
+    const notices = deps.notices ?? null;
     const beadTitles = typeof deps.beadTitles === 'function' ? deps.beadTitles : null;
     // The default sprint name (sprint-name.mjs defaultSprintName) for a launch
     // whose body has no `name`: the root beads' titles when they can be read,
@@ -1361,10 +1371,25 @@ export function createSprintController(deps = {}) {
 
     // -- POST /api/sprints : validated, goal-forwarding launch ----------------
     async function launch(body = {}, opts = {}) {
+        // A cloud order that only waits for a member or an item may still start:
+        // cloud-orders.mjs sends the message when the order is given up.
+        const reportRefused = (err, sprintId) => {
+            const report = (error = err) => notices?.launchFailed({ request: body, sprintId, orderSprintId: opts?.sprintId, error });
+            if (opts?.onWaiting && isInUse(err)) opts.onWaiting(report);
+            else report();
+        };
+        let prepared;
+        try {
+            prepared = await prepareLaunch(body, { apply: true, order: opts?.order === true });
+        } catch (err) {
+            reportRefused(err);
+            throw err;
+        }
         const {
             findings, probeWarnings, issue, issueRoots, branch, base, members, union, name, childRoleMap, skipRegression, kbDemotionLoop, kb, tierPolicy, tierOverrides, decisionNotify,
             aliasWarnings, beadsPushWarning, beadsSizeWarning, staleReleased,
-        } = await prepareLaunch(body, { apply: true, order: opts?.order === true });
+        } = prepared;
+        const notifyConfig = notices ? notices.launchConfig(decisionNotify) : null;
 
         // apra-fleet-k7b.1: generate the sprintId BEFORE spawning (not after,
         // as before) so it can be forwarded into the child's own argv as
@@ -1419,13 +1444,24 @@ export function createSprintController(deps = {}) {
             ...(opts && opts.actor ? { launchedBy: opts.actor } : {}),
             // The human-readable name (absent on entries that predate it).
             ...(name ? { name } : {}),
+            // The spawner tells every child that the supervisor reports how it
+            // ends; a restarted supervisor needs to know that, and where to send.
+            supervised: true,
+            ...(notifyConfig ? { decisionNotify: notifyConfig } : {}),
         };
         // Only for a cloud order (cloud-orders.mjs): written down before the spawn.
-        if (opts?.beforeSpawn) await opts.beforeSpawn(reservation);
+        try {
+            if (opts?.beforeSpawn) await opts.beforeSpawn(reservation);
+        } catch (err) {
+            // `stopped`: an operator stopped the run before its start. Never reported.
+            if (!err || err.code !== 'stopped') reportRefused(err, sprintId);
+            throw err;
+        }
         let spawned;
         try {
             spawned = await spawner.spawnSprint(spawnOpts);
         } catch (err) {
+            notices?.launchFailed({ request: body, sprintId, orderSprintId: opts?.sprintId, error: err, logPath: err && err.logPath });
             if (err instanceof ApiError) throw err;
             // Name the failing step and the underlying cause (code + message,
             // e.g. an ENOENT on the log path) instead of letting the generic
@@ -1435,7 +1471,21 @@ export function createSprintController(deps = {}) {
             console.error(`[supervisor] launch of '${sprintId}' failed at step 'spawn sprint child':`, err && err.stack ? err.stack : err);
             throw new ApiError(500, `sprint launch failed at step 'spawn sprint child': ${code}${detail}`);
         }
-        if (opts?.afterSpawn) await opts.afterSpawn(spawned);
+        // The process runs, but without a reservation no watchdog pass meets its
+        // end, and it sends nothing itself: this is the only message about it. A
+        // cloud order may still get its reservation back, so cloud-orders.mjs
+        // decides (`onUnreserved`) whether the message goes out.
+        const reportUnreserved = (err) => {
+            const report = () => notices?.launchFailed({ request: body, sprintId, orderSprintId: opts?.sprintId, error: err, logPath: spawned.logPath, startedPid: spawned.pid });
+            if (opts?.onUnreserved) opts.onUnreserved(report);
+            else report();
+        };
+        try {
+            if (opts?.afterSpawn) await opts.afterSpawn(spawned);
+        } catch (err) {
+            reportUnreserved(err);
+            throw err;
+        }
         // apra-fleet-gey.2: best-effort stale-process detection -- compare
         // the build this supervisor process STAMPED at startup against
         // what's on disk RIGHT NOW. A mismatch means code changed after this
@@ -1462,11 +1512,17 @@ export function createSprintController(deps = {}) {
         // apra-fleet-k7b.2: also record the launch branch on the reservation --
         // hasTerminalState()'s legacy fallback needs it as a lookup key for
         // reservations claimed before k7b.1's run-id plumbing shipped.
-        await ledger.claim(sprintId, {
-            ...reservation,
-            childPid: spawned.pid,
-            logPath: spawned.logPath,
-        });
+        try {
+            await ledger.claim(sprintId, {
+                ...reservation,
+                childPid: spawned.pid,
+                logPath: spawned.logPath,
+            });
+        } catch (err) {
+            reportUnreserved(err);
+            throw err;
+        }
+        notices?.launchSucceeded?.({ request: body });
 
         return {
             sprintId,

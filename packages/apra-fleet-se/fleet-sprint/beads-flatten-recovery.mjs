@@ -15,8 +15,10 @@
 // OS/shell by the SE command primitives -- never shell variable expansion):
 //
 //   1. Export the clone (`bd export --all`) into .beads, BEFORE anything
-//      destructive, and read it back (every line must parse; the count bd
-//      reports must match).
+//      destructive, and read it back in bounded byte ranges, so its size never
+//      meets the command output limit (the parts must add up to the file size;
+//      every line must parse; the count bd reports must match). The fresh
+//      export of step 2 is read the same way.
 //   2. Rename .beads to `.beads.flatten-pending-<stamp>` (never delete), seed
 //      a new .beads with the old config files, check `bd bootstrap` would
 //      clone from the remote, `bd bootstrap --yes`, export the fresh clone.
@@ -152,6 +154,11 @@ export const FLATTEN_CARRIED_CONFIG = Object.freeze(['config.yaml', 'config.loca
 // a subdirectory of its repository too.
 export const FLATTEN_GIT_EXCLUDES = Object.freeze(['.beads.flatten-*', 'flatten-recovery-*.jsonl']);
 export const FLATTEN_RECOVERY_WARNING_PREFIX = '[beads-flatten-recovery] WARNING: ';
+// An export is read back this many bytes per command (about 4 MB of base64),
+// well below the command output limit, whatever the export size.
+export const FLATTEN_EXPORT_PART_BYTES = 3 * 1024 * 1024;
+const TRUNCATION_MARKER = '[OUTPUT TRUNCATED';
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 // A bootstrap clones the whole beads history.
 export const FLATTEN_RECOVERY_TIMEOUT_S = 600;
 
@@ -513,7 +520,7 @@ function makeRunner({ command, member, timeoutS }) {
 }
 
 function assertShell(shell) {
-    const need = ['listDirectory', 'renamePath', 'copyFileIfPresent', 'readFile', 'removeDirectory', 'ensureFile', 'ensureGitExcluded'];
+    const need = ['listDirectory', 'renamePath', 'copyFileIfPresent', 'fileSize', 'readFilePart', 'removeDirectory', 'ensureFile', 'ensureGitExcluded'];
     const missing = !shell ? need : need.filter((m) => typeof shell[m] !== 'function');
     if (missing.length) {
         throw new TypeError(`beads flatten recovery needs the member's SE command primitives (missing: ${missing.join(', ')})`);
@@ -526,6 +533,37 @@ function build(fn) {
     } catch (err) {
         return { cmd: '', error: err && err.message ? err.message : String(err) };
     }
+}
+
+/**
+ * Read a work-folder file whole, in parts of FLATTEN_EXPORT_PART_BYTES, so no
+ * command's output reaches the output limit. Every part must decode to exactly
+ * the bytes the member's file size calls for; the UTF-8 decoding happens once,
+ * on the joined bytes (a part may end inside a multibyte character).
+ * @returns {Promise<{ text: string } | { error: string }>}
+ */
+async function readInParts({ run, shell, relPath }) {
+    const size = await run(shell.fileSize(relPath));
+    if (!size.ok) return { error: `could not read the size of '${relPath}' (${summarize(size.error || size.output)})` };
+    const sizeText = size.output.trim();
+    if (!/^\d+$/.test(sizeText)) return { error: `could not read the size of '${relPath}' (unreadable answer: ${summarize(size.output)})` };
+    const total = Number(sizeText);
+    const parts = [];
+    for (let offset = 0; offset < total; offset += FLATTEN_EXPORT_PART_BYTES) {
+        const where = `'${relPath}' could not be read back intact (part at byte ${offset} of ${total}`;
+        const part = await run(shell.readFilePart(relPath, offset, FLATTEN_EXPORT_PART_BYTES));
+        if (!part.ok) return { error: `could not read '${relPath}' (part at byte ${offset} of ${total}: ${summarize(part.error || part.output)})` };
+        if (part.output.includes(TRUNCATION_MARKER)) return { error: `${where}: the output was truncated)` };
+        const encoded = part.output.replace(/\s+/g, '');
+        if (encoded.length % 4 !== 0 || !BASE64_RE.test(encoded)) return { error: `${where}: not base64)` };
+        const bytes = Buffer.from(encoded, 'base64');
+        const expected = Math.min(FLATTEN_EXPORT_PART_BYTES, total - offset);
+        if (bytes.length !== expected) return { error: `${where}: ${bytes.length} byte(s) instead of ${expected})` };
+        parts.push(bytes);
+    }
+    const joined = Buffer.concat(parts);
+    if (joined.length !== total) return { error: `'${relPath}' could not be read back intact (${joined.length} of ${total} byte(s))` };
+    return { text: joined.toString('utf8') };
 }
 
 /**
@@ -630,11 +668,11 @@ export async function recoverFlattenedClone({ command, member, shell, log = () =
     // 1. Export first, before anything destructive.
     const localExportInBeads = `${BEADS_DIR}/${FLATTEN_LOCAL_EXPORT}`;
     const readExport = async (relPath, exportOutput) => {
-        const read = await run(shell.readFile(relPath));
-        if (!read.ok) return { error: `could not read '${relPath}' (${summarize(read.error || read.output)})` };
+        const read = await readInParts({ run, shell, relPath });
+        if (read.error) return { error: read.error };
         let records;
         try {
-            records = parseBeadsExport(read.output);
+            records = parseBeadsExport(read.text);
         } catch (err) {
             return { error: `'${relPath}' could not be read back intact (${err.message})` };
         }

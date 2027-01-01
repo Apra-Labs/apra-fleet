@@ -2440,6 +2440,9 @@ export async function runDevelopLoopScenario(tag, {
     // Optional `args.decision_notify` (decision-notify.mjs): where the operator
     // is told about a pending decision.
     decisionNotify,
+    // Optional `args.sprintEvents`: the event sender bin/cli.mjs builds (a
+    // supervised one for a sprint the supervisor started).
+    sprintEvents,
     // Optional `args.tier_policy` / `args.tier_overrides` passthroughs
     // (tier-policy.mjs). Omitted: the run's default policy (balanced).
     tierPolicy, tierOverrides,
@@ -2487,6 +2490,9 @@ export async function runDevelopLoopScenario(tag, {
     // `activity:end` record (command and agent activities, with `success`
     // and `error`), so a scenario can assert how an activity was recorded.
     activityEnds,
+    // The run's clock (`args.now`). Fixed by default, so a command carrying a
+    // date matches its bd recording on any day.
+    now = () => new Date('2027-01-15T12:00:00Z'),
 }) {
     const { tempDir, epicBead, tasks } = await setupMinimal(tag, taskSpecs);
     if (withRunbooks) {
@@ -2622,6 +2628,7 @@ export async function runDevelopLoopScenario(tag, {
                 base_branch: 'main',
                 goal,
                 max_cycles: maxCycles,
+                now,
                 ...(runIdOverride !== undefined ? { run_id: runIdOverride } : {}),
                 ...(dispatchTimeoutS !== undefined ? { dispatch_timeout_s: dispatchTimeoutS } : {}),
                 // apra-fleet-3swo.7.18: same executeCommand-threading as
@@ -2640,6 +2647,7 @@ export async function runDevelopLoopScenario(tag, {
                 ...(kb !== undefined ? { kb } : {}),
                 ...(skipRegression !== undefined ? { skip_regression: skipRegression } : {}),
                 ...(decisionNotify !== undefined ? { decision_notify: decisionNotify } : {}),
+                ...(sprintEvents !== undefined ? { sprintEvents } : {}),
                 ...(tierPolicy !== undefined ? { tier_policy: tierPolicy } : {}),
                 ...(tierOverrides !== undefined ? { tier_overrides: tierOverrides } : {}),
             };

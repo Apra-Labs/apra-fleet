@@ -1,6 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +15,8 @@ import {
 } from '../fleet-sprint/se-os-commands.mjs';
 import { buildCredentialReadCommand } from '../fleet-sprint/runner.js';
 import { buildCreatePrCommand } from '../fleet-sprint/vcs-module.mjs';
+import { FLATTEN_EXPORT_PART_BYTES } from '../fleet-sprint/beads-flatten-recovery.mjs';
+import { OUTPUT_CAP_BYTES } from './helpers/flatten-member.mjs';
 import { crtParseCommandLine, legacyBinderCommandLine } from './helpers/windows-argv.mjs';
 
 // apra-fleet-7dir.3.4: getSeCommands() is the single place fleet-sprint and
@@ -632,4 +635,62 @@ describe('emitted commands round-trip through the REAL target shell and deliver 
             }
         });
     }
+});
+
+describe('fileSize and readFilePart return a large file intact through the REAL shells of this host', () => {
+    const PART = FLATTEN_EXPORT_PART_BYTES;
+    const runBash = (command, cwd) => spawnSync('bash', ['-c', command], { cwd, encoding: 'utf8', maxBuffer: 4 * PART });
+    // The emitted command is `powershell -EncodedCommand <b64>`; the same
+    // payload is handed to the named PowerShell binary.
+    const runPowerShell = (bin) => (command, cwd) => spawnSync(bin, ['-NoProfile', '-EncodedCommand', command.split(' ').pop()], { cwd, encoding: 'utf8', maxBuffer: 4 * PART });
+    const hasBinary = (bin) => spawnSync(bin, ['-NoProfile', '-Command', 'exit 0']).status === 0;
+
+    const forms = [
+        { label: 'posix form, bash', target: { os: 'linux', shell: '' }, run: runBash, skip: BASH_SKIP },
+        { label: 'gitbash form, bash', target: { os: 'windows', shell: 'gitbash' }, run: runBash, skip: BASH_SKIP },
+        // powershell.exe is Windows PowerShell 5.1; pwsh is PowerShell 7+.
+        ...['powershell.exe', 'pwsh'].map((bin) => ({
+            label: `PowerShell form, ${bin}`,
+            target: { os: 'windows', shell: 'powershell5' },
+            run: runPowerShell(bin),
+            skip: hasBinary(bin) ? false : `${bin} is not on this host`,
+        })),
+    ];
+
+    for (const { label, target, run, skip } of forms) {
+        test(`${label}: the parts of a file over 10 MB join to the same bytes`, { skip }, () => {
+            const shell = getSeCommands(target);
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'se-parts-'));
+            try {
+                const content = randomBytes(OUTPUT_CAP_BYTES + 12345);
+                fs.writeFileSync(path.join(dir, 'export.jsonl'), content);
+                const ok = (command) => {
+                    const res = run(command, dir);
+                    assert.equal(res.status, 0, res.stderr || String(res.error));
+                    assert.ok(Buffer.byteLength(res.stdout) < OUTPUT_CAP_BYTES, `output of ${res.stdout.length} bytes`);
+                    return res.stdout;
+                };
+                assert.equal(ok(shell.fileSize('export.jsonl')).trim(), String(content.length));
+                const parts = [];
+                for (let offset = 0; offset < content.length; offset += PART) {
+                    parts.push(Buffer.from(ok(shell.readFilePart('export.jsonl', offset, PART)).replace(/\s+/g, ''), 'base64'));
+                }
+                assert.ok(Buffer.concat(parts).equals(content), 'the joined parts equal the file');
+                assert.equal(ok(shell.readFilePart('export.jsonl', content.length, PART)).trim(), '', 'nothing past the end');
+                assert.notEqual(run(shell.fileSize('absent.jsonl'), dir).status, 0, 'a missing file has no size');
+                assert.notEqual(run(shell.readFilePart('absent.jsonl', 0, PART), dir).status, 0, 'a missing file has no part');
+            } finally {
+                fs.rmSync(dir, { recursive: true, force: true });
+            }
+        });
+    }
+
+    test('an unusable byte range is refused', () => {
+        for (const target of [{ os: 'linux' }, { os: 'windows', shell: 'gitbash' }, { os: 'windows', shell: 'powershell5' }]) {
+            const shell = getSeCommands(target);
+            for (const [offset, length] of [[-1, 1], [0, 0], [1.5, 1], [0, '1; rm']]) {
+                assert.throws(() => shell.readFilePart('a', offset, length), /byte range/);
+            }
+        }
+    });
 });

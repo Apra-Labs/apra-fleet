@@ -238,6 +238,12 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
   /** A start that will not happen. After a claim the run is reported as failed first: else it would run on in the cloud. */
   async function giveUp(r: OrderRound, e: OrderLogEntry, why: Reason): Promise<void> {
     if (e.state !== 'received' && !(await reportRun(r, e, { status: 'failed', terminalReason: 'not_started' }))) return;
+    await refuseStart(r, e, why);
+  }
+
+  /** Refused for good. A supervisor that was asked for the start hears it: it may hold a message back while the order waits. */
+  async function refuseStart(r: OrderRound, e: OrderLogEntry, why: Reason): Promise<void> {
+    if (e.state === 'applying') await supervisor.gaveUp(e.orderId);
     await r.refuse(e, why);
   }
 
@@ -522,7 +528,7 @@ export function createOrderRunner(deps: OrderRunDeps): OrderRunner {
 
     if (e.state === 'received') e = r.log.put({ ...e, state: 'claiming', memberIds: ready.memberIds }, 'received');
     const held = await claim(r, e);
-    if (held.kind === 'final') { await r.refuse(e, reason(held.code, held.message ?? 'the cloud did not give the run to this device')); return; }
+    if (held.kind === 'final') { await refuseStart(r, e, reason(held.code, held.message ?? 'the cloud did not give the run to this device')); return; }
     if (held.kind === 'again') { if (held.answered) await waitFor(r, e, held.code === 'run.blocked' || held.code === 'run.conflict' ? { code: held.code } : undefined); return; }
     if (e.state === 'claiming') e = r.log.put({ ...e, state: 'claimed' }, 'claiming');
 
