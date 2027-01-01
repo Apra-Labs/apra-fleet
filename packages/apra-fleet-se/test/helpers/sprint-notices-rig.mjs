@@ -20,8 +20,9 @@ import { getTerminalRunStatePath } from '@apralabs/apra-fleet-workflow/viewer/ru
 import { startFakeFleetServer } from './fake-fleet-server.mjs';
 
 export const RESERVED_AT = '2026-07-18T00:00:00.000Z';
+/** The time limit covers the connection too: generous, as a missed message is never sent again. */
 export const NOTIFY = {
-    message_member: 'operator-1', timeout_s: 1,
+    message_member: 'operator-1', timeout_s: 30,
     email: { from: 'sprint@example.com', to: 'ops@example.com' },
 };
 export const SERVICE_URL = 'http://127.0.0.1:8787';
@@ -92,7 +93,7 @@ export async function createNoticesRig(t, fleetOpts = {}) {
             const history = createHistory({ filePath: path.join(dir, HISTORY_FILENAME), now });
             const notices = wrap(createSprintNotices({
                 dataDir: dir, serviceUrl: SERVICE_URL, env: noticesEnv, logger, now, fs, renameRetry,
-                stopWaitMs: 20_000,
+                stopWaitMs: 60_000,
                 isHeld: (id) => ledger.get(id) !== undefined,
                 createFleetApi: createFleetApi ?? (() => createFleetNotifyApi({ resolveConnection: async () => ({ mode: 'http', url: fleet.url }) })),
             }));

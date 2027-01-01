@@ -367,7 +367,7 @@ describe('the real sprint process (bin/cli.mjs)', () => {
 
     test('a send that fails or never answers leaves the exit code', async () => {
         const refused = await failing('stop-refused', { extraArgs: ['--decision-notify', setting], send: () => ({ isError: true, content: [{ type: 'text', text: 'down' }] }) });
-        const silent = await failing('stop-silent', { extraArgs: ['--decision-notify', setting], send: () => new Promise(() => {}) });
+        const silent = await failing('stop-silent', { extraArgs: ['--decision-notify', JSON.stringify({ ...NOTIFY, timeout_s: 1 })], send: () => new Promise(() => {}) });
         for (const run of [refused, silent]) {
             assert.equal(run.exitCode, 1, run.output);
             assert.equal(run.sent.length, 2);
@@ -419,6 +419,11 @@ describe('the real supervisor (bin/serve.mjs)', () => {
             fs.mkdirSync(path.dirname(file), { recursive: true });
             fs.writeFileSync(file, JSON.stringify({ runId: id, ...savedRun(runEnd) }));
         }
+        /** Wait until that many messages arrived; a start or a shutdown waits for none of them. */
+        const arrived = async (n) => {
+            const end = Date.now() + scaledTimeout(15000, { concurrency: TEST_CONCURRENCY, multiplier: 3 });
+            while (sends().length < n && Date.now() < end) await new Promise((r) => { setTimeout(r, 50); });
+        };
         const sends = () => fleet.calls.filter((c) => c.name === 'send_message' || c.name === 'send_email');
 
         /** Start the supervisor, wait until it answers, run `whileUp`, shut it down and wait for its exit. */
@@ -449,7 +454,7 @@ describe('the real supervisor (bin/serve.mjs)', () => {
             return output;
         }
 
-        const output = await serveOnce();
+        const output = await serveOnce(() => arrived(8));
         const ofSprint = (id) => sends().filter((c) => JSON.stringify(c.args).includes(`feat/${id}\\n`));
         for (const [id, , title] of DOWN) {
             const mine = ofSprint(id);
@@ -466,6 +471,7 @@ describe('the real supervisor (bin/serve.mjs)', () => {
             const launch = (body) => fetch(`${url}/api/sprints`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
             const res = await launch({ issue: 'bd-1', members: ['m0'], branch: 'main', base: 'main', decisionNotify: NOTIFY });
             assert.equal(res.status, 400);
+            await arrived(10);
         });
         assert.equal(sends().length, 10, 'the second start sends nothing for the old sprints');
         assert.ok(sends()[8].args.content.startsWith('Sprint could not start: none yet'), sends()[8].args.content);
