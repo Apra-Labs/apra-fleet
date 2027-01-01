@@ -644,6 +644,31 @@
       }
     },
     {
+      "id": "b1cd4f82-0892-49c9-91dc-f36554789f9b",
+      "type": "knowledge",
+      "title": "deploy.md Teardown relies on .fleet-sandbox-current written by sandbox-deploy up in the cwd",
+      "summary": "The engine runs the deploy.md '## Teardown' section as written, with no sprint id. It calls 'node scripts/sandbox-deploy.mjs teardown --recorded', which reads the sprint id from .fleet-sandbox-current in the current working folder; up() writes that file only after a successful start.",
+      "symbols": [
+        "teardownRecorded",
+        "writeRecord",
+        "clearRecord",
+        "NO_RECORD_TEXT",
+        "RECORD_FILE"
+      ],
+      "source_files": [
+        "scripts/sandbox-deploy.mjs",
+        "deploy.md",
+        "tests/deploy-md-teardown.test.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T08:57:19.642Z",
+      "source_file_hashes": {
+        "deploy.md": "ee663b9c1ffbfb66cb921d8fd204d2accb38b334",
+        "scripts/sandbox-deploy.mjs": "aa0daa8afa01139294cc3e3cf1e93c64ddc1fc74",
+        "tests/deploy-md-teardown.test.ts": "1e68b54936f1b9f383c484f3cc2507486e6fe0d0"
+      }
+    },
+    {
       "id": "b52878d6-deb1-4f1f-a368-4156efd47b60",
       "type": "learning",
       "title": "A .strict() tool schema registered by .shape still drops unknown keys; use registerTool to refuse them",
