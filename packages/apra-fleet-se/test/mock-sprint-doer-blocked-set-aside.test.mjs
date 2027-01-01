@@ -5,6 +5,9 @@ import { openBlocksDependents } from '../fleet-sprint/beads-scope.mjs';
 import {
     invalidateSyncRemoteCache, clearLastSyncedTip, clearTipProbeFailures,
 } from '../fleet-sprint/dolt-sync.mjs';
+import {
+    doerBlockedReason, hasDoerBlockedNote, buildDoerBlockedNoteCommand,
+} from '../fleet-sprint/beads-transitions.mjs';
 
 // =============================================================================
 // A bead a doer reports BLOCKED (named per bead via the report's blockedIds)
@@ -14,6 +17,9 @@ import {
 // held by lane order (lane order is a prerequisite), and count as stuck for
 // the immediate stall. A report that leaves beads open WITHOUT status
 // BLOCKED sets nothing aside.
+//
+// The doer's stated reason is also appended to the notes of each bead the
+// report blocked (waiting or set aside): once per reason, secrets masked.
 // =============================================================================
 
 const check = (cond, msg) => assert.ok(cond, msg);
@@ -44,6 +50,9 @@ const setAsideEntries = (logs) => {
     }
     return out;
 };
+// Every engine command that appends a doer BLOCKED note.
+const noteCommands = (scenario) => scenario.commandLog
+    .filter((c) => typeof c === 'string' && c.includes('--append-notes "Blocked (doer, '));
 
 const LANE = ['Task: lane first', 'Task: lane second', 'Task: lane third'];
 const DEPENDENT = 'Task: depends on first';
@@ -108,6 +117,11 @@ test('mock sprint: a BLOCKED bead and its dependent chain are set aside; its lat
         const d = id(DEPENDENT);
         const e = id(DEPENDENT_2);
         check(blockedId === a, 'the doer must have been dispatched on the lane first bead');
+        // One note, on the named bead only: none on the unnamed lane-mates
+        // or on the dependents.
+        assert.deepEqual(noteCommands(scenario), [
+            `bd update ${a} --append-notes "Blocked (doer, 2027-01-15): Blocked: needs live evidence."`,
+        ]);
 
         const doers = doerDispatches(scenario);
         assert.deepEqual(dispatchedIds(doers[0]).slice().sort(), [a, b, c].sort(), 'round 1 dispatches the whole lane');
@@ -181,6 +195,7 @@ test('mock sprint: a report that leaves a bead open without BLOCKED sets nothing
         const third = scenario.tasks.find((t) => t.title === LANE[2]).id;
         check(!scenario.logs.some((m) => m.includes('Doer BLOCKED set-aside')), 'nothing may be set aside without status BLOCKED');
         check(!scenario.logs.some((m) => m.includes('set aside after a doer BLOCKED report')), 'no set-aside exclusion without BLOCKED');
+        assert.deepEqual(noteCommands(scenario), [], 'a round without BLOCKED writes no note');
         const retried = doerDispatches(scenario).slice(1).some((dd) => dispatchedIds(dd).includes(third));
         check(retried, 'the left-open bead must be retried in a later round (current left-open retry unchanged)');
     });
@@ -224,6 +239,7 @@ test('mock sprint: 2-bead streak, doer closes the first as blocked and stops -- 
         const second = scenario.tasks.find((t) => t.title === PAIR[1]).id;
         check(!scenario.logs.some((m) => m.includes('Doer BLOCKED set-aside')), 'the unnamed second bead must not be set aside');
         check(scenario.logs.some((m) => m.includes('no blockedIds naming which')), 'the no-blockedIds multi-bead path must be logged');
+        assert.deepEqual(noteCommands(scenario), [], 'an open bead the doer did not name gets no note');
         const doers = doerDispatches(scenario);
         check(doers.slice(1).some((dd) => dispatchedIds(dd).includes(second)), `the second bead must be re-dispatched: ${JSON.stringify(doers.map(dispatchedIds))}`);
         assert.equal(scenario.finalBeadsById.get(second).status, 'closed');
@@ -252,6 +268,7 @@ test('mock sprint: a BLOCKED report with an explicit empty blockedIds sets nothi
         const only = scenario.tasks[0].id;
         check(!scenario.logs.some((m) => m.includes('Doer BLOCKED set-aside')), 'an explicit [] must set nothing aside');
         check(scenario.logs.some((m) => m.includes('reported BLOCKED with an empty blockedIds')), 'the empty-blockedIds path must be logged');
+        assert.deepEqual(noteCommands(scenario), [], 'an explicit [] names no bead, so no note');
         check(calls >= 2, `the bead must be re-dispatched, doer calls: ${calls}`);
         assert.equal(scenario.finalBeadsById.get(only).status, 'closed');
         check(!scenario.error, `no stall expected: ${scenario.error ? scenario.error.message : ''}`);
@@ -310,10 +327,175 @@ test('mock sprint: a single-bead dispatch reported BLOCKED with blockedIds omitt
         const entries = setAsideEntries(scenario.logs);
         assert.deepEqual(Object.keys(entries), [only], JSON.stringify(entries));
         assert.equal(entries[only].kind, 'blocked');
+        assert.deepEqual(noteCommands(scenario), [
+            `bd update ${only} --append-notes "Blocked (doer, 2027-01-15): ${SECRET_NOTES}"`,
+        ], 'the omitted-blockedIds single bead gets the note, naming the missing secret');
         assert.equal(doerDispatches(scenario).length, 1, 'the set-aside bead is dispatched exactly once');
         assert.notEqual(scenario.finalBeadsById.get(only).status, 'closed', 'the bead stays open');
         check(scenario.error && scenario.error.code === 'SPRINT_STALLED', `expected the set-aside stall, got: ${scenario.error ? scenario.error.message : 'no error'}`);
         assert.deepEqual(scenario.error.blockerIds, [only]);
         check(scenario.error.message.includes('missing secret PACKAGE_PUBLISH_TOKEN'), `the stall names the missing secret: ${scenario.error.message}`);
+    });
+});
+
+// --- The saved note itself.
+
+// Token-shaped values are built by concatenation so that secret scanners do
+// not flag this source file.
+const TOKEN_BODY = 'Qz7Lm2Xv'.repeat(5).slice(0, 36);
+const TOKEN = 'gh' + 'p_' + TOKEN_BODY;
+const KEY_VALUE = 'hunter2' + 'value99';
+const URL_PASSWORD = 's3cret' + 'passw0rd';
+// A leading fragment of each secret: the command must hold none of them.
+const SECRET_FRAGMENTS = [TOKEN_BODY.slice(0, 7), KEY_VALUE.slice(0, 6), URL_PASSWORD.slice(0, 6)];
+const assertNoSecret = (text) => {
+    for (const fragment of SECRET_FRAGMENTS) {
+        assert.ok(!text.includes(fragment), `part of a secret (${fragment}) is in: ${text}`);
+    }
+};
+const noteCommandFor = (notes) => buildDoerBlockedNoteCommand({ id: 'x-1', reason: doerBlockedReason(notes), date: '2027-01-15' }).cmd;
+
+const HOSTILE_NOTES = 'cannot publish "the package" with `npm publish` into $HOME \\ tmp\n'
+    + `needs PUBLISH_API_KEY=${KEY_VALUE} and token ${TOKEN} via https://bot:${URL_PASSWORD}@example.com/repo.git`;
+
+const assertSafeNoteCommand = (cmd) => {
+    const m = /^bd update \S+ --append-notes "([^"]*)"$/.exec(cmd);
+    assert.ok(m, `the note must stay one quoted argument: ${cmd}`);
+    assert.doesNotMatch(m[1], /[`$\\\r\n]/, `shell characters left in: ${cmd}`);
+};
+
+test('unit: a doer BLOCKED note command masks secrets and keeps quotes, backticks, dollar signs and newlines out', () => {
+    const cmd = noteCommandFor(HOSTILE_NOTES);
+    assertNoSecret(cmd);
+    assertSafeNoteCommand(cmd);
+    assert.ok(cmd.startsWith('bd update x-1 --append-notes "Blocked (doer, 2027-01-15): cannot publish '), cmd);
+});
+
+test('unit: a secret placed across the length cap leaves no part of it in the command', () => {
+    const secrets = [TOKEN, `PUBLISH_API_KEY=${KEY_VALUE}`, `https://bot:${URL_PASSWORD}@example.com/x`];
+    for (const secret of secrets) {
+        // Every start position around the cap on the saved reason.
+        for (let start = 940; start <= 1000; start += 1) {
+            const notes = `${'word '.repeat(200).slice(0, start - 1)} ${secret} and more text after it`;
+            assertNoSecret(noteCommandFor(notes));
+        }
+    }
+});
+
+test('unit: a secret cut in half by the input limit does not reach the command', () => {
+    // The blank run collapses, so the cut tail would survive the length cap.
+    const url = `https://bot:${URL_PASSWORD}@example.com/x`;
+    const lead = `blocked on token ${TOKEN}`;
+    const notes = `${lead}${' '.repeat(8000 - lead.length - 20)}${url}`;
+    const cmd = noteCommandFor(notes);
+    assertNoSecret(cmd);
+    assert.ok(cmd.includes('): blocked'), cmd);
+});
+
+test('unit: a saved reason is recognised on any date, a different one is not; empty notes are said so', () => {
+    const reason = doerBlockedReason(`${HOSTILE_NOTES} ${'long '.repeat(400)}`);
+    const notes = `an older note\nBlocked (doer, 2026-01-02): ${reason}\n`;
+    assert.equal(hasDoerBlockedNote(notes, reason), true);
+    assert.equal(hasDoerBlockedNote(notes, doerBlockedReason('another reason')), false);
+    assert.equal(hasDoerBlockedNote(undefined, reason), false);
+    assert.equal(doerBlockedReason('  \n '), 'no reason was given');
+    assert.equal(doerBlockedReason(undefined), 'no reason was given');
+});
+
+const WAIT = {
+    p1: 'Task: note p first', p2: 'Task: note p second', live: 'Task: note live',
+    q1: 'Task: note q first', q2: 'Task: note q second',
+};
+const OLD_NOTE = 'an older note that must stay';
+
+test('mock sprint: doer BLOCKED note -- a waiting bead gets it once per reason, on a later date too; live-evidence and unnamed beads get none', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('doer blocked note wait and repeat', async () => {
+        let day = '2027-01-15';
+        const scenario = await runDevelopLoopScenario('dbsa-note-wait', {
+            members: ['local'],
+            taskSpecs: Object.values(WAIT).map((title) => ({ title })),
+            maxCycles: 2,
+            now: () => new Date(`${day}T12:00:00Z`),
+            beforeSprint: async ({ runCmd: rc, tempDir: td, tasks }) => {
+                const id = (title) => tasks.find((x) => x.title === title).id;
+                const lanes = { 'lane-p': [WAIT.p1, WAIT.p2, WAIT.live], 'lane-q': [WAIT.q1, WAIT.q2] };
+                for (const [lane, titles] of Object.entries(lanes)) {
+                    for (let i = 0; i < titles.length; i++) {
+                        await rc(`bd update ${id(titles[i])} --set-metadata streak=${lane} --set-metadata streakOrder=${i + 1}`, td);
+                    }
+                }
+                await rc(`bd update ${id(WAIT.p2)} --append-notes "${OLD_NOTE}"`, td);
+            },
+            doerHandler: async ({ opts, runCmd: rc, tempDir: td }) => {
+                const ids = assignedIds(opts);
+                const list = JSON.parse((await rc('bd list --all --json', td)).stdout || '[]');
+                const id = (title) => list.find((b) => b.title === title)?.id;
+                const reply = (report) => ({ content: [{ text: JSON.stringify({ closedIds: [], ...report }) }] });
+                const lane = ids.includes(id(WAIT.p2)) ? 'p' : ids.includes(id(WAIT.q2)) ? 'q' : null;
+                if (lane) {
+                    const second = id(WAIT[`${lane}2`]);
+                    const later = !ids.includes(id(WAIT[`${lane}1`]));
+                    // Earlier report: the lane's first bead is still open, so the
+                    // named second bead waits. Later report: it is on its own.
+                    day = later ? '2027-02-20' : '2027-01-15';
+                    const notes = lane === 'p' ? HOSTILE_NOTES : (later ? 'the registry is down' : 'the build host is missing');
+                    return reply({
+                        status: 'BLOCKED', blockedIds: [second], notes,
+                        ...(ids.includes(id(WAIT.live)) ? { liveEvidenceIds: [id(WAIT.live)] } : {}),
+                    });
+                }
+                for (const x of ids) await rc(`bd close ${x}`, td);
+                return reply({ status: 'VERIFY', closedIds: ids, notes: 'Done.' });
+            },
+            reviewerHandler: approve,
+        });
+        const id = (title) => scenario.tasks.find((t) => t.title === title).id;
+        const [p1, p2, live, q1, q2] = Object.values(WAIT).map(id);
+        const doers = doerDispatches(scenario).map(dispatchedIds);
+        for (const waiter of [p2, q2]) {
+            assert.equal(doers.filter((d) => d.includes(waiter)).length, 2, `${waiter} waits, then runs again: ${JSON.stringify(doers)}`);
+            check(scenario.logs.some((m) => m.includes(`bead '${waiter}' waiting on`)), `${waiter} must wait first`);
+        }
+
+        const pReason = doerBlockedReason(HOSTILE_NOTES);
+        const commands = noteCommands(scenario);
+        assert.deepEqual(commands.slice().sort(), [
+            `bd update ${p2} --append-notes "Blocked (doer, 2027-01-15): ${pReason}"`,
+            `bd update ${q2} --append-notes "Blocked (doer, 2027-01-15): the build host is missing"`,
+            `bd update ${q2} --append-notes "Blocked (doer, 2027-02-20): the registry is down"`,
+        ].sort());
+        for (const cmd of commands) {
+            assertNoSecret(cmd);
+            assertSafeNoteCommand(cmd);
+        }
+
+        const notesOf = (beadId) => String(scenario.finalBeadsById.get(beadId).notes ?? '');
+        assert.ok(notesOf(p2).includes(OLD_NOTE), `the existing note is kept: ${notesOf(p2)}`);
+        assert.ok(notesOf(p2).includes(`Blocked (doer, 2027-01-15): ${pReason}`), notesOf(p2));
+        assert.equal(notesOf(p2).split('Blocked (doer, ').length - 1, 1, 'the same reason is saved once');
+        assert.equal(notesOf(q2).split('Blocked (doer, ').length - 1, 2, 'a different reason adds one note');
+        for (const other of [p1, q1, live]) assert.ok(!notesOf(other).includes('Blocked (doer, '), `${other}: ${notesOf(other)}`);
+    });
+});
+
+test('mock sprint: doer BLOCKED note -- a failing write is logged and changes nothing else', async () => {
+    resetSyncMemo();
+    await withScenarioMarkers('doer blocked note write fails', async () => {
+        const scenario = await runDevelopLoopScenario('dbsa-note-fail', {
+            members: ['local'],
+            taskSpecs: [{ title: 'Task: note write fails' }],
+            commandFailurePattern: /--append-notes "Blocked \(doer, /,
+            doerHandler: async () => ({ content: [{ text: JSON.stringify({ status: 'BLOCKED', closedIds: [], notes: SECRET_NOTES }) }] }),
+            reviewerHandler: approve,
+        });
+        const only = scenario.tasks[0].id;
+        assert.equal(noteCommands(scenario).length, 1, 'the write was tried');
+        check(scenario.logs.some((m) => m.includes(`could not save the reason on bead ${only}`)), 'the failed write must be logged');
+        assert.deepEqual(Object.keys(setAsideEntries(scenario.logs)), [only]);
+        assert.equal(setAsideEntries(scenario.logs)[only].kind, 'blocked');
+        assert.equal(doerDispatches(scenario).length, 1);
+        check(scenario.error && scenario.error.code === 'SPRINT_STALLED', `expected the set-aside stall, got: ${scenario.error ? scenario.error.message : 'no error'}`);
+        assert.deepEqual(scenario.error.blockerIds, [only]);
     });
 });
