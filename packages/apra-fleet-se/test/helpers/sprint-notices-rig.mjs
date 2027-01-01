@@ -87,12 +87,12 @@ export async function createNoticesRig(t, fleetOpts = {}) {
          * pids that still run; `wrap` replaces the notices object the others
          * get. `pass()` is a watchdog pass with all its sends.
          */
-        async boot({ alive = new Set(), noticesEnv = {}, fs, wrap = (n) => n, hooks = {}, now = () => RESERVED_AT, spawn, createFleetApi, renameRetry } = {}) {
+        async boot({ alive = new Set(), noticesEnv = {}, runStateEnv = env, fs, wrap = (n) => n, hooks = {}, now = () => RESERVED_AT, spawn, createFleetApi, renameRetry } = {}) {
             const ledger = createLedger({ filePath: path.join(dir, LEDGER_FILENAME), now });
             await ledger.start();
             const history = createHistory({ filePath: path.join(dir, HISTORY_FILENAME), now });
             const notices = wrap(createSprintNotices({
-                dataDir: dir, serviceUrl: SERVICE_URL, env: noticesEnv, logger, now, fs, renameRetry,
+                dataDir: dir, serviceUrl: SERVICE_URL, env: noticesEnv, runStateEnv, logger, now, fs, renameRetry,
                 stopWaitMs: 60_000,
                 isHeld: (id) => ledger.get(id) !== undefined,
                 createFleetApi: createFleetApi ?? (() => createFleetNotifyApi({ resolveConnection: async () => ({ mode: 'http', url: fleet.url }) })),

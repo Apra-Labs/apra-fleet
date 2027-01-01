@@ -29,6 +29,7 @@ import { createAppSignInRenewal } from '../fleet-sprint/app-sign-in-renewal.mjs'
 import { ROLE_BACKLOG, resolveBacklogRoleAlias, selectBacklogMember, formatBacklogSelection } from '../fleet-sprint/backlog-role.mjs';
 import { createMemberLookup, pruneMissingRoleMembers, describeEmptiedRoles } from '../fleet-sprint/role-members.mjs';
 import { beadsSizeLaunchLine } from '../src/supervisor/beads-size.mjs';
+import { noteStartFailure } from '../src/supervisor/start-failure-note.mjs';
 import { attachPromptTexts } from '../src/sprint-texts.mjs';
 import { BEADS_IDENTITY_PROBES, parseBeadsIdentity, formatBeadsIdentity, parseExpectedIdentity } from '../fleet-sprint/beads-identity.mjs';
 
@@ -950,6 +951,12 @@ async function main() {
     // for a direct/standalone CLI launch, which has no supervisor sprintId
     // (unchanged pre-existing behavior in that case).
     const effectiveRunId = values['run-id'] || branchName;
+    // The supervisor reports how this process ends. Every exit before the run
+    // begins leaves word that the sprint never started (not Ctrl-C).
+    let runBegan = false;
+    if (values.supervised && values['run-id'] && (values['decision-notify'] || process.env.FLEET_SPRINT_DECISION_NOTIFY)) {
+        process.once('exit', (code) => { if (!runBegan && code !== 0 && code !== 130) noteStartFailure(effectiveRunId); });
+    }
     const dispatchTimeoutS = values['dispatch-timeout-s'] !== undefined ? Number(values['dispatch-timeout-s']) : undefined;
     // apra-fleet-hzeb.4.2: the CLI-overridable usage-limit pause budgets.
     const usageLimitMaxWaitS = values['usage-limit-max-wait-s'] !== undefined ? Number(values['usage-limit-max-wait-s']) : undefined;
@@ -1518,6 +1525,7 @@ async function main() {
 
     try {
         const scriptPath = resolveRunnerScriptPath();
+        runBegan = true;
         const res = await engine.executeFile(scriptPath, {
             ...buildRunnerArgs({
                 targetIssues,

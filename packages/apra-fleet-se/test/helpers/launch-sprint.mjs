@@ -108,7 +108,7 @@ export async function launchSprint(name, { expired = [], refusal = REFUSED, cred
     const end = await Promise.race([begun, exited]);
     if (whileHeld && end === 'begun') await whileHeld({ fleet, viewerPort, release, refused, output: () => output });
     const fetches = (member) => fleet.calls('execute_command').filter((c) => c.args.member_name === member && c.args.command.startsWith('git fetch ')).length;
-    return { end, exitCode: child.exitCode, output, fetches, provisions: fleet.calls('provision_vcs_auth').map((c) => c.args), log: fleet.log.filter((e) => e.type === 'call').map((e) => `${e.tool} ${e.args.member_name ?? ''} ${e.args.command ?? ''}`.slice(0, 200)) };
+    return { dataDir, end, exitCode: child.exitCode, output, fetches, provisions: fleet.calls('provision_vcs_auth').map((c) => c.args), log: fleet.log.filter((e) => e.type === 'call').map((e) => `${e.tool} ${e.args.member_name ?? ''} ${e.args.command ?? ''}`.slice(0, 200)) };
 }
 
 /** Pause the run, let `expired` (names, or a function that does it) lapse meanwhile, resume, and wait for `done`. */

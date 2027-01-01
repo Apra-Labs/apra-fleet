@@ -35,6 +35,7 @@ import { redactUrlUserinfo } from '../../fleet-sprint/vcs-auth.mjs';
 import { defaultDataDir } from './ledger.mjs';
 import { withTimestamps } from './log-timestamp.mjs';
 import { renameWithRetry } from './rename-with-retry.mjs';
+import { hasStartFailureNote } from './start-failure-note.mjs';
 
 export const NOTICES_FILENAME = 'sprint-notices.json';
 export const NOTIFY_ENV = 'FLEET_SPRINT_DECISION_NOTIFY';
@@ -66,14 +67,15 @@ export function isLaunchFailed(entry, windowMs = DEFAULT_LAUNCH_FAILED_WINDOW_MS
 /**
  * How a sprint whose process is gone ended: the event to report, or null. The
  * saved `run-end` record decides. The `terminal` record is never read: an
- * error the run survived may have left it.
+ * error the run survived may have left it. Without a saved state,
+ * `neverStarted` is the word the process itself left (start-failure-note.mjs).
  *
  * @param {object} entry the reservation
  * @param {unknown} state the saved terminal state, falsy when there is none
- * @param {{ windowMs?: number }} [opts]
+ * @param {{ windowMs?: number, neverStarted?: boolean }} [opts]
  * @returns {{ event: string|null, lastError: string, warnings: string[], warningsOmitted: number }}
  */
-export function classifySprintEnd(entry, state, { windowMs } = {}) {
+export function classifySprintEnd(entry, state, { windowMs, neverStarted = false } = {}) {
     const end = (event, lastError = '', runEnd = {}) => ({
         event,
         lastError: lastErrorLine(lastError),
@@ -82,7 +84,7 @@ export function classifySprintEnd(entry, state, { windowMs } = {}) {
     });
     if (!state) {
         if (entry.stoppedBy) return end(null);
-        return end(isLaunchFailed(entry, windowMs) ? RUN_END.COULD_NOT_START : RUN_END.CRASHED);
+        return end(neverStarted || isLaunchFailed(entry, windowMs) ? RUN_END.COULD_NOT_START : RUN_END.CRASHED);
     }
     if (typeof state !== 'object') return end(null);
     const runEnd = state.extensions && state.extensions[RUN_END_NAMESPACE];
@@ -150,13 +152,14 @@ export function storableNotifyConfig(raw) {
  *   dataDir?: string, filePath?: string,
  *   createFleetApi: () => { sendMessage: Function, sendEmail: Function, close?: () => Promise<void> },
  *   isHeld?: (sprintId: string) => boolean,
- *   serviceUrl?: string, env?: NodeJS.ProcessEnv, maxRecords?: number,
+ *   serviceUrl?: string, env?: NodeJS.ProcessEnv, runStateEnv?: NodeJS.ProcessEnv, maxRecords?: number,
  *   stopWaitMs?: number, now?: () => string, fs?: object, renameRetry?: object,
  *   logger?: { log?: Function, error?: Function },
  * }} deps
  *   `createFleetApi`: a connection for the messages of one event, opened on
  *   first use. `isHeld`: whether the ledger still holds a reservation.
  *   `serviceUrl`: for the dashboard link when the setting has none.
+ *   `runStateEnv`: names the data directory of the run states (default: `env`).
  */
 export function createSprintNotices(deps = {}) {
     const filePath = deps.filePath ?? path.join(deps.dataDir ?? defaultDataDir(), NOTICES_FILENAME);
@@ -357,7 +360,8 @@ export function createSprintNotices(deps = {}) {
             try {
                 const config = configOf(entry);
                 if (!config) return null;
-                const end = classifySprintEnd(entry, state, { windowMs });
+                const neverStarted = !state && hasStartFailureNote(entry.sprintId, deps.runStateEnv ?? env);
+                const end = classifySprintEnd(entry, state, { windowMs, neverStarted });
                 if (!end.event || !(await take(entry.sprintId, end.event, 'claimed'))) return null;
                 return { send: () => track(sendEnd(entry, config, end, detail)) };
             } catch (err) {

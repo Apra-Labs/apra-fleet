@@ -571,7 +571,8 @@ sprint:
 - **stalled**, or **crashed**, as its saved run state says (also a failure
   that was handled and saved);
 - **crashed** without a saved state: its process was killed or died;
-- **could not start**: it failed before the sprint work began, its process
+- **could not start**: it failed before the sprint work began (also in the
+  checks of its command line, however long they took), its process
   died within the launch window (60 seconds), its process could not be
   started, the launch request was refused (also by a cloud order's last check
   before the start), or its process was started but could not be reserved. In

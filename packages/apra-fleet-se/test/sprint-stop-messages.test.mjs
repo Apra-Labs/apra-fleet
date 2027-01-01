@@ -15,7 +15,8 @@ import {
 import { validateDecisionNotify, notifyDecision } from '../fleet-sprint/decision-notify.mjs';
 import { StalledSprintError, SprintBlockedOnOperatorError } from '../fleet-sprint/errors.mjs';
 import { createLedger, LEDGER_FILENAME } from '../src/supervisor/ledger.mjs';
-import { getTerminalRunStatePath } from '@apralabs/apra-fleet-workflow/viewer/run-state-paths';
+import { defaultHasTerminalState, defaultRecordTerminalError } from '../src/supervisor/watchdog.mjs';
+import { getRunningRunStatePath, getTerminalRunStatePath } from '@apralabs/apra-fleet-workflow/viewer/run-state-paths';
 import { createNoticesRig, reservation, savedRun, NOTIFY, TOKEN, TOKEN_PART, RESERVED_AT } from './helpers/sprint-notices-rig.mjs';
 import { primeWithRealImport, removeImportRepos } from './helpers/prime-with-real-import.mjs';
 import { launchSprint, endLaunches, removeLaunchDirs } from './helpers/launch-sprint.mjs';
@@ -363,6 +364,31 @@ describe('the real sprint process (bin/cli.mjs)', () => {
         const supervised = await failing('stop-supervised', { extraArgs: ['--decision-notify', setting, '--supervised'] });
         assert.equal(supervised.exitCode, 1, supervised.output);
         assert.deepEqual(supervised.sent, []);
+    });
+
+    test('a supervised launch that fails in its checks is told as not started, however long they took', async (t) => {
+        const run = await failing('stop-checks', { extraArgs: ['--decision-notify', setting, '--supervised', '--run-id', 's1'] });
+        assert.equal(run.exitCode, 1, run.output);
+        const runEnv = { APRA_FLEET_DATA_DIR: run.dataDir };
+        const rig = await createNoticesRig(t);
+        const s = await rig.boot({ runStateEnv: runEnv });
+        await s.ledger.claim('s1', reservation());
+        await s.ledger.recordExit('s1', { exitCode: 1, at: new Date(Date.parse(RESERVED_AT) + 3_600_000).toISOString() });
+        assert.equal(defaultHasTerminalState('s1', 'feat/x', runEnv), null, 'no result: the supervisor lists it as before');
+        // The watchdog writes its own finding into the same file first.
+        defaultRecordTerminalError({ sprintId: 's1', childPid: 4242, env: runEnv, logger: { log() {} } });
+        await s.pass();
+        assertMessages(rig.sent(), fields('Sprint could not start', 'Last error: '));
+    });
+
+    test('no word is left without a setting, and none once the run has begun', async () => {
+        const unset = await failing('stop-checks-unset', { extraArgs: ['--supervised', '--run-id', 's1'], extraEnv: { FLEET_SPRINT_DECISION_NOTIFY: '' } });
+        assert.equal(unset.exitCode, 1, unset.output);
+        const begun = await launchSprint('stop-begun', { goOn: true, server: async (tool, args) => (tool === 'execute_command' && args.command.startsWith('bd list') ? { isError: true, content: [{ type: 'text', text: 'down' }] } : undefined),
+            extraArgs: ['--decision-notify', setting, '--supervised', '--run-id', 's1'] });
+        assert.match(begun.output, /Starting fleet-sprint/);
+        assert.notEqual(begun.exitCode, 0, begun.output);
+        for (const run of [unset, begun]) assert.equal(fs.existsSync(getRunningRunStatePath('s1', { APRA_FLEET_DATA_DIR: run.dataDir })), false);
     });
 
     test('a send that fails or never answers leaves the exit code', async () => {
