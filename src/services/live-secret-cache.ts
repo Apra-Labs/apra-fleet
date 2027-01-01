@@ -259,6 +259,15 @@ export function getLiveTokenDetail(name: string, record: LiveSecretRecord): Prom
   return startMint(name, record, entry);
 }
 
+/**
+ * The helper handed out `token` again although it was due: let it run again from
+ * `atMs`, not only when that token is due the next time. The token stays in use.
+ */
+export function askLiveHelperAgain(name: string, token: string, atMs: number): void {
+  const entry = _entries.get(name);
+  if (entry?.token === token && entry.refreshAtMs !== undefined) entry.refreshAtMs = Math.min(entry.refreshAtMs, atMs);
+}
+
 /** The token alone: see getLiveTokenDetail. */
 export function getLiveToken(name: string, record: LiveSecretRecord): Promise<string> {
   return getLiveTokenDetail(name, record).then((detail) => detail.token);

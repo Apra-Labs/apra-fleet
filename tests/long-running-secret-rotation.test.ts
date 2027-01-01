@@ -203,7 +203,7 @@ describe('long_running task + secret rotation: loud warning through the real too
     credentialDelete(name);
     const r = await monitor(member.id, taskId);
     expect(r.secretChanges).toEqual([{ name, change: 'deleted' }]);
-    expect(String(r.secretWarning)).toContain('set again with credential_store_set');
+    expect(String(r.secretWarning)).toContain('stored again with apra-fleet secret --set NAME');
   });
 
   it('3. unchanged secret -> no field, no warning, same keys as before the change', async () => {

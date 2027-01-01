@@ -139,7 +139,7 @@ describe('monitor_task / credential_store secret rotation warning', () => {
     const warning: string = parsed.secretWarning;
     expect(warning).toContain('Stop-Process');
     expect(warning).toContain(`%USERPROFILE%\\.fleet-tasks\\${taskId}\\task.pid`);
-    expect(warning).toContain('credential_store_set');
+    expect(warning).toContain('apra-fleet secret --set NAME');
     expect(warning).not.toContain('kill -9');
     const script = decodeEncoded(warning);
     expect(script).toContain(`$env:USERPROFILE\\.fleet-tasks\\${taskId}\\task.pid`);

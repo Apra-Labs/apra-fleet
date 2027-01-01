@@ -7,27 +7,44 @@
  * one runs out: at the start of every dispatch (renewLiveVcsSignIns) and, while a
  * dispatch runs, from a timer armed at refreshAt (beginLiveVcsDispatch; for a
  * long_running task, beginLiveVcsTask). An idle member
- * is never written to. The member never runs the helper and never sees its script.
+ * is never written to: when its token expires the file goes and the record stays
+ * (credential-cleanup.ts), so its next dispatch makes a new one. The member never
+ * runs the helper and never sees its script.
  */
-import type { Agent } from '../types.js';
+import type { Agent, VcsCredentialRecord } from '../types.js';
 import { getAgent } from './registry.js';
 import { changeVcsRecord, getVcsCredentials } from './vcs-credential-record.js';
-import { resolveCommandSecret } from './live-secret-cache.js';
+import { askLiveHelperAgain, getLiveTokenStatus, resolveCommandSecret } from './live-secret-cache.js';
+import { lookupLiveSecret } from './credential-store.js';
+import { asVcsUpkeep } from './vcs-sign-in-guard.js';
 import { vcsProviders } from './vcs/providers.js';
 import { getStrategy } from './strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { scheduleCredentialCleanup } from './credential-cleanup.js';
 import { logWarn } from '../utils/log-helpers.js';
+import { decryptPassword, encryptPassword, sha256Hex } from '../utils/crypto.js';
+import { redactGitSignInOutput } from '../utils/redact-known-secrets.js';
 
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 /** The next try of a timer renewal that failed. */
 export const LIVE_VCS_RETRY_MS = 60_000;
 
+/** The next look when a provision, a revoke or a clean-up holds the sign-in. */
+const LIVE_VCS_BUSY_MS = 5_000;
+
 /** Renewals of one member and label run one after the other. */
 const chains = new Map<string, Promise<unknown>>();
+/** The token last written per member and label, to mask it in what the member prints. Memory only. */
+const lastTokens = new Map<string, string>();
+/** After a failed renewal: when a timer tries again. */
+const retryAt = new Map<string, number>();
 
-type Renewal = { ok: true } | { ok: false; reason: string };
+/** busy: nothing was done, because something else is writing or removing this sign-in. */
+type Renewal = { ok: true; busy?: boolean } | { ok: false; reason: string };
+type LiveRecord = VcsCredentialRecord & { liveSecret: NonNullable<VcsCredentialRecord['liveSecret']> };
+
+function timerKey(agentId: string, label: string): string { return `${agentId}|${label}`; }
 
 function serialized<T>(key: string, run: () => Promise<T>): Promise<T> {
   const previous = chains.get(key) ?? Promise.resolve();
@@ -38,51 +55,120 @@ function serialized<T>(key: string, run: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/** LiveVcsSecret.digest of a token. */
+export function liveTokenDigest(token: string): string {
+  return encryptPassword(sha256Hex(token));
+}
+
+function isOnMember(rec: LiveRecord, token: string): boolean {
+  if (!rec.liveSecret.digest) return false;
+  try { return decryptPassword(rec.liveSecret.digest) === sha256Hex(token); } catch { return false; }
+}
+
+function liveRecord(agentId: string, label: string): LiveRecord | undefined {
+  const agent = getAgent(agentId);
+  const rec = agent ? getVcsCredentials(agent)[label] : undefined;
+  return rec?.liveSecret ? rec as LiveRecord : undefined;
+}
+
+/** What a renewal must find unchanged after the mint: not revoked and not provisioned again. */
+function identity(rec: LiveRecord): string {
+  const { name, field, refreshAt } = rec.liveSecret;
+  return JSON.stringify([rec.provider, rec.scopeUrl, name, field, refreshAt]);
+}
+
+/** provision_vcs_auth wrote a token from a live secret: a dispatch that runs gets its timer now. */
+export function noteLiveVcsSignIn(agentId: string, label: string, token: string): void {
+  lastTokens.set(timerKey(agentId, label), token);
+  arm(agentId, label);
+}
+
 /** Mint and write the helper file of one label again. Moves refreshAt only once the write was confirmed. */
-export function renewLiveVcsSignIn(agentId: string, label: string): Promise<Renewal> {
-  return serialized(`${agentId}|${label}`, () => renewNow(agentId, label));
+export async function renewLiveVcsSignIn(agentId: string, label: string): Promise<Renewal> {
+  const key = timerKey(agentId, label);
+  const outcome = await serialized(key, () => renewNow(agentId, label))
+    .catch((): Renewal => ({ ok: false, reason: 'unexpected error while renewing' }));
+  if (!outcome.ok) retryAt.set(key, Date.now() + LIVE_VCS_RETRY_MS);
+  else if (!outcome.busy) retryAt.delete(key);
+  return outcome;
 }
 
 async function renewNow(agentId: string, label: string): Promise<Renewal> {
+  const rec = liveRecord(agentId, label);
   const agent = getAgent(agentId);
-  const rec = agent ? getVcsCredentials(agent)[label] : undefined;
-  const live = rec?.liveSecret;
-  if (!agent || !rec || !live) return { ok: false, reason: 'the sign-in has no live secret any more' };
-  // A renewal that an earlier one in the queue already did.
-  if (Date.parse(live.refreshAt) > Date.now()) return { ok: true };
+  // Revoked, removed, or already renewed by an earlier one in the queue.
+  if (!agent || !rec || Date.parse(rec.liveSecret.refreshAt) > Date.now()) return { ok: true };
+  const { name } = rec.liveSecret;
 
-  const entry = await resolveCommandSecret(live.name, agent.friendlyName);
-  if (!entry) return { ok: false, reason: `the live secret ${live.name} no longer exists` };
+  // The mint runs outside the guard: a revoke does not wait for a slow helper.
+  const entry = await resolveCommandSecret(name, agent.friendlyName);
+  if (!entry) return { ok: false, reason: `the live secret ${name} no longer exists` };
   if ('denied' in entry) return { ok: false, reason: entry.denied };
   if ('expired' in entry) return { ok: false, reason: entry.expired };
   if ('failed' in entry) return { ok: false, reason: `E-LIVE-SECRET: ${entry.failed}` };
+  if (entry.meta.kind !== 'live') return { ok: false, reason: `${name} is no longer a live secret; run provision_vcs_auth again` };
 
-  const service = vcsProviders[rec.provider];
-  const creds = service.buildCredentials?.({ ...live.inputs, provider: rec.provider, [live.field]: entry.plaintext } as never);
-  if (creds === undefined || typeof creds === 'string') {
-    return { ok: false, reason: typeof creds === 'string' ? creds : 'the provider cannot assemble its credentials' };
+  const token = entry.plaintext;
+  const refreshAt = entry.meta.refreshAt ?? new Date(Date.now() + LIVE_VCS_RETRY_MS).toISOString();
+  const expiresAt = entry.meta.expiresAt;
+  const onMember = isOnMember(rec, token);
+  // A token that is due already is the old one: its helper failed, and it is served until it expires.
+  const due = Date.parse(refreshAt) <= Date.now();
+  // The helper prints the same token with a later expiry: still good, and nothing to write.
+  const prolonged = onMember && !due && expiresAt !== undefined && !(Date.parse(expiresAt) <= Date.parse(rec.expiresAt ?? ''));
+  let notRenewed: string | undefined;
+  if (due) {
+    const live = lookupLiveSecret(name);
+    const why = live && getLiveTokenStatus(name, live).lastFailureReason;
+    notRenewed = `E-LIVE-SECRET: no new token from live secret ${name}${why ? `: ${why}` : ''}`;
+  } else if (onMember && !prolonged) {
+    notRenewed = `the helper of live secret ${name} returned the same token again`;
+    askLiveHelperAgain(name, token, Date.now() + LIVE_VCS_RETRY_MS / 2);
   }
-  const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
-  const strategy = getStrategy(agent);
-  const exec = async (cmd: string): Promise<string> => {
-    const result = await strategy.execCommand(cmd, 15000);
-    if (result.code !== 0 && result.stderr) throw new Error(result.stderr);
-    return result.stdout;
-  };
-  let result;
-  try {
-    result = await service.deploy(agent, cmds, exec, creds, label, rec.scopeUrl);
-  } catch (err: any) {
-    return { ok: false, reason: `the new token could not be written: ${String(err?.message ?? err).split('\n')[0]}` };
-  }
-  if (!result.success) return { ok: false, reason: result.message };
+  if (notRenewed && onMember) return { ok: false, reason: notRenewed };
 
-  const expiresAt = (result.metadata?.expiresAt as string | undefined) ?? entry.meta.expiresAt;
-  const refreshAt = entry.meta.refreshAt ?? new Date(Date.now() + 60_000).toISOString();
-  changeVcsRecord(agentId, label, (r) => (r.liveSecret
-    ? { ...r, ...(expiresAt ? { expiresAt } : {}), liveSecret: { ...r.liveSecret, refreshAt } }
+  const written = await asVcsUpkeep(agentId, label, () => write(agentId, label, identity(rec), { token, refreshAt, expiresAt, skipFile: prolonged }));
+  if (written === 'busy') return { ok: true, busy: true };
+  return written.ok && notRenewed ? { ok: false, reason: notRenewed } : written;
+}
+
+/** Within the guard: write the token, unless the sign-in is another or gone by now. */
+async function write(agentId: string, label: string, expected: string, next: { token: string; refreshAt: string; expiresAt?: string; skipFile: boolean }): Promise<Renewal> {
+  const rec = liveRecord(agentId, label);
+  const agent = getAgent(agentId);
+  if (!agent || !rec || identity(rec) !== expected) return { ok: true };
+  const key = timerKey(agentId, label);
+  const { inputs, field } = rec.liveSecret;
+  const redact = (text: string) => redactGitSignInOutput(text, [next.token, lastTokens.get(key)], typeof inputs.email === 'string' ? inputs.email : undefined);
+
+  if (!next.skipFile) {
+    const service = vcsProviders[rec.provider];
+    const creds = service.buildCredentials?.({ ...inputs, provider: rec.provider, [field]: next.token } as never);
+    if (creds === undefined || typeof creds === 'string') {
+      return { ok: false, reason: typeof creds === 'string' ? redact(creds) : 'the provider cannot assemble its credentials' };
+    }
+    const cmds = getOsCommands(getAgentOS(agent), getAgentShell(agent));
+    const strategy = getStrategy(agent);
+    const exec = async (cmd: string): Promise<string> => {
+      const result = await strategy.execCommand(cmd, 15000);
+      if (result.code !== 0 && result.stderr) throw new Error(result.stderr);
+      return result.stdout;
+    };
+    // Masked first, cut to its first line after: a wrapped token is found only in the whole text.
+    const firstLine = (text: string) => redact(text).trim().split('\n')[0];
+    try {
+      const result = await service.deploy(agent, cmds, exec, creds, label, rec.scopeUrl);
+      if (!result.success) return { ok: false, reason: firstLine(result.message) };
+    } catch (err: any) {
+      return { ok: false, reason: `the new token could not be written: ${firstLine(String(err?.message ?? err))}` };
+    }
+    lastTokens.set(key, next.token);
+  }
+
+  const kept = changeVcsRecord(agentId, label, (r) => (r.liveSecret
+    ? { ...r, ...(next.expiresAt ? { expiresAt: next.expiresAt } : {}), liveSecret: { ...r.liveSecret, refreshAt: next.refreshAt, digest: liveTokenDigest(next.token) } }
     : undefined));
-  scheduleCredentialCleanup(agentId, label, expiresAt);
+  if (kept) scheduleCredentialCleanup(agentId, label, next.expiresAt);
   return { ok: true };
 }
 
@@ -98,12 +184,13 @@ export async function renewLiveVcsSignIns(agent: Agent): Promise<string[]> {
   for (const [label, rec] of Object.entries(getVcsCredentials(fresh))) {
     const live = rec.liveSecret;
     if (!live || Date.parse(live.refreshAt) > Date.now()) continue;
-    let outcome: Renewal;
-    try { outcome = await renewLiveVcsSignIn(agent.id, label); } catch (err: any) {
-      outcome = { ok: false, reason: 'unexpected error while renewing' };
-    }
+    const outcome = await renewLiveVcsSignIn(agent.id, label);
     if (outcome.ok) continue;
-    const line = `VCS sign-in ${label} could not be renewed: ${outcome.reason}; git on the member may fail once the current token expires${rec.expiresAt ? ` at ${rec.expiresAt}` : ''}.`;
+    const expiresAt = liveRecord(agent.id, label)?.expiresAt;
+    const effect = expiresAt && Date.parse(expiresAt) <= Date.now()
+      ? `its token expired at ${expiresAt}, so git on the member has no sign-in`
+      : `git on the member may fail once the current token expires${expiresAt ? ` at ${expiresAt}` : ''}`;
+    const line = `VCS sign-in ${label} could not be renewed: ${outcome.reason}; ${effect}.`;
     logWarn('live_vcs_renewal', line, agent);
     warnings.push(`[WARN] ${line}`);
   }
@@ -115,8 +202,6 @@ export async function renewLiveVcsSignIns(agent: Agent): Promise<string[]> {
 const running = new Map<string, number>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
-function timerKey(agentId: string, label: string): string { return `${agentId}|${label}`; }
-
 function disarm(key: string): void {
   const t = timers.get(key);
   if (t) clearTimeout(t);
@@ -127,10 +212,10 @@ function arm(agentId: string, label: string, delayOverrideMs?: number): void {
   const key = timerKey(agentId, label);
   disarm(key);
   if ((running.get(agentId) ?? 0) <= 0) return;
-  const agent = getAgent(agentId);
-  const live = agent ? getVcsCredentials(agent)[label]?.liveSecret : undefined;
-  if (!agent || !live) return;
-  const wait = delayOverrideMs ?? Math.max(0, Date.parse(live.refreshAt) - Date.now());
+  const live = liveRecord(agentId, label)?.liveSecret;
+  if (!live) return;
+  // Not before the minute after a failed try is over, whoever made that try.
+  const wait = delayOverrideMs ?? Math.max(0, Date.parse(live.refreshAt) - Date.now(), (retryAt.get(key) ?? 0) - Date.now());
   const timer = setTimeout(() => {
     timers.delete(key);
     void fire(agentId, label);
@@ -145,15 +230,14 @@ async function fire(agentId: string, label: string): Promise<void> {
   await pruneEndedTasks(agentId);
   if ((running.get(agentId) ?? 0) <= 0) return;
   const agent = getAgent(agentId);
-  const live = agent ? getVcsCredentials(agent)[label]?.liveSecret : undefined;
+  const live = liveRecord(agentId, label)?.liveSecret;
   if (!agent || !live) return;
   // An early wake-up (a capped delay) only arms again.
   if (Date.parse(live.refreshAt) > Date.now()) { arm(agentId, label); return; }
-  let outcome: Renewal;
-  try { outcome = await renewLiveVcsSignIn(agentId, label); } catch { outcome = { ok: false, reason: 'unexpected error while renewing' }; }
-  if (outcome.ok) { arm(agentId, label); return; }
+  const outcome = await renewLiveVcsSignIn(agentId, label);
+  if (outcome.ok) { arm(agentId, label, outcome.busy ? LIVE_VCS_BUSY_MS : undefined); return; }
   logWarn('live_vcs_renewal', `VCS sign-in ${label} could not be renewed: ${outcome.reason}; trying again in one minute while a dispatch runs.`, agent);
-  arm(agentId, label, LIVE_VCS_RETRY_MS);
+  arm(agentId, label);
 }
 
 /**
@@ -201,6 +285,11 @@ export function beginLiveVcsTask(agentId: string, taskId: string, stillRunning: 
   tasks.set(taskId, { agentId, end: beginLiveVcsDispatch(agentId), stillRunning });
 }
 
+/** monitor_task saw this task running: renew for it from now on, if that is not done already. */
+export function keepLiveVcsTask(agentId: string, taskId: string, stillRunning: () => Promise<boolean>): void {
+  if (!tasks.has(taskId)) beginLiveVcsTask(agentId, taskId, stillRunning);
+}
+
 /** The task ended (monitor_task saw it finish, or its launch failed). */
 export function endLiveVcsTask(taskId: string): void {
   const task = tasks.get(taskId);
@@ -226,8 +315,11 @@ async function pruneEndedTasks(agentId: string): Promise<void> {
 
 /** Stop a label's timer (revoke, remove_member, or a new sign-in of the label). */
 export function stopLiveVcsRenewal(agentId: string, label?: string): void {
-  for (const key of [...timers.keys()]) {
-    if (label === undefined ? key.startsWith(`${agentId}|`) : key === timerKey(agentId, label)) disarm(key);
+  for (const key of [...timers.keys(), ...lastTokens.keys(), ...retryAt.keys()]) {
+    if (label === undefined ? !key.startsWith(`${agentId}|`) : key !== timerKey(agentId, label)) continue;
+    disarm(key);
+    lastTokens.delete(key);
+    retryAt.delete(key);
   }
   // The member is gone: its long_running tasks no longer hold a dispatch open.
   if (label === undefined) for (const taskId of liveVcsTasksOf(agentId)) endLiveVcsTask(taskId);
@@ -238,6 +330,8 @@ export function resetLiveVcsRenewal(): void {
   for (const key of [...timers.keys()]) disarm(key);
   running.clear();
   chains.clear();
+  lastTokens.clear();
+  retryAt.clear();
   tasks.clear();
 }
 

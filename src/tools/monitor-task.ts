@@ -6,7 +6,7 @@ import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { awsProvider } from '../services/cloud/aws.js';
-import { endLiveVcsTask } from '../services/live-vcs-renewal.js';
+import { endLiveVcsTask, keepLiveVcsTask } from '../services/live-vcs-renewal.js';
 import { getTaskCredentials, getTaskSecretChanges, type TaskSecretChange } from '../services/credential-store.js';
 import { parseGpuUtilization } from '../utils/gpu-parser.js';
 import { storedEnvSecrets } from '../utils/auth-env.js';
@@ -104,7 +104,7 @@ export function secretChangeWarning(taskId: string, changes: TaskSecretChange[],
   const list = changes.map(c => `${c.name} (${c.change})`).join(', ');
   const step = stopTaskStep(taskId, isWindows);
   const reset = changes.some(c => c.change !== 'rotated' && !c.live)
-    ? ' A deleted or expired secret must be set again with credential_store_set before relaunching, or the relaunch cannot resolve its placeholder.'
+    ? ' A deleted or expired secret must be stored again with apra-fleet secret --set NAME before relaunching, or the relaunch cannot resolve its placeholder.'
     : '';
   const live = changes.some(c => c.live)
     ? ' A live secret needs nothing set: the relaunch mints a fresh token.'
@@ -244,6 +244,9 @@ export async function monitorTask(input: MonitorTaskInput): Promise<string> {
   const isCompleted = taskStatus === 'completed' || taskStatus === 'failed';
   // The task no longer holds a dispatch open for live-secret git sign-in renewal.
   if (isCompleted || taskStatus === 'launch_failed') endLiveVcsTask(input.task_id);
+  // A task this server does not know of: launched before the server was restarted,
+  // or before the member got its live-secret sign-in. From now on it is renewed.
+  else if (pidAlive) keepLiveVcsTask(agent.id, input.task_id, async () => (await strategy.execCommand(pidCmd, 10000)).stdout.trim() !== 'dead');
 
   // auto_stop: stop cloud instance if task is done
   let autoStopped = false;

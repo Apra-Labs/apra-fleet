@@ -1,7 +1,8 @@
 /**
  * Keeps two writers of one git sign-in file (a member and a label) apart: a
- * provision or revoke a person asked for, and the upkeep of the sign-ins made
- * from cloud secrets (cloud-secret-signins.ts). A person's call waits for an
+ * provision, revoke or remove_member a person asked for, and the upkeep of the
+ * sign-ins made from cloud secrets (cloud-secret-signins.ts) and from live
+ * secrets (live-vcs-renewal.ts). A person's call waits for an
  * upkeep step that runs, and an upkeep step is skipped while a person's call
  * runs (it is tried again). Within this process only.
  */

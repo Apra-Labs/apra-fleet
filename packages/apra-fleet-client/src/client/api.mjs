@@ -658,9 +658,10 @@
  * @property {string} [repo_remote_url] - Origin URL of the git repo in `folder`, when known
  * @property {string} [vcsProvider] - VCS provider configured for this member
  * @property {Array<{label: string, provider: string, scopeUrl: string|null, expiresAt: string|null,
- *   memberScoped: boolean, cloudSecret?: string, removalPending?: {reason: string, since: string}}>} [vcsCredentials] - Every VCS credential label the member holds (never
+ *   memberScoped: boolean, liveSecret?: string, cloudSecret?: string, removalPending?: {reason: string, since: string}}>} [vcsCredentials] - Every VCS credential label the member holds (never
  *   the token). memberScoped: the helper is the member's own per-member file
  *   (`.fleet-git-credential-<label>.<member id>` in the member home), not the shared legacy one.
+ *   liveSecret: the name of the live secret its token comes from; the server renews it, also after expiresAt.
  *   cloudSecret: the name of the cloud secret it was made from. removalPending: it is no longer used
  *   and its file is still to be removed from the member.
  * @property {Array<{provider: "github", label: string, scopeUrl: string, expiredAt: string,

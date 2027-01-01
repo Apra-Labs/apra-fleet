@@ -11,7 +11,7 @@ import type { VcsCredentialRevokeResult } from '../services/vcs-credential-revok
 import { vcsGitEnvPrefix } from '../services/vcs-git-env.js';
 import { GIT_HELPER_EARLIER_KEPT, GIT_HELPER_UNRESTRICTED, isSafeGitCredentialScope } from '../os/os-commands.js';
 import { resolveCommandSecret } from '../services/live-secret-cache.js';
-import { stopLiveVcsRenewal } from '../services/live-vcs-renewal.js';
+import { liveTokenDigest, noteLiveVcsSignIn, stopLiveVcsRenewal } from '../services/live-vcs-renewal.js';
 import { tryRememberGitSecretNames, type CredentialMeta } from '../services/credential-store.js';
 import { cutLineEnd } from '../os/git-sign-in-value.js';
 import { cloudSecretsInUse, cloudSignInsChanged } from '../services/cloud-secret-gate.js';
@@ -22,7 +22,7 @@ import { mapAccessLevel } from '../services/github-app.js';
 import { scheduleCredentialCleanup, cancelCredentialCleanup } from '../services/credential-cleanup.js';
 import { PROVIDER_HOSTS } from '../services/vcs/constants.js';
 import { logLine, logWarn } from '../utils/log-helpers.js';
-import { redactKnownSecrets } from '../utils/redact-known-secrets.js';
+import { redactGitSignInOutput } from '../utils/redact-known-secrets.js';
 import { findSecretTokens, legacyTokenWarning } from '../services/secret-token.js';
 import type { Agent } from '../types.js';
 import type { VcsProviderService, VcsDeployResult } from '../services/vcs/types.js';
@@ -353,13 +353,11 @@ export async function provisionVcsAuth(input: ProvisionVcsAuthInput): Promise<Pr
 
 async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuthResult> {
   const label = input.label ?? input.provider;
-  // Secret values in play (resolved token/api_token/pat, OOB-collected value).
+  // Secret values in play (resolved token/api_token/pat).
   // Every result built below is redacted against this list so a provider or OS
   // error that echoes the credential never reaches `text`, `message` or a log.
   const knownSecrets: string[] = [];
-  const knownUsernames = ['x-bitbucket-api-token-auth', 'x-access-token', 'git', 'oauth2'];
-  if (input.email) knownUsernames.push(input.email);
-  const redact = (t: string): string => redactKnownSecrets(t, knownSecrets, knownUsernames);
+  const redact = (t: string): string => redactGitSignInOutput(t, knownSecrets, input.email);
   const vcsResult = (
     rawText: string,
     fields: Partial<ProvisionVcsAuthFields> & { reason: ProvisionVcsAuthReason },
@@ -425,17 +423,15 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
   if (legacyNames.length > 0) {
     logWarn('provision_vcs_auth', legacyTokenWarning(legacyNames), agent);
   }
+  // The helper says when its token expires; a date typed for it would be wrong after the first renewal.
+  if (liveFields.has('pat')) delete resolvedInput.pat_expires_at;
 
-  // OOB fallback for an absent credential field, dispatched through the
-  // resolved provider (apra-fleet-5co8.3.2). The provider owns which field its
-  // secret lives in, when it counts as missing and what the operator is asked
-  // -- no provider name and no auth-mode knowledge is left at this call site.
-  // Order is unchanged: {{secret.NAME}} resolution first, then OOB collection
-  // (an OOB-collected secret is deliberately NOT re-run through
-  // resolveSecretField), then credential assembly.
+  // An absent credential field is refused through the resolved provider, which
+  // owns which field its secret lives in and when it counts as missing: no
+  // provider name and no auth-mode knowledge is at this call site.
   //
   // Every required NON-secret field is validated first, so a call that would
-  // fail credential assembly anyway never prompts the operator for a secret.
+  // fail credential assembly anyway never asks for a secret to be stored.
   const nonSecretError = service.validateNonSecretFields?.(resolvedInput) ?? null;
   if (nonSecretError) {
     return vcsResult(`[FAIL] ${nonSecretError}`, { ...who, reason: 'credential_assembly_failed' });
@@ -628,9 +624,9 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
   const liveField = ([...liveFields.keys()] as ('token' | 'api_token' | 'pat')[])
     .find((f) => Object.values(creds as object).includes(resolvedInput[f]));
   const live = liveField ? liveFields.get(liveField) : undefined;
-  const expiresAt = deployResult.metadata?.expiresAt ?? live?.expiresAt;
+  const expiresAt = live?.expiresAt ?? deployResult.metadata?.expiresAt;
   const liveInputs: Record<string, unknown> = { ...input };
-  for (const k of ['token', 'api_token', 'pat', 'member_id', 'member_name', 'non_interactive']) delete liveInputs[k];
+  for (const k of ['token', 'api_token', 'pat', 'pat_expires_at', 'member_id', 'member_name', 'non_interactive']) delete liveInputs[k];
   const fresh = recordVcsCredential(agent.id, label, {
     provider: input.provider,
     scopeUrl,
@@ -639,9 +635,11 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
     // Names only (never values): which secrets back this git credential.
     ...(secretNames.size > 0 ? { secretNames: [...secretNames].sort() } : {}),
     ...(cloudSecret ? { cloudSecret } : {}),
-    ...(live && liveField ? { liveSecret: { name: live.name, field: liveField, refreshAt: live.refreshAt, inputs: liveInputs } } : {}),
+    ...(live && liveField ? { liveSecret: { name: live.name, field: liveField, refreshAt: live.refreshAt, digest: liveTokenDigest(resolvedInput[liveField]!), inputs: liveInputs } } : {}),
   }) ?? agent;
-  if (!live) stopLiveVcsRenewal(agent.id, label);
+  stopLiveVcsRenewal(agent.id, label);
+  // A dispatch that runs already gets its renewal timer for this label now.
+  if (live && liveField) noteLiveVcsSignIn(agent.id, label, resolvedInput[liveField]!);
   // The device-level git-backing set outlives this label (revoke, member removal).
   // Never fails provisioning; silent unless cloud device sync runs here.
   tryRememberGitSecretNames([...secretNames], (msg) => logWarn('provision_vcs_auth', msg, agent));
@@ -742,7 +740,7 @@ async function provision(input: ProvisionVcsAuthInput): Promise<ProvisionVcsAuth
       reason,
       scopeUrl,
       legacyGlobalHelper,
-      expiresAt: deployResult.metadata?.expiresAt ?? null,
+      expiresAt: live?.expiresAt ?? deployResult.metadata?.expiresAt ?? null,
       verified: !connectivity.skipped && connectivity.success === true,
       verificationSkipped: connectivity.skipped === true,
       verificationReason: connectivity.skipped ? null : (connectivity.reason ?? null),

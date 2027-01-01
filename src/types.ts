@@ -3,7 +3,6 @@ import type { CloudConfig } from './services/cloud/types.js';
 
 export type LlmProvider = 'claude' | 'codex' | 'copilot' | 'agy' | 'opencode' | 'none';
 
-/** One VCS credential a member holds under one label (Agent.vcsCredentials). */
 /** A git sign-in whose token comes from a live secret: renewed by the fleet server before it expires. Names, times and non-secret fields only. */
 export interface LiveVcsSecret {
   /** The live secret NAME. */
@@ -12,10 +11,14 @@ export interface LiveVcsSecret {
   field: 'token' | 'api_token' | 'pat';
   /** ISO time from which the token is replaced. */
   refreshAt: string;
+  /** SHA-256 of the token last written to the member, encrypted, so that an
+   *  unchanged one is not written again. Absent when its file was removed. */
+  digest?: string;
   /** The non-secret inputs of the provision, so a renewal deploys the same way. */
   inputs: Record<string, unknown>;
 }
 
+/** One VCS credential a member holds under one label (Agent.vcsCredentials). */
 export interface VcsCredentialRecord {
   provider: 'github' | 'bitbucket' | 'azure-devops';
   /** Set when the token came from a live secret (see LiveVcsSecret). */

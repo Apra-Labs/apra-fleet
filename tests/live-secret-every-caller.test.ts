@@ -1,6 +1,6 @@
 /**
- * A live secret in every {{secret.NAME}} caller: the approach of section 1 of
- * docs/live-secrets-remove-limits-design.md. Every helper is a real node script in a
+ * A live secret in every {{secret.NAME}} caller (docs/secret-variables.md, "Live
+ * secrets" and "Supported Fields"). Every helper is a real node script in a
  * temp dir that counts its runs; the member is a stand-in that records commands.
  * No real identity provider, no real SSH, nothing outside the temp dir.
  */
@@ -400,7 +400,7 @@ describe('e-mail credential, mayRenewAccess, and the callers that stay refused',
   });
 });
 
-describe('dispatch-start renewal through the tools that dispatch (design 1.5 item 5)', () => {
+describe('dispatch-start renewal through the tools that dispatch', () => {
   const MARK = `mark-${RUN}`;
   type Setup = { h: Helper; member: ReturnType<typeof makeTestAgent> };
 
@@ -599,7 +599,7 @@ describe('a long_running task keeps the renewal timer armed while it runs', () =
   });
 });
 
-describe('apra-fleet auth with a live secret (design 1.5 item 11)', () => {
+describe('apra-fleet auth with a live secret', () => {
   it('refuses with the specific text, exits 1, runs no helper and writes nothing', async () => {
     const { runAuth } = await import('../src/cli/auth.js');
     const h = liveHelper('cliauth');
@@ -619,34 +619,34 @@ describe('apra-fleet auth with a live secret (design 1.5 item 11)', () => {
   });
 });
 
-describe('guard: every {{secret.NAME}} consumer is accounted for (design 1.5 item 12)', () => {
-  // The grep of design 1.1, and the matching lines each file is allowed to have. A new
-  // consumer fails here: decide how it takes a live secret (design 1.2), then list it.
+describe('guard: every {{secret.NAME}} consumer is accounted for', () => {
+  // The matching lines each file is allowed to have. A new consumer fails here: decide
+  // how it takes a live secret, then list it.
   const GREP = /credentialResolve\(|resolveCommandSecret\(|lookupLiveSecret\(|findSecretTokens\(|hasSecretToken\(/;
   const ALLOWED: Record<string, number> = {
-    'src/cli/auth.ts': 1, // row 10: refused with its own text before credentialResolve
-    'src/providers/email/index.ts': 3, // row 8: resolve per use
-    'src/services/cloud-order-device.ts': 2, // row 11: existence check, no mint
-    'src/services/credential-store.ts': 6, // 1.3: definitions and the live secret's own parsing
-    'src/services/github-app-key.ts': 1, // row 7: the key reader mints per use
-    'src/services/knowledge/http-provider.ts': 1, // row 2
-    'src/services/knowledge/kb-config.ts': 1, // row 2
-    'src/services/live-secret-cache.ts': 3, // 1.3: the live-aware resolver
-    'src/services/live-vcs-renewal.ts': 1, // row 6: renewal mints
-    'src/services/provision-auth-kinds.ts': 2, // row 3
-    'src/services/secret-token.ts': 2, // 1.3: the placeholder grammar
-    'src/services/ssh.ts': 1, // rows 4, 5: resolve per connect
-    'src/tools/check-status.ts': 1, // 1.3: metadata only
-    'src/tools/credential-store-list.ts': 1, // 1.3: metadata only
-    'src/tools/credential-store-update.ts': 1, // 1.3: refuses a live name
-    'src/tools/execute-command.ts': 4, // row 1
-    'src/tools/execute-prompt.ts': 1, // 1.3: refuses any placeholder in a prompt
-    'src/tools/kb-setup.ts': 3, // row 2: policy check
-    'src/tools/provision-auth.ts': 2, // row 9: refused with its own text
-    'src/tools/provision-vcs-auth.ts': 2, // row 6
-    'src/tools/register-member.ts': 3, // row 4
-    'src/tools/setup-git-app.ts': 2, // row 7
-    'src/tools/update-member.ts': 3, // row 5
+    'src/cli/auth.ts': 1, // refused with its own text before credentialResolve
+    'src/providers/email/index.ts': 3, // resolve per use
+    'src/services/cloud-order-device.ts': 2, // existence check, no mint
+    'src/services/credential-store.ts': 6, // definitions and the live secret's own parsing
+    'src/services/github-app-key.ts': 1, // the key reader mints per use
+    'src/services/knowledge/http-provider.ts': 1,
+    'src/services/knowledge/kb-config.ts': 1,
+    'src/services/live-secret-cache.ts': 3, // the live-aware resolver
+    'src/services/live-vcs-renewal.ts': 2, // renewal mints; why the last mint failed
+    'src/services/provision-auth-kinds.ts': 2,
+    'src/services/secret-token.ts': 2, // the placeholder grammar
+    'src/services/ssh.ts': 1, // resolve per connect
+    'src/tools/check-status.ts': 1, // metadata only
+    'src/tools/credential-store-list.ts': 1, // metadata only
+    'src/tools/credential-store-update.ts': 1, // refuses a live name
+    'src/tools/execute-command.ts': 4,
+    'src/tools/execute-prompt.ts': 1, // refuses any placeholder in a prompt
+    'src/tools/kb-setup.ts': 3, // policy check
+    'src/tools/provision-auth.ts': 2, // refused with its own text
+    'src/tools/provision-vcs-auth.ts': 2,
+    'src/tools/register-member.ts': 3,
+    'src/tools/setup-git-app.ts': 2,
+    'src/tools/update-member.ts': 3,
   };
 
   it('the grep finds exactly the allow-listed consumers', () => {

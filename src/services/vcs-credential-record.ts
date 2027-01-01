@@ -44,6 +44,8 @@ export interface VcsCredentialEntry {
   memberScoped?: boolean;
   /** See VcsCredentialRecord.cloudSecret. */
   cloudSecret?: CloudSignIn;
+  /** The name of the live secret its token comes from (VcsCredentialRecord.liveSecret). */
+  liveSecret?: string;
 }
 
 const REMOVAL_TEXT: Record<CloudSignInEnd, string> = {
@@ -125,6 +127,7 @@ export function listVcsCredentials(agent: Agent): VcsCredentialEntry[] {
     label, provider: r.provider, scopeUrl: r.scopeUrl, expiresAt: r.expiresAt,
     ...(r.memberScoped ? { memberScoped: true } : {}),
     ...(r.cloudSecret ? { cloudSecret: r.cloudSecret } : {}),
+    ...(r.liveSecret ? { liveSecret: r.liveSecret.name } : {}),
   }));
 }
 
@@ -167,8 +170,9 @@ export function recordVcsCredential(agentId: string, label: string, record: VcsC
 /**
  * Drop the credential of one label because it EXPIRED and was removed from the
  * member. One that the GitHub App certainly made leaves a mark: a GitHub
- * credential with an expiry (recorded for a minted App token only, never for a
- * personal access token), deployed as the member's own file. When the label
+ * credential with an expiry that comes from no live secret (then it is recorded
+ * for a minted App token only, never for a personal access token), deployed as
+ * the member's own file. When the label
  * was provisioned again meanwhile, that newer record is kept and no mark is
  * left.
  */
@@ -180,7 +184,7 @@ export function expireVcsCredential(agentId: string, label: string | undefined, 
   const map = getVcsCredentials(fresh);
   if (label !== undefined) delete map[label];
   const update: Partial<Agent> = { vcsCredentials: map, ...mirrorFields(map) };
-  if (label !== undefined && entry.provider === 'github' && entry.memberScoped && entry.scopeUrl) {
+  if (label !== undefined && entry.provider === 'github' && !entry.liveSecret && entry.memberScoped && entry.scopeUrl) {
     update.expiredAppSignIns = [
       ...(fresh.expiredAppSignIns ?? []).filter(m => m.label !== label),
       { provider: 'github', label, scopeUrl: entry.scopeUrl, expiredAt: expiresAt, madeBy: 'github-app' },
