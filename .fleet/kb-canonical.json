@@ -580,6 +580,21 @@
       }
     },
     {
+      "id": "89ca1aa4-a75a-4cb5-a3c6-afd07d4bd7cd",
+      "type": "knowledge",
+      "title": "Remote kb_maintainer calls are capability-gated on --kb-maintainer",
+      "summary": "member-call probes remote members' call --help for --kb-maintainer; too-old installs fail E-MEMBER-FLEET-TOO-OLD with no args file delivered.",
+      "symbols": [],
+      "source_files": [
+        "docs/kb-member-view-and-maintainer.md"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T14:02:53.029Z",
+      "source_file_hashes": {
+        "docs/kb-member-view-and-maintainer.md": "d6816a0a0540feb48c2b233b3bb34a38f8ecb8c2"
+      }
+    },
+    {
       "id": "89feaf8b-70f4-4832-b972-40324929d827",
       "type": "knowledge",
       "title": "Read large member files in base64 byte ranges, never through one command output",
@@ -603,6 +618,30 @@
         "packages/apra-fleet-se/fleet-sprint/se-posix.mjs": "9bee00508ebb0b86778d8447704470fbc9f7d4d0",
         "packages/apra-fleet-se/fleet-sprint/se-windows.mjs": "9d4973cae1182de82ddf7c86a0d855341ef77f0f",
         "packages/apra-fleet-se/test/helpers/flatten-member.mjs": "02f085b4b33c36b6279cfbac044604ab6afab340"
+      }
+    },
+    {
+      "id": "8cd569a5-f959-48db-a8fc-b3b8f3177dae",
+      "type": "knowledge",
+      "title": "A failed supervised sprint is reported only after its failure grace window",
+      "summary": "The supervisor's watchdog claims and sends the stalled or crashed message only when the child pid is gone. A failed child stays alive for FLEET_SPRINT_FAILURE_GRACE_MS (default 5 minutes), so the message can arrive that much later than the failure.",
+      "symbols": [
+        "finishFailedSprint",
+        "failureGraceMs",
+        "createWatchdog",
+        "createSprintNotices"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/bin/cli.mjs",
+        "packages/apra-fleet-se/src/supervisor/watchdog.mjs",
+        "packages/apra-fleet-se/src/supervisor/sprint-notices.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-01T14:02:51.159Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/bin/cli.mjs": "3be70bb5e5c0a9ec5fe217f8033b263e81b0047c",
+        "packages/apra-fleet-se/src/supervisor/sprint-notices.mjs": "1e47db6bd4c875f7618b2ce8be021556cbcbf16b",
+        "packages/apra-fleet-se/src/supervisor/watchdog.mjs": "d35896d2b3e2d5dfa08e77887a588e2ec64395df"
       }
     },
     {
