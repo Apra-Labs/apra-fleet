@@ -616,11 +616,10 @@ supervisor's start, the answer of a launch or the release of a reservation.
 
 **Limits.**
 
-- The supervisor reports only once the sprint process is gone. A failed sprint
-  process stays up for its failure grace window
-  (`FLEET_SPRINT_FAILURE_GRACE_MS`, default 5 minutes), so a stalled or crashed
-  message can arrive that much later, and a force-release in that window means
-  none is sent.
+- A stalled or crashed message is sent only once the sprint process is gone. A
+  failed sprint process stays up for its failure grace window
+  (`FLEET_SPRINT_FAILURE_GRACE_MS`, default 5 minutes), so the message can arrive
+  that much later, and a force-release in that window means none is sent.
 - After a message about a process that could not be reserved, the end of that
   sprint is not reported.
 
