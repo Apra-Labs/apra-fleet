@@ -353,8 +353,8 @@ A secret a helper reads, through `{{secret.R}}` or `--env`, is bound to it.
 
 ### When a token is minted
 
-On each use: while the remaining lifetime is at least T the current token is handed off;
-below T, or once expired, a new one is minted first and replaces it. The cache has no
+On each use: while the remaining lifetime is above T the current token is handed off;
+from T on, or once expired, a new one is minted first and replaces it. The cache has no
 timer of its own. Two things are renewed by a timer while a dispatch runs: a member's git
 sign-in (see [below](#renewing-a-git-sign-in-made-from-a-live-secret)) and, by fleet-sprint, a
 remote member's KB token (see [Keeping it fresh during a sprint](knowledge-layer.md#keeping-it-fresh-during-a-sprint)).

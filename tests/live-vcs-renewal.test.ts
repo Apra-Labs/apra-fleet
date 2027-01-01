@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { backupAndResetRegistry, restoreRegistry, makeConfigAwareExec, makeTestAgent, tokenInSignInWrite, resultText } from './test-helpers.js';
+import { backupAndResetRegistry, restoreRegistry, makeConfigAwareExec, makeTestAgent, tokenInSignInWrite, resultText, REGISTRY_PATH } from './test-helpers.js';
 import { addAgent, getAgent, updateAgent } from '../src/services/registry.js';
 import { credentialDelete, prepareLiveSecret, saveLiveSecret } from '../src/services/credential-store.js';
 import { resetLiveTokenCache } from '../src/services/live-secret-cache.js';
@@ -184,6 +184,75 @@ describe('a mint that gives no new token is not a renewal', () => {
     end();
     await vi.advanceTimersByTimeAsync(300_000);
     expect(warned).toHaveLength(2);
+  });
+});
+
+describe('the moment a token is due', () => {
+  // The second lifetime puts the refresh moment at a fraction of a millisecond.
+  it.each([HOUR, HOUR + 7])('at refreshAt itself a dispatch gets the new token, one millisecond before it nothing happens (lifetime %i ms)', async (lifetime) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const { h, member } = await signIn('exact', lifetime);
+    const refreshAt = Date.parse(rec(member.id).liveSecret!.refreshAt);
+    h.prints(NEW, 2 * HOUR);
+    clock.mockReturnValue(refreshAt - 1);
+    expect(await renewLiveVcsSignIns(getAgent(member.id)!)).toEqual([]);
+    expect(writes()).toEqual([]);
+    clock.mockReturnValue(refreshAt);
+    expect(await renewLiveVcsSignIns(getAgent(member.id)!)).toEqual([]);
+    expect(writes()).toEqual([NEW]);
+    expect(h.runs()).toBe(2);
+  });
+
+  it('a timer that fires at refreshAt itself writes the new token, without a failed try', async () => {
+    const pause = setTimeout;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { h, member } = await signIn('tick', HOUR + 7);
+    h.prints(NEW, 2 * HOUR);
+    const end = beginLiveVcsDispatch(member.id);
+    vi.advanceTimersByTime(Date.parse(rec(member.id).liveSecret!.refreshAt) - Date.now());
+    // The clock stands still at refreshAt while the helper really runs.
+    for (let i = 0; i < 400 && writes().length === 0 && warned.length === 0; i++) await new Promise((r) => pause(r, 25));
+    expect(warned).toEqual([]);
+    expect(writes()).toEqual([NEW]);
+    end();
+  }, 15_000);
+
+  it('a registry that cannot be read when a timer fires: one warning a minute, no unhandled rejection, and it renews once it can', async () => {
+    const { h, member } = await signIn('unreadable');
+    makeDue(member.id);
+    credentialDelete(h.name); // the renewal that gets through fails at once, and says so
+    const unhandled: unknown[] = [];
+    const note = (err: unknown) => { unhandled.push(err); };
+    process.on('unhandledRejection', note);
+    const good = fs.readFileSync(REGISTRY_PATH, 'utf-8');
+    const pause = setTimeout;
+    const settle = () => new Promise((r) => pause(r, 20));
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      const end = beginLiveVcsDispatch(member.id);
+      fs.writeFileSync(REGISTRY_PATH, '{ "private-part');
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settle();
+      expect(unhandled).toEqual([]);
+      expect(warned).toEqual(['VCS sign-in lbl could not be renewed: unexpected error (SyntaxError); trying again in one minute while a dispatch runs.']);
+      await vi.advanceTimersByTimeAsync(58_000);
+      expect(warned).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(warned).toHaveLength(2);
+      fs.writeFileSync(REGISTRY_PATH, good);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(warned).toHaveLength(3);
+      expect(warned[2]).toContain('no longer exists');
+      fs.writeFileSync(REGISTRY_PATH, '{ "private-part');
+      end();
+      await vi.advanceTimersByTimeAsync(300_000);
+      await settle();
+      expect(warned).toHaveLength(3);
+      expect(unhandled).toEqual([]);
+    } finally {
+      fs.writeFileSync(REGISTRY_PATH, good);
+      process.off('unhandledRejection', note);
+    }
   });
 });
 

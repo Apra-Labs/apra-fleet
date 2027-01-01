@@ -215,7 +215,12 @@ function arm(agentId: string, label: string, delayOverrideMs?: number): void {
   const live = liveRecord(agentId, label)?.liveSecret;
   if (!live) return;
   // Not before the minute after a failed try is over, whoever made that try.
-  const wait = delayOverrideMs ?? Math.max(0, Date.parse(live.refreshAt) - Date.now(), (retryAt.get(key) ?? 0) - Date.now());
+  setTimer(agentId, label, delayOverrideMs ?? Math.max(0, Date.parse(live.refreshAt) - Date.now(), (retryAt.get(key) ?? 0) - Date.now()));
+}
+
+function setTimer(agentId: string, label: string, wait: number): void {
+  const key = timerKey(agentId, label);
+  disarm(key);
   const timer = setTimeout(() => {
     timers.delete(key);
     void fire(agentId, label);
@@ -224,7 +229,21 @@ function arm(agentId: string, label: string, delayOverrideMs?: number): void {
   timers.set(key, timer);
 }
 
+/** Never rejects: nothing waits for it, and an unhandled rejection would end the server. */
 async function fire(agentId: string, label: string): Promise<void> {
+  try {
+    await renewFromTimer(agentId, label);
+  } catch (err) {
+    if ((running.get(agentId) ?? 0) <= 0) return;
+    // The kind of error only: the text of a JSON error quotes the file.
+    const kind = (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.name : 'unknown');
+    logWarn('live_vcs_renewal', `VCS sign-in ${label} could not be renewed: unexpected error (${kind}); trying again in one minute while a dispatch runs.`);
+    // Not arm(): it reads the registry, which may be what failed.
+    setTimer(agentId, label, LIVE_VCS_RETRY_MS);
+  }
+}
+
+async function renewFromTimer(agentId: string, label: string): Promise<void> {
   if ((running.get(agentId) ?? 0) <= 0) return;
   // A long_running task leaves nothing here when it ends: ask the member first.
   await pruneEndedTasks(agentId);

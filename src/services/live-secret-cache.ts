@@ -26,7 +26,7 @@ import { secretStored } from '../utils/secret-stored.js';
 /**
  * The orchestrator's in-memory cache of live secret tokens, keyed by name.
  *
- * - On access: while remaining >= T the current token is handed off; below T,
+ * - On access: while remaining > T the current token is handed off; from T on,
  *   or expired, a new one is minted and replaces it. T = min(refreshFraction x
  *   lifetime, refreshMaxSeconds), from config.json liveSecrets.*. A script is
  *   never run per request.
@@ -100,14 +100,18 @@ function entryFor(name: string, record: LiveSecretRecord): CacheEntry {
   return entry;
 }
 
-/** The time a token should be replaced: expires_at minus T. */
+/**
+ * The time a token should be replaced: expires_at minus T, in whole milliseconds, so
+ * that a caller that keeps it as an ISO time has the same moment as this cache. A
+ * token is due from that moment on (now >= refreshAt), for the cache and for callers.
+ */
 export function liveRefreshAt(
   obtainedAtMs: number,
   expiresAtMs: number,
   config: { refreshFraction: number; refreshMaxSeconds: number } = getLiveSecretRefreshConfig(),
 ): number {
   const lifetime = Math.max(0, expiresAtMs - obtainedAtMs);
-  return expiresAtMs - Math.min(config.refreshFraction * lifetime, config.refreshMaxSeconds * 1000);
+  return Math.floor(expiresAtMs - Math.min(config.refreshFraction * lifetime, config.refreshMaxSeconds * 1000));
 }
 
 /** Backoff after the n-th consecutive failure (n >= 1). */
@@ -249,7 +253,7 @@ export function getLiveTokenDetail(name: string, record: LiveSecretRecord): Prom
   const entry = entryFor(name, record);
   if (entry.inFlight) return entry.inFlight;
   const nowMs = Date.now();
-  if (entry.token !== undefined && entry.refreshAtMs !== undefined && nowMs <= entry.refreshAtMs) {
+  if (entry.token !== undefined && entry.refreshAtMs !== undefined && nowMs < entry.refreshAtMs) {
     return Promise.resolve(cachedDetail(entry));
   }
   if (entry.backoffUntilMs !== undefined && nowMs < entry.backoffUntilMs) {

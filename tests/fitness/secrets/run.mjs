@@ -7,7 +7,7 @@
 //
 //   node tests/fitness/secrets/run.mjs --binary <candidate SEA binary>
 //        [--baseline <release binary> | --baseline-tag v0.4.6 | --no-upgrade]
-//        [--simulate-desktop] [--out <dir>] [--sprint-id <id>] [--keep]
+//        [--simulate-desktop (for the baseline)] [--out <dir>] [--sprint-id <id>] [--keep]
 //
 // Exit 0 = every check PASS (SKIP/INFO allowed), 1 = a FAIL, 2 = usage or a
 // sandbox that could not be brought up. The last line printed is
@@ -98,8 +98,8 @@ async function downloadBaseline(tag, destDir) {
 
 /** Bring a sandbox up (fleet server only, isolated home) running `firstBin`,
  *  with the given binaries copied inside its root. */
-async function sandboxUp(sprintId, o, bins) {
-  const values = await sbx.init(sprintId, { noSupervisor: true, isolateHome: true, simulateDesktop: !!o.desktop });
+async function sandboxUp(sprintId, bins, simulateDesktop = false) {
+  const values = await sbx.init(sprintId, { noSupervisor: true, isolateHome: true, simulateDesktop });
   const placed = {};
   for (const [key, src] of Object.entries(bins)) {
     if (!src) continue;
@@ -155,13 +155,13 @@ function makeContext(sprintId, values, rec, o) {
     await ctx.connect();
   };
   ctx.health = async () => sbx.getJson(`http://127.0.0.1:${ctx.sbxValues.APRA_FLEET_PORT}/health`, 5000);
-  /** A tool that collects a secret, fed by the CLI the way a user answers it. */
-  ctx.storeViaTool = async (args, value, cliFlags = [], bin) => {
+  /** credential_store_set of a baseline release that waits for a value, answered with that release's CLI. */
+  ctx.storeViaBaselineTool = async (args, value) => {
     const pending = ctx.tool('credential_store_set', args, 120000);
     let cli = null;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       await sleep(3000);
-      cli = await ctx.cli(['secret', '--set', args.name, ...cliFlags, '-y'], { input: value, bin });
+      cli = await ctx.cli(['secret', '--set', args.name, '-y'], { input: value });
       if (!/No waiting request|no_pending|Nothing is waiting/i.test(cli.out)) break;
     }
     const tool = await Promise.race([pending, sleep(90000).then(() => ({ isError: true, text: 'credential_store_set did not return within 90s' }))]);
@@ -177,13 +177,12 @@ function leakScan(ctx, rec, J) {
     { scannedRoot: ctx.root, values: ctx.values.length, hits: hits.slice(0, 20).map((h) => ({ file: path.relative(ctx.root, h.file), value: h.value, encoding: h.encoding })) });
 }
 
-/** Credential windows the server opened must close once their value arrives
- *  (any other terminal, or the window itself, may deliver it). */
-async function windowsClosed(ctx, rec, J, status) {
-  if (!ctx.desktop) return;
+/** The server never opens a window: nothing runs from the sandbox binaries but the server. */
+async function noWindows(ctx, rec, J, status) {
+  if (process.platform !== 'win32') return;
   await sleep(3000);
   const left = sbx.sweepSandboxProcesses(ctx.root, { dryRun: true }).filter((pid) => pid !== String(ctx.sbxValues.MCP_PID));
-  rec.add(J, `${J}.windows`, 'every credential window the server opened is gone once its value was delivered', 'no process left running from the sandbox binaries besides the server',
+  rec.add(J, `${J}.windows`, 'the server opened no window to ask for a value', 'no process runs from the sandbox binaries besides the server',
     status ?? left.length === 0, { leftoverPids: left });
 }
 
@@ -204,7 +203,7 @@ async function phaseCandidate(o, rec) {
   const id = o.sprintId;
   let ctx;
   try {
-    const { values, placed } = await sandboxUp(id, o, { candidate: o.binary });
+    const { values, placed } = await sandboxUp(id, { candidate: o.binary });
     const v = await startOn(id, values, placed.candidate);
     ctx = makeContext(id, v, rec, o);
     await ctx.connect();
@@ -217,7 +216,7 @@ async function phaseCandidate(o, rec) {
       try { await j(ctx); } catch (err) { rec.add(j.name, `${j.name}.driver`, `${j.name} ran to the end`, 'no driver error', false, { error: clip(err.stack, 800) }); }
     }
     leakScan(ctx, rec, 'J4');
-    await windowsClosed(ctx, rec, 'J2');
+    await noWindows(ctx, rec, 'J2');
   } finally {
     if (ctx) { await ctx.mcp?.close(); keepLogs(ctx, o.out, 'candidate'); }
     if (!o.keep) await sbx.teardown(id);
@@ -245,7 +244,7 @@ async function phaseUpgrade(o, rec) {
   const id = `${o.sprintId}-upgrade`;
   let ctx;
   try {
-    const { values, placed } = await sandboxUp(id, o, { candidate: o.binary, ...(o.baseline ? { baseline: o.baseline } : {}) });
+    const { values, placed } = await sandboxUp(id, { candidate: o.binary, ...(o.baseline ? { baseline: o.baseline } : {}) }, !!o.desktop);
     let baselineBin = placed.baseline;
     let baselineInfo = o.baseline ? { path: o.baseline } : null;
     if (!baselineBin) {
@@ -262,7 +261,7 @@ async function phaseUpgrade(o, rec) {
     await j9Downgrade(ctx, rec, baselineBin, o);
     leakScan(ctx, rec, 'J8');
     // Includes windows the baseline release opened, so informational here.
-    await windowsClosed(ctx, rec, 'J8', STATUS.INFO);
+    await noWindows(ctx, rec, 'J8', STATUS.INFO);
   } finally {
     if (ctx) { await ctx.mcp?.close(); keepLogs(ctx, o.out, 'upgrade'); }
     if (!o.keep) await sbx.teardown(id);
@@ -293,17 +292,10 @@ async function j8Upgrade(ctx, rec, candidateBin, baselineBin, o) {
   let confirmSeeded = false;
   if (ctx.desktop) {
     // A bare persistent credential_store_set on the baseline stored policy confirm.
-    const r = await ctx.storeViaTool({ name: 'U_C', prompt: 'fitness confirm secret', persist: true }, V.U_C, []);
+    const r = await ctx.storeViaBaselineTool({ name: 'U_C', prompt: 'fitness confirm secret', persist: true }, V.U_C);
     confirmSeeded = /stored/i.test(r.tool.text) && !r.tool.isError;
     add(J, 'J8.2c', 'baseline: credential_store_set persist:true (no policy) stores a confirm secret', 'stored; baseline list shows confirm',
       confirmSeeded, { tool: clip(r.tool.text, 300), cli: clip(r.cli.out, 200) });
-  }
-  if (ctx.desktop) {
-    // npm upgrade window: the new CLI answers a still-running older server's request.
-    V.U_W = val('uw');
-    const r = await ctx.storeViaTool({ name: 'U_W', prompt: 'fitness window', persist: true, network_policy: 'allow' }, V.U_W, [], candidateBin);
-    add(J, 'J8.2w', 'the candidate CLI delivers to a waiting request of the still-running baseline server', 'baseline tool reports stored; candidate CLI exit 0',
-      !r.tool.isError && /stored/i.test(r.tool.text) && r.cli.code === 0, { tool: clip(r.tool.text, 300), cli: clip(r.cli.out, 300) });
   }
   const l0 = await ctx.cli(['secret', '--list']);
   add(J, 'J8.2', 'baseline: seeded secrets with its own CLI', 'every seed command exit 0; list shows U_P, U_D (deny, fit-a), U_T',
@@ -344,15 +336,14 @@ async function j8Upgrade(ctx, rec, candidateBin, baselineBin, o) {
   const ml = await ctx.tool('list_members', {});
   add(J, 'J8.11', 'after upgrade the member registry is intact', 'fit-a listed', /fit-a/.test(ml.text), { text: clip(ml.text, 200) });
   const np = await ctx.cli(['secret', '--set', 'U_NP', '-y'], { input: val('unp') });
-  const ap = await ctx.cli(['secret', '--set', 'U_AP', '--ask-persist', '-y'], { input: val('uap') });
+  const vap = val('uap');
+  const ap = await ctx.cli(['secret', '--set', 'U_AP', '--ask-persist', '-y'], { input: vap });
   const l2 = await ctx.cli(['secret', '--list']);
   add(J, 'J8.12', 'release notes: secret --set NAME (no --persist) now stores persistently', 'exit 0; U_NP persistent allow *',
     np.code === 0 && /U_NP\s+persistent\s+allow\s+\*/.test(l2.out), { exit: np.code, out: clip(np.out, 200) });
-  // An older running server opens its window with --ask-persist; the new CLI
-  // accepts it and asks before persisting, so with -y it is a memory-only
-  // handoff: with nothing waiting it stores nothing and says so.
-  add(J, 'J8.13', '--ask-persist (passed by an older server) is accepted; with -y and nothing waiting it stores nothing and says so', 'no "Unknown option"; exit 1 "No waiting request"; U_AP not stored',
-    !/Unknown option/.test(ap.out) && ap.code === 1 && /No waiting request/.test(ap.out) && !/U_AP\b/.test(l2.out), { exit: ap.code, out: clip(ap.out, 200) });
+  // An older server passes --ask-persist to the window it opens; the option is ignored.
+  add(J, 'J8.13', '--ask-persist (passed by an older server) is accepted and ignored: the value is stored persistently', 'no "Unknown option"; exit 0; U_AP persistent allow *',
+    !/Unknown option/.test(ap.out) && ap.code === 0 && /U_AP\s+persistent\s+allow\s+\*/.test(l2.out), { exit: ap.code, out: clip(ap.out, 200) });
   if (confirmSeeded) {
     add(J, 'J8.14', 'after the first write the confirm record is stored as allow and keeps its migrated-from marker', 'U_C row: allow (migrated from confirm)',
       /U_C\s+persistent\s+allow \(migrated from confirm\)/.test(l2.out), { row: clip((l2.out.match(/U_C[^\n]*/) ?? [''])[0]) });
@@ -363,15 +354,11 @@ async function j8Upgrade(ctx, rec, candidateBin, baselineBin, o) {
     add(J, 'J8.14c', 'credential_store_list then still shows U_C as allow with migrated_from confirm', 'U_C allow, "migrated_from": "confirm"',
       /"name": "U_C"[^}]*"network_policy": "allow"[^}]*"migrated_from": "confirm"/.test(cl2.text), { text: clip(cl2.text.slice(Math.max(0, cl2.text.indexOf('U_C') - 20)), 300) });
   }
-  if (ctx.desktop) {
-    const nv = val('unew');
-    const r = await ctx.storeViaTool({ name: 'U_NEW', prompt: 'fitness new default' }, nv, []);
-    const l3 = await ctx.cli(['secret', '--list']);
-    add(J, 'J8.15', 'release notes: a bare credential_store_set now stores persistent + allow', '[OK] U_NEW stored [persistent]; list U_NEW persistent allow *',
-      /\[OK\] U_NEW stored \[persistent\]/.test(r.tool.text) && /U_NEW\s+persistent\s+allow\s+\*/.test(l3.out), { tool: clip(r.tool.text, 200), cli: clip(r.cli.out, 300) });
-  } else {
-    add(J, 'J8.15', 'a bare credential_store_set now stores persistent + allow', 'needs --simulate-desktop', STATUS.SKIP, {});
-  }
+  const t0 = Date.now();
+  const nw = await ctx.tool('credential_store_set', { name: 'U_NEW', prompt: 'fitness new name' }, 60000);
+  const l3 = await ctx.cli(['secret', '--list']);
+  add(J, 'J8.15', 'after upgrade credential_store_set waits for nothing: it says how to store the value', 'isError at once; names apra-fleet secret --set U_NEW; U_NEW not stored',
+    nw.isError && /apra-fleet secret --set U_NEW/.test(nw.text) && Date.now() - t0 < 20000 && !/U_NEW\b/.test(l3.out), { ms: Date.now() - t0, text: clip(nw.text, 300) });
   ctx.V = V;
 }
 

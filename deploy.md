@@ -423,14 +423,15 @@ subcommand applies them:
 - `--no-supervisor` starts the fleet server only.
 - `--isolate-home` also points HOME, USERPROFILE, APPDATA, LOCALAPPDATA,
   TEMP/TMP, XDG_* and GIT_CONFIG_GLOBAL into the sandbox root and, on Windows,
-  gives the auth pipe a sandbox-only name (it derives from USERNAME). Required
-  for anything that stores secrets or registers members: without it the
-  sandbox server and its CLI write the real user profile and can reach
-  production's pipe. Teardown then also stops any process running from an
+  sets a sandbox-only USERNAME (the secret pipe of v0.4.7 and older is named
+  after it alone). Required for anything that stores secrets or registers
+  members: without it the sandbox server and its CLI write the real user
+  profile, and a sandbox of such a release can reach production's pipe. Teardown then also stops any process running from an
   executable under the sandbox root.
 - `--simulate-desktop` (with `--isolate-home`, Windows over SSH only) sets
-  SESSIONNAME=Console so a tool that collects a secret waits for a CLI
-  delivery. Without it the sandbox is headless.
+  SESSIONNAME=Console. Only for an upgrade test from v0.4.7 or older, whose
+  credential_store_set waits for a value on a desktop; no effect on a server
+  that never waits. Without it the sandbox is headless.
 
 `exec --sprint-id <id> -- <cmd> [args]` runs a command (the sandbox binary's
 `secret` CLI, say) with the same environment. `tests/fitness/secrets` uses all
