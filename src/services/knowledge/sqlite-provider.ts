@@ -222,6 +222,31 @@ function storedPathForms(file: string): [string, string] {
   return [file, normalizeCitedPath(file)];
 }
 
+/** How long a KB statement waits for a lock held by another process. */
+const BUSY_TIMEOUT_MS = 5000;
+
+/**
+ * PRAGMA journal_mode=WAL on a file another process is opening at the same
+ * moment can answer "database is locked" at once: SQLite does not always
+ * call the busy handler for a journal-mode change. Retry it while less than
+ * BUSY_TIMEOUT_MS has passed since the first try. One try can itself wait up
+ * to the busy timeout, so the whole switch can take longer than that. Any
+ * other error, or a lock still held after the last try, throws.
+ */
+async function switchToWal(db: DatabaseSync): Promise<void> {
+  const deadline = Date.now() + BUSY_TIMEOUT_MS;
+  for (;;) {
+    try {
+      db.exec('PRAGMA journal_mode=WAL');
+      return;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!/database is locked|SQLITE_BUSY/i.test(message) || Date.now() >= deadline) throw err;
+      await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 30)));
+    }
+  }
+}
+
 export class SqliteProvider implements MemoryProvider {
   private db: DatabaseSync | null = null;
   /** Per-entry multi-vectors tagged with the model that made them; see embedding/vector-store.ts. */
@@ -294,6 +319,15 @@ export class SqliteProvider implements MemoryProvider {
    */
   async init(): Promise<void> {
     if (this.db !== null) return;
+    // A second caller while an open is in progress waits for that same open.
+    if (this.initInFlight) return this.initInFlight;
+    this.initInFlight = this.initOnce().finally(() => { this.initInFlight = null; });
+    return this.initInFlight;
+  }
+
+  private initInFlight: Promise<void> | null = null;
+
+  private async initOnce(): Promise<void> {
     try {
       await this.initUnchecked();
     } catch (err) {
@@ -311,11 +345,21 @@ export class SqliteProvider implements MemoryProvider {
       fs.mkdirSync(dir, { recursive: true });
     }
 
-    this.db = new DatabaseSync(this.dbPath);
-
     // node:sqlite has no pragma() helper -- same statements, issued via exec().
-    this.db.exec('PRAGMA journal_mode=WAL');
-    this.db.exec('PRAGMA busy_timeout=5000');
+    // busy_timeout comes first: every later statement waits for a lock another
+    // process holds (several processes often open one project's KB at once).
+    // The WAL switch may wait between retries, so it runs on a local handle:
+    // this.db is set only after it, and everything from there on runs without
+    // a pause, so nothing sees a handle whose tables do not exist yet.
+    const db = new DatabaseSync(this.dbPath);
+    try {
+      db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}`);
+      await switchToWal(db);
+    } catch (err) {
+      try { db.close(); } catch { /* already unusable */ }
+      throw err;
+    }
+    this.db = db;
     this.db.exec('PRAGMA synchronous=NORMAL');
     this.db.exec('PRAGMA cache_size=-20000');
 

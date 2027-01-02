@@ -448,9 +448,9 @@
         "src/tools/kb-bible-commit.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-02T18:58:20.000Z",
       "source_file_hashes": {
-        "src/services/knowledge/sqlite-provider.ts": "56894fb9a573826c62961d089e3462507a53d0b3",
+        "src/services/knowledge/sqlite-provider.ts": "298aa3e9b5ce33285327cfd7e9ec1ab4d5451ab6",
         "src/tools/kb-bible-commit.ts": "a65c27f1551df51f6891d36c7d04ed72d6803d36"
       }
     },
