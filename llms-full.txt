@@ -3216,8 +3216,10 @@ Mint the highest level you plan to use on one member, e.g.:
                        github_mode: "github-app", git_access: "push+pr",
                        repos: ["<org>/<repo>"])
 
-In App mode each entry of `repos`, or of the member's `git_repos` when `repos` is not given, must be
-`owner/name`: a full address is refused.
+In App mode each entry of `repos`, or of the member's `git_repos` when `repos` is not given, is
+`owner/name` or a full address on github.com, such as `https://github.com/owner/name`. An address on
+another host is left out of the GitHub sign-in, and the result names it; when no entry is on
+github.com the call fails.
 
 Expected:
 - `structuredContent.ok: true`.
