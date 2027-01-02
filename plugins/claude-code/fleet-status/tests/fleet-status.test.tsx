@@ -172,6 +172,58 @@ describe('fleet-status pane', () => {
   })
 })
 
+describe('fleet-status footer button', () => {
+  const MODE = { plugin: 'fleet-status', component: 'SessionMode', props: { modes: [] } } as const
+
+  test('on the desktop app the status is a button that opens the pane, and the text entry goes', async ($, on) => {
+    const seen = serveSnapshot(on, { content: [{ type: 'text', text: SNAPSHOT }], isError: false })
+    on('session.surfaces', () => ({ value: ['desktop'] }))
+    await $.command.run(RUN)
+    expect(seen.status.at(-1)?.includes('alice 02:14')).toBe(true)
+    const ui = await $.ui.mount({ ...MODE, surface: 'desktop' })
+    expect(await ui.find({ type: 'Button', text: /alice 02:14/ })).toBeDefined()
+    const opened = seen.opened.length
+    await ui.press({ key: 'open-fleet' })
+    expect(seen.opened.length).toBe(opened + 1)
+    await $.command.run(RUN)
+    expect(seen.status.at(-1)).toBe(undefined)
+    await ui.unmount()
+  })
+
+  test('with no surface attached the text entry is not pinned again beside the button', async ($, on) => {
+    const seen = serveSnapshot(on, { content: [{ type: 'text', text: SNAPSHOT }], isError: false })
+    let attached = ['desktop']
+    on('session.surfaces', () => ({ value: attached as never }))
+    await $.command.run(RUN)
+    const ui = await $.ui.mount({ ...MODE, surface: 'desktop' })
+    attached = []
+    await $.command.run(RUN)
+    expect(seen.status.at(-1)).toBe(undefined)
+    expect(await ui.find({ type: 'Button', text: /alice 02:14/ })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('with a terminal attached too the text entry stays, the button does not repeat it, and the terminal gets no button', async ($, on) => {
+    const seen = serveSnapshot(on, { content: [{ type: 'text', text: SNAPSHOT }], isError: false })
+    on('session.surfaces', () => ({ value: ['terminal', 'desktop'] }))
+    on('ui.render', { component: 'SessionMode' }, ($, e) => {
+      const { Text } = $.ui.resolve(e)
+      return <Text>modes</Text>
+    })
+    await $.command.run(RUN)
+    const desktop = await $.ui.mount({ ...MODE, surface: 'desktop' })
+    const terminal = await $.ui.mount({ ...MODE, surface: 'terminal' })
+    expect(await desktop.find({ type: 'Text', text: 'modes' })).toBeDefined()
+    expect(await terminal.find({ key: 'open-fleet' })).toBe(undefined)
+    await $.command.run(RUN)
+    expect(seen.status.at(-1)?.includes('alice 02:14')).toBe(true)
+    expect(await desktop.find({ type: 'Button', text: /alice/ })).toBe(undefined)
+    expect(await desktop.find({ type: 'Button', text: 'open fleet' })).toBeDefined()
+    await desktop.unmount()
+    await terminal.unmount()
+  })
+})
+
 describe('fleet-status errors', () => {
   // The text Claude Code 2.1.300 gives $.mcp.call for a server that is still
   // starting or is down (captured from a live session).

@@ -78,6 +78,6 @@ export type PaneLayout = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'fleet-status': { view: FleetView; secrets: SecretsView; secretForm: SecretForm; memberAction: MemberAction; layout: PaneLayout }
+    'fleet-status': { view: FleetView; secrets: SecretsView; secretForm: SecretForm; memberAction: MemberAction; layout: PaneLayout; textPinned: boolean }
   }
 }
