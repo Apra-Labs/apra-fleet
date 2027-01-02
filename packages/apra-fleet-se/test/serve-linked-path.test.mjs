@@ -17,6 +17,6 @@ test('serve.mjs started through a linked folder runs instead of exiting silently
         assert.equal(r.status, 0, r.stderr);
         assert.match(r.stdout, /--beads-dir/);
     } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
 });
