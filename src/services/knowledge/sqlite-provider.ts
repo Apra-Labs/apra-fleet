@@ -228,8 +228,10 @@ const BUSY_TIMEOUT_MS = 5000;
 /**
  * PRAGMA journal_mode=WAL on a file another process is opening at the same
  * moment can answer "database is locked" at once: SQLite does not always
- * call the busy handler for a journal-mode change. Retry it for up to
- * BUSY_TIMEOUT_MS; any other error, or a lock that outlasts that, throws.
+ * call the busy handler for a journal-mode change. Retry it while less than
+ * BUSY_TIMEOUT_MS has passed since the first try. One try can itself wait up
+ * to the busy timeout, so the whole switch can take longer than that. Any
+ * other error, or a lock still held after the last try, throws.
  */
 async function switchToWal(db: DatabaseSync): Promise<void> {
   const deadline = Date.now() + BUSY_TIMEOUT_MS;
@@ -317,6 +319,15 @@ export class SqliteProvider implements MemoryProvider {
    */
   async init(): Promise<void> {
     if (this.db !== null) return;
+    // A second caller while an open is in progress waits for that same open.
+    if (this.initInFlight) return this.initInFlight;
+    this.initInFlight = this.initOnce().finally(() => { this.initInFlight = null; });
+    return this.initInFlight;
+  }
+
+  private initInFlight: Promise<void> | null = null;
+
+  private async initOnce(): Promise<void> {
     try {
       await this.initUnchecked();
     } catch (err) {
@@ -334,13 +345,21 @@ export class SqliteProvider implements MemoryProvider {
       fs.mkdirSync(dir, { recursive: true });
     }
 
-    this.db = new DatabaseSync(this.dbPath);
-
     // node:sqlite has no pragma() helper -- same statements, issued via exec().
     // busy_timeout comes first: every later statement waits for a lock another
     // process holds (several processes often open one project's KB at once).
-    this.db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}`);
-    await switchToWal(this.db);
+    // The WAL switch may wait between retries, so it runs on a local handle:
+    // this.db is set only after it, and everything from there on runs without
+    // a pause, so nothing sees a handle whose tables do not exist yet.
+    const db = new DatabaseSync(this.dbPath);
+    try {
+      db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}`);
+      await switchToWal(db);
+    } catch (err) {
+      try { db.close(); } catch { /* already unusable */ }
+      throw err;
+    }
+    this.db = db;
     this.db.exec('PRAGMA synchronous=NORMAL');
     this.db.exec('PRAGMA cache_size=-20000');
 

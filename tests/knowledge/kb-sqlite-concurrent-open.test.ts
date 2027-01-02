@@ -62,6 +62,9 @@ describe('KB database opened by several processes at once', () => {
     expect(failures).toEqual([]);
   }, 120_000);
 
+  // The new-file case above is the real guard: the old code failed it in every
+  // run measured. This case failed on the old code too, but can pass without
+  // the fix about one run in ten; it guards the existing-file path.
   it('an existing KB (made by an earlier open): every process opens it', async () => {
     const failures: string[] = [];
     for (let round = 0; round < ROUNDS; round++) {
