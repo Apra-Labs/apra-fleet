@@ -57,11 +57,15 @@ function lineSafeForms(forms: string[] | undefined): string[] {
 /** Longer spellings are left out: too much for a script on a command line. */
 const PIECE_FORM_MAX = 4096;
 
+/** The bytes of a line that mawk gets at a time. Its line-by-line mode takes up to 4096. */
+const MAWK_PART = 4000;
+
 /**
  * The filter of the bash wrapper: redactSecretPieces for one line at a time, in
  * plain awk (gawk, mawk, BusyBox, macOS). Its first argument is a file with one
  * value a line: F and S masked whole, P in pieces, A and E a start and an end that
  * may show next to a cut; "." ends it. Works on bytes (LC_ALL=C).
+ * With PART set, a record of exactly PART bytes goes on in the next one.
  * A masked piece holds a group of 4 characters that begins at every 4th
  * position of the line, so only those are looked up in G; W holds the
  * pieces of 8, and X those of 12 whose first 8 are not in W. win() reads through a small copy, because some awks
@@ -115,6 +119,8 @@ BEGIN {
   M = "${TASK_LOG_REDACTION_MASK}"; CUT = "[.][.][.]+|\342\200\246| [.] "
   for (i = 128; i < 192; i++) TAIL = TAIL sprintf("%c", i)
   while ((getline l < ARGV[1]) > 0) {
+    if (PART && length(l) == PART) { B = B l; continue }
+    l = B l; B = ""
     k = substr(l, 1, 1); v = substr(l, 2); n = length(v); done = (l == ".")
     if (k == "F") F[++nf] = v
     else if (k == "S") S[++ns] = v
@@ -130,8 +136,11 @@ BEGIN {
   if (!done || !nf) exit 3
   ARGV[1] = ""
 }
-{
-  L = $0
+PART && length($0) == PART { B = B $0; next }
+{ line(B $0); B = "" }
+END { if (B != "") line(B) }
+function line(s,  i, p, r) {
+  L = s
   for (i = 1; i <= nf; i++) if ((p = index(L, F[i]))) {
     r = ""
     while (p) { r = r substr(L, 1, p - 1) M; L = substr(L, p + length(F[i])); p = index(L, F[i]) }
@@ -182,11 +191,22 @@ export function generateTaskWrapper(config: TaskConfig): string {
     '# Redact the substituted secret values, whole and in pieces, from everything written to task.log',
     decodeTo('mask.list', maskList),
     decodeTo('mask.awk', MASK_AWK),
-    'MASK=(awk)',
-    '# mawk waits for a full buffer unless told not to: the log would lag behind the task',
-    'case "' + D + '(awk -W version 2>/dev/null < /dev/null || true)" in mawk*) MASK=(awk -W interactive) ;; esac',
+    '# mawk waits for a full buffer unless told not to (-W interactive): the log would lag',
+    '# behind the task. In that mode a line over 4096 bytes or a NUL byte makes mawk 1.3.4',
+    '# 20240123 skip output and go on in the middle of a later line, maybe of a secret. So',
+    '# it gets its input in parts, without NUL bytes, and mask.awk joins them again.',
+    'in_parts() {',
+    '  local LC_ALL=C part',
+    '  while IFS= read -r -n ' + MAWK_PART + ' part || [ -n "' + D + 'part" ]; do printf \'%s\\n\' "' + D + 'part" || return 1; done',
+    '}',
+    'MAWK=',
+    'case "' + D + '(awk -W version 2>/dev/null < /dev/null || true)" in mawk*) MAWK=1 ;; esac',
+    'mask() {',
+    '  if [ -z "' + D + 'MAWK" ]; then LC_ALL=C awk -f "' + D + 'TASK_DIR/mask.awk" "' + D + 'TASK_DIR/mask.list"; return; fi',
+    '  in_parts | LC_ALL=C awk -W interactive -v PART=' + MAWK_PART + ' -f "' + D + 'TASK_DIR/mask.awk" <(in_parts < "' + D + 'TASK_DIR/mask.list")',
+    '}',
     'redact_stream() {',
-    '  LC_ALL=C "' + D + '{MASK[@]}" -f "' + D + 'TASK_DIR/mask.awk" "' + D + 'TASK_DIR/mask.list" && return 0',
+    '  mask && return 0',
     '  echo "[fleet-task] the rest of the output is not shown: awk is missing or failed, so it could not be checked for secrets"',
     '  cat > /dev/null',
     '}',

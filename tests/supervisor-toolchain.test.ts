@@ -7,7 +7,7 @@ import { missingSupervisorTools, nodeVersionSatisfies, resolveSupervisorNode, re
 
 let dir: string;
 beforeEach(() => { dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'toolchain-'))); });
-afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
 
 const bdName = process.platform === 'win32' ? 'bd.cmd' : 'bd';
 /** A folder with nothing but node: the real one can also hold a bd (npm's global folder). */

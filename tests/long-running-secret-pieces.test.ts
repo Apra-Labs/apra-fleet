@@ -127,6 +127,74 @@ describe.runIf(!!bash)('the bash wrapper on given lines', () => {
     expect(status()).toMatchObject({ status: 'failed', exitCode: 7 });
   }, 60_000);
 
+  // mawk 1.3.4 20240123 (Ubuntu 24.04) with -W interactive: after 4096 bytes of a
+  // line, or at a NUL byte, 256 KB are skipped and the line goes on with what
+  // follows. Played by a script, so that the tests see it with every awk.
+  const brokenMawk = () => {
+    const dir = path.join(root, 'broken-mawk');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'skip.cjs'), `
+const b = require('fs').readFileSync(0), out = [];
+for (let p = 0; p < b.length;) {
+  const end = Math.min(b.length, p + 4096);
+  let q = p;
+  while (q < end && b[q] !== 10 && b[q] !== 0) q++;
+  out.push(b.subarray(p, q));
+  if (q < end && b[q] === 10) { out.push(Buffer.from('\\n')); p = q + 1; } else p = q + 262144;
+}
+process.stdout.write(Buffer.concat(out));`);
+    const js = path.join(dir, 'skip.cjs').replace(/\\/g, '/');
+    fs.writeFileSync(path.join(dir, 'awk'), `#!/bin/bash
+PATH="\${PATH#*:}"
+[ "$1 $2" = "-W version" ] && { echo "mawk 1.3.4 20240123"; exit; }
+[ "$1 $2" = "-W interactive" ] || exec awk "$@"
+shift 2
+skip() { '${process.execPath.replace(/\\/g, '/')}' '${js}'; }
+skip | awk "\${@:1:$#-1}" <(skip < "\${@: -1}")
+`, { mode: 0o755 });
+    return `PATH="$(cd '${dir.replace(/\\/g, '/')}' && pwd):$PATH"\n`;
+  };
+
+  describe.each([['the awk of this machine', () => ''], ['an mawk that skips input', brokenMawk]])('with %s', (_, setup) => {
+    const shown = async (data: string, secret: string) => {
+      const file = path.join(root, `data-${count + 1}`);
+      fs.writeFileSync(file, data);
+      const log = await taskLog('posix', `cat '${file.replace(/\\/g, '/')}'; exit 7`, secret, setup());
+      expect(status()).toMatchObject({ status: 'failed', exitCode: 7 });
+      return log;
+    };
+    // toBe on a long text prints all of it.
+    const same = (log: string, want: string) => {
+      const at = [...want].findIndex((c, i) => log[i] !== c);
+      expect([log.length, at < 0 ? '' : log.slice(Math.max(0, at - 40), at + 40)]).toEqual([want.length, '']);
+    };
+    const later = 'a step of the build\n'.repeat(14_000);
+
+    it.each(['hT4$k9Z', SHORT, TOKEN])('masks a value anywhere in a long line, and loses no output (%s)', async (secret) => {
+      // Across the 4000 bytes that mawk gets at a time, and the 4096 it can take.
+      const text = (value: string) => [4096 - secret.length + 1, 4095, 4000 - secret.length + 1, 3999, 7999]
+        .map((before) => `${'.'.repeat(before)}${value}${'.'.repeat(5000)}\n`).join('') + later;
+      same(await shown(text(secret), secret), text(M));
+    }, 60_000);
+
+    it('keeps lines of every length apart, and a last one without an end', async () => {
+      const text = [3999, 4000, 4001, 4095, 4096, 4097, 8000, 0, 12_000, 5].map((n) => 'v'.repeat(n)).join('\n');
+      same(await shown(`${text}\n${later}${'w'.repeat(8000)}`, TOKEN), `${text}\n${later}${'w'.repeat(8000)}\n`);
+    }, 60_000);
+
+    it('goes on after a NUL byte', async () => {
+      const log = await shown(`x\0y\n${later}X=${SHORT}\n`, SHORT);
+      const want = `${later}X=${M}\n`;
+      expect(log[0]).toBe('x'); // what follows it in that line depends on the awk
+      same(log.slice(-want.length), want);
+    }, 60_000);
+
+    it('a value longer than 4096 characters', async () => {
+      const secret = Array.from({ length: 80 }, (_x, i) => createHash('sha256').update(`${i}`).digest('hex')).join('');
+      same(await shown(`start\nX=${secret} ok\nend\n`, secret), `start\nX=${M} ok\nend\n`);
+    }, 60_000);
+  });
+
   it('shows a line as soon as it is printed', async () => {
     const log = await taskLog('posix', `echo first; for i in {1..100}; do grep -q first "$HOME/.fleet-tasks/task-${count + 1}/task.log" && break; sleep 0.1; done; echo "waited $i"`, TOKEN);
     expect(log).toMatch(/^first\nwaited \d{1,2}\n$/);

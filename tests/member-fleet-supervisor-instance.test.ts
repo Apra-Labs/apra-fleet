@@ -96,7 +96,7 @@ describe('windows stop: per-project task lookup', () => {
 
 describe.skipIf(process.platform === 'win32')('linux stop: the real emitted script finds the per-project unit by its port marker', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-sup-inst-'));
-  afterAll(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  afterAll(() => { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
 
   function run(name: string, units: Record<string, number>, active: string[]): { stdout: string; log: string[] } {
     const dir = path.join(tmp, name);
