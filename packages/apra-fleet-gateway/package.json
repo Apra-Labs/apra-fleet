@@ -20,7 +20,7 @@
     "test": "node ../../scripts/with-test-sandbox.mjs node --test --test-timeout=120000 test/*.test.mjs"
   },
   "dependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   },
   "author": "Apra Labs",
   "license": "Apache-2.0"

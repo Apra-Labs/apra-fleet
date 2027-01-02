@@ -66,9 +66,8 @@ function runDefinition(t: SupervisorToolchain): { status: number | null; log: st
   delete (env as Record<string, unknown>).Path;
   const log = path.join(out, 'service.log');
   if (WIN) {
-    const bat = path.join(dir, 'service.bat');
-    fs.writeFileSync(bat, buildSupervisorWrapperBat({ tools: t, serveScript, projectDir: project, port: 8790, logPath: log }));
-    const r = spawnSync(NOT_NODE, ['/d', '/s', '/c', `""${bat}""`], { env, windowsVerbatimArguments: true, timeout: 25_000, encoding: 'utf8' });
+    fs.writeFileSync(path.join(dir, 'service.bat'), buildSupervisorWrapperBat({ tools: t, serveScript, projectDir: project, port: 8790, logPath: log }));
+    const r = spawnSync(NOT_NODE, ['/d', '/c', '.\\service.bat'], { env, cwd: dir, timeout: 25_000, encoding: 'utf8' });
     return { status: r.status, log: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : `${r.stdout}${r.stderr}` };
   }
   const argv = posixDefinitionArgv(t, serveScript, project, 8790);
