@@ -12,11 +12,6 @@ import { LinuxCommands, MacOSCommands, WindowsCommands } from '../src/os/index.j
 import type { OsCommands } from '../src/os/index.js';
 import type { Agent, SSHExecResult } from '../src/types.js';
 
-const mockCollectOobApiKey = vi.fn<(memberName: string, toolName: string, opts?: any) => Promise<{ password?: string; fallback?: string }>>();
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobApiKey: (memberName: string, toolName: string, opts?: any) => mockCollectOobApiKey(memberName, toolName, opts),
-}));
-
 const mockExecCommand = vi.fn<(cmd: string, timeout?: number) => Promise<SSHExecResult>>();
 const mockTestConnection = vi.fn<() => Promise<{ ok: boolean; latencyMs: number; error?: string }>>();
 vi.mock('../src/services/strategy.js', () => ({
@@ -103,7 +98,6 @@ describe('provision_vcs_auth bitbucket', () => {
   beforeEach(() => {
     backupAndResetRegistry();
     vi.clearAllMocks();
-    mockCollectOobApiKey.mockResolvedValue({ fallback: '[FAIL] OOB cancelled in test.' });
     mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
   });
 

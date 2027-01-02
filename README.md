@@ -49,7 +49,7 @@ operations problem nobody else has solved:
 - **Who watches the agents?** Durable workflows with supervisors, watchdogs,
   reservations, and live dashboards. Agents that die get detected. Work that
   stalls gets resumed. Nothing runs silently.
-- **Who holds the keys?** Secrets entered out-of-band, never visible to any
+- **Who holds the keys?** Secrets entered with `apra-fleet secret --set`, never visible to any
   model. Per-provider permission composition. Network egress policy per
   credential.
 
@@ -90,6 +90,10 @@ It is not a toy. It builds apra-fleet itself:
   notified once by message and email, and your answer on the dashboard or
   via `bd human respond` resumes it
   ([details](docs/fleet-sprint-set-aside.md))
+- Tells you when a sprint stalls, crashes or cannot start: with decision
+  notification explicitly configured (`--decision-notify` or
+  `FLEET_SPRINT_DECISION_NOTIFY`), one short message over the same channels
+  ([details](docs/fleet-sprint-set-aside.md#messages-when-a-sprint-stalls-crashes-or-cannot-start))
 - Will not report a clean PASS with work still open: the final review fails
   the verdict when beads at or above goal priority remain open, catches up
   review of beads that closed after the last review round, and surfaces any
@@ -157,8 +161,9 @@ conversationally through any MCP-capable agent:
 > "Register 192.168.1.10 as `build-server`. Username akhil, work folder
 > `/home/akhil/projects/myapp`."
 
-Remote passwords are collected out-of-band -- typed into a separate
-terminal, never the chat -- used once to set up SSH keys, then forgotten.
+Remote passwords are never typed into the chat: store one with
+`apra-fleet secret --set NAME` and pass `{{secret.NAME}}`; it is used once to
+set up SSH keys, then forgotten.
 
 **4. Run your first workflow:**
 
@@ -412,7 +417,7 @@ When NOT to use it: a one-off single-file change needs no fleet.
 
 ## Security model, in one paragraph
 
-Secrets are entered out-of-band into a credential store and referenced as
+Secrets are entered with `apra-fleet secret --set NAME` into a credential store and referenced as
 `{{secret.NAME}}` -- resolved server-side at execution, never visible to
 any LLM or log; see [docs/secret-variables.md](docs/secret-variables.md).
 Credentials scope to members, expire on TTL, and can carry

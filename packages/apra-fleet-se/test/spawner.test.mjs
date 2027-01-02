@@ -180,7 +180,7 @@ describe('buildSprintArgv', () => {
             '--members', 'm1,m2',
             '--branch', 'fleet-sprint/x',
             '--base', 'main',
-            '--viewer-port', '9000',
+            '--viewer-port', '9000', '--supervised',
             '--goal', 'P1/P2',
             '--max-cycles', '5',
             '--allow-missing-members',
@@ -198,7 +198,7 @@ describe('buildSprintArgv', () => {
 
     test('omits optional flags entirely when not provided', () => {
         const args = buildSprintArgv({ issue: 'i', members: 'm', branch: 'b', base: 'main', viewerPort: 8080 });
-        assert.deepEqual(args, ['--issue', 'i', '--members', 'm', '--branch', 'b', '--base', 'main', '--viewer-port', '8080']);
+        assert.deepEqual(args, ['--issue', 'i', '--members', 'm', '--branch', 'b', '--base', 'main', '--viewer-port', '8080', '--supervised']);
     });
 
     // apra-fleet-f34.1: --service-url is forwarded to the spawned cli.mjs
@@ -211,7 +211,7 @@ describe('buildSprintArgv', () => {
         });
         assert.deepEqual(args, [
             '--issue', 'i', '--members', 'm', '--branch', 'b', '--base', 'main',
-            '--viewer-port', '8080', '--service-url', 'http://localhost:8787',
+            '--viewer-port', '8080', '--supervised', '--service-url', 'http://localhost:8787',
         ]);
     });
 
@@ -230,7 +230,7 @@ describe('buildSprintArgv', () => {
         });
         assert.deepEqual(args, [
             '--issue', 'i', '--members', 'm', '--branch', 'b', '--base', 'main',
-            '--viewer-port', '8080', '--run-id', 'PROJ-1-abc123',
+            '--viewer-port', '8080', '--supervised', '--run-id', 'PROJ-1-abc123',
         ]);
     });
 
@@ -251,7 +251,7 @@ describe('buildSprintArgv', () => {
         });
         assert.deepEqual(args, [
             '--issue', 'i', '--members', 'm', '--branch', 'b', '--base', 'main',
-            '--viewer-port', '8080', '--run-id', 'PROJ-1-abc123', '--expect-beads', json, '--tail',
+            '--viewer-port', '8080', '--supervised', '--run-id', 'PROJ-1-abc123', '--expect-beads', json, '--tail',
         ]);
         assert.deepEqual(JSON.parse(args[args.indexOf('--expect-beads') + 1]).prefix, 'proj');
     });

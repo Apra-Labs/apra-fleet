@@ -86,34 +86,15 @@ Once the mod is installed, apra-fleet stops writing Claude Code's
 
 ## Secrets: the value never passes through Claude Code
 
-The mod sends names and settings only. A value is typed in one of two
-places, neither of which is Claude Code:
-
-1. **Another terminal (shown first; works headless):** the pane shows
-   `apra-fleet secret --set NAME` with a Copy button. The CLI
-   prompts with input hidden and stores the value encrypted. The pane's
-   `Apply members and expiry` then calls `credential_store_update` with the
-   members and TTL picked in the form. The command always persists; a
-   session-only secret uses the browser link.
-2. **The server's one-time form:** `Get browser link` calls
-   `credential_store_set` with `return_url: true`; the server answers with a
-   single-use link (10 minute TTL) to its own entry page, where the value is
-   typed into a masked field and posted straight to the server. The pane
-   shows the link with Copy, and warns when it is plain http to a
-   non-loopback host (the value would cross the network unencrypted).
-   A 0.4.x server has no `return_url`: it collects the value out of band
-   itself (a hidden-input terminal window, or a request for the CLI command
-   when it has no terminal). The pane reports "NAME stored" and re-lists,
-   or points back to the command.
+The mod sends names and settings only. A value is typed in another terminal at
+the fleet machine: the pane shows `apra-fleet secret --set NAME` (with
+`--persist:false` for a session-only secret) and a Copy button. The CLI prompts
+with input hidden and stores the value. The pane's `Apply members and expiry`
+then calls `credential_store_update` with the members and TTL picked in the
+form.
 
 Claude Code's own `Input` is never used for a value: it is unmasked, and
-any other plugin's `ui.input` hooks would see the text. Canary check
-(2026-10-16, Claude Code 2.1.301, HTTP transport): one value entered
-through the pane's browser link and one through the CLI, then the model
-asked to list secrets; neither value (plain or base64) appeared in the
-session transcript, the `--debug-file` log, the server log, the terminal
-scrollback or any other file under the sandbox home, and both decrypted
-correctly from the store.
+any other plugin's `ui.input` hooks would see the text.
 
 ## Architecture
 
@@ -154,8 +135,8 @@ apra-fleet server (stdio or http, already configured by install)
   already writes covers it. A plugin's own hooks never answer for its own
   calls (the engine skips re-entry), so the mod cannot self-approve -- and
   should not. Polling calls only `fleet_snapshot` and
-  `credential_store_list`; the write tools (`credential_store_set`,
-  `credential_store_update`, `credential_store_delete`, `remove_member`)
+  `credential_store_list`; the write tools
+  (`credential_store_update`, `credential_store_delete`, `remove_member`)
   run only on a press in the pane.
 
 ## Surfaces

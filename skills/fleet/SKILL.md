@@ -32,7 +32,7 @@ This skill defines how to interact with fleet infrastructure: registering and on
 | `update_llm_cli` | Update the LLM CLI on a member |
 | `cloud_control` | Manage cloud infrastructure for members |
 | `shutdown_server` | Shut down a remote member's server |
-| `credential_store_set` | Store a secret credential for use in commands (entered OOB  -  never in chat) |
+| `credential_store_set` | Returns the command that stores a secret; it takes no value and stores nothing itself |
 | `credential_store_list` | List stored credential names (values are never returned) |
 | `credential_store_delete` | Delete a stored credential by name |
 | `credential_store_update` | Update credential metadata (members, TTL, network policy) without re-entering the secret |
@@ -71,13 +71,13 @@ See `beads.md` for the full command reference and workflow examples.
 The `{{secret.NAME}}` pattern lets you reference stored secrets in any command without ever exposing plaintext to the LLM or logs.
 
 **How it works:**
-1. Store a secret with `credential_store_set`  -  Fleet opens an OOB terminal prompt, so the value never appears in chat. A new name is stored persistently by default; pass `persist=false` for a value that ends at server restart. From a terminal the user can run `apra-fleet secret --set NAME` instead (stored persistently; `-y` reads the value from stdin)
+1. Ask the user to run `apra-fleet secret --set NAME` at the fleet machine  -  the value is typed there and never appears in chat. It is stored persistently; `--persist:false` keeps it in the server's memory until the next restart, and `-y` reads the value from stdin. Fleet never opens a window and never waits for a secret: a tool that needs one that is not stored fails at once with this command. Wait for the user to say it is stored, then call again
 2. Reference it as `{{secret.NAME}}` anywhere in a command string passed to `execute_command`, `register_member`, `update_member`, `provision_vcs_auth`, `provision_llm_auth`, or `setup_git_app`
 3. Fleet resolves the token server-side before execution; LLM does not see the secret.
 
 **When to use:**
 - Any API key, token, or password that a member needs in a shell command
-- Rotating credentials: `credential_store_set` again  -  only the value changes, no re-provisioning required
+- Rotating credentials: the user runs `apra-fleet secret --set NAME` again  -  only the value changes, no re-provisioning required
 - A `long_running` task resolves `{{secret.NAME}}` once at launch: after rotating a secret it uses, restart the task (`monitor_task` warns and gives the stop step)
 - Pre-loading secrets before a dispatch so members can authenticate in commands autonomously
 
@@ -87,12 +87,12 @@ NOTE: **`{{secret.NAME}}` only resolves in specific credential fields** (listed 
 - `members="*"` (default)  -  all members can access the credential
 - `members="alice,bob"`  -  only those members can access it
 - Scoping is enforced at resolve time  -  a member outside the allowed set receives an access-denied error
-- **Updating scope or metadata:** Use `credential_store_update` to change `members`, `ttl_seconds`, or `network_policy` without re-entering the secret. Use `credential_store_set` again only if you need to change the secret value (triggers OOB re-entry).
+- **Updating scope or metadata:** Use `credential_store_update` to change `members`, `ttl_seconds`, or `network_policy` without re-entering the secret. Only a new value needs `apra-fleet secret --set NAME` again.
 
 **TTL (time-to-live):** Set `ttl_seconds` to auto-expire a credential. Expired credentials
 are rejected at resolve time with a clear error (not silently empty).
 
-Example: `credential_store_set  name=ci_token  ttl_seconds=3600`
+Example: `credential_store_update  name=ci_token  ttl_seconds=3600`
 
 **Network egress policy:** Attach a network policy to a credential to control outbound
 network access for commands that use it:

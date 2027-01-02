@@ -297,7 +297,12 @@ conflict after prune + flatten"), the engine (`fleet-sprint/beads-flatten-recove
 also behind `DoltSync.repair()` for operators and tools):
 
 1. exports the clone (`bd export --all -o .beads/flatten-recovery-local.jsonl`)
-   and reads it back, before anything destructive;
+   and reads it back, before anything destructive. The file is read in bounded
+   byte ranges, sent as base64, so its size never meets the command output
+   limit. Each part must decode to exactly the bytes the file size calls for,
+   and text is decoded once on the joined bytes (a part may end inside a
+   multibyte character). A truncated, short or unreadable part fails the
+   `export` step. The fresh export of step 2 is read the same way;
 2. renames `.beads` to `.beads.flatten-pending-<stamp>` (never deletes it),
    seeds a new `.beads` with the old `config.yaml`/`config.local.yaml`,
    checks `bd bootstrap --dry-run --json` would clone from the sync remote,

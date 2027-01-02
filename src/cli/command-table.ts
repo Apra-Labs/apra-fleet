@@ -78,7 +78,7 @@ export const COMMAND_GROUPS: readonly Group[] = [
         name: 'secret', summary: 'Store, list, update and delete secrets',
         forms: [
           ['secret --set <name> [--expires-at <time>|none] [--allow|--deny] [--members <list>|*] [-y]', 'Store a secret (-y: value from stdin)'],
-          ['secret --set <name> --persist:false', 'Give a value only to a request that is waiting for it; with none waiting it is refused and nothing is stored'],
+          ['secret --set <name> --persist:false', 'Keep the value in the memory of the running fleet server only, until it restarts; with no server running nothing is stored'],
           ["secret --live <name> [--env 'VAR={{secret.R}}']... <script file> [args]", 'Store a secret whose value a script fetches when it is needed'],
           ["secret --live <name> --inline '<script>'|-", 'The same with the script given as text or on stdin'],
           ['secret --list', 'List secrets'],

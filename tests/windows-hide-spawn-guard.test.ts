@@ -48,21 +48,6 @@ const POSIX_ONLY_FILES = new Set([
 // Individual call sites that are deliberately NOT hidden. `match` is a
 // substring of the call text.
 const ALLOWLIST: Array<{ file: string; match: string; reason: string }> = [
-  {
-    file: 'src/services/auth-socket.ts',
-    match: "spawn('osascript'",
-    reason: 'macOS only (Terminal.app auth window via AppleScript)',
-  },
-  {
-    file: 'src/services/auth-socket.ts',
-    match: 'spawn(terminal.bin',
-    reason: 'Linux only; opens a terminal emulator the user must type into',
-  },
-  {
-    file: 'src/services/auth-web.ts',
-    match: 'spawn(opener.cmd',
-    reason: 'intentional browser launch; on win32 a detached `cmd /c start` has no console, so nothing flashes',
-  },
 ];
 
 const SPAWN_FNS = ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork'];

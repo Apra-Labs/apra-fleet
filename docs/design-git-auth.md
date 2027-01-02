@@ -325,8 +325,10 @@ command: on Windows a `.cmd` shim such as npm needs an explicit `cmd /c`.
 apra-fleet operator-auth exec -- gh pr list
 ```
 
-A gh login made by `provision_vcs_auth` (`gh_login: true`) is a snapshot and is not
-refreshed.
+A gh login made by `provision_vcs_auth` is a snapshot and is not refreshed, except
+when the token comes from a live secret: each renewal that writes a new token to the
+member also logs gh in with it. `revoke_vcs_auth` does not sign gh out: gh keeps the
+last token until that token expires.
 
 Alternative (manual, not refreshing beyond the member's own 1-hour token file):
 register a member's own helper file in the global config yourself. Fleet rewrites
@@ -555,10 +557,9 @@ secret the tool exists to protect.
 - **Host recognition.** `bitbucket.org` and `ssh.bitbucket.org` are both
   recognised as Bitbucket (anchored matches) for detection and repo parsing.
 - **Validate before asking.** Non-secret required fields are validated before
-  any out-of-band secret prompt. `non_interactive: true` turns a missing
-  secret into a typed `credential_missing` result instead of a prompt;
-  fleet-sprint always sets it. The headless fallback never offers a member
-  name as a secret name.
+  a missing secret is reported. A missing secret always returns a typed
+  `credential_missing` result with the store-it instruction; `non_interactive`
+  is accepted and ignored because nothing waits for a secret any more.
 - **Probe before provisioning.** For members whose credential cannot be
   re-minted (Bitbucket, Azure DevOps) and for local members, the sprint
   preflight probes the existing credential with a non-interactive
@@ -581,7 +582,7 @@ secret the tool exists to protect.
 - **Upgrading from 0.4.4.**
   - Secret name: the secret is `bitbucket_api_token`. Users who followed the
     older skill doc stored it as `bitbucket_token`; store it again under
-    `bitbucket_api_token` (`credential_store_set name=bitbucket_api_token`),
+    `bitbucket_api_token` (`apra-fleet secret --set bitbucket_api_token`),
     or provisioning fails with a typed error naming the missing entry.
   - Remote members with an HTTPS origin: the first sprint after the upgrade
     probes the old helper (email username), the probe fails, and the member

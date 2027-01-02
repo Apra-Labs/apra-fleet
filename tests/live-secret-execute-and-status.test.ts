@@ -144,19 +144,19 @@ describe('execute_command with a live secret', () => {
   });
 
   it('an unknown name still reports not found', async () => {
-    expect(await run('echo {{secret.nosuchname}}')).toContain('Credential "nosuchname" not found');
+    expect(await run('echo {{secret.nosuchname}}')).toContain("Secret nosuchname is not stored");
   });
 });
 
-describe('every caller that would keep the value in a file is refused', () => {
-  it('provision_vcs_auth reports the name as denied, with no mint', async () => {
+describe('provision_vcs_auth takes a live secret', () => {
+  it('no longer refuses it: the helper runs (every caller is covered in live-secret-every-caller.test.ts)', async () => {
     const script = mintJs('vcs');
     const n = register('vcs', script);
     const out = resultText(await provisionVcsAuth({
       member_id: member.id, provider: 'azure-devops', pat: `{{secret.${n}}}`, org_url: 'https://dev.azure.com/x',
     } as never));
-    expect(out).toContain('live secret');
-    expect(script.runs()).toBe(0);
+    expect(script.runs()).toBe(1);
+    expect(out).not.toContain(TOKEN_CANARY);
   });
 });
 

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import { makeTestAgent, makeTestLocalAgent, backupAndResetRegistry, restoreRegistry } from './test-helpers.js';
-import { addAgent } from '../src/services/registry.js';
+import { addAgent, getAgent } from '../src/services/registry.js';
 import { setupSSHKey } from '../src/tools/setup-ssh-key.js';
 import { invalidatePreflightCache } from '../src/services/preflight-check.js';
 
@@ -64,6 +64,15 @@ describe('setupSSHKey', () => {
     expect(mockTestAuthConnection).toHaveBeenCalledOnce(); // key-auth verification ran
     expect(mockInvalidatePreflightCache).toHaveBeenCalledWith(agent.id);
     expect(mockInvalidatePreflightCache).toHaveBeenCalledOnce();
+  }, 20000);
+
+  it('a member whose password comes from a live secret no longer names it afterwards', async () => {
+    const agent = makeTestAgent({ authType: 'password', encryptedPassword: undefined, passwordSecret: 'LIVE_PW' });
+    addAgent(agent);
+    expect(await setupSSHKey({ member_id: agent.id })).toContain('SSH key authentication set up');
+    expect(getAgent(agent.id)).toMatchObject({ authType: 'key' });
+    expect(getAgent(agent.id)!.passwordSecret).toBeUndefined();
+    expect(mockTestAuthConnection.mock.calls[0][0]).toMatchObject({ authType: 'key', passwordSecret: undefined });
   }, 20000);
 
   it('does NOT invalidate the preflight cache when key deployment fails', async () => {

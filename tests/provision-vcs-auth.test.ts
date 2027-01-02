@@ -12,12 +12,6 @@ import { vcsGitEnvPrefix } from '../src/services/vcs-git-env.js';
 import type { SSHExecResult } from '../src/types.js';
 const GIT_CONFIG_PATH = path.join(FLEET_DIR, 'git-config.json');
 
-const mockCollectOobApiKey = vi.fn<(memberName: string, toolName: string, opts?: any) => Promise<{ password?: string; fallback?: string }>>();
-
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobApiKey: (memberName: string, toolName: string, opts?: any) => mockCollectOobApiKey(memberName, toolName, opts),
-}));
-
 const mockExecCommand = vi.fn<(cmd: string, timeout?: number) => Promise<SSHExecResult>>();
 const mockTestConnection = vi.fn<() => Promise<{ ok: boolean; latencyMs: number; error?: string }>>();
 
@@ -56,7 +50,6 @@ describe('provisionVcsAuth', () => {
   beforeEach(() => {
     backupAndResetRegistry();
     vi.clearAllMocks();
-    mockCollectOobApiKey.mockResolvedValue({ fallback: '[FAIL] OOB cancelled in test.' });
     if (fs.existsSync(GIT_CONFIG_PATH)) {
       gitConfigBackup = fs.readFileSync(GIT_CONFIG_PATH, 'utf-8');
     }
@@ -98,7 +91,7 @@ describe('provisionVcsAuth', () => {
 
   // --- Bitbucket ---
 
-  it('bitbucket: OOB cancellation returns error when api_token is absent', async () => {
+  it('bitbucket: returns [FAIL] at once when api_token is absent', async () => {
     const member = makeTestAgent({ friendlyName: 'bb-missing' });
     addAgent(member);
     const { text: result } = await provisionVcsAuth({ member_id: member.id, provider: 'bitbucket' });
@@ -122,7 +115,7 @@ describe('provisionVcsAuth', () => {
 
   // --- Azure DevOps ---
 
-  it('azure-devops: OOB cancellation returns error when pat is absent', async () => {
+  it('azure-devops: returns [FAIL] at once when pat is absent', async () => {
     const member = makeTestAgent({ friendlyName: 'az-missing' });
     addAgent(member);
     const { text: result } = await provisionVcsAuth({ member_id: member.id, provider: 'azure-devops' });
@@ -242,7 +235,7 @@ describe('provisionVcsAuth', () => {
     expect(result).toContain('PAT');
   });
 
-  it('github: pat mode OOB cancellation returns error when token is absent', async () => {
+  it('github: pat mode returns [FAIL] at once when token is absent', async () => {
     const member = makeTestAgent({ friendlyName: 'gh-pat-notoken' });
     addAgent(member);
     const { text: result } = await provisionVcsAuth({
@@ -567,8 +560,7 @@ describe('provisionVcsAuth', () => {
       github_mode: 'pat', token: '{{secret.MISSING_CRED}}',
     });
     expect(result).toContain('[FAIL]');
-    expect(result).toContain('MISSING_CRED');
-    expect(result).toContain('not found');
+    expect(result).toContain('Secret MISSING_CRED is not stored. Store it at the fleet machine with: apra-fleet secret --set MISSING_CRED');
   });
 
   it('resolves {{secret.NAME}} token in bitbucket api_token field', async () => {
@@ -675,59 +667,50 @@ describe('provisionVcsAuth', () => {
     credentialDelete('GH_LEGACY_PAT');
   });
 
-  // --- OOB fallback tests ---
+  // --- Missing secret: the store-it instruction ---
 
-  it('github: pat mode prompts OOB when token is absent', async () => {
+  it('github: pat mode returns the store-it instruction when token is absent', async () => {
     const member = makeTestAgent({ friendlyName: 'gh-oob' });
     addAgent(member);
-    mockCollectOobApiKey.mockResolvedValueOnce({ password: encryptPassword('ghp_oob_collected') });
     mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
-    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
 
-    const { text: result } = await provisionVcsAuth({
+    const { text: result, structuredContent } = await provisionVcsAuth({
       member_id: member.id, provider: 'github', github_mode: 'pat',
     });
-    expect(result).toContain('[OK]');
-    expect(mockCollectOobApiKey).toHaveBeenCalledWith(
-      'gh-oob', 'provision_vcs_auth',
-      expect.objectContaining({ prompt: 'Enter GitHub personal access token for gh-oob' }),
-    );
+    expect(structuredContent.ok).toBe(false);
+    expect(structuredContent.reason).toBe('credential_missing');
+    expect(result).toContain('apra-fleet secret --set gh-oob_token');
+    expect(mockExecCommand).not.toHaveBeenCalled();
   });
 
-  it('bitbucket: prompts OOB when api_token is absent', async () => {
+  it('bitbucket: returns the store-it instruction when api_token is absent', async () => {
     const member = makeTestAgent({ friendlyName: 'bb-oob' });
     addAgent(member);
-    mockCollectOobApiKey.mockResolvedValueOnce({ password: encryptPassword('ATBB_oob_token') });
     mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
-    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
 
-    const { text: result } = await provisionVcsAuth({
+    const { text: result, structuredContent } = await provisionVcsAuth({
       member_id: member.id, provider: 'bitbucket',
       email: 'dev@co.com', workspace: 'my-ws',
     });
-    expect(result).toContain('[OK]');
-    expect(mockCollectOobApiKey).toHaveBeenCalledWith(
-      'bb-oob', 'provision_vcs_auth',
-      expect.objectContaining({ prompt: 'Enter Bitbucket API token for bb-oob' }),
-    );
+    expect(structuredContent.ok).toBe(false);
+    expect(structuredContent.reason).toBe('credential_missing');
+    expect(result).toContain('apra-fleet secret --set bb-oob_api_token');
+    expect(mockExecCommand).not.toHaveBeenCalled();
   });
 
-  it('azure-devops: prompts OOB when pat is absent', async () => {
+  it('azure-devops: returns the store-it instruction when pat is absent', async () => {
     const member = makeTestAgent({ friendlyName: 'az-oob' });
     addAgent(member);
-    mockCollectOobApiKey.mockResolvedValueOnce({ password: encryptPassword('az_oob_pat') });
     mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
-    mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
 
-    const { text: result } = await provisionVcsAuth({
+    const { text: result, structuredContent } = await provisionVcsAuth({
       member_id: member.id, provider: 'azure-devops',
       org_url: 'https://dev.azure.com/myorg',
     });
-    expect(result).toContain('[OK]');
-    expect(mockCollectOobApiKey).toHaveBeenCalledWith(
-      'az-oob', 'provision_vcs_auth',
-      expect.objectContaining({ prompt: 'Enter Azure DevOps personal access token for az-oob' }),
-    );
+    expect(structuredContent.ok).toBe(false);
+    expect(structuredContent.reason).toBe('credential_missing');
+    expect(result).toContain('apra-fleet secret --set az-oob_pat');
+    expect(mockExecCommand).not.toHaveBeenCalled();
   });
 
   it('reports deploy failure from provider', async () => {
@@ -816,11 +799,10 @@ describe('provisionVcsAuth', () => {
   });
 });
 
-describe('provisionVcsAuth -- non_interactive and pre-OOB validation', () => {
+describe('provisionVcsAuth -- non_interactive and missing-field validation', () => {
   beforeEach(() => {
     backupAndResetRegistry();
     vi.clearAllMocks();
-    mockCollectOobApiKey.mockResolvedValue({ fallback: '[FAIL] OOB cancelled in test.' });
     mockTestConnection.mockResolvedValue({ ok: true, latencyMs: 5 });
     mockExecCommand.mockResolvedValue({ stdout: '', stderr: '', code: 0 });
   });
@@ -835,7 +817,7 @@ describe('provisionVcsAuth -- non_interactive and pre-OOB validation', () => {
     return member;
   }
 
-  it('non_interactive + missing api_token -> credential_missing naming api_token, OOB never called', async () => {
+  it('non_interactive + missing api_token -> credential_missing naming api_token, nothing deployed', async () => {
     const member = addMember('ni-missing-token');
     const { structuredContent } = await provisionVcsAuth({
       member_id: member.id, provider: 'bitbucket', workspace: 'ws', non_interactive: true,
@@ -843,7 +825,6 @@ describe('provisionVcsAuth -- non_interactive and pre-OOB validation', () => {
     expect(structuredContent.ok).toBe(false);
     expect(structuredContent.reason).toBe('credential_missing');
     expect(structuredContent.message).toContain('api_token');
-    expect(mockCollectOobApiKey).toHaveBeenCalledTimes(0);
     expect(mockExecCommand).toHaveBeenCalledTimes(0);
   });
 
@@ -854,11 +835,10 @@ describe('provisionVcsAuth -- non_interactive and pre-OOB validation', () => {
     });
     expect(structuredContent.reason).toBe('credential_missing');
     expect(structuredContent.message).toContain('pat');
-    expect(mockCollectOobApiKey).toHaveBeenCalledTimes(0);
   });
 
   for (const nonInteractive of [false, true]) {
-    it(`missing workspace (bitbucket) -> credential_assembly_failed naming workspace, no OOB (non_interactive=${nonInteractive})`, async () => {
+    it(`missing workspace (bitbucket) -> credential_assembly_failed naming workspace (non_interactive=${nonInteractive})`, async () => {
       const member = addMember(`ni-no-ws-${nonInteractive}`);
       const { structuredContent } = await provisionVcsAuth({
         member_id: member.id, provider: 'bitbucket', non_interactive: nonInteractive,
@@ -866,23 +846,20 @@ describe('provisionVcsAuth -- non_interactive and pre-OOB validation', () => {
       expect(structuredContent.ok).toBe(false);
       expect(structuredContent.reason).toBe('credential_assembly_failed');
       expect(structuredContent.message).toContain('workspace');
-      expect(mockCollectOobApiKey).toHaveBeenCalledTimes(0);
     });
   }
 
-  it('interactive with all non-secret fields present and api_token absent still reaches OOB', async () => {
-    const member = addMember('ni-interactive-oob');
-    mockCollectOobApiKey.mockResolvedValueOnce({ password: encryptPassword('ATBB_from_oob') });
-    const { structuredContent } = await provisionVcsAuth({
-      member_id: member.id, provider: 'bitbucket', workspace: 'ws',
+  for (const nonInteractive of [false, true]) {
+    it(`api_token absent -> credential_missing with the store-it instruction, never waits (non_interactive=${nonInteractive})`, async () => {
+      const member = addMember(`ni-interactive-${nonInteractive}`);
+      const { structuredContent, text } = await provisionVcsAuth({
+        member_id: member.id, provider: 'bitbucket', workspace: 'ws', non_interactive: nonInteractive,
+      });
+      expect(structuredContent.ok).toBe(false);
+      expect(structuredContent.reason).toBe('credential_missing');
+      expect(text).toContain(`apra-fleet secret --set ni-interactive-${nonInteractive}_api_token`);
     });
-    expect(mockCollectOobApiKey).toHaveBeenCalledTimes(1);
-    expect(mockCollectOobApiKey).toHaveBeenCalledWith(
-      'ni-interactive-oob', 'provision_vcs_auth',
-      expect.objectContaining({ prompt: 'Enter Bitbucket API token for ni-interactive-oob' }),
-    );
-    expect(structuredContent.ok).toBe(true);
-  });
+  }
 
   it('non_interactive with the secret present deploys normally', async () => {
     const member = addMember('ni-present');
@@ -890,6 +867,5 @@ describe('provisionVcsAuth -- non_interactive and pre-OOB validation', () => {
       member_id: member.id, provider: 'bitbucket', workspace: 'ws', api_token: 'ATBB_x', non_interactive: true,
     });
     expect(structuredContent.ok).toBe(true);
-    expect(mockCollectOobApiKey).toHaveBeenCalledTimes(0);
   });
 });

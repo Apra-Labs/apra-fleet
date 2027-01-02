@@ -64,6 +64,7 @@ import { withTimestamps } from './log-timestamp.mjs';
 import { HISTORY_EVENTS } from './history.mjs';
 import { terminalTotals } from './sprint-summary.mjs';
 import { stopResultFromState } from './stop-child.mjs';
+import { DEFAULT_LAUNCH_FAILED_WINDOW_MS, isLaunchFailed } from './sprint-notices.mjs';
 
 /** The six statuses the classifier may return. */
 export const WATCHDOG_STATUS = Object.freeze({
@@ -130,7 +131,7 @@ const execFileAsync = promisify(execFile);
 
 /** Default launch-failed window (ms, i.e. 60 seconds). A child exiting within
  * this window from its reservedAt timestamp is classified launch-failed. */
-export const WATCHDOG_DEFAULT_LAUNCH_FAILED_WINDOW_MS = 60000;
+export const WATCHDOG_DEFAULT_LAUNCH_FAILED_WINDOW_MS = DEFAULT_LAUNCH_FAILED_WINDOW_MS;
 
 /**
  * `ps`-based command-line reader for POSIX platforms with no `/proc` (macOS,
@@ -578,6 +579,7 @@ export function defaultRecordTerminalError({ sprintId, childPid, env, logger, de
  *   recordTerminalError?: (info: { sprintId: string, childPid: number|null, env: NodeJS.ProcessEnv, logger: object }) => void,
  *   recordFinished?: (info: { sprintId: string, state: object|null, env: NodeJS.ProcessEnv, logger: object, history: object|null }) => void,
  *   history?: { record: (entry: object) => Promise<object> },
+ *   notices?: { claimEnd: Function },
  *   intervalMs?: number,
  *   env?: NodeJS.ProcessEnv,
  *   setIntervalFn?: typeof setInterval,
@@ -633,6 +635,8 @@ export function createWatchdog(deps = {}) {
     // event -- classification itself must never depend on history being
     // wired.
     const history = deps.history ?? null;
+    // The stalled / crashed / could-not-start messages (sprint-notices.mjs).
+    const notices = deps.notices ?? null;
     const intervalMs = Number.isInteger(deps.intervalMs) && deps.intervalMs > 0
         ? deps.intervalMs
         : WATCHDOG_DEFAULT_INTERVAL_MS;
@@ -686,30 +690,6 @@ export function createWatchdog(deps = {}) {
     // event, using the same one-shot discipline as recordedCrashes/recordedFinishes
     // to avoid duplicate history entries on repeat ticks.
     const recordedLaunchFailures = new Set();
-
-    /**
-     * apra-fleet-gey.1: detects if a sprint exited within the launch-failed window
-     * (i.e., very quickly after being reserved, with no terminal state recorded).
-     * Returns true only if we have reliable evidence that the child exited
-     * within the window AND that the child actually ran for a non-zero time.
-     * @param {object} entry - the ledger entry
-     * @returns {boolean}
-     */
-    function isLaunchFailed(entry) {
-        // Must have exit info recorded (in-memory listener was not severed by restart)
-        if (!entry.exitedAt) return false;
-        // Must have reservation claim time
-        if (!entry.reservedAt) return false;
-        // Calculate how long the sprint ran
-        const exitedMs = new Date(entry.exitedAt).getTime();
-        const reservedMs = new Date(entry.reservedAt).getTime();
-        if (!Number.isFinite(exitedMs) || !Number.isFinite(reservedMs)) return false;
-        const runTimeMs = Math.max(0, exitedMs - reservedMs);
-        // True if the child exited within the launch window AND ran for at least
-        // 1ms (to distinguish real fast exits from test artifacts where
-        // reservedAt == exitedAt)
-        return runTimeMs > 0 && runTimeMs < launchFailedWindowMs;
-    }
 
     /**
      * apra-fleet-0j1 / apra-fleet-cvb.1: release a still-held reservation the
@@ -864,7 +844,7 @@ export function createWatchdog(deps = {}) {
 
         // apra-fleet-gey.1: determine if this is a launch-failed sprint
         // (exited within the launch window with no terminal state).
-        const launchFailed = !finished && isLaunchFailed(entry);
+        const launchFailed = !finished && isLaunchFailed(entry, launchFailedWindowMs);
         const classifiedStatus = finished ? WATCHDOG_STATUS.FINISHED : (launchFailed ? WATCHDOG_STATUS.LAUNCH_FAILED : WATCHDOG_STATUS.CRASHED);
 
         if (!finished) {
@@ -933,11 +913,15 @@ export function createWatchdog(deps = {}) {
         // released) and this is what makes a sprint's reservation clear within
         // one watchdog poll interval of it going CRASHED/FINISHED/LAUNCH_FAILED,
         // with no operator action or restart needed.
+        // The message is claimed on disk before the release and sent after it,
+        // whether or not the release went through (sprint-notices.mjs).
+        const notice = notices ? await notices.claimEnd(entry, terminalState, { windowMs: launchFailedWindowMs, detail }) : null;
         try {
             await releaseTerminalReservation(sprintId, classifiedStatus, detail);
         } catch (err) {
             logError(`[watchdog] releaseTerminalReservation threw for '${sprintId}':`, err);
         }
+        notice?.send();
         return {
             sprintId,
             status: classifiedStatus,

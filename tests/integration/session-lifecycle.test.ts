@@ -5,7 +5,6 @@ import { addAgent } from '../../src/services/registry.js';
 import { executePrompt } from '../../src/tools/execute-prompt.js';
 import { stopPrompt } from '../../src/tools/stop-prompt.js';
 import { getStoredPid, clearStoredPid, setStoredPid } from '../../src/utils/agent-helpers.js';
-import { launchAuthTerminal, isSSHSession } from '../../src/services/auth-socket.js';
 import { getStrategy } from '../../src/services/strategy.js';
 import type { Agent, SSHExecResult } from '../../src/types.js';
 
@@ -135,25 +134,5 @@ describe('Cancellation — integration (T13)', () => {
 
     expect(resultText(result)).toContain('resumed');
     expect(mockExecCommand).toHaveBeenCalledTimes(3);
-  });
-});
-
-// ── OOB SSH fallback ──────────────────────────────────────────────────────────
-// Tests that launchAuthTerminal detects headless environments and returns an
-// actionable fallback instead of attempting a GUI terminal launch.
-
-describe('OOB SSH fallback — integration (T13)', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  it('isSSHSession returns true when SSH_TTY is set', () => {
-    vi.stubEnv('SSH_TTY', '/dev/ttys001');
-    expect(isSSHSession()).toBe(true);
-  });
-
-  it('isSSHSession returns false when SSH_TTY is unset', () => {
-    vi.stubEnv('SSH_TTY', '');
-    expect(isSSHSession()).toBe(false);
   });
 });

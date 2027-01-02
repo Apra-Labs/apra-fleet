@@ -168,6 +168,10 @@ const KNOWN_ARG_KEYS = new Set([
     // like callTool: ends this sprint's own running prompts. main() calls it
     // when the run was stopped, before the members are released.
     'endPrompts',
+    // An optional live `() => Date` clock for the date written into bead
+    // notes. No CLI flag sets this; only tests pass it. Absent: the system
+    // clock.
+    'now',
     // Per-sprint override for the Azure DevOps PAT secret name. When provided, this
     // credential store entry name is used instead of the documented default
     // (azdevops_pat). No CLI flag sets this today; only test/programmatic callers
@@ -184,6 +188,10 @@ const KNOWN_ARG_KEYS = new Set([
     // dashboard_url, timeout_s }. Absent: each decision logs a loud
     // 'no channel configured' notification failure; the sprint is unaffected.
     'decision_notify',
+    // sprintEvents (optional, live object): the run's one sender of the
+    // stalled / crashed / could-not-start message (./sprint-events.mjs).
+    // bin/cli.mjs passes it; absent, the runner builds its own.
+    'sprintEvents',
     // Optional human-readable sprint name (bin/cli.mjs --sprint-name, set by
     // the supervisor from POST /api/sprints `name`). Shown in the viewer's run
     // title and used in the PR title; absent, both read as before.

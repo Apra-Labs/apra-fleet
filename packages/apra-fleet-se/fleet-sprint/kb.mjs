@@ -955,6 +955,9 @@ function memberNameOf(member) {
 export const KB_MAINTAINER_CALL = Object.freeze({ kbMaintainer: true });
 
 export function createKbWorkClient(opts = {}) {
+    // Adds a logged warning to the run's list (sprint-events.mjs).
+    const addWarning = typeof opts.addWarning === 'function' ? opts.addWarning : () => {};
+    const warn = (line) => { log(line); addWarning(line); };
     const {
         memberCall, gPull, gPush, abortRebase, bibleBase, canResetCheckout, checkedOutBranch, bibleUnpushed, unpushedOnlyBible,
         // The CUMULATIVE sprint changed-file set (baseBranch...branch) for
@@ -2788,20 +2791,20 @@ export function createKbWorkClient(opts = {}) {
             for (const [repo, q] of queues) {
                 if (q.length > 0) {
                     const held = q.map((op) => `${OPS[op.kind].tool} ${OPS[op.kind].subject(op.payload)}`).join(', ');
-                    log(`[kb-work] WARN: ${q.length} KB write(s) for ${repo} are still queued (maintainer busy or unreachable, or KB server unreachable or its token refused) -- not applied: ${held}`);
+                    warn(`[kb-work] WARN: ${q.length} KB write(s) for ${repo} are still queued (maintainer busy or unreachable, or KB server unreachable or its token refused) -- not applied: ${held}`);
                 }
             }
             for (const [repo, ids] of confirmations) {
-                if (ids.size > 0) log(`[kb-work] WARN: ${ids.size} confirmation(s) for ${repo} are not in a pushed bible commit${sealedReason ? ` (bible commits sealed: ${sealedReason})` : ''}: ${[...ids].join(', ')}`);
+                if (ids.size > 0) warn(`[kb-work] WARN: ${ids.size} confirmation(s) for ${repo} are not in a pushed bible commit${sealedReason ? ` (bible commits sealed: ${sealedReason})` : ''}: ${[...ids].join(', ')}`);
             }
             for (const [repo, byId] of withdrawalsPending) {
-                if (byId.size > 0) log(`[kb-work] WARN: ${byId.size} withdrawal(s) for ${repo} are not in a pushed bible commit${sealedReason ? ` (bible commits sealed: ${sealedReason})` : ''}: ${[...byId.keys()].join(', ')}`);
+                if (byId.size > 0) warn(`[kb-work] WARN: ${byId.size} withdrawal(s) for ${repo} are not in a pushed bible commit${sealedReason ? ` (bible commits sealed: ${sealedReason})` : ''}: ${[...byId.keys()].join(', ')}`);
             }
             for (const [repo, ids] of restoresPending) {
-                if (ids.size > 0) log(`[kb-work] WARN: ${ids.size} restore(s) for ${repo} are not in a pushed bible commit${sealedReason ? ` (bible commits sealed: ${sealedReason})` : ''}: ${[...ids].join(', ')}`);
+                if (ids.size > 0) warn(`[kb-work] WARN: ${ids.size} restore(s) for ${repo} are not in a pushed bible commit${sealedReason ? ` (bible commits sealed: ${sealedReason})` : ''}: ${[...ids].join(', ')}`);
             }
             for (const repo of retirements) {
-                if (!confirmations.has(repo) && !withdrawalsPending.has(repo) && !restoresPending.has(repo)) log(`[kb-work] WARN: the pending bible removal(s) for ${repo} are not in a pushed bible commit${sealedReason ? ` (bible commits sealed: ${sealedReason})` : ''}`);
+                if (!confirmations.has(repo) && !withdrawalsPending.has(repo) && !restoresPending.has(repo)) warn(`[kb-work] WARN: the pending bible removal(s) for ${repo} are not in a pushed bible commit${sealedReason ? ` (bible commits sealed: ${sealedReason})` : ''}`);
             }
         },
         /**
@@ -3700,6 +3703,12 @@ export function createKbWorkClient(opts = {}) {
 
 export function createKbPrimingClient(opts = {}) {
     const { callTool, memberCall, members = [], log = () => {} } = opts;
+    // Adds a logged warning to the run's list (sprint-events.mjs).
+    const addWarning = typeof opts.addWarning === 'function' ? opts.addWarning : () => {};
+    const warn = (line) => { log(line); addWarning(line); };
+    // A repository with no knowledge file or no knowledge bank is normal:
+    // logged, but not a warning.
+    const noKnowledge = (err) => /E-BIBLE-NOT-FOUND|bible file not found|E-SELF-NO-WORKFOLDER|E-SELF-NOT-A-REPO|E-SELF-NO-REMOTE/.test(String(err && err.message));
     // A plain branch name only (it becomes refs/remotes/origin/<base>).
     const baseBranch = (typeof opts.baseBranch === 'string' && /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/.test(opts.baseBranch) && !opts.baseBranch.includes('..'))
         ? opts.baseBranch : null;
@@ -3897,7 +3906,7 @@ export function createKbPrimingClient(opts = {}) {
                                     log(`[kb-prime] WARN kb_import on '${target.name || member}' did not report reading ${ref} (bible_source ${JSON.stringify(imported.bible_source)}) -- upgrade apra-fleet on that member`);
                                 }
                             } else {
-                                log(`[kb-prime] WARN bible import skipped for '${target.name || member}': ${refGap}`);
+                                warn(`[kb-prime] WARN bible import skipped for '${target.name || member}': ${refGap}`);
                             }
                         } else {
                             log(`[kb-prime] no base branch -- bible import skipped for '${member}' (the kb_maintainer imports only the base branch's committed bible)`);
@@ -3912,7 +3921,7 @@ export function createKbPrimingClient(opts = {}) {
                         const wline = importWithdrawalsLine(imported && imported.withdrawals);
                         if (wline) log(`[kb-prime] merged withdrawals for '${member}': ${wline}`);
                     } catch (err) {
-                        log(`[kb-prime] kb_import skipped for '${member}' (non-fatal): ${err.message}`);
+                        (noKnowledge(err) ? log : warn)(`[kb-prime] kb_import skipped for '${member}' (non-fatal): ${err.message}`);
                     }
 
                     const primeResult = parseResult(await memberCall(target, 'kb_session_prime', {}));
@@ -3927,7 +3936,7 @@ export function createKbPrimingClient(opts = {}) {
                     if (capped.length > 0) knowledge.set(member, capped);
                     primed++;
                 } catch (err) {
-                    log(`[kb-prime] failed for member '${member}' (non-fatal): ${err.message}`);
+                    (noKnowledge(err) ? log : warn)(`[kb-prime] failed for member '${member}' (non-fatal): ${err.message}`);
                     skipped++;
                 }
             }

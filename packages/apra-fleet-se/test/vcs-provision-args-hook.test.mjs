@@ -78,13 +78,13 @@ describe('AzureDevOpsVCS.buildProvisionArgs (apra-fleet-5co8.2.1)', () => {
         assert.equal('repos' in built.args, false);
     });
 
-    test('a missing credential-store entry is a typed ERROR naming credential_store_set and the secret name', () => {
+    test('a missing credential-store entry is a typed ERROR naming apra-fleet secret --set and the secret name', () => {
         const built = AzureDevOpsVCS.buildProvisionArgs({
             base, repoRef: { org: 'apralabs' }, availableSecrets: ['something_else'],
         });
         assert.equal(built.args, undefined);
         assert.match(built.error, /^ERROR: /);
-        assert.match(built.error, /credential_store_set name=azdevops_pat/);
+        assert.match(built.error, /apra-fleet secret --set azdevops_pat/);
         assert.match(built.error, /azdevops_pat/);
     });
 
@@ -276,7 +276,7 @@ describe('unattended provisioning dispatches through the hook (apra-fleet-5co8.2
 
         assert.equal(calls.length, 0, 'provision_vcs_auth must not be called at all when the secret is absent');
         assert.ok(
-            logs.some((l) => /credential_store_set name=azdevops_pat/.test(l)),
+            logs.some((l) => /apra-fleet secret --set azdevops_pat/.test(l)),
             `expected the remedial credential_store_set command in the preflight log, got: ${JSON.stringify(logs)}`,
         );
     });
@@ -310,6 +310,6 @@ test('a stored secret that cannot be used now is not called missing: the error h
         assert.match(said({}), new RegExp(`no entry named '${name}'`));
         const fix = impl.credentialProbe.remedy({ memberName: 'm', repoRef, availableSecrets: [], unavailableSecrets: { [name]: 'it has expired' } });
         assert.match(fix, new RegExp(`^Fix: the stored secret ${name} cannot be used now: it has expired\\. Once it can, run provision_vcs_auth `));
-        assert.doesNotMatch(fix, /credential_store_set/);
+        assert.doesNotMatch(fix, /apra-fleet secret --set/);
     }
 });

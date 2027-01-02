@@ -129,7 +129,7 @@ Registers a new machine as a fleet member. This is the entry point for every mem
 | `port` | number | no | SSH port, default 22 |
 | `username` | string | remote only | SSH username. Spaces are allowed - the value is passed to SSH, never shell-interpolated |
 | `auth_type` | `"password"` \| `"key"` | remote only | Authentication method. Cloud members default to `"key"` |
-| `password` | string | conditional | SSH password. Omit for out-of-band entry (a prompt opens in a separate terminal). Supports the `{{secret.NAME}}` credential-store token |
+| `password` | string | conditional | SSH password. Store it first with `apra-fleet secret --set NAME` and pass `{{secret.NAME}}`; omitting it fails at once with that instruction. Supports the `{{secret.NAME}}` credential-store token |
 | `key_path` | string | conditional | Path to SSH private key. Also used for cloud instance lifecycle |
 | `work_folder` | string | yes | Working directory on the target machine. For remote members, must be a fully-qualified/absolute path (e.g. `/home/bella/repo` or `C:\Users\bella\repo`) -- `~` and relative paths are rejected |
 | `llm_provider` | `"claude"` \| `"codex"` \| `"copilot"` \| `"agy"` \| `"opencode"` \| `"none"` | no | Default: `"claude"`. `"none"` is a plain command executor: `execute_prompt` is rejected for such members, use `execute_command` |
@@ -206,8 +206,8 @@ Modifies an existing member's registration. All fields except `member_id` are op
 | `port` | number | no | New SSH port (remote only) |
 | `username` | string | no | New SSH username (remote only) |
 | `auth_type` | `"password"` \| `"key"` | no | New auth method (remote only) |
-| `password` | string | no | New password (encrypted before storage). Omit to trigger out-of-band entry. Supports `{{secret.NAME}}` |
-| `rotate_password` | boolean | no | Re-open the out-of-band password prompt for a member already on password auth. Ignored unless `auth_type` is password |
+| `password` | string | no | New password (encrypted before storage). Pass a `{{secret.NAME}}` token; omitting it when one is needed fails at once with the store-it instruction. Supports `{{secret.NAME}}` |
+| `rotate_password` | boolean | no | Rotate the password of a member already on password auth (needs `password`). Ignored unless `auth_type` is password |
 | `key_path` | string | no | New private key path |
 | `work_folder` | string | no | New working directory. For non-local (remote/relay) members, must be a fully-qualified/absolute path -- `~` and relative paths are rejected |
 | `llm_provider` | `"claude"` \| `"codex"` \| `"copilot"` \| `"agy"` \| `"opencode"` | no | Switch LLM backend |
@@ -468,7 +468,7 @@ Runs a shell command directly on a member without spinning up Claude. Use for qu
 
 **`long_running` shell:** the task runs the command in the same shell a plain `execute_command` uses on that member: bash on Linux/macOS and on a Windows member registered with shell `gitbash`, PowerShell on any other Windows member. On Windows the task is still launched by a PowerShell wrapper (`run.ps1`); a `gitbash` member's wrapper runs the command with the Git Bash executable of the shell that runs the member's plain commands, and the launch fails if none is found. Output written to `task.log`, the `monitor_task` `logTail` and error results have every form of each substituted secret value replaced by `[REDACTED]`.
 
-**`long_running` and secrets (launch-time resolution):** each `{{secret.NAME}}` in a `long_running` command (and its `restart_command`) is resolved ONCE, at launch, and baked into the task wrapper on the member. A running process cannot receive a new value, so rotating or deleting the secret afterwards does not reach the task: it keeps the old value until it is restarted. After rotating a secret that a `long_running` task uses, restart that task. `monitor_task` reports such a change (see below), and `credential_store_set` (overwriting the name with a different value) and `credential_store_delete` append a warning naming the bound task ids. The fleet server tracks these bindings in memory only, so after a server restart no warning can be produced -- the restart rule still applies.
+**`long_running` and secrets (launch-time resolution):** each `{{secret.NAME}}` in a `long_running` command (and its `restart_command`) is resolved ONCE, at launch, and baked into the task wrapper on the member. A running process cannot receive a new value, so rotating or deleting the secret afterwards does not reach the task: it keeps the old value until it is restarted. After rotating a secret that a `long_running` task uses, restart that task. `monitor_task` reports such a change (see below), and `credential_store_delete` appends a warning naming the bound task ids. The fleet server tracks these bindings in memory only, so after a server restart no warning can be produced -- the restart rule still applies.
 
 A local Windows Git Bash member receives any command longer than 4KB through an owner-only temp file that bash sources, not as one `bash -c` argument (Git Bash corrupts single arguments above about 8KB). The file is deleted when the command ends.
 
@@ -576,15 +576,13 @@ when the provider reports one. Reason `app_not_configured` means that
 `github-app` mode was asked for and this server has no GitHub App: nothing was
 changed, and a credential the member already has stays as it was.
 
-**Out-of-band collection:** required non-secret fields (Bitbucket
+**Missing secret:** required non-secret fields (Bitbucket
 `workspace`, Azure DevOps `org_url`) are validated first; a missing one
-returns `credential_assembly_failed` naming the field, without prompting.
-When the secret field (`api_token` / `pat` / `token`) is absent the server
-asks the operator for it out of band -- unless `non_interactive: true`, in
-which case it returns `ok: false`, reason `credential_missing`, with the
-field named in `structuredContent.message`. With no terminal available, the
-fallback text tells the operator to store the value as a named secret
-(`apra-fleet secret --set NAME`) and pass `{{secret.NAME}}`.
+returns `credential_assembly_failed` naming the field. When the secret field
+(`api_token` / `pat` / `token`) is absent the call returns at once `ok: false`,
+reason `credential_missing`, with the fixed instruction to store the value
+with `apra-fleet secret --set NAME` and pass `{{secret.NAME}}`. Nothing is
+prompted and nothing waits. `non_interactive` is accepted and ignored.
 
 **Values that are refused:** line breaks at the end of a token are cut off. A token with
 any other line break or control character is refused before anything is sent (reason

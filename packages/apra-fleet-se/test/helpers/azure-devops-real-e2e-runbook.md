@@ -62,15 +62,14 @@ date -- feeds the fleet's day-scale expiry-warning path, see
 `skills/fleet/auth-azdevops.md`'s "Expiry Capture" section). The two
 negative-pass PATs are throwaway and need no long expiration.
 
-## Secret entry (out-of-band prompt only)
+## Secret entry (at the fleet machine only)
 
 The PAT is **never** pasted into a prompt, a file, a commit, or any
-LLM-visible text. It is entered exactly once, via the out-of-band
-credential prompt that `credential_store_set` / `provision_vcs_auth`
-triggers:
+LLM-visible text. It is entered exactly once, in a terminal on the fleet
+machine:
 
 ```
-credential_store_set name=<APRA_FLEET_ADO_E2E_SECRET_NAME value, e.g. fleet-e2e-ado>
+apra-fleet secret --set <APRA_FLEET_ADO_E2E_SECRET_NAME value, e.g. fleet-e2e-ado>
 ```
 
 From then on, every reference is a secure placeholder:
@@ -111,8 +110,7 @@ parent), enable it exactly as described in "Why this lane is opt-in" above.
 ## Rotation (any time, no code change)
 
 1. Mint a new PAT (same scopes, same org).
-2. `credential_store_set name=<secret name>` again, entering the new value
-   only via the out-of-band prompt.
+2. `apra-fleet secret --set <secret name>` again, at the fleet machine.
 3. Re-provision affected members / restart any long-running task that
    cached the old credential -- secure placeholders resolve at launch time,
    so a running process holding a stale deployed credential is not

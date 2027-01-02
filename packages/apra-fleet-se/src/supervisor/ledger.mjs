@@ -181,6 +181,11 @@ export const LEDGER_SCHEMA = Object.freeze({
                     // Present only when recorded: entries that predate it load
                     // unchanged and read as "no name".
                     name: { type: 'string' },
+                    // The child was told that the supervisor reports how it
+                    // ends (--supervised), and the notification setting for
+                    // that (sprint-notices.mjs). Present only when recorded.
+                    supervised: { type: 'boolean' },
+                    decisionNotify: { type: 'object' },
                 },
             },
         },
@@ -322,6 +327,19 @@ function normalizeReservation(input, now) {
         ...(maxCycles !== null ? { maxCycles } : {}),
         ...(dispatchTimeoutS !== null ? { dispatchTimeoutS } : {}),
         ...(name !== null ? { name } : {}),
+        ...noticeFields(input),
+    };
+}
+
+/**
+ * The supervised mark and the notification setting, each only when usable: a
+ * bad value costs a message, never the reservation.
+ */
+function noticeFields(r) {
+    const notify = r.decisionNotify;
+    return {
+        ...(r.supervised === true ? { supervised: true } : {}),
+        ...(notify && typeof notify === 'object' && !Array.isArray(notify) ? { decisionNotify: structuredClone(notify) } : {}),
     };
 }
 
@@ -375,6 +393,7 @@ function cloneReservation(r) {
         ...(r.maxCycles != null ? { maxCycles: r.maxCycles } : {}),
         ...(r.dispatchTimeoutS != null ? { dispatchTimeoutS: r.dispatchTimeoutS } : {}),
         ...(typeof r.name === 'string' && r.name ? { name: r.name } : {}),
+        ...noticeFields(r),
     };
 }
 

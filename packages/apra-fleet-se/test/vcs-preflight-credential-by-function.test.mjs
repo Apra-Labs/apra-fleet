@@ -257,7 +257,7 @@ describe('case 5: Azure DevOps member -- the REST repository probe runs at Sprin
         const errors = errorsOf(h.logs);
         assert.equal(errors.length, 1, h.logs.join('\n'));
         assert.match(errors[0], /the credential store has no PAT secret named azdevops_pat/);
-        assert.match(errors[0], /credential_store_set name=azdevops_pat/);
+        assert.match(errors[0], /apra-fleet secret --set azdevops_pat/);
         assert.match(errors[0], /org_url=https:\/\/dev\.azure\.com\/example-org pat=\{\{secret\.azdevops_pat\}\}/);
     });
 

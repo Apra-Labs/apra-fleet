@@ -426,7 +426,8 @@ async function startStdioServer() {
   const { getActiveLogFile } = await import('./utils/log-helpers.js');
   const watchdog = startEventLoopWatchdog({ logFile: getActiveLogFile() });
 
-  const { cleanupAuthSocket } = await import('./services/auth-socket.js');
+  // A stdio server never opens the auth socket (only the HTTP server serves
+  // secret --set --persist:false), so it has none to clean up on exit.
   // GitHub #585: every exit path (SIGINT/SIGTERM/SIGHUP/SIGBREAK, crashes)
   // writes one synchronous shutdown record before the process exits.
   const { installShutdownHandlers } = await import('./services/server-lifecycle.js');
@@ -435,7 +436,9 @@ async function startStdioServer() {
     if (stdioStopping) return;
     stdioStopping = true;
     void watchdog.stop();
-    cleanupAuthSocket().then(() => { closeAllConnections(); stallDetector.stop(); process.exit(0); });
+    closeAllConnections();
+    stallDetector.stop();
+    process.exit(0);
   });
 }
 
@@ -533,7 +536,6 @@ async function startHttpServer() {
     logLine('startup', 'Another fleet instance is starting up -- exiting');
     process.exit(0);
   }
-
   let handle: Awaited<ReturnType<typeof createHttpTransport>>;
   try {
     handle = await createHttpTransport({ registerTools: registerAllTools });
@@ -578,6 +580,12 @@ async function startHttpServer() {
 
   // Make HTTP handle available to shutdown_server tool
   setHttpHandle(handle);
+
+  // The local socket `apra-fleet secret --set NAME --persist:false` uses to hand a
+  // memory-only secret to this server. Nothing else needs it, so nothing waits for it.
+  void import('./services/auth-socket.js')
+    .then(({ ensureAuthSocket }) => ensureAuthSocket())
+    .catch((err) => logError('startup', `secret socket not started (secret --set NAME --persist:false fails until the server is restarted): ${err instanceof Error ? err.message : String(err)}`));
 
   const stallDetector = getStallDetector();
   stallDetector.start();

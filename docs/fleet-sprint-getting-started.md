@@ -413,7 +413,8 @@ Then load the fleet MCP server in Claude Code (`/mcp`) and register members
 conversationally -- registration is driven through your agent in plain language,
 e.g. "Register a local member called `dev1`, work folder `C:\work\myapp`."
 Registration validates connectivity and that the CLI is present; remote machines
-work over SSH, with passwords collected out-of-band (never typed into the chat).
+work over SSH, with a password stored first by `apra-fleet secret --set NAME`
+(never typed into the chat).
 
 One member is enough to start, and a single-member sprint avoids the multi-clone
 topology questions entirely. You will also want git credentials provisioned for

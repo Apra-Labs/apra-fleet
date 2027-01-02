@@ -30,6 +30,7 @@ import { getProvider } from '../providers/index.js';
 import { getAgentOS, getAgentShell } from '../utils/agent-helpers.js';
 import { validateCredentials, type CredentialStatus } from '../utils/credential-validation.js';
 import { logLine } from '../utils/log-helpers.js';
+import { connectionFailureText } from '../utils/connection-failure.js';
 
 export interface PreflightResult {
   ok: boolean;
@@ -142,7 +143,8 @@ export async function preflightCheck(
         ok: false,
         connectivity: false,
         authValid: false,
-        reason: `Member "${agent.friendlyName}" is offline: ${conn.error}. Check SSH connectivity before dispatching.`,
+        // The code stays 'offline' for a failed password secret too: callers retry on it, and the helper may work next time.
+        reason: connectionFailureText(agent.friendlyName, conn) + (conn.passwordUnavailable ? '' : '. Check SSH connectivity before dispatching.'),
         code: 'offline',
         latencyMs: conn.latencyMs,
       };

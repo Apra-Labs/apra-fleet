@@ -279,6 +279,39 @@ export async function openFleetSession({ resolveConnection }) {
 }
 
 /**
+ * send_message and send_email over ONE short-lived connection, opened by the
+ * first call, so that a caller's time limit per call covers the connection too.
+ * close() also ends a connection that is still being opened.
+ *
+ * @param {{ resolveConnection: () => Promise<{ mode: string, url?: string, reason?: string }> }} opts
+ * @returns {{ sendMessage: (o: object) => Promise<object>, sendEmail: (o: object) => Promise<object>, close: () => Promise<void> }}
+ */
+export function createFleetNotifyApi({ resolveConnection }) {
+    let transport = null;
+    let closed = false;
+    let opening = null;
+    const open = async () => {
+        const connection = await resolveConnection();
+        if (!connection || connection.mode !== 'http') {
+            throw new Error(`no reachable fleet HTTP singleton (${connection && connection.reason})`);
+        }
+        if (closed) throw new Error('the connection was given up');
+        transport = new StreamableHttpTransport(connection.url, withFleetAccessSecret());
+        await transport.start();
+        return new ApraFleet(new McpClient(transport));
+    };
+    const api = () => (opening ??= open());
+    return {
+        sendMessage: async (options) => (await api()).sendMessage(options),
+        sendEmail: async (options) => (await api()).sendEmail(options),
+        close: async () => {
+            closed = true;
+            if (transport) try { await transport.close(); } catch { /* best-effort teardown */ }
+        },
+    };
+}
+
+/**
  * The execute_prompt options for one self-contained supervisor prompt, with
  * the tightest limits execute_prompt offers today:
  *   - resume: false and max_turns: 1 -- a fresh session, one turn;

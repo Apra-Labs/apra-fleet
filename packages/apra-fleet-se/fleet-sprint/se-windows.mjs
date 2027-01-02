@@ -11,7 +11,7 @@
 // core's src/os/windows.ts wrapPowerShellEncoded(), not a reuse of it: this
 // package cannot import core.
 
-import { assertSafeRelativePath, assertSafeExcludePattern, assertSafeFileLine, FILE_PROBE_PRESENT, FILE_PROBE_ABSENT, SePosixCommands, isEmbeddableHome, posixSingleQuote } from './se-posix.mjs';
+import { assertSafeRelativePath, assertSafeExcludePattern, assertSafeFileLine, FILE_PROBE_PRESENT, FILE_PROBE_ABSENT, SePosixCommands, isEmbeddableHome, posixSingleQuote, assertByteRange } from './se-posix.mjs';
 
 /**
  * PowerShell command primitives for a Windows member.
@@ -399,6 +399,36 @@ export class SeWindowsCommands {
   readFile(relPath) {
     const p = assertSafeRelativePath(relPath, 'file path');
     return this.wrapForMember(`Get-Content -LiteralPath '${p}' -Raw`);
+  }
+
+  /**
+   * PowerShell twin of SePosixCommands.fileSize.
+   * @param {string} relPath validated
+   * @returns {string}
+   */
+  fileSize(relPath) {
+    const p = assertSafeRelativePath(relPath, 'file path');
+    return this.wrapForMember(`(Get-Item -LiteralPath '${p}' -Force).Length`);
+  }
+
+  /**
+   * PowerShell twin of SePosixCommands.readFilePart (Windows PowerShell 5.1
+   * and later). .NET resolves relative paths against the process directory,
+   * not the PowerShell location, so the path is resolved first.
+   * @param {string} relPath validated
+   * @param {number} offset non-negative integer
+   * @param {number} length positive integer
+   * @returns {string}
+   */
+  readFilePart(relPath, offset, length) {
+    const p = assertSafeRelativePath(relPath, 'file path');
+    assertByteRange(offset, length);
+    return this.wrapForMember(
+      `$stream = [System.IO.File]::OpenRead((Resolve-Path -LiteralPath '${p}').ProviderPath); `
+      + `try { $stream.Position = ${offset}; $buf = New-Object byte[] ${length}; $n = 0; `
+      + `while ($n -lt ${length}) { $got = $stream.Read($buf, $n, ${length} - $n); if ($got -le 0) { break }; $n += $got }; `
+      + `[Console]::Out.Write([Convert]::ToBase64String($buf, 0, $n)) } finally { $stream.Dispose() }`,
+    );
   }
 
   /**

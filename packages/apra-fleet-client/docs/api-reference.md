@@ -574,7 +574,7 @@ Calls `register_member` -- adds a machine to the fleet.
 | `port` | `number?` | SSH port (default: 22). |
 | `username` | `string?` | SSH username. |
 | `auth_type` | `"password" \| "key"?` | SSH authentication method. |
-| `password` | `string?` | SSH password. Omit for out-of-band entry via terminal prompt. Supports secret variable tokens. |
+| `password` | `string?` | SSH password. Store it first with `apra-fleet secret --set NAME` and pass `{{secret.NAME}}`; omitting it when needed fails at once with that instruction. Supports secret variable tokens. |
 | `key_path` | `string?` | Path to SSH private key file. |
 | `git_access` | `"read" \| "push" \| "admin" \| "issues" \| "security" \| "full"?` | Git access level for this member. |
 | `git_repos` | `string[]?` | Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"]). |
@@ -617,8 +617,8 @@ error naming the key (the member is not updated). Identifies the target member v
 | `port` | `number?` | New SSH port (remote members only). |
 | `username` | `string?` | New SSH username (remote members only). |
 | `auth_type` | `"password" \| "key"?` | New SSH authentication method (remote members only). |
-| `password` | `string?` | New SSH password. Omit for out-of-band entry via terminal prompt. Supports secret variable tokens. |
-| `rotate_password` | `boolean?` | Trigger secure out-of-band password re-entry for a member already using password auth. Ignored if `auth_type` is not password. |
+| `password` | `string?` | New SSH password. Pass a `{{secret.NAME}}` token; omitting it when needed fails at once with the store-it instruction. Supports secret variable tokens. |
+| `rotate_password` | `boolean?` | Rotate the password of a member already using password auth (needs `password`). Ignored if `auth_type` is not password. |
 | `key_path` | `string?` | New SSH private key path. Used for both regular SSH connections and cloud instance lifecycle. |
 | `git_access` | `"read" \| "push" \| "admin" \| "issues" \| "security" \| "full"?` | Git access level for this member. |
 | `git_repos` | `string[]?` | Git repositories this member can access (e.g. ["Apra-Labs/ApraPipes"]). |
@@ -706,10 +706,12 @@ optional and provider-specific: `member_id`, `member_name`, `label`,
 `{{secret.NAME}}` token. For Bitbucket, `api_token` and `workspace` are
 required and `email` is optional and ignored for authentication. Required
 non-secret fields (Bitbucket `workspace`, Azure DevOps `org_url`) are
-validated before any out-of-band prompt; a missing one returns reason
-`credential_assembly_failed` naming the field. With `non_interactive: true`
-a missing secret field is never prompted for: the call returns `ok: false`,
-reason `credential_missing`, and `structuredContent.message` names the field. Reason `app_not_configured`
+validated first; a missing one returns reason
+`credential_assembly_failed` naming the field. A missing secret field always
+returns at once `ok: false`, reason `credential_missing`, with the store-it
+instruction (`apra-fleet secret --set NAME`, then `{{secret.NAME}}`);
+`structuredContent.message` names the field. `non_interactive` is accepted and
+ignored: nothing waits for a secret. Reason `app_not_configured`
 means that `github-app` mode was asked for and the server has no GitHub App;
 the member's existing credential is left as it was. `pat_expires_at` must be parseable by `Date.parse` -- the server
 rejects an unparseable value rather than storing it, because a `NaN` expiry
@@ -1148,8 +1150,9 @@ and `attachments` (`{ filename, content, contentType? }[]`, base64 content).
 #### `credentialStoreSet(options)` / `credentialStoreList()` / `credentialStoreDelete(options)` / `credentialStoreUpdate(options)`
 
 The fleet credential store. `credentialStoreSet({ name, prompt, persist?,
-network_policy?, members?, ttl_seconds? })` collects a secret from the user
-out-of-band and stores it -- the value never passes through the caller. For
+network_policy?, members?, ttl_seconds? })` takes no value and stores nothing:
+it returns at once the instruction to run `apra-fleet secret --set NAME` at the
+fleet machine (the value never passes through the caller). For
 defaults, re-setting and `network_policy`, see
 [Storing and re-setting a secret](../../../docs/secret-variables.md#storing-and-re-setting-a-secret).
 `credentialStoreList()` takes no arguments and returns names and metadata

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { getAgent } from '../services/registry.js';
+import { renewLiveVcsSignIns } from '../services/live-vcs-renewal.js';
 import { getStrategy } from '../services/strategy.js';
 import { getOsCommands } from '../os/index.js';
 import { getAgentOS, getAgentShell, isPosixShell } from '../utils/agent-helpers.js';
@@ -227,6 +229,8 @@ interface VcsCredentialExecFields {
   memberId: string | null;
   /** Friendly name of the resolved member, or null. */
   memberName: string | null;
+  /** A live-secret git sign-in of the member that could not be renewed before the command ran. */
+  warnings?: string[];
 }
 
 export interface VcsCredentialExecStructured extends VcsCredentialExecFields {
@@ -336,7 +340,7 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
     credentialResolvedBy: resolvedBy,
     credentialFix: fix,
   };
-  const credentialText = described ? describeVcsCredential(described) : `label '${label ?? '(unlabelled)'}' (no record)`;
+  let credentialText = described ? describeVcsCredential(described) : `label '${label ?? '(unlabelled)'}' (no record)`;
   const forUrl = requestedUrl ? ` chosen for ${requestedUrl}` : '';
   const fixText = fix ? ` Fix: ${fix}` : ' Re-run provision_vcs_auth.';
 
@@ -383,6 +387,28 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
   const needsUsername = input.command.includes(VCS_USERNAME_PLACEHOLDER)
     || input.command.includes(VCS_USERNAME_INLINE_PLACEHOLDER);
 
+  // A sign-in whose token came from a live secret is written again first when it is due.
+  // A failed renewal never stops the command: its warning line rides on every result below.
+  const renewWarnings = await renewLiveVcsSignIns(agent);
+  const renewed = described && listVcsCredentials(getAgent(agent.id) ?? agent).find(e => e.label === label && e.liveSecret);
+  if (described && renewed) {
+    // The result names the expiry of the token that is used, not of the one it replaced.
+    described = { ...described, expiresAt: renewed.expiresAt ?? null };
+    who.credentialExpiresAt = described.expiresAt;
+    credentialText = describeVcsCredential(described);
+  }
+  const done = (
+    text: string,
+    fields: Partial<VcsCredentialExecFields> & { reason: VcsCredentialExecReason },
+  ): VcsCredentialExecResult => {
+    const result = execResult(text, fields);
+    if (renewWarnings.length === 0) return result;
+    return {
+      text: `${result.text}\n${renewWarnings.join('\n')}`,
+      structuredContent: { ...result.structuredContent, warnings: renewWarnings.map((w) => w.replace(/^\[WARN\] /, '')) },
+    };
+  };
+
   // STEP 1 -- read the credential SERVER-SIDE. This result is consumed
   // in-process and is never placed in the payload returned below.
   let token = '';
@@ -390,7 +416,7 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
   try {
     const readRes = await strategy.execCommand(read.command, 15000);
     if (readRes.code !== 0) {
-      return execResult(
+      return done(
         `[FAIL] Failed to read the VCS credential for "${agent.friendlyName}" from '${read.path}' (exit ${readRes.code}): ${credentialText}${forUrl}.${fixText}`,
         { ...who, reason: 'credential_read_failed', exitCode: readRes.code },
       );
@@ -400,13 +426,13 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
     const u = /^username=(.*)$/m.exec(readRes.stdout || '');
     username = u ? u[1].trim() : '';
   } catch (err: any) {
-    return execResult(
+    return done(
       `[FAIL] Failed to read the VCS credential for "${agent.friendlyName}" from '${read.path}': ${err.message}`,
       { ...who, reason: 'credential_read_failed' },
     );
   }
   if (!token) {
-    return execResult(
+    return done(
       `[FAIL] The VCS credential for "${agent.friendlyName}" was empty or unreadable (expected a 'password=' line from '${read.path}'): ${credentialText}${forUrl}.${fixText}`,
       { ...who, reason: 'credential_empty' },
     );
@@ -415,7 +441,7 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
   // surface much later as a confusing 401, so this is a typed refusal that
   // never dispatches anything.
   if (needsUsername && !username) {
-    return execResult(
+    return done(
       `[FAIL] The VCS credential for "${agent.friendlyName}" carries no git username (expected a 'username=' line from '${read.path}'), but the command references ${VCS_USERNAME_PLACEHOLDER}. Re-run provision_vcs_auth for a provider that records one.`,
       { ...who, reason: 'username_empty' },
     );
@@ -465,7 +491,8 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
     // execCommand kills the remote process tree explicitly and the caller
     // gets "Command timed out ..." (reason dispatch_failed) -- a git push or
     // clone is never left running, or cut mid-operation, unreported.
-    const res = await strategy.execCommand(vcsGitEnvPrefix(agent, cmds) + cmds.wrapPidCapture(finalCommand), (input.timeout_s ?? 120) * 1000);
+    // Read again: the sign-in may have been revoked while the renewal waited for its helper.
+    const res = await strategy.execCommand(vcsGitEnvPrefix(getAgent(agent.id) ?? agent, cmds) + cmds.wrapPidCapture(finalCommand), (input.timeout_s ?? 120) * 1000);
     code = res.code;
     stdout = res.stdout ?? '';
     stderr = res.stderr ?? '';
@@ -473,7 +500,7 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
     // The thrown message can quote the command that failed, so it is redacted
     // on the same footing as stdout/stderr.
     const redactedErr = redactCredentials(String(err?.message ?? err));
-    return execResult(
+    return done(
       `[FAIL] Command dispatch failed on "${agent.friendlyName}": ${redactedErr.text}`,
       { ...who, reason: 'dispatch_failed', stderr: redactedErr.text, tokenRedactions: redactedErr.count },
     );
@@ -486,7 +513,7 @@ export async function vcsCredentialExec(input: VcsCredentialExecInput): Promise<
   const outRedacted = redactCredentials(stdout, search);
   const errRedacted = redactCredentials(stderr, search);
 
-  return execResult(
+  return done(
     `[OK] Ran credential-requiring command on "${agent.friendlyName}" (exit ${code}) with ${credentialText}${forUrl}.`,
     {
       ...who,

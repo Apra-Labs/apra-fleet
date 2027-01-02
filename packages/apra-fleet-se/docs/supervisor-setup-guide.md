@@ -56,7 +56,9 @@ Use the apra-fleet MCP `register_member` tool for each machine that should
 actually implement/review/deploy work -- these need a real git checkout of
 the target project as their `work_folder`, and an LLM provider
 (`llm_provider: "claude"` etc.) since they run agent dispatches. One member
-is enough to start; add more later for parallel doer pools. See the main
+is enough to start. Doer turns within one sprint run one at a time, so extra
+members do not speed up a single sprint; add them to run more sprints side by
+side (see `docs/fleet-sprint-getting-started.md` section 2.5). See the main
 apra-fleet `README.md`'s "member registration" section for the full
 `register_member` walkthrough (SSH vs. local, `provision_llm_auth`, etc.) --
 nothing here is fleet-sprint-specific.
@@ -292,6 +294,11 @@ and each later decision adds one short line; if the check itself fails, one
 line says so. The launch is never blocked. You can always answer from the
 dashboard's decision banner, or with `bd human respond <decision bead>
 "<answer>"` (picked up within 5 minutes).
+
+With `decisionNotify` (or `FLEET_SPRINT_DECISION_NOTIFY`) set, the supervisor
+also sends one message when a sprint stalls, crashes or cannot start; see
+"Messages when a sprint stalls, crashes or cannot start" in
+`docs/supervisor-api.md`.
 
 ## Recap: what lives where
 

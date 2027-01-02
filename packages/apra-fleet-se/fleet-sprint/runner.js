@@ -149,7 +149,8 @@ import { policyFor, USAGE_LIMIT_BUDGET_DEFAULTS, agentTypeAppliesKbCaptures } fr
 // into the dispatchRole engine as ctx.onUsageLimit below.
 import { createUsageLimitPauseController } from './usage-limit-controller.mjs';
 import { createDecisionWait } from './decision-wait.mjs';
-import { notifyDecision, prepareDecisionNotify } from './decision-notify.mjs';
+import { notifyDecision, prepareDecisionNotify, validateDecisionNotify } from './decision-notify.mjs';
+import { classifyRunEnd, createSprintEventSender, createRunWarnings, reportRunEnd } from './sprint-events.mjs';
 // apra-fleet-3swo.6.2: the first two of runSprintCycle's twelve phase()
 // boundaries, sliced into their own modules under ./phases/. Each takes ONE
 // explicit state argument instead of closing over runSprintCycle's locals; the
@@ -1564,6 +1565,8 @@ async function runSprintCycle(context) {
         callTool: (args && typeof args.callTool === 'function') ? args.callTool : undefined,
         log,
         publishState: typeof publishState === 'function' ? publishState : undefined,
+        // main()'s list, which outlives this function when it throws.
+        warnings: context.runWarnings,
     });
     // One-step tier escalations (tier-escalation.mjs), held on the run
     // context like the tier policy so a resume never escalates a bead twice.
@@ -1962,6 +1965,7 @@ async function runSprintCycle(context) {
         // A remote maintainer's kb_import must advertise `ref` (version gate).
         listTools: kbListTools,
         log,
+        addWarning: sprintState.warnings.add,
     });
     await kbPriming.primeAll();
 
@@ -2025,6 +2029,7 @@ async function runSprintCycle(context) {
     });
     const currentFileHashes = context.currentFileHashes ?? createCurrentFileHashes({ command, log });
     const kbWork = context.kbWork ?? createKbWorkClient({
+        addWarning: sprintState.warnings.add,
         memberCall: kbMemberCall,
         maintainers: () => context.kbMaintainers,
         gPull: (maintainerName, options) => gitSync.pullGitBefore(maintainerName, options),
@@ -5891,6 +5896,10 @@ async function runSprintCycle(context) {
 
     endGroup();
 
+    // Which at-goal beads the exit carried over: main() reads it to tell a
+    // stalled FAIL run apart from any other FAIL.
+    context.atGoalCarriedOver = carryOverExit ? [...carryOverExit.atGoalIds] : [];
+
     const teardownWarnings = teardownCtl.warnings();
     for (const w of teardownWarnings) log(`[Sprint Summary] ${finalVerdictResult.verdict}, with a teardown warning: ${w}`);
     const resultWarnings = [
@@ -5994,6 +6003,13 @@ export function markInitFailure(err) {
 
 export async function main(context) {
     const { command, log = () => {}, publishState, phase: rawPhase, args } = context;
+    // The run's one event sender (./sprint-events.mjs): bin/cli.mjs passes its
+    // own, so that a run is reported once whoever ends it.
+    const eventSender = (config) => (args && args.sprintEvents) || createSprintEventSender({
+        config,
+        getFleetApi: () => (args && typeof args.callTool === 'function' ? sprintScopedFleetApi({ callTool: args.callTool, log }) : null),
+        log,
+    });
 
     // Validate args and acquire a machine-local pidfile lock keyed on
     // (branch, members) BEFORE any dispatch -- a duplicate concurrent engine
@@ -6008,7 +6024,23 @@ export async function main(context) {
         validatedForLock = validateArgs(args);
         sprintLock = acquireSprintLock({ branch: validatedForLock.branch, members: validatedForLock.members });
     } catch (err) {
-        throw markInitFailure(err);
+        markInitFailure(err);
+        // The args may be what failed: only the notification config has to be
+        // valid to send.
+        let notifyConfig;
+        try { notifyConfig = validateDecisionNotify(args && args.decision_notify); } catch { /* not configured */ }
+        await reportRunEnd({
+            end: classifyRunEnd({ err, failed: true, initFailure: true }),
+            sender: eventSender(notifyConfig),
+            facts: {
+                sprintId: args && (args.run_id || args.branch),
+                branch: args && args.branch,
+                issueRoots: args && Array.isArray(args.target_issues) ? args.target_issues : [],
+            },
+            publishState,
+            log,
+        });
+        throw err;
     }
 
     // apra-fleet-5d5.1: the SAME reactive git/dolt credential self-heal
@@ -6036,7 +6068,9 @@ export async function main(context) {
     const phase = typeof rawPhase === 'function'
         ? (title) => { lastPhaseTitle = title; return rawPhase(title); }
         : rawPhase;
-    const runContext = { ...context, phase };
+    // Warnings of this run, for the end-of-run message and the saved state.
+    const runWarnings = createRunWarnings();
+    const runContext = { ...context, phase, runWarnings };
 
     const uninstallFatalGuard = installFatalDiagnosticsGuard({
         log,
@@ -6091,9 +6125,41 @@ export async function main(context) {
         }
     };
 
+    // How the run ended: saved, and one message when it stalled, crashed or
+    // could not start. Never throws.
+    const concludeRun = async ({ result, err, failed }) => {
+        // Before the warnings are read: held KB writes are one of them
+        // (idempotent; the finally below calls it again).
+        try { runContext.kbWork?.warnPending?.(); } catch { /* reported by the finally */ }
+        const survivedError = uninstallFatalGuard.survivedError();
+        const signal = typeof context.stopSignal === 'function' ? context.stopSignal() : undefined;
+        await reportRunEnd({
+            end: classifyRunEnd({
+                result,
+                err,
+                failed,
+                stopped: Boolean(signal && signal.aborted),
+                initFailure: failed && !runContext.sprintWorkStarted,
+                atGoalCarriedOver: runContext.atGoalCarriedOver,
+                survivedError,
+            }),
+            survivedError,
+            sender: eventSender(validatedForLock.decisionNotify),
+            facts: {
+                sprintId: validatedForLock.runId || validatedForLock.branch,
+                branch: validatedForLock.branch,
+                issueRoots: validatedForLock.targetIssues,
+            },
+            warnings: runWarnings,
+            publishState,
+            log,
+        });
+    };
+
     try {
         const result = await runSprintCycle(runContext);
         await endTeardown(await settleStop());
+        await concludeRun({ result, failed: false });
         return result;
     } catch (err) {
         if (!runContext.sprintWorkStarted) markInitFailure(err);
@@ -6103,6 +6169,7 @@ export async function main(context) {
         if (runContext.kbWork && typeof runContext.kbWork.seal === 'function') {
             runContext.kbWork.seal(`sprint aborted: ${err && err.message ? err.message : String(err)}`);
         }
+        await concludeRun({ err, failed: true });
         if (!isTerminalSprintFailure(err)) {
             throw err;
         }

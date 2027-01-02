@@ -1,3 +1,4 @@
+import { secretInstruction } from '../services/secret-instruction.js';
 import os from 'node:os';
 import { gzipSync } from 'node:zlib';
 import { z } from 'zod';
@@ -7,6 +8,9 @@ import { getAgentOS, getAgentShell, isPosixShell, touchAgent } from '../utils/ag
 import { memberIdentifier, resolveMember } from '../utils/resolve-member.js';
 import { maskResult, stageAuthEnv, removeMemberSecretFile, SecretDeliveryError, type StagedAuthEnv } from '../services/member-secret-env.js';
 import { markBusy, noteDetachedTask } from '../services/member-busy.js';
+import { beginLiveVcsDispatch, beginLiveVcsTask, renewLiveVcsSignIns } from '../services/live-vcs-renewal.js';
+import { getAgent } from '../services/registry.js';
+import { taskAliveCommand } from './monitor-task.js';
 import { ensureCloudReady } from '../services/cloud/lifecycle.js';
 import { generateTaskWrapper, generateTaskWrapperWindows } from '../services/cloud/task-wrapper.js';
 import { escapeShellArg, escapePowerShellArg, escapeWindowsArg } from '../utils/shell-escape.js';
@@ -159,7 +163,7 @@ async function resolveSecretTokens(
   for (const name of tokenNames) {
     const entry = await resolveCommandSecret(name, callingMember);
     if (!entry) {
-      return { code: 'E-SECRET-NOT-FOUND', error: `Credential "${name}" not found. Run credential_store_set first.` };
+      return { code: 'E-SECRET-NOT-FOUND', error: secretInstruction(name) };
     }
     if ('denied' in entry) return { code: 'unavailable' in entry && entry.unavailable ? 'E-SECRET-UNAVAILABLE' : 'E-SECRET-MEMBER-NOT-ALLOWED', error: entry.denied };
     if ('expired' in entry) return { code: 'E-SECRET-EXPIRED', error: entry.expired };
@@ -505,10 +509,14 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     // task.log (the server-side task credentials do not survive a restart).
     const redactForms = knownSecretForms(credentials.map((c) => c.plaintext));
 
+    // A live-secret git sign-in whose token is due is written again first.
+    legacyWarnings.push(...await renewLiveVcsSignIns(agent));
+
     // The member's git credential helpers (src/services/vcs-git-env.ts),
     // inside the wrapper so the detached task inherits them, in the syntax
     // of the shell that runs the command (resolveCommandShell).
-    const gitEnv = vcsGitEnvPrefix(agent, cmds);
+    // Read again: the sign-in may have been revoked while the renewal waited for its helper.
+    const gitEnv = vcsGitEnvPrefix(getAgent(agent.id) ?? agent, cmds);
 
     const readyPollMs = launchReadyPollMs(input.timeout_s ?? 120);
     let launchCmd: string;
@@ -663,6 +671,10 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
           detail,
         );
       }
+      // A running task keeps its member's live-secret git sign-ins renewed by a timer
+      // until monitor_task sees it end, or the timer finds the wrapper gone.
+      const aliveCmd = taskAliveCommand(taskId, agentOsVal === 'windows');
+      beginLiveVcsTask(agent.id, taskId, async () => (await strategy.execCommand(aliveCmd, 10000)).stdout.trim() !== 'dead');
       const legacySuffix = legacyWarnings.length > 0 ? `\n${legacyWarnings.join('\n')}` : '';
       return `${longRunningOsWarning}Task launched: task_id=${taskId}\nUse monitor_task to track progress.${legacySuffix}`;
     } catch (err: any) {
@@ -693,8 +705,14 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
   // processes. PowerShell members are unchanged.
   const wrapped = cmds.wrapPidCapture(commandInWorkFolder(memberShell, folder, resolvedCommand));
 
+  // A git sign-in whose token came from a live secret is written again before the
+  // command builds its git environment, and while it runs (a failure only warns).
+  legacyWarnings.push(...await renewLiveVcsSignIns(agent));
+  const endLiveVcs = beginLiveVcsDispatch(agent.id);
+
   // Mark agent as busy in statusline; released on every exit path below.
-  const releaseBusy = markBusy(agent.id);
+  const releasePlainBusy = markBusy(agent.id);
+  const releaseBusy = (status?: string) => { releasePlainBusy(status); endLiveVcs(); };
 
   // Stored auth env vars travel in an owner-only file the command loads and
   // deletes -- never as inline values on the member's command line.
@@ -720,7 +738,8 @@ export async function executeCommand(input: ExecuteCommandInput, extra?: any): P
     // The member's git credential helpers are registered for this one command
     // through its environment (src/services/vcs-git-env.ts).
     const maxTotalMs = input.max_total_s !== undefined ? input.max_total_s * 1000 : undefined;
-    const result = await strategy.execCommand(vcsGitEnvPrefix(agent, cmds) + staged.prefix + wrapped, timeoutMs, maxTotalMs, onPidCaptured);
+    // Read again: the sign-in may have been revoked while the renewal waited for its helper.
+    const result = await strategy.execCommand(vcsGitEnvPrefix(getAgent(agent.id) ?? agent, cmds) + staged.prefix + wrapped, timeoutMs, maxTotalMs, onPidCaptured);
     stagedEnvConsumed = result.code === 0;
     detachedEnd = { outcome: result.code === 0 ? 'ok' : 'failed', exitCode: result.code };
     touchAgent(agent.id); // T7: idle manager resets its timer via touchAgent

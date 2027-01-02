@@ -1,8 +1,6 @@
 import { z } from 'zod';
-import { collectOobApiKey } from '../services/auth-socket.js';
-import { decryptPassword } from '../utils/crypto.js';
-import { credentialSetValue, getTasksHoldingStaleSecret, hasPersistentRecord, isLiveSecret, secretBoundBy, sessionSetBlockedByExpiredPersistent, sessionValueOverPersistentRefusal, staleTaskNotice } from '../services/credential-store.js';
-import { logLine } from '../utils/log-helpers.js';
+import { secretInstruction } from '../services/secret-instruction.js';
+import { hasPersistentRecord, isLiveSecret, secretBoundBy, sessionSetBlockedByExpiredPersistent, sessionValueOverPersistentRefusal } from '../services/credential-store.js';
 
 /** A caller passing `confirm` is told the rule, not given a bare enum error. */
 export const networkPolicySchema = z.enum(['allow', 'deny'], {
@@ -13,7 +11,7 @@ export const networkPolicySchema = z.enum(['allow', 'deny'], {
 
 export const credentialStoreSetSchema = z.object({
   name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).describe('Credential name (alphanumeric, underscores, hyphens, max 64 chars)'),
-  prompt: z.string().describe('Prompt to display to the user when collecting the secret'),
+  prompt: z.string().describe('Accepted and ignored: fleet never prompts for a secret'),
   persist: z.boolean().optional().describe('true = encrypt it and keep it across server restarts, false = hold it in memory for this server session only. Omitted: a new name is persistent, an existing secret keeps its tier. false on a persistent secret is refused (an error, nothing stored): re-set it with persist true (or omit persist), or delete the persistent record first with credential_store_delete, then set it again.'),
   network_policy: networkPolicySchema.optional().describe(
     'Network egress policy: "allow" = always proceed, "deny" = block network commands. Omitted: a new name gets "allow", an existing secret keeps its policy.'
@@ -53,48 +51,12 @@ export async function credentialStoreSet(input: CredentialStoreSetInput): Promis
   if (isLiveSecret(input.name)) {
     return toolRefusal(`[FAIL] '${input.name}' is a live secret and cannot be set through this tool. Replace or remove it from the CLI: apra-fleet secret --set / --delete ${input.name}.`);
   }
-  // Refused before asking for a value; credentialSetValue holds the same rule.
+  // The session-tier refusals come first, as before.
   const refusal = input.persist === false ? sessionValueRefusal(input.name) : null;
   if (refusal) return toolRefusal(refusal);
-  // Checked again when the value is delivered: a record can appear while this waits.
-  // The value is stored with this call's own fields, whatever the delivering CLI typed.
-  const result = await collectOobApiKey(input.name, 'credential_store_set', {
-    prompt: input.prompt,
-    storesSecret: true,
-    validator: () => (input.persist !== false ? null : sessionValueRefusal(input.name)),
-  });
-
-  if (result.fallback) return result.refused ? { text: result.fallback, isError: true } : result.fallback;
-  if (!result.password) return `❌ No secret received for ${input.name}. Please try again.`;
-
-  const plaintext = decryptPassword(result.password);
-  const allowedMembers: string[] | '*' | undefined = input.members === undefined || input.members === '*'
-    ? input.members as '*' | undefined
-    : input.members.split(',').map(s => s.trim()).filter(Boolean);
-  let meta: ReturnType<typeof credentialSetValue>;
-  try {
-    meta = credentialSetValue(input.name, plaintext, {
-      persist: input.persist,
-      network_policy: input.network_policy,
-      allowedMembers,
-      ttl_seconds: input.ttl_seconds,
-    });
-  } catch (err) {
-    return { text: `[FAIL] ${err instanceof Error ? err.message : String(err)}`, isError: true };
-  }
-  logLine('credential_store_set', `name=${input.name} persist=${meta.scope === 'persistent'}`);
-  const members = Array.isArray(meta.allowedMembers) ? meta.allowedMembers.join(',') : meta.allowedMembers;
-  let restrictions = '';
-  if (meta.kept) {
-    restrictions += `\nKept existing restrictions: policy=${meta.network_policy}, members=${members}, expires=${meta.expiresAt ?? 'never'}. ` +
-      'Pass network_policy, members or ttl_seconds, or use credential_store_update, to change them.';
-  }
-  if (meta.droppedExpiredAt) {
-    restrictions += `\nWARNING: the old expiry (${meta.droppedExpiredAt}) had already passed and was not carried over; the secret now has no expiry. ` +
-      'To set one, use credential_store_update with ttl_seconds.';
-  }
-  // Compared against the effective value after the write, so re-setting the
-  // same value warns nothing.
-  const notice = staleTaskNotice(meta.name, getTasksHoldingStaleSecret(meta.name));
-  return `[OK] ${meta.name} stored [${meta.scope}]. Use {{secret.${meta.name}}} in commands.` + restrictions + notice;
+  // Fleet never collects a value itself: the caller stores it at the fleet machine.
+  const memoryOnly = input.persist === false
+    ? ` For a memory-only secret add --persist:false to the secret --set command.`
+    : '';
+  return toolRefusal(`[FAIL] ${secretInstruction(input.name)}${memoryOnly}`);
 }

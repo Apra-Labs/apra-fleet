@@ -394,6 +394,14 @@ export function redactKnownSecrets(
   return out;
 }
 
+/** The usernames fleet writes next to a git token: `user:token` in base64 is masked for each. */
+const GIT_TOKEN_USERNAMES = ['x-bitbucket-api-token-auth', 'x-access-token', 'git', 'oauth2'];
+
+/** redactKnownSecrets for the output of a member command that writes or checks a git sign-in. */
+export function redactGitSignInOutput(text: string, secrets: Array<string | undefined | null>, email?: string): string {
+  return redactKnownSecrets(text, secrets, email ? [...GIT_TOKEN_USERNAMES, email] : GIT_TOKEN_USERNAMES);
+}
+
 /**
  * Every text form of the given secret values that redactKnownSecrets masks
  * (raw, URL-encoded, base64 and each shell-escaped form), longest first. The

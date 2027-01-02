@@ -24,10 +24,6 @@ vi.mock('../src/services/strategy.js', () => ({
   }),
 }));
 
-vi.mock('../src/services/auth-socket.js', () => ({
-  collectOobApiKey: vi.fn().mockResolvedValue({ fallback: '[FAIL] OOB cancelled in test.' }),
-}));
-
 const inOneHour = () => new Date(Date.now() + 60 * 60 * 1000).toISOString();
 
 function execCmds(): string[] {

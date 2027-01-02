@@ -422,15 +422,16 @@ subcommand applies them:
   upgrade/downgrade tests.
 - `--no-supervisor` starts the fleet server only.
 - `--isolate-home` also points HOME, USERPROFILE, APPDATA, LOCALAPPDATA,
-  TEMP/TMP, XDG_* and GIT_CONFIG_GLOBAL into the sandbox root and, on Windows,
-  gives the auth pipe a sandbox-only name (it derives from USERNAME). Required
-  for anything that stores secrets or registers members: without it the
-  sandbox server and its CLI write the real user profile and can reach
-  production's pipe. Teardown then also stops any process running from an
+  XDG_* and GIT_CONFIG_GLOBAL into the sandbox root and, on Windows,
+  sets a sandbox-only USERNAME (the secret pipe of v0.4.7 and older is named
+  after it alone). Required for anything that stores secrets or registers
+  members: without it the sandbox server and its CLI write the real user
+  profile, and a sandbox of such a release can reach production's pipe. Teardown then also stops any process running from an
   executable under the sandbox root.
 - `--simulate-desktop` (with `--isolate-home`, Windows over SSH only) sets
-  SESSIONNAME=Console so a tool that collects a secret waits for a CLI
-  delivery. Without it the sandbox is headless.
+  SESSIONNAME=Console. Only for an upgrade test from v0.4.7 or older, whose
+  credential_store_set waits for a value on a desktop; no effect on a server
+  that never waits. Without it the sandbox is headless.
 
 `exec --sprint-id <id> -- <cmd> [args]` runs a command (the sandbox binary's
 `secret` CLI, say) with the same environment. `tests/fitness/secrets` uses all
@@ -479,11 +480,9 @@ instead of retrying blindly. No values file = "nothing to tear down", exit 0,
 so it is safe to run as a sweep. It ends by re-checking production's pids and
 uptime against the `init` snapshot and warns on any change.
 
-Windows caveat: the fleet server's auth named pipe
-(`\\.\pipe\apra-fleet-auth-<username>`, `src/services/auth-socket.ts`) has no
-per-instance suffix outside tests, so a sandbox and production collide on it
-the first time either opens the pipe (lazy, on a secret prompt). Tracked
-separately; it does not affect the lifecycle above.
+On Windows the named pipe that takes memory-only secrets
+(`src/services/auth-socket.ts`) has the data folder in its name, so a sandbox
+and production each have their own.
 
 ## Smoke test
 

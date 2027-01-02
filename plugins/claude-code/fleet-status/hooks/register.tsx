@@ -17,12 +17,9 @@
 // every 30s and re-read after any other apra-fleet tool call.
 //
 // A secret's VALUE never passes through this mod, Claude Code or the model.
-// Adding one asks the server (credential_store_set with return_url) for a
-// one-time link to its own entry form, where the value is typed into a
-// masked field and goes from the browser straight to the server; or the
-// person runs `apra-fleet secret --set` in another terminal, which prompts
-// with input hidden. The mod only ever sends names and settings, and only
-// ever holds the link. Claude Code's own Input is never used for a value:
+// Adding one shows the command to run in another terminal at the fleet machine
+// (`apra-fleet secret --set NAME`), which prompts with input hidden. The mod
+// only ever sends names and settings. Claude Code's own Input is never used for a value:
 // it has no masking and other plugins' ui.input hooks would see the text.
 // Claude Code 2.1.300 puts the call through the permission check like any
 // tool call (observed: a prompt per poll without a rule), so it relies on the
@@ -52,7 +49,6 @@ const RETRY_MS = 3_000
 const STARTUP_MS = 60_000
 
 const LIST_TOOL = 'credential_store_list'
-const SET_TOOL = 'credential_store_set'
 const UPDATE_TOOL = 'credential_store_update'
 const DELETE_TOOL = 'credential_store_delete'
 const REMOVE_TOOL = 'remove_member'
@@ -300,57 +296,6 @@ export function secretsStatus(s: SecretsView): string | undefined {
   return n > 0 ? `${KEY} ${n} expiring` : undefined
 }
 
-/**
- * Why an entry link is unsafe to open as given, or undefined when it is fine:
- * https, or a loopback address (the value never leaves this machine).
- */
-export function entryLinkWarning(link: string): string | undefined {
-  let u: URL
-  try {
-    u = new URL(link)
-  } catch {
-    return 'not a link this mod can check'
-  }
-  if (u.protocol === 'https:') return undefined
-  const host = u.hostname.replace(/^\[|\]$/g, '')
-  if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return undefined
-  return `plain http to ${u.host}: the value would cross the network unencrypted. Use an SSH tunnel or https, or the terminal command.`
-}
-
-/**
- * credential_store_set's return_url reply -> the link and its expiry, or a
- * failure line. The server sends both a text block and structuredContent
- * ({ absoluteUrl, expiresAt }); Claude Code 2.1.301 hands a plugin the
- * structured form as the only text block, so JSON is read first.
- * A server without return_url (0.4.x) ignores it and collects the value out of
- * band itself (a hidden-input terminal); its "NAME stored" reply is `stored`.
- */
-export function parseEntryLink(replies: string[], structured?: unknown): { link: string; expires?: string } | { stored: true } | { error: string } {
-  const fromJson = (d: unknown) => {
-    const o = d as { absoluteUrl?: unknown; url?: unknown; expiresAt?: unknown } | null
-    const link = typeof o?.absoluteUrl === 'string' ? o.absoluteUrl : typeof o?.url === 'string' && /^https?:/.test(o.url) ? o.url : undefined
-    if (!link) return undefined
-    return typeof o?.expiresAt === 'string' ? { link, expires: o.expiresAt } : { link }
-  }
-  const s = fromJson(structured)
-  if (s) return s
-  for (const text of replies) {
-    try {
-      const j = fromJson(JSON.parse(text))
-      if (j) return j
-    } catch {
-      // not JSON: the human-readable reply, read below
-    }
-  }
-  const all = replies.join('\n')
-  if (/^\s*\[FAIL\]/.test(all)) return { error: all.trim().split('\n')[0]!.replace(/^\s*\[FAIL\]\s*/, '') }
-  const link = /(https?:\/\/[^\s"'<>]+)/.exec(all)?.[1]
-  if (!link && /^\W*[\w-]+ stored\b/m.test(all)) return { stored: true }
-  if (!link) return { error: 'the server did not return an entry link' }
-  const expires = /\(expires ([^)]+)\)/.exec(all)?.[1]
-  return expires ? { link, expires } : { link }
-}
-
 // --- Removing a member ------------------------------------------------------
 
 /**
@@ -383,8 +328,8 @@ export function memberActionRows(a: MemberAction): number {
 }
 
 /** The command that stores a value from another terminal, its input hidden. */
-export function cliCommand(name: string): string {
-  return `apra-fleet secret --set ${name}`
+export function cliCommand(name: string, keep: SecretForm['keep'] = 'persistent'): string {
+  return `apra-fleet secret --set ${name}${keep === 'session' ? ' --persist:false' : ''}`
 }
 
 let secretsInFlight: Promise<void> | undefined
@@ -413,41 +358,6 @@ function refreshSecrets($: EngineInterface): Promise<void> {
 
 async function setNote($: EngineInterface, note: string | undefined): Promise<void> {
   await update($, secretForm, f => ({ ...f, note }))
-}
-
-/** Ask the server for a one-time entry link; the value is typed on its form, never here. */
-async function requestEntryLink($: EngineInterface): Promise<void> {
-  const f = await read($, secretForm)
-  if (!SECRET_NAME.test(f.name)) return setNote($, 'Name: letters, digits, _ and -, up to 64 characters.')
-  const args: Record<string, unknown> = {
-    name: f.name,
-    prompt: `Value for ${f.name}`,
-    persist: f.keep === 'persistent',
-    members: f.members.trim() || '*',
-    return_url: true,
-  }
-  const ttl = TTL_SECONDS[f.ttl]
-  if (ttl !== undefined) args.ttl_seconds = ttl
-  await setNote($, 'Asking the server for a secure entry\u2026')
-  try {
-    const res = await $.mcp.call(SERVER, SET_TOOL, args)
-    const got = parseEntryLink(texts(res), res.structuredContent)
-    if ('stored' in got) {
-      await update($, secretForm, () => ({ ...CLOSED_FORM, note: `${f.name} stored.` }))
-      return refreshSecrets($)
-    }
-    if ('error' in got) return setNote($, `No browser link from this server; use the command above. (${got.error})`)
-    await update($, secretForm, cur => ({
-      ...cur,
-      mode: 'link' as const,
-      link: got.link,
-      linkExpires: got.expires && !Number.isNaN(Date.parse(got.expires)) ? new Date(got.expires).toTimeString().slice(0, 5) : got.expires,
-      warning: entryLinkWarning(got.link),
-      note: undefined,
-    }))
-  } catch (err) {
-    await setNote($, `No link: ${await errorText($, err)}`)
-  }
 }
 
 /** After `apra-fleet secret --set`: apply the members and expiry picked here (settings only). */
@@ -499,7 +409,7 @@ export function secretsRows(s: SecretsView, f: SecretForm, l: PaneLayout = DEFAU
   if (!l.secretsOpen) return 2
   // With an error the empty-state line is not drawn: the error stands alone.
   const list = s.error ? 1 + s.items.length : Math.max(1, s.items.length)
-  const form = f.mode === 'form' ? 4 + (l.moreOptions ? 3 : 0) : f.mode === 'link' ? 3 + (f.warning ? 1 : 0) : 0
+  const form = f.mode === 'form' ? 4 + (l.moreOptions ? 3 : 0) : 0
   return 2 + list + form + (f.note ? 1 : 0) + (f.confirmDelete ? 1 : 0)
 }
 
@@ -730,7 +640,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
-    const { Box, Text, Button, Link } = ui
+    const { Box, Text, Button } = ui
     // Mobile draws no Input or Select: the form then shows its values as text.
     const Input = 'Input' in ui ? ui.Input : undefined
     const Select = 'Select' in ui ? ui.Select : undefined
@@ -892,33 +802,22 @@ export const register: Register = on => {
           </Box>
         ) : null}
         <Text dimColor>
-          {f.keep === 'session'
-            ? 'Session-only: use the browser link (the command always persists).'
-            : l.moreOptions
-              ? 'Run in ANOTHER terminal (the value is typed hidden), then Apply:'
-              : 'Run in ANOTHER terminal (the value is typed hidden):'}
+          {l.moreOptions
+            ? 'Run in ANOTHER terminal (the value is typed hidden), then Apply:'
+            : 'Run in ANOTHER terminal (the value is typed hidden):'}
         </Text>
-        <Box flexDirection="row" gap={1}>
-          <Text color="claude">{cliCommand(f.name || '<NAME>')}</Text>
-          <Button key="secret-copy-cmd" label="Copy" onPress={copy(cliCommand(f.name || '<NAME>'))} />
-        </Box>
+        {f.name && !SECRET_NAME.test(f.name) ? (
+          <Text color="error">Name: letters, digits, _ and -, up to 64 characters.</Text>
+        ) : (
+          <Box flexDirection="row" gap={1}>
+            <Text color="claude">{cliCommand(f.name || '<NAME>', f.keep)}</Text>
+            <Button key="secret-copy-cmd" label="Copy" onPress={copy(cliCommand(f.name || '<NAME>', f.keep))} />
+          </Box>
+        )}
         <Box flexDirection="row" gap={1}>
           {l.moreOptions ? <Button key="secret-apply" label="Apply members and expiry" variant="primary" onPress={() => void applySettings($)} /> : null}
-          <Button key="secret-link" label="Get browser link" onPress={() => void requestEntryLink($)} />
           <Button key="secret-options" label={l.moreOptions ? 'fewer options' : `more options${MORE}`} plain dimColor onPress={toggle({ moreOptions: !l.moreOptions })} />
           <Button key="secret-cancel" label="Close" onPress={closeForm} />
-        </Box>
-      </Box>
-    ) : f.mode === 'link' && f.link ? (
-      <Box flexDirection="column" paddingLeft={1}>
-        <Text dimColor>{`Open once and type the value for ${f.name} there${f.linkExpires ? ` (expires ${f.linkExpires})` : ''}:`}</Text>
-        <Box flexDirection="row" gap={1}>
-          <Link href={f.link} />
-          <Button key="secret-copy-link" label="Copy" onPress={copy(f.link)} />
-        </Box>
-        {f.warning ? <Text color="error">{`Careful: ${f.warning}`}</Text> : null}
-        <Box flexDirection="row" gap={1}>
-          <Button key="secret-done" label="Done" variant="primary" onPress={closeForm} />
         </Box>
       </Box>
     ) : null
@@ -968,7 +867,7 @@ export const register: Register = on => {
               </Box>
             ) : null}
             {formBlock}
-            {f.note ? <Text color={/^(No link|Not applied|Could not)/.test(f.note) ? 'error' : 'success'}>{f.note}</Text> : null}
+            {f.note ? <Text color={/^(Not applied|Could not)/.test(f.note) ? 'error' : 'success'}>{f.note}</Text> : null}
           </Box>
         ) : null}
       </Box>

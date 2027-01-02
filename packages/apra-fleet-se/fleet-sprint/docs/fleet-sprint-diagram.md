@@ -28,8 +28,8 @@ stateDiagram-v2
         %% Development Loop
         state "Development Phase" as DevelopmentPhase {
             direction TB
-            StreakAssignment: Streak Assignment Agent\n(Divides work into sequential/parallel tracks)
-            Doers: Parallel Doer Agents\n(Closes assigned beads & fix feedback)
+            StreakAssignment: Streak Assignment Agent\n(Divides work into streaks)
+            Doers: Doer Agents, one turn at a time\n(Closes assigned beads & fix feedback)
             Reviewer: Reviewer Agent\n(Verifies work, gives text feedback)
             
             StreakAssignment --> Doers: Dispatch Streaks

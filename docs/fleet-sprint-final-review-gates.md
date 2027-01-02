@@ -16,6 +16,17 @@ cannot disagree. Blocking ids are placed at the top of the notes, the
 reviewer's own notes are kept, and ids another gate already named are not
 repeated. The notes reach the PR body; the PR title carries only the verdict.
 
+## Closed beads shown to the reviewer
+
+A count of closed beads does not tell Final Review what was closed or why, so
+it can file new work for something a person closed on purpose. The prompt
+therefore lists the closed beads in the sprint's scope with id, title and close
+reason, most recently closed first. The list is bounded to 50 beads and 300
+characters per reason, and states how many were left out. Bead text is free
+text, so the list sits inside the untrusted block; the instruction sits outside
+it: a new task that repeats a listed bead needs new evidence, stated in the
+task.
+
 ## Review catch-up
 
 `sprintState.reviewedScopeIds` is a ledger of beads that were ever in a review

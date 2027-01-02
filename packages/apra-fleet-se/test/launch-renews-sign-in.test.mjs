@@ -187,6 +187,9 @@ test('whyNotAppSignIn: only a sign-in that is certain to be the App\'s', () => {
     const leaving = credential({ label: 'mine', expiresAt: null, removalPending: { reason: 'it was withdrawn', since: '2026-01-01T00:00:00Z' } });
     assert.equal(why([credential(), leaving]), null);
     assert.ok(why([leaving]));
+    // A live secret gives a person's token an expiry too: it is never the App's.
+    assert.match(why([credential({ liveSecret: 'MY_PAT' })]), /live secret that a person set up/);
+    assert.match(why([credential(), credential({ label: 'mine', liveSecret: 'MY_PAT' })]), /live secret/);
     for (const origin of ['', 'git@github.com:acme/widgets.git', 'https://x:tok@github.com/acme/widgets.git', 'https://tok@github.com/acme/widgets.git', BITBUCKET, AZURE]) {
         assert.ok(why([credential()], origin), origin);
     }
