@@ -13,7 +13,7 @@ const svc = vi.hoisted(() => ({
 }));
 vi.mock('../src/services/service-manager/index.js', () => ({ getServiceManager: vi.fn(async () => svc) }));
 vi.mock('../src/services/supervisor-service-cleanup.js', () => ({
-  SUPERVISOR_WINDOWS_TASK_NAME: 'x', cleanupSupervisorService: () => ({ removed: [], kept: [], failed: [] }),
+  SUPERVISOR_WINDOWS_TASK_NAME: 'x', stopOwnedSupervisors: async () => {}, cleanupSupervisorService: () => ({ removed: [], kept: [], failed: [] }),
 }));
 vi.mock('node:child_process', async importOriginal => ({
   ...(await importOriginal<typeof import('node:child_process')>()),

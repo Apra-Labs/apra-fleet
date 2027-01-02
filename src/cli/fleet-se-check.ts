@@ -28,8 +28,7 @@ export async function runFleetSeCheck(): Promise<void> {
     return;
   }
   console.log('FLEET_SE_CHECK ok');
-  const sup = found.supervisor;
-  if (sup) console.log(`FLEET_SE supervisor pid=${sup.pid} port=${sup.port}${sup.unverified ? ' unverified' : ''}`);
+  for (const sup of [found.supervisor, ...(found.moreSupervisors ?? [])]) if (sup) console.log(`FLEET_SE supervisor pid=${sup.pid} port=${sup.port}${sup.unverified ? ' unverified' : ''}`);
   for (const s of found.sprints) {
     const tag = s.unverified ? ` unverified${s.unattributed ? ' unattributed' : ''} lock=${s.lockFile ?? ''}` : '';
     console.log(`FLEET_SE sprint pid=${s.pid}${s.sprintId ? ` id=${s.sprintId}` : ''}${tag}`);

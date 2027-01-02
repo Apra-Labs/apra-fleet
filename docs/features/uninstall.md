@@ -47,23 +47,25 @@ If the fleet server is running when uninstall is invoked, the command aborts wit
 
 ### Supervisor service removal
 
-This product line does not register a supervisor OS service itself, but one can be left on a machine by an earlier release's install or by an operator following the fleet-supervisor skill's auto-start recipe. Uninstall deletes the installed workflows/fleet-sprint tree that such a service runs, so a registration left behind would keep a dead (or orphaned, still-running) supervisor across reboots. Uninstall therefore stops, disables and removes the registration before deleting that tree. This runs for the default and `--skill workflows` scopes.
+`apra-fleet install --supervisor-autostart` registers one supervisor service per project (see [supervisor-autostart.md](../supervisor-autostart.md)); one with a fixed name can also be left by another release or an operator. Uninstall deletes the installed workflows/fleet-sprint tree that such a service runs, so a registration left behind would keep a dead (or orphaned, still-running) supervisor across reboots. Uninstall therefore stops, disables and removes the registration before deleting that tree. This runs for the default and `--skill workflows` scopes.
 
-Registrations are found by their known names, not by scanning:
+Registrations are found by their known names and by the recorded list of projects (`<id>` is a 12-hex project id):
 
 | OS | Registration looked up |
 |----|------------------------|
-| Linux | systemd user units `fleet-supervisor.service` and `apra-fleet-supervisor.service` |
-| macOS | launchd label `com.apra-fleet.supervisor` |
-| Windows | scheduled task `ApraFleetSupervisor` |
+| Linux | systemd user units `apra-fleet-supervisor-<id>.service`, `fleet-supervisor.service` and `apra-fleet-supervisor.service` |
+| macOS | launchd labels `com.apra-fleet.supervisor.<id>` and `com.apra-fleet.supervisor` |
+| Windows | scheduled tasks `ApraFleetSupervisor-<id>` and `ApraFleetSupervisor` |
 
 Ownership rule: a registration is removed only if the command it runs points at the installed tree -- either the installed binary with the `supervisor` argument, or the installed fleet-sprint `serve.mjs`. A known name alone is not proof of ownership: the skill's recipe uses the same macOS and Windows names but points at a development checkout. A registration whose target runs something else, or cannot be read, is left alone and reported (in the Kept section on a full uninstall, or as an inline "Keeping" line otherwise). Quotes around the executable in older unit files are stripped before matching, so older unit shapes are still recognised.
+
+A registered per-project supervisor is first asked to shut down on its recorded port, and only when the process answering there is that supervisor. Its running sprints are never ended, on any OS; let them finish or stop them first, because the tree they run from is deleted.
 
 Removal per OS:
 
 - Linux: `systemctl --user disable --now`, delete the unit file, `daemon-reload`.
 - macOS: `launchctl bootout` (a plist that is not loaded is tolerated), delete the plist.
-- Windows: locate the running process with a PowerShell `-EncodedCommand` query, kill its whole tree, delete the scheduled task, delete the wrapper script.
+- Windows: locate the running process with a PowerShell `-EncodedCommand` query, kill it (a fixed-name one with its whole tree, a per-project one without its sprints), delete the scheduled task, delete the wrapper script.
 
 Invariants:
 

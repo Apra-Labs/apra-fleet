@@ -31,6 +31,7 @@ function fakeProbes(o: {
   sprints?: Record<number, unknown>;
   log?: string;
   cmd?: Record<number, string | null>;
+  registered?: { port: number; beadsDir: string }[];
 } = {}): FleetSeProbes {
   const alive = new Set(o.alive ?? []);
   const cmd = o.cmd ?? {};
@@ -53,6 +54,7 @@ function fakeProbes(o: {
     },
     // Never a fake lock pid, so the real worker pid can never collide.
     selfPid: () => 1,
+    ...(o.registered ? { registered: () => o.registered! } : {}),
   };
 }
 
@@ -317,6 +319,40 @@ describe('detectRunningFleetSe scoped to the install target', () => {
     expect(installFleetSeTarget().roots).toEqual([
       path.join('/mock/home', '.apra-fleet', 'workflows'), path.join('/mock/home', '.apra-fleet', 'bin'),
     ]);
+  });
+});
+
+describe('supervisors registered for auto-start', () => {
+  const sup = (pid: number) => ({ status: 'ok', pid, seams: { ledger: 'wired' } });
+  const probes = () => fakeProbes({
+    registered: [{ port: 8801, beadsDir: '/p/one' }, { port: 8802, beadsDir: '/p/two' }, { port: 8803, beadsDir: '/p/down' }],
+    health: { 8787: sup(500), 8801: sup(501), 8802: sup(502) },
+    sprints: { 8802: { sprints: [{ sprintId: 's-two', childPid: 702, status: 'running' }] } },
+    alive: [500, 501, 502, 702],
+  });
+  const opts = { platform: 'linux' as const, rerunLines: ['x'], ignoreLines: ['y'] };
+
+  it('each one that runs is found, next to the one on the default port, with its sprints', async () => {
+    const found = await detectRunningFleetSe(probes());
+    expect(found.supervisor).toMatchObject({ pid: 500, port: 8787 });
+    expect(found.moreSupervisors).toMatchObject([{ pid: 501, port: 8801, registeredFor: '/p/one' }, { pid: 502, port: 8802, registeredFor: '/p/two' }]);
+    expect(found.sprints).toMatchObject([{ pid: 702, sprintId: 's-two', supervisorPort: 8802 }]);
+  });
+
+  it('the refusal names all of them with their own ports and says who starts again by itself', async () => {
+    const text = fleetSeRefusalText(await detectRunningFleetSe(probes()), opts);
+    expect(text).toContain('fleet-sprint supervisor for /p/one (registered for auto-start): pid 501, http://localhost:8801');
+    expect(text).toContain('http://localhost:8802/api/sprints/s-two/stop');
+    for (const p of [8787, 8801, 8802]) expect(text).toContain(`http://localhost:${p}/api/shutdown`);
+    expect(text).toMatch(/4\. Nothing to do for a supervisor registered for auto-start: the upgrade starts it again/);
+    expect(text).toMatch(/5\. Restart the other supervisor/);
+    expect(/^[\x00-\x7F]*$/.test(text)).toBe(true);
+  });
+
+  it('only registered ones: no restart step for the user', async () => {
+    const found = await detectRunningFleetSe(fakeProbes({ registered: [{ port: 8801, beadsDir: '/p/one' }], health: { 8801: sup(501) }, alive: [501] }));
+    expect(found.supervisor).toMatchObject({ pid: 501, registeredFor: '/p/one' });
+    expect(fleetSeRefusalText(found, opts)).not.toContain('Restart the');
   });
 });
 

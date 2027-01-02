@@ -111,7 +111,13 @@ export class MacOSServiceManager implements ServiceManager {
   async start(): Promise<void> {
     // An explicit start is never skipped by the failed-start backoff.
     clearServiceStartFailures();
-    execFileSync('launchctl', ['kickstart', `${domain()}/${MACOS_PLIST_LABEL}`]);
+    try {
+      execFileSync('launchctl', ['kickstart', `${domain()}/${MACOS_PLIST_LABEL}`]);
+    } catch (err) {
+      // Same no-GUI-domain cause as register(): tag it so a member install can tell.
+      if (isNoGuiDomainError(err)) (err as Record<string, unknown>)[AWAITS_LOGIN] = true;
+      throw err;
+    }
   }
 
   async stop(): Promise<boolean> {

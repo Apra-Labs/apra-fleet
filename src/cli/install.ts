@@ -36,10 +36,12 @@ import { DOLT_VERSION } from './dolt-install.js';
 import { checkPinnedVersion } from './version-pin.js';
 import { runUserPathStep, type UserPathStepOptions, type UserPathStepResult } from './user-path.js';
 import {
-  classifyRunningServer, relevantServerPids, getInstallDataDir, getProcessApraFleet, liveInstancePidForDataDir, memberForceMayStop, fullInstallRefusalText, selfInvocationLines,
+  classifyRunningServer, relevantServerPids, getInstallDataDir, getProcessApraFleet, liveInstancePidForDataDir, memberForceMayStop, fullInstallRefusalText, selfInvocationLines, fleetCommand,
   writeMemberInstallMarker, clearMemberInstallMarker, recordFullInstallPort, FORCE_STOP_FULL_INSTALL_FLAG,
   CONVERT_MEMBER_HOST_FLAG, MEMBER_HOST_FULL_INSTALL_CODE, readMemberInstallMarker, memberHostRefusalText,
 } from './install-guard.js';
+import { FLEET_SE_MIN_NODE, nodeVersionSatisfies } from '../services/service-manager/supervisor-toolchain.js';
+import { parseSupervisorAutostartFlags, installSupervisorAutostart, supervisorPortChangeRefusal, isRegistrationOnly, runRegistrationOnly, restartRegisteredSupervisors, SUPERVISOR_AUTOSTART_FLAG, SUPERVISOR_PORT_FLAG, BEADS_DIR_FLAG } from './supervisor-autostart.js';
 import { detectRunningFleetSe, fleetSeRefusalText, fleetSeRerunArgs, realFleetSeProbes, installFleetSeTarget, IGNORE_RUNNING_SPRINTS_FLAG, type FleetSeProbes } from './fleet-se-guard.js';
 import { clearKbRulesNotes, saveKbRulesNote, type KbRulesNote } from '../services/knowledge/kb-rules-notice.js';
 import { writeServiceNotice, appendServiceNotice, clearServiceNoticeContaining, SERVICE_NOTICE_PATH } from '../services/service-notice.js';
@@ -131,7 +133,6 @@ export interface FleetSePrereqProbes {
   nodeVersion: () => string | null;
   npmVersion: () => string | null;
 }
-const FLEET_SE_MIN_NODE: [number, number, number] = [22, 16, 0];
 
 function probeVersion(cmd: string, shell: boolean): string | null {
   try {
@@ -198,16 +199,6 @@ export function fleetSeGuardEnabled(): boolean {
 function fleetSePrereqCheckEnabled(): boolean {
   if (process.env.NODE_ENV !== 'test') return true;
   return process.env.APRA_FLEET_ENABLE_FLEET_SE_PREREQ_CHECK === '1';
-}
-
-function nodeVersionSatisfies(raw: string): boolean {
-  const m = raw.trim().replace(/^v/, '').match(/^(\d+)\.(\d+)\.(\d+)/);
-  if (!m) return false;
-  const v = [Number(m[1]), Number(m[2]), Number(m[3])];
-  for (let i = 0; i < 3; i++) {
-    if (v[i] !== FLEET_SE_MIN_NODE[i]) return v[i] > FLEET_SE_MIN_NODE[i];
-  }
-  return true;
 }
 
 export function checkFleetSePrereqs(probes: FleetSePrereqProbes): { ok: boolean; missing: string[]; message: string } {
@@ -1853,6 +1844,9 @@ Usage:
   apra-fleet install --no-skill        Same as --skill none
   apra-fleet install --workflows none  Skip installing the workflow runtime + built-in workflows
   apra-fleet install --member          Member install: server + user-mode auto-start only (see below)
+  apra-fleet install --supervisor-autostart --beads-dir <dir> [--supervisor-port <n>]
+                                       Also start the fleet-sprint supervisor for the project in <dir>
+                                       at every login/boot (see below)
   apra-fleet install --force           Stop a running server before installing
   apra-fleet install --no-path         Only take apra-fleet off PATH; installs nothing (see below)
   apra-fleet install --path            Only put apra-fleet on PATH again; installs nothing
@@ -1903,6 +1897,12 @@ Options:
   --force-stop-full-install
                           With --member --force: also stop a running server that was not started
                           by a member install (e.g. a full install on a shared machine).
+  --supervisor-autostart  Register (and start now) a per-project fleet-sprint supervisor with the OS
+                          service manager (launchd, systemd --user or Task Scheduler). Opt-in: a plain
+                          install registers nothing. Needs --beads-dir <dir>, a project folder that
+                          holds .beads; --supervisor-port <n> picks its port (default 8787;
+                          a change is refused while its sprints run). Remove it
+                          with: apra-fleet uninstall --supervisor-autostart --beads-dir <dir>
   --convert-member-host   Without --member: install a full install over a fleet member host (one
                           whose data dir holds member-install.json), removing the member install.
                           Without it a full install there refuses (E-MEMBER-HOST-FULL-INSTALL);
@@ -2027,14 +2027,36 @@ Options:
     workflowsMode = 'none';
   }
 
-  const knownFlagPrefixes = ['--llm=', '--skill=', '--transport=', '--workflows=', '--port='];
-  const knownFlagExact = new Set(['--member', '--llm', '--skill', '--no-skill', '--workflows', '--path', '--no-path', '--force', FORCE_STOP_FULL_INSTALL_FLAG, CONVERT_MEMBER_HOST_FLAG, IGNORE_RUNNING_SPRINTS_FLAG, '--transport', '--port', '--help', '-h']);
+  const knownFlagPrefixes = ['--llm=', '--skill=', '--transport=', '--workflows=', '--port=', `${SUPERVISOR_PORT_FLAG}=`, `${BEADS_DIR_FLAG}=`];
+  const knownFlagExact = new Set(['--member', '--llm', '--skill', '--no-skill', '--workflows', '--path', '--no-path', '--force', FORCE_STOP_FULL_INSTALL_FLAG, CONVERT_MEMBER_HOST_FLAG, IGNORE_RUNNING_SPRINTS_FLAG, '--transport', '--port', '--help', '-h', SUPERVISOR_AUTOSTART_FLAG, SUPERVISOR_PORT_FLAG, BEADS_DIR_FLAG]);
   for (const a of args) {
     if (knownFlagExact.has(a)) continue;
     if (knownFlagPrefixes.some(p => a.startsWith(p))) continue;
     if (!a.startsWith('-')) continue; // non-flag positional (e.g. value token for --skill)
     console.error(`Error: Unknown option "${a}". Run apra-fleet install --help for usage.`);
     process.exit(1);
+  }
+
+  // Supervisor auto-start (opt-in): every check runs before anything is written.
+  const autostartParsed = parseSupervisorAutostartFlags(args, 'install', true);
+  if ('error' in autostartParsed) {
+    console.error(`Error: ${autostartParsed.error}`);
+    process.exit(1);
+  }
+  const supervisorAutostart = autostartParsed.flags;
+  if (supervisorAutostart.enabled && memberMode) {
+    console.error(`Error: ${SUPERVISOR_AUTOSTART_FLAG} is not valid with --member (a member install carries the server only). Nothing was done.`);
+    process.exit(1);
+  }
+  if (supervisorAutostart.enabled && workflowsMode === 'none') {
+    console.error(`Error: ${SUPERVISOR_AUTOSTART_FLAG} needs the installed fleet-sprint workflow, which --workflows none skips. Nothing was done.`);
+    process.exit(1);
+  }
+  // This version is installed already: register only. Nothing is reinstalled or
+  // stopped, so the guards against a running server or sprint do not apply.
+  if (supervisorAutostart.enabled && isRegistrationOnly(args)) {
+    process.exitCode = await runRegistrationOnly(supervisorAutostart);
+    return;
   }
 
   if (args.includes('--path') && args.includes('--no-path')) {
@@ -2125,6 +2147,13 @@ Options:
       process.exit(1);
       return;
     }
+  }
+  // Checked again at the registration, but here nothing is written yet.
+  const portRefusal = supervisorAutostart.enabled ? await supervisorPortChangeRefusal(supervisorAutostart) : null;
+  if (portRefusal) {
+    console.error(portRefusal.error);
+    process.exit(1);
+    return;
   }
   // Past the guard: a refusal persisted by an earlier (detached) install is
   // obsolete and must not be shown after this install succeeds. All OSes --
@@ -3010,6 +3039,7 @@ ${manualStopHint(pidsAfterStop)}
   let serviceReused = false;
   let serviceRunKey = false;
   let serviceAwaitsLogin = false;
+  let serviceDirectLaunch = false;
   if (serviceStep) {
     console.log(`  [${totalSteps}/${totalSteps}] Registering and starting service...`);
     // The server refuses to start when its configured port is taken (no
@@ -3060,7 +3090,9 @@ Error: ${conflict.message}
         }
       } catch (startErr) {
         // Never delete a reused task: it predates this install (e.g. elevated).
-        if (!serviceReused) { try { await svcMgr.unregister(); } catch {} }
+        // A member install that only awaits a login keeps its plist: launchd loads it then.
+        const keepForLogin = memberMode && awaitsLogin(startErr) && !isNonDefaultInstance();
+        if (!serviceReused && !keepForLogin) { try { await svcMgr.unregister(); } catch {} }
         throw startErr;
       }
     } catch (err) {
@@ -3071,6 +3103,33 @@ Error: ${conflict.message}
       if (serviceAwaitsLogin) {
         console.warn(`    Warning: nobody is logged in at the screen of this Mac, so launchd could not load the auto-start now.
     It loads at the next login. Until then a fleet client starts the server when it needs one; to start it now: apra-fleet start`);
+        // Over SSH (launchctl 125) the server would stay down until that login:
+        // launch it directly, the way 'apra-fleet start' does, and verify /health.
+        // A sandboxed instance keeps the warning-only behaviour.
+        if (!isNonDefaultInstance()) {
+          let launchErr = '';
+          try {
+            const { directSpawn } = await import('./start.js');
+            directSpawn();
+            serviceHealthy = await waitForServiceHealth();
+            if (serviceHealthy === false) launchErr = 'the server did not answer /health after the direct launch';
+          } catch (spawnErr) {
+            launchErr = `the direct launch failed: ${(spawnErr as Error).message}`;
+          }
+          if (launchErr) {
+            console.error(`
+Error: E-MEMBER-AUTOSTART: launchctl failed with 125 (Domain does not support specified action:
+no login session for this user, e.g. over SSH) and ${launchErr}. The server binary is
+installed and the auto-start loads at the next login, but the server is NOT running now.
+Check ${LOG_FILE_PATH}, then start it with:
+    ${fleetCommand(['start'])}
+`);
+            recordPathNotice();
+            process.exitCode = 1;
+            return;
+          }
+          serviceDirectLaunch = true;
+        }
       } else if (memberMode) {
         console.error(`
 Error: E-MEMBER-AUTOSTART: the member install could not register the user-mode
@@ -3106,6 +3165,26 @@ ${restartHint}
         recordPathNotice();
         process.exit(1);
       }
+    }
+  }
+
+  // --- Supervisor auto-start (opt-in) ---
+  let supervisorLine = '';
+  if (supervisorAutostart.enabled) {
+    const outcome = await installSupervisorAutostart(supervisorAutostart);
+    for (const n of outcome.notes) console.log(n);
+    for (const e of outcome.errors) console.error(e);
+    if (!outcome.ok) process.exitCode = 1;
+    supervisorLine = outcome.line;
+  }
+  // Registered supervisors had to be stopped for this install: start them again.
+  if (!memberMode) {
+    const again = await restartRegisteredSupervisors(supervisorAutostart.beadsDir);
+    supervisorLine += again.lines.join('');
+    for (const w of again.warnings) {
+      console.warn(w);
+      // apra-fleet update runs install detached with no console: persist it.
+      appendServiceNotice(w, undefined, new Date(), Boolean(process.stderr.isTTY));
     }
   }
 
@@ -3157,14 +3236,15 @@ ${ACCESS_RESTART_NOTE}` : '';
     : '';
   const serviceLine = !serviceStep && guardStoppedService
     ? `\n  Service:     ${guardRestartedService ? 'restarted after --force stop' : 'NOT restarted (see the warning above; start it with ' + serviceRestartCommand() + ')'}`
-    : serviceStep ? `\n  Service:     ${serviceRegistered ? `${serviceState}${serviceReused ? ' (existing task reused)' : ''}${serviceRunKey ? ' (logon autostart via HKCU Run, no automatic restart)' : ''}` : serviceAwaitsLogin ? 'starts at the next login (see the warning above)' : 'registration skipped'}` : '';
+    : serviceStep ? `\n  Service:     ${serviceRegistered ? `${serviceState}${serviceReused ? ' (existing task reused)' : ''}${serviceRunKey ? ' (logon autostart via HKCU Run, no automatic restart)' : ''}` : serviceAwaitsLogin && serviceDirectLaunch ? `running now (started directly${serviceHealthy === null ? ', health not checked' : ''}: launchd has no login session here); the auto-start loads at the next login`
+      : serviceAwaitsLogin ? 'starts at the next login (see the warning above)' : 'registration skipped'}` : '';
   console.log(`
 Apra Fleet ${serverVersion} installed successfully for ${targetNames}.
   Binary:      ${BIN_DIR}
   Hooks:       ${HOOKS_DIR}
   Scripts:     ${SCRIPTS_DIR}${providerLines}
   Beads:       ${beadsVersion}
-  Dolt:        ${doltVersion}${claudeModLine}${serviceLine}
+  Dolt:        ${doltVersion}${claudeModLine}${serviceLine}${supervisorLine}
 
 ${instructions}${forceNote}${accessNote}${kbRulesNotes.map((n) => `\n\n${n}`).join('')}
 `);

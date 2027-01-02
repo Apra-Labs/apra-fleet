@@ -87,7 +87,7 @@ export interface CommandLineReaders {
 /**
  * The command line of a live pid, or null when it cannot be read. On win32:
  * the non-WMI native reader first, then Get-CimInstance (WMI) only when that
- * returned null, then null. Elsewhere: `ps`. Callers fail closed on null.
+ * returned null, then null. Elsewhere: `ps` (-ww: never cut to a screen width). Callers fail closed on null.
  */
 export function processCommandLine(
   pid: number,
@@ -96,7 +96,7 @@ export function processCommandLine(
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (readers.platform === 'win32') return readers.native(pid) ?? readers.wmi(pid);
   try {
-    const out = execFileSync('ps', ['-p', String(pid), '-o', 'command='],
+    const out = execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'command='],
       { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 10_000 });
     const trimmed = String(out).trim();
     return trimmed === '' ? null : trimmed;

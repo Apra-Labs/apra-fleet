@@ -120,6 +120,16 @@ function harness(p: Platform, opts: { marker?: MarkerMode; failStep?: Step; serv
 
 const destructive = (events: string[]) => events.filter(e => !e.startsWith('transfer:') && e !== 'stop' && e !== 'stop-check' && e !== 'supervisor-check' && e !== 'exe-check');
 
+describe('replace-full: several supervisors on the member', () => {
+  it('refuses before anything is stopped and gives the stop command of each', async () => {
+    const h = harness(LINUX, { supervisorLine: 'FLEET_SE supervisor pid=5 port=8787\nFLEET_SE supervisor pid=6 port=8790\n' });
+    const r = await ensureMemberFleetInstall(agentFor(LINUX), h.deps, { replaceFull: true });
+    expect(JSON.stringify(r)).toMatch(/several fleet-sprint supervisors run on the member/);
+    expect(JSON.stringify(r)).toMatch(/8787[\s\S]*8790/);
+    expect(h.events.filter(e => !e.startsWith('transfer:'))).toEqual(['supervisor-check']);
+  });
+});
+
 describe('replace-full: full command sequence per OS', () => {
   it('linux: stage, backup (data + fleet.key), uninstall, supervisor stop/disable, move data, member install', async () => {
     const h = harness(LINUX);
@@ -812,7 +822,9 @@ describe('9hyz: an idle fleet-sprint supervisor is stopped in step 0 and restart
       const cmds = flat(h.log);
       const stop = cmds.find(c => c.includes('__APRA_FLEET_SUPERVISOR_VIA__') && c.includes('Get-ScheduledTask'))!;
       expect(stop).toContain("Get-ScheduledTask -TaskPath '\\' -TaskName 'ApraFleetSupervisor'");
-      expect(stop).toContain("schtasks.exe /End /TN 'ApraFleetSupervisor'");
+      // The task ended is the one found: the legacy name unless a per-project task matched the port.
+      expect(stop).toContain("$name = 'ApraFleetSupervisor'");
+      expect(stop).toContain('schtasks.exe /End /TN $name');
       expect(stop).toContain("Invoke-RestMethod -Method Post -Uri 'http://localhost:8788/api/shutdown' -ContentType 'application/json' -Body '{}'");
       expect(stop).toContain("'http://localhost:8788/api/health'");
       // The graceful shutdown comes first; the task is ended only as a fallback.
@@ -969,7 +981,8 @@ describe('9hyz: buildReplaceFullInstallPlan with a stopped supervisor', () => {
       const plan = buildReplaceFullInstallPlan({
         home: p.home, targetOs: p.os, shell: (p.shell ?? 'bash') as never, provider: 'claude', installerPath: 'unused', stamp: STAMP, supervisor: { port: '8788', via },
       });
-      const stop = buildSupervisorStop(p.os, (p.shell ?? 'bash') as never, '8788').manual;
+      const unitDir = p.os === 'linux' ? `${p.home}/.config/systemd/user` : undefined;
+      const stop = buildSupervisorStop(p.os, (p.shell ?? 'bash') as never, '8788', unitDir).manual;
       expect(plan.supervisorRestart).not.toBeNull();
       for (const step of FROM_UNINSTALL) {
         const seq = plan.rollbackFor[step];

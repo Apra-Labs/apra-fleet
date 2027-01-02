@@ -1,33 +1,39 @@
 /**
  * Uninstall-side cleanup of the fleet-sprint supervisor OS service.
  *
- * This line never registers a supervisor service itself, but one can be left
- * on a machine by a v0.5 install (src/services/supervisor-service.ts there,
- * SERVICE_DESCRIPTORS['fleet-supervisor']) or by an operator following the
- * fleet-supervisor SKILL.md "Auto-start on login/boot" recipe. Uninstall
+ * A supervisor is registered per project by `install --supervisor-autostart`
+ * (service-manager/supervisor-service.ts). One fixed-name registration can also
+ * be left on a machine by another install or by an operator. Uninstall
  * deletes the installed workflows/fleet-sprint tree that such a unit runs, so
  * a unit left behind keeps a dead (or still-running, now orphaned) supervisor
  * registered across reboots.
  *
- * Known registration names (mirroring the v0.5 descriptor so a later merge
- * does not produce two competing removal paths):
+ * Known registration names (all defined in service-manager/supervisor-names.ts):
  *   - Linux:   systemd --user units fleet-supervisor.service (v0.5) and
- *              apra-fleet-supervisor.service (SKILL.md recipe)
- *   - macOS:   launchd label com.apra-fleet.supervisor
+ *              apra-fleet-supervisor.service (SKILL.md recipe), plus the
+ *              per-project units apra-fleet-supervisor-<id>.service
+ *   - macOS:   launchd label com.apra-fleet.supervisor, plus the per-project
+ *              labels com.apra-fleet.supervisor.<id>
  *   - Windows: scheduled task ApraFleetSupervisor, plus the wrapper
- *              BIN_DIR/apra-fleet-supervisor-service.bat and its .js launcher
+ *              BIN_DIR/apra-fleet-supervisor-service.bat and its .js launcher;
+ *              per-project tasks ApraFleetSupervisor-<id> with the wrapper
+ *              BIN_DIR/apra-fleet-supervisor-<id>.bat and its .js launcher
+ * Per-project instances are found from their definition files (unit dir,
+ * LaunchAgents, the wrapper files in BIN_DIR) and the recorded list
+ * (supervisor-registry.ts); a removed instance is also dropped from that list.
  *
  * A known name alone is NOT proof of ownership: the SKILL.md recipe uses the
  * same macOS/Windows names but points at a dev checkout. A registration is
  * removed ONLY when its target references the installed tree:
  *   - the v0.5 shape  BIN_DIR/apra-fleet supervisor (Windows: via the wrapper
  *     or launcher in BIN_DIR), or
- *   - the older shape FLEET_BASE/workflows/fleet-sprint/bin/serve.mjs.
+ *   - FLEET_BASE/workflows/fleet-sprint/bin/serve.mjs, run by a Node.
  * Anything else (including a target that cannot be read) is kept and reported.
  *
  * The supervisor writes no server.json, so the MCP server's graceful
- * HTTP-shutdown stop path cannot stop it; it is stopped through the platform
- * manager directly. Every command is an argv array -- no shell interpolation.
+ * HTTP-shutdown stop path cannot stop it. A per-project one is asked to shut
+ * down on its recorded port first (stopOwnedSupervisors), which also reaches one
+ * the platform manager did not start; then the platform manager stops it. Every command is an argv array -- no shell interpolation.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,11 +41,15 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { BIN_DIR, WORKFLOWS_DIR } from '../cli/config.js';
 import { windowsExecutable } from '../os/windows-executable.js';
+import {
+  SUPERVISOR_LINUX_UNIT_NAMES, SUPERVISOR_MACOS_LABEL, SUPERVISOR_WINDOWS_TASK_NAME, SUPERVISOR_WINDOWS_WRAPPER_FILE,
+  SUPERVISOR_LINUX_INSTANCE_UNIT_RE, SUPERVISOR_MACOS_INSTANCE_PLIST_RE, SUPERVISOR_WINDOWS_INSTANCE_WRAPPER_RE,
+  supervisorInstanceNames,
+} from './service-manager/supervisor-names.js';
+import { forgetSupervisorRecord, readSupervisorRegistry, type SupervisorServiceRecord } from './service-manager/supervisor-registry.js';
+import { isRegisteredSupervisor, stopRegisteredSupervisor, SUPERVISOR_SERVE_SCRIPT } from './service-manager/supervisor-identity.js';
 
-export const SUPERVISOR_LINUX_UNIT_NAMES = ['fleet-supervisor.service', 'apra-fleet-supervisor.service'] as const;
-export const SUPERVISOR_MACOS_LABEL = 'com.apra-fleet.supervisor';
-export const SUPERVISOR_WINDOWS_TASK_NAME = 'ApraFleetSupervisor';
-export const SUPERVISOR_WINDOWS_WRAPPER_FILE = 'apra-fleet-supervisor-service.bat';
+export { SUPERVISOR_LINUX_UNIT_NAMES, SUPERVISOR_MACOS_LABEL, SUPERVISOR_WINDOWS_TASK_NAME, SUPERVISOR_WINDOWS_WRAPPER_FILE };
 
 const QUIET = { stdio: 'pipe', windowsHide: true, timeout: 30_000 } as const;
 
@@ -55,22 +65,55 @@ export interface SupervisorRegistration {
   target: string | null;
   /** True only when target references the installed tree (see module doc). */
   installedByFleet: boolean;
+  /** Per-project instance id (absent for a legacy fixed-name registration). */
+  instance?: string;
 }
 
 function linuxUnitDir(): string {
   return path.join(os.homedir(), '.config', 'systemd', 'user');
 }
 
-function macosPlistPath(): string {
-  return path.join(os.homedir(), 'Library', 'LaunchAgents', `${SUPERVISOR_MACOS_LABEL}.plist`);
+function macosLaunchAgentsDir(): string {
+  return path.join(os.homedir(), 'Library', 'LaunchAgents');
 }
 
-function windowsWrapperPath(): string {
-  return path.join(BIN_DIR, SUPERVISOR_WINDOWS_WRAPPER_FILE);
+function macosPlistPath(label: string = SUPERVISOR_MACOS_LABEL): string {
+  return path.join(macosLaunchAgentsDir(), `${label}.plist`);
 }
 
-function windowsLauncherPath(): string {
-  return windowsWrapperPath().replace(/\.bat$/i, '') + '.js';
+function windowsWrapperPath(instance?: string): string {
+  return path.join(BIN_DIR, instance ? supervisorInstanceNames(instance).windowsWrapperFile : SUPERVISOR_WINDOWS_WRAPPER_FILE);
+}
+
+function windowsLauncherPath(instance?: string): string {
+  return windowsWrapperPath(instance).replace(/\.bat$/i, '') + '.js';
+}
+
+/** Names of the entries of `dir` (empty when it cannot be listed). */
+function listDir(dir: string): string[] {
+  try {
+    const out = fs.readdirSync(dir);
+    return Array.isArray(out) ? out.map(e => (typeof e === 'string' ? e : String((e as { name?: unknown })?.name ?? ''))) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Per-project instance ids present on this OS: from the definition files the
+ * platform keeps (matched by name pattern) plus the recorded list. Sorted,
+ * de-duplicated.
+ */
+function instanceIds(platform: SupervisorPlatform): string[] {
+  const ids = new Set<string>(readSupervisorRegistry().map(r => r.instance));
+  const [dir, re] = platform === 'linux' ? [linuxUnitDir(), SUPERVISOR_LINUX_INSTANCE_UNIT_RE]
+    : platform === 'darwin' ? [macosLaunchAgentsDir(), SUPERVISOR_MACOS_INSTANCE_PLIST_RE]
+      : [BIN_DIR, SUPERVISOR_WINDOWS_INSTANCE_WRAPPER_RE];
+  for (const name of listDir(dir)) {
+    const m = re.exec(name);
+    if (m) ids.add(m[1].toLowerCase());
+  }
+  return [...ids].sort();
 }
 
 function macosUid(): string {
@@ -98,6 +141,9 @@ export function targetIsInstalledTree(target: string | null, platform: Superviso
   if (new RegExp(`${binary}(\\.exe)?\\s+supervisor(\\s|$)`, platform === 'win32' ? 'i' : '').test(t)) return true;
   if (platform === 'win32') {
     if (t.includes(norm(windowsWrapperPath())) || t.includes(norm(windowsLauncherPath()))) return true;
+    // A per-project wrapper or launcher in this user's BIN_DIR.
+    const dir = escapeRegExp(norm(BIN_DIR) + '\\');
+    if (new RegExp(`${dir}apra-fleet-supervisor-[0-9a-f]{12}\\.(bat|js)(\\s|$)`, 'i').test(t)) return true;
   }
   return false;
 }
@@ -159,37 +205,52 @@ export function findSupervisorRegistrations(): SupervisorRegistration[] {
   const platform = currentPlatform();
   const found: SupervisorRegistration[] = [];
   if (platform === 'linux') {
-    for (const name of SUPERVISOR_LINUX_UNIT_NAMES) {
+    const units: { name: string; instance?: string }[] = [
+      ...SUPERVISOR_LINUX_UNIT_NAMES.map(name => ({ name })),
+      ...instanceIds(platform).map(id => ({ name: supervisorInstanceNames(id).linuxUnit, instance: id })),
+    ];
+    for (const { name, instance } of units) {
       const unitPath = path.join(linuxUnitDir(), name);
       if (!fs.existsSync(unitPath)) continue;
       const text = readTextOrNull(unitPath);
       const target = text === null ? null : parseUnitExecStart(text);
-      found.push({ platform, name, definitionPath: unitPath, target, installedByFleet: targetIsInstalledTree(target, platform) });
+      found.push({ platform, name, definitionPath: unitPath, target, installedByFleet: targetIsInstalledTree(target, platform), ...(instance ? { instance } : {}) });
     }
   } else if (platform === 'darwin') {
-    const plistPath = macosPlistPath();
-    if (fs.existsSync(plistPath)) {
+    const labels: { label: string; instance?: string }[] = [
+      { label: SUPERVISOR_MACOS_LABEL },
+      ...instanceIds(platform).map(id => ({ label: supervisorInstanceNames(id).macosLabel, instance: id })),
+    ];
+    for (const { label, instance } of labels) {
+      const plistPath = macosPlistPath(label);
+      if (!fs.existsSync(plistPath)) continue;
       const text = readTextOrNull(plistPath);
       const target = text === null ? null : parsePlistProgramArguments(text);
       found.push({
-        platform, name: SUPERVISOR_MACOS_LABEL, definitionPath: plistPath, target,
-        installedByFleet: targetIsInstalledTree(target, platform),
+        platform, name: label, definitionPath: plistPath, target,
+        installedByFleet: targetIsInstalledTree(target, platform), ...(instance ? { instance } : {}),
       });
     }
   } else if (platform === 'win32') {
-    let xml: string | null = null;
-    try {
-      const raw = execFileSync(windowsExecutable('schtasks'), ['/Query', '/TN', SUPERVISOR_WINDOWS_TASK_NAME, '/XML'], QUIET);
-      xml = raw == null ? null : decodeSchtasks(raw as Buffer | string);
-    } catch {
-      xml = null; // task not registered
-    }
-    if (xml !== null && /<Task[\s>]/i.test(xml)) {
-      const target = parseTaskXmlAction(xml);
-      found.push({
-        platform, name: SUPERVISOR_WINDOWS_TASK_NAME, target,
-        installedByFleet: targetIsInstalledTree(target, platform),
-      });
+    const tasks: { name: string; instance?: string }[] = [
+      { name: SUPERVISOR_WINDOWS_TASK_NAME },
+      ...instanceIds(platform).map(id => ({ name: supervisorInstanceNames(id).windowsTask, instance: id })),
+    ];
+    for (const { name, instance } of tasks) {
+      let xml: string | null = null;
+      try {
+        const raw = execFileSync(windowsExecutable('schtasks'), ['/Query', '/TN', name, '/XML'], QUIET);
+        xml = raw == null ? null : decodeSchtasks(raw as Buffer | string);
+      } catch {
+        xml = null; // task not registered
+      }
+      if (xml !== null && /<Task[\s>]/i.test(xml)) {
+        const target = parseTaskXmlAction(xml);
+        found.push({
+          platform, name, target,
+          installedByFleet: targetIsInstalledTree(target, platform), ...(instance ? { instance } : {}),
+        });
+      }
     }
   }
   return found;
@@ -246,13 +307,16 @@ function removeMacos(reg: SupervisorRegistration, failures: string[]): void {
  * every user's processes to an elevated caller, and a bare-name match would
  * tree-kill another user's supervisor.
  */
-function findWindowsSupervisorPids(): number[] {
-  const needles = [
-    windowsWrapperPath(),
-    windowsLauncherPath(),
-    path.join(WORKFLOWS_DIR, 'fleet-sprint', 'bin', 'serve.mjs'),
-  ].map(n => n.toLowerCase().replace(/'/g, "''"));
-  const cond = needles.map(n => `$_.CommandLine.ToLower().Contains('${n}')`).join(' -or ');
+function findWindowsSupervisorPids(instance?: string): number[] {
+  // A per-project instance matches only its own wrapper, its launcher and the
+  // serve.mjs on its recorded port, so removing one instance never kills
+  // another project's supervisor.
+  const serveMjs = path.join(WORKFLOWS_DIR, 'fleet-sprint', 'bin', 'serve.mjs');
+  const port = instance && readSupervisorRegistry().find(r => r.instance === instance)?.port;
+  const needles: string[][] = instance
+    ? [[windowsWrapperPath(instance)], [windowsLauncherPath(instance)], ...(port ? [[serveMjs, `"--port" "${port}"`]] : [])]
+    : [[windowsWrapperPath()], [windowsLauncherPath()], [serveMjs]];
+  const cond = needles.map(all => `(${all.map(n => `$_.CommandLine.ToLower().Contains('${n.toLowerCase().replace(/'/g, "''")}')`).join(' -and ')})`).join(' -or ');
   const script = [
     'Get-CimInstance Win32_Process',
     `Where-Object { $_.CommandLine -and (${cond}) }`,
@@ -269,23 +333,25 @@ function findWindowsSupervisorPids(): number[] {
 }
 
 function removeWindows(reg: SupervisorRegistration, failures: string[]): void {
-  // Discover and tree-kill BEFORE deleting the task: deleting the task does not
+  // Discover and kill BEFORE deleting the task: deleting the task does not
   // stop a running wrapper, and its child (the process holding the port) would
-  // survive as an orphan.
+  // survive as an orphan. A per-project instance is ended process by process:
+  // the sprints are children of the supervisor, and a tree kill would end them.
+  const tree = reg.instance ? [] : ['/T'];
   let pids: number[] = [];
   try {
-    pids = findWindowsSupervisorPids();
+    pids = findWindowsSupervisorPids(reg.instance);
   } catch (err) {
     failures.push(`could not determine whether the ${reg.name} process tree is running: ${errText(err)}`);
   }
   for (const pid of pids) {
     try {
-      execFileSync(windowsExecutable('taskkill'), ['/F', '/T', '/PID', String(pid)], QUIET);
+      execFileSync(windowsExecutable('taskkill'), ['/F', ...tree, '/PID', String(pid)], QUIET);
     } catch (err) {
       const status = (err as { status?: number }).status;
       const text = errText(err);
       if (status === 128 || /not found/i.test(text)) continue; // already gone
-      failures.push(`taskkill /F /T /PID ${pid} failed: ${text}`);
+      failures.push(`taskkill /F ${tree.length > 0 ? '/T ' : ''}/PID ${pid} failed: ${text}`);
     }
   }
   try {
@@ -293,8 +359,8 @@ function removeWindows(reg: SupervisorRegistration, failures: string[]): void {
   } catch (err) {
     failures.push(`schtasks /Delete /TN ${reg.name} /F failed: ${errText(err)}`);
   }
-  unlinkIfPresent(windowsWrapperPath(), failures);
-  unlinkIfPresent(windowsLauncherPath(), failures);
+  unlinkIfPresent(windowsWrapperPath(reg.instance), failures);
+  unlinkIfPresent(windowsLauncherPath(reg.instance), failures);
 }
 
 /**
@@ -307,6 +373,65 @@ export function removeSupervisorRegistration(reg: SupervisorRegistration): void 
   else if (reg.platform === 'darwin') removeMacos(reg, failures);
   else removeWindows(reg, failures);
   if (failures.length > 0) throw new Error(failures.join('; '));
+  if (reg.instance) {
+    try { forgetSupervisorRecord(reg.instance); } catch { /* the registration itself is gone; a stale record is harmless */ }
+  }
+}
+
+/**
+ * Ask every registered supervisor that runs the installed tree to shut down,
+ * and wait for it, before its definition is removed. This also ends one the
+ * service manager does not know, such as one started directly on a Mac with
+ * nobody logged in. A process on the port that is not that supervisor is left
+ * alone; so are the sprints. Resolves the ones it stopped.
+ */
+export async function stopOwnedSupervisors(stop: typeof stopRegisteredSupervisor = stopRegisteredSupervisor): Promise<SupervisorServiceRecord[]> {
+  const stopped: SupervisorServiceRecord[] = [];
+  const records = readSupervisorRegistry();
+  if (records.length === 0) return stopped;
+  const owned = new Set(findSupervisorRegistrations().filter(r => r.installedByFleet).map(r => r.instance));
+  for (const r of records) {
+    if (!owned.has(r.instance)) continue;
+    const outcome = await stop({ projectDir: r.beadsDir, port: r.port });
+    if (outcome === 'stopped') {
+      stopped.push(r);
+      console.log(`  - Stopped the supervisor for ${r.beadsDir} (port ${r.port})`);
+    }
+    if (outcome === 'failed') console.error(`  [FAIL] The supervisor for ${r.beadsDir} (port ${r.port}) did not stop. Stop it by hand.`);
+  }
+  return stopped;
+}
+
+/** A `node <installed serve.mjs> ...` command line: its port, or null for any other process. */
+export function supervisorPortOf(cmd: string, serveScript: string = SUPERVISOR_SERVE_SCRIPT, platform: NodeJS.Platform = process.platform): number | null {
+  const norm = (s: string) => (platform === 'win32' ? s.replace(/\//g, '\\').toLowerCase() : s);
+  const at = norm(cmd).indexOf(norm(serveScript));
+  if (at < 0 || !/node(\.exe)?"?(\s+-\S+)*\s+"?$/i.test(cmd.slice(0, at))) return null;
+  return Number(/--port[\s="]+(\d+)/.exec(cmd.slice(at))?.[1] ?? 8787);
+}
+
+/** Every running supervisor of the installed tree, registered or not. Throws when processes cannot be listed. */
+export function runningInstalledSupervisors(): { pid: number; port: number }[] {
+  return listInstalledSupervisors().map(({ pid, port }) => ({ pid, port }));
+}
+
+/** The running supervisors that a service definition of this project started, registered or not. Throws as above. */
+export function runningSupervisorsOf(projectDir: string): { pid: number; port: number }[] {
+  return listInstalledSupervisors()
+    .filter(({ pid, port, cmd }) => isRegisteredSupervisor({ pid }, { projectDir, port }, { commandLine: () => cmd }))
+    .map(({ pid, port }) => ({ pid, port }));
+}
+
+function listInstalledSupervisors(): { pid: number; port: number; cmd: string }[] {
+  const out = process.platform === 'win32'
+    ? execFileSync(windowsExecutable('powershell.exe'), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(
+      `Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction Stop | Where-Object { $_.CommandLine } | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`, 'utf16le').toString('base64')], { encoding: 'utf8', ...QUIET })
+    : execFileSync('ps', ['-axww', '-o', 'pid=', '-o', 'command='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...QUIET });
+  return String(out ?? '').split(/\r?\n/).flatMap((line) => {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    const port = m ? supervisorPortOf(m[2]) : null;
+    return port === null ? [] : [{ pid: Number(m![1]), port, cmd: m![2] }];
+  });
 }
 
 export interface SupervisorCleanupResult {
@@ -326,6 +451,12 @@ export interface SupervisorCleanupResult {
 export function cleanupSupervisorService(dryRun: boolean): SupervisorCleanupResult {
   const result: SupervisorCleanupResult = { removed: [], kept: [], failed: [] };
   const regs = findSupervisorRegistrations();
+  if (!dryRun) {
+    // A record whose definition is gone already: nothing is left to remove but the record.
+    for (const r of readSupervisorRegistry()) {
+      if (!regs.some(reg => reg.instance === r.instance)) { try { forgetSupervisorRecord(r.instance); } catch { /* harmless */ } }
+    }
+  }
   if (regs.length === 0) return result;
   const ours = regs.filter(r => r.installedByFleet);
   result.kept = regs.filter(r => !r.installedByFleet);

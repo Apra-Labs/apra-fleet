@@ -185,7 +185,7 @@ describe('the help texts', () => {
     expect(COMMAND_GROUPS.map(g => [g.title, g.commands.map(c => c.name).join(' ')])).toEqual([
       ['Everyday', 'status start stop restart update watch'],
       ['Set up', 'install uninstall register-member remove-member secret operator-auth'],
-      ['Sprints', 'workflow gateway'],
+      ['Sprints', 'workflow supervisor gateway'],
       ['Knowledge bank', 'kb kb-setup kb-server'],
     ]);
     expect(lines.at(-1)).toContain('apra-fleet help <command>');

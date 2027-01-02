@@ -26,6 +26,7 @@
 //   node scripts/sandbox-deploy.mjs smoke    --sprint-id "<id>"   /health of the RUNNING sandbox server
 //   node scripts/sandbox-deploy.mjs env      --sprint-id "<id>"   print the values file (discovery for later phases)
 //   node scripts/sandbox-deploy.mjs teardown --sprint-id "<id>"   pid-checked kill, port-free confirm, then rm -rf
+//   node scripts/sandbox-deploy.mjs teardown --recorded           tear down the sandbox the last `up` in THIS folder recorded (no sprint id; deploy.md's engine-run Teardown)
 //   node scripts/sandbox-deploy.mjs restart  --sprint-id "<id>" [--server-bin <exe>]   restart the fleet server on the same data dir/port
 //   node scripts/sandbox-deploy.mjs exec     --sprint-id "<id>" -- <cmd> [args]   run a command (e.g. the CLI) with the sandbox env
 //
@@ -727,6 +728,50 @@ export async function teardown(sprintId, { home = os.homedir(), foreignPorts = [
   return { removed: true, productionProblems: prod };
 }
 
+// ---------------------------------------------------------------------------
+// The record of the last sandbox `up` brought up, for a Teardown that is given
+// no sprint id (the fleet-sprint engine runs deploy.md's Teardown section as
+// written). One small file in the current working folder holding the sprint
+// id; gitignored. The sandbox itself is still found through its values file.
+// ---------------------------------------------------------------------------
+
+export const RECORD_FILE = '.fleet-sandbox-current';
+/** What `teardown --recorded` prints when no sandbox is recorded (deploy.md's Check line expects it). */
+export const NO_RECORD_TEXT = 'no recorded sandbox';
+
+export const recordPath = (cwd = process.cwd()) => path.join(cwd, RECORD_FILE);
+
+export function writeRecord(sprintId, cwd = process.cwd()) {
+  fs.writeFileSync(recordPath(cwd), `${sprintId}\n`);
+}
+
+export function readRecord(cwd = process.cwd()) {
+  try { return fs.readFileSync(recordPath(cwd), 'utf8').trim() || null; } catch { return null; }
+}
+
+/** Remove the record, but only when it names `sprintId` (when given). */
+export function clearRecord(cwd = process.cwd(), sprintId) {
+  if (sprintId !== undefined && readRecord(cwd) !== sprintId) return;
+  fs.rmSync(recordPath(cwd), { force: true });
+}
+
+/** Tear down the recorded sandbox and only it. Resolves to { recorded, sprintId }; throws when the teardown did not fully succeed (the record is kept). */
+export async function teardownRecorded({ home = os.homedir(), cwd = process.cwd() } = {}) {
+  const sprintId = readRecord(cwd);
+  if (!sprintId) {
+    fs.rmSync(recordPath(cwd), { force: true });
+    return { recorded: false };
+  }
+  if (!readValues(sprintId, home)) {
+    log(`recorded sandbox "${sprintId}" has no values file any more -- clearing the record`);
+    clearRecord(cwd);
+    return { recorded: false };
+  }
+  await teardown(sprintId, { home });
+  clearRecord(cwd);
+  return { recorded: true, sprintId };
+}
+
 export async function up(sprintId, opts = {}) {
   // Recovery for the allocate-then-bind window ONLY: a failure is retried iff
   // start() proved the port was taken by someone else (err.portConflict), each
@@ -752,6 +797,7 @@ export async function up(sprintId, opts = {}) {
         // A port we lost is still bound by its winner; that is not our leak.
         await teardown(sprintId, { ...opts, foreignPorts: conflict ? [conflict.port] : [] });
       } catch (tdErr) { tornDown = false; log(tdErr.message); }
+      if (tornDown) clearRecord(opts.cwd, sprintId);
       if (!conflict || !tornDown) throw err;
       lostPorts.push(conflict.port);
       if (attempt >= MAX_PORT_BIND_ATTEMPTS) {
@@ -765,6 +811,7 @@ export async function up(sprintId, opts = {}) {
     }
   }
   const values = readValues(sprintId, opts.home);
+  writeRecord(sprintId, opts.cwd);
   log('sandbox is UP and stays up for the test phase. Locate it later with:');
   log(`  node scripts/sandbox-deploy.mjs env --sprint-id "${sprintId}"`);
   return values;
@@ -834,6 +881,7 @@ export function parseArgs(argv) {
     if (arg === '--') { opts.rest = rest.slice(i + 1); break; }
     if (arg === '--sprint-id') opts.sprintId = next();
     else if (arg === '--home') opts.home = next();
+    else if (arg === '--recorded') opts.recorded = true;
     else if (arg === '--server-bin') opts.serverBin = next();
     else if (arg === '--no-supervisor') opts.noSupervisor = true;
     else if (arg === '--isolate-home') opts.isolateHome = true;
@@ -851,6 +899,13 @@ async function main() {
     opts = parseArgs(process.argv.slice(2));
     if (!opts.command || (!COMMANDS[opts.command] && opts.command !== 'env' && opts.command !== 'exec')) {
       throw new SandboxDeployError(`usage: node scripts/sandbox-deploy.mjs <up|init|start|verify|smoke|env|teardown|restart|exec> --sprint-id "<id>" [--server-bin <exe>] [--no-supervisor] [--isolate-home] [--simulate-desktop] [-- <cmd> [args]]`);
+    }
+    if (opts.recorded) {
+      if (opts.command !== 'teardown') throw new SandboxDeployError('--recorded is only valid with teardown');
+      if (opts.sprintId) throw new SandboxDeployError('--recorded takes no --sprint-id: it tears down only the recorded sandbox');
+      const r = await teardownRecorded({ home: opts.home });
+      if (!r.recorded) process.stdout.write(`${NO_RECORD_TEXT}\n`);
+      process.exit(0);
     }
     if (!opts.sprintId) throw new SandboxDeployError('--sprint-id is required');
     const run = {

@@ -149,3 +149,6 @@ COPILOT-INSTRUCTIONS.md
 # Fresh-install release harness: download cache and run results (local only)
 tests/integration/fresh-install/.cache/
 tests/integration/fresh-install/results/
+
+# Sandbox deploy: the sprint id of the sandbox the last `up` brought up (deploy.md Teardown)
+.fleet-sandbox-current

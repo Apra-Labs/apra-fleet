@@ -55,8 +55,8 @@ node "$HOME\.apra-fleet\workflows\fleet-sprint\bin\serve.mjs" --detach # any lau
 
 With NO terminal on either stream (systemd, launchd, a scheduled task, a
 service wrapper, CI, a parent process holding pipes) it runs in the FOREGROUND
-of that process, exactly as service managers expect, so the "Auto-start on
-login/boot" recipes below are unchanged. `--foreground` keeps it in the
+of that process, exactly as service managers expect, which is how the "Auto-start on
+login/boot" registration runs it. `--foreground` keeps it in the
 foreground even on an interactive console (for debugging); it then stops when
 that console closes (SIGHUP, or the Windows console-close event), and sprints
 and launches fail until it is started again. `--detach` together with
@@ -222,7 +222,8 @@ restart command exists:
 
 **Upgrading apra-fleet.** A running supervisor keeps the code it started
 with. Before upgrading, let running sprints finish (or stop them) and stop
-the supervisor; start it again afterwards. A
+the supervisor; start it again afterwards (the install starts one registered
+for auto-start again by itself). A
 supervisor started under 0.4.3 does not send the install's access secret, so
 a 0.4.4 fleet server refuses its requests with HTTP 401. If a sprint was
 still running during the upgrade, the first launch may 409 on its stale
@@ -230,146 +231,61 @@ member reservations -- see "Common launch-time crashes" below.
 
 ## Auto-start on login/boot
 
-Instead of a human running `serve.mjs` by hand each session, the
-supervisor can be registered with the OS to start automatically on
-login/boot. Resolve commands per the target member's own OS (`agent.os`) --
-do not assume the orchestrator's shell; some members run PowerShell, not
-POSIX. A service manager does not start in your project folder, so every
-example passes `--beads-dir`. Substitute the real paths: the user's home
-(`/Users/<user>`, `/home/<user>` or `C:\Users\<user>`) and the target
-project folder (`/path/to/project` or `C:\path\to\project`). After registering (any OS),
-run the same-process smoke test from section 0 above (`GET /api/sprints`,
-`GET /api/members`) against the newly auto-started instance to confirm it is
-actually serving, not just that the OS accepted the registration.
+Register the supervisor with the OS through the installer; do not hand-write
+launchd, systemd or Task Scheduler definitions. One registration per project
+(beads folder), each with its own name and port, so several projects can
+auto-start side by side. It is opt-in: a plain `apra-fleet install` registers
+nothing.
 
-### Windows
-
-**Option A -- Task Scheduler, "At log on" trigger** (simplest; runs in the
-user's own session):
-
-Register:
-```cmd
-schtasks /Create /TN "ApraFleetSupervisor" /TR "node C:\Users\<user>\.apra-fleet\workflows\fleet-sprint\bin\serve.mjs --beads-dir C:\path\to\project" /SC ONLOGON /RL LIMITED
-```
-De-register:
-```cmd
-schtasks /Delete /TN "ApraFleetSupervisor" /F
-```
-Confirm it registered:
-```cmd
-schtasks /Query /TN "ApraFleetSupervisor"
-```
-An "At log on" task starts `node` in a console window, which counts as an
-interactive console: the task's process detaches the supervisor (so closing
-that window does not stop it) and the task itself then ends with exit 0 while
-the supervisor keeps running. Check it with `GET /api/health`, not the task's
-"Running" status. A member replace-full that has to stop this supervisor
-restarts it afterwards with `schtasks /Run /TN "ApraFleetSupervisor"`, even
-when the task itself is no longer Running.
-
-**Option B -- a Windows service via NSSM** (runs even with nobody logged
-in; requires NSSM installed and on PATH):
-
-Register:
-```cmd
-nssm install ApraFleetSupervisor node "C:\Users\<user>\.apra-fleet\workflows\fleet-sprint\bin\serve.mjs" --beads-dir "C:\path\to\project"
-nssm set ApraFleetSupervisor AppDirectory "C:\path\to\project"
-nssm start ApraFleetSupervisor
-```
-De-register:
-```cmd
-nssm stop ApraFleetSupervisor
-nssm remove ApraFleetSupervisor confirm
-```
-
-### macOS (launchd user LaunchAgent)
-
-Create `~/Library/LaunchAgents/com.apra-fleet.supervisor.plist`:
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.apra-fleet.supervisor</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/usr/local/bin/node</string>
-    <string>/Users/<user>/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs</string>
-    <string>--beads-dir</string>
-    <string>/path/to/project</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <false/>
-  <key>StandardOutPath</key>
-  <string>/tmp/apra-fleet-supervisor.log</string>
-  <key>StandardErrorPath</key>
-  <string>/tmp/apra-fleet-supervisor.log</string>
-</dict>
-</plist>
-```
-`RunAtLoad` starts it at login; `KeepAlive` is deliberately `false` -- the
-supervisor already runs indefinitely on its own (see section 0), so it does
-not need launchd to respawn it on exit (an explicit `POST /api/shutdown`
-should stay stopped, not bounce back up). launchd runs with a minimal PATH
-(`/usr/bin:/bin:/usr/sbin:/sbin`), so a bare `node` command will not resolve
-if node is installed via Homebrew or a version manager. Use the real path to
-`node` on your system (`which node`) if it differs from `/usr/local/bin/node`.
-
-Register (load) and start now:
+Register (and start now) on the machine that runs the supervisor:
 ```bash
-launchctl load ~/Library/LaunchAgents/com.apra-fleet.supervisor.plist
-launchctl start com.apra-fleet.supervisor
+apra-fleet install --supervisor-autostart --beads-dir /path/to/project [--supervisor-port 8790]
 ```
-De-register (stop and unload, so it no longer starts at login):
+`--beads-dir` is required with the flag and must be the project folder (or its
+`.beads` directory) of an existing beads project; `--supervisor-port` defaults
+to 8787 and must differ for every registered project. It needs Node.js 22.16+
+and `bd` on PATH and records both paths; if one is removed later (for example
+by a Node version manager), the supervisor does not start, its log and
+`apra-fleet status` say so, and the same command records the new paths. When
+this version is already installed the command only registers: no server,
+other supervisor or sprint is stopped (this project's own supervisor is
+restarted when its registration changed). The installer waits until the registered
+supervisor itself answers `GET /api/health` and prints a `Supervisor:` line naming the project, instance and port. It fails loudly (non-
+zero exit and the reason) when the OS has no usable service manager, for
+example no systemd user session in a container: start the supervisor by hand
+there. On macOS with nobody logged in at the screen, launchd loads it at the
+next login and the installer starts it directly now.
+
+Resolve the command per the target member's own OS (`agent.os`); do not assume
+the orchestrator's shell, some members run PowerShell. After registering, run
+the smoke test from section 0 above (`GET /api/sprints`, `GET /api/members`)
+against the port to confirm it is serving.
+
+List what is registered (project, instance, port, health):
 ```bash
-launchctl stop com.apra-fleet.supervisor
-launchctl unload ~/Library/LaunchAgents/com.apra-fleet.supervisor.plist
+apra-fleet status
 ```
 
-### Linux (systemd --user unit)
-
-Create `~/.config/systemd/user/apra-fleet-supervisor.service`:
-```ini
-[Unit]
-Description=Apra Fleet supervisor
-
-[Service]
-ExecStart=/usr/bin/node /home/<user>/.apra-fleet/workflows/fleet-sprint/bin/serve.mjs --beads-dir /path/to/project
-Restart=no
-KillMode=process
-WorkingDirectory=/path/to/project
-
-[Install]
-WantedBy=default.target
-```
-`Restart=no` matches the launchd `KeepAlive=false` choice above: the
-supervisor is already self-persistent (section 0), and an explicit `POST
-/api/shutdown` should stay stopped rather than being auto-respawned by the
-unit. Use the real path to `node` on the target member (`which node`) if it
-differs from `/usr/bin/node`.
-`KillMode=process` makes systemd end only the supervisor on a stop or restart;
-without it systemd ends every process of the unit, running sprints included.
-A unit without that line: add it, then run `systemctl --user daemon-reload`
-before the next stop or restart. With the line, a stop leaves running sprints
-going: stop them first when everything should end.
-
-Register and start:
+De-register one project (the running supervisor keeps running; stop it with
+`POST /api/shutdown`):
 ```bash
-systemctl --user daemon-reload
-systemctl --user enable apra-fleet-supervisor.service
-systemctl --user start apra-fleet-supervisor.service
+apra-fleet uninstall --supervisor-autostart --beads-dir /path/to/project
 ```
-De-register (stop and disable, so it no longer starts at login/boot):
-```bash
-systemctl --user stop apra-fleet-supervisor.service
-systemctl --user disable apra-fleet-supervisor.service
-```
-A user unit only starts at login unless lingering is enabled for boot-time
-start with no login (`loginctl enable-linger <username>`).
+A full `apra-fleet uninstall` stops and removes every registered supervisor;
+its running sprints are not stopped. A project
+with no registration exits 0 and says so.
+
+The unit does not respawn the supervisor on exit and a stop ends only the
+supervisor, never its running sprints. On Linux a user unit starts at login
+unless lingering is enabled for boot-time start with no login
+(`loginctl enable-linger <username>`).
+
+Removing an older hand-made registration (a task, service, LaunchAgent or
+unit written from an earlier version of this guide): delete it with the
+tool that created it (`schtasks /Delete /TN <name> /F`, `nssm remove <name>
+confirm`, `launchctl unload <plist>` then delete the plist, or `systemctl
+--user disable --now <unit>` then delete the unit file), then register again
+with the installer so the name and port are not used twice.
 
 ## 1. Before you launch a sprint
 

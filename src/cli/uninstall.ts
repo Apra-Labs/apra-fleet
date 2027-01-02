@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { registerCommand, shutdownCommand, parseSupervisorAutostartFlags, uninstallSupervisorAutostart, SUPERVISOR_AUTOSTART_FLAG, BEADS_DIR_FLAG } from './supervisor-autostart.js';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, execSync, spawn } from 'node:child_process';
@@ -9,11 +10,15 @@ import { planEnv, windowsCommand } from '../os/windows-command.js';
 import type { LlmProvider } from '../types.js';
 import { agentInstallRecordPath, isApraFleetRunning, loadAgentAssets } from './install.js';
 import { installedAgentRelPath } from './agent-transform.js';
+import { readSupervisorRegistry } from '../services/service-manager/supervisor-registry.js';
+import { holdUninstallMarker } from '../services/stopped-marker.js';
 import { getServiceManager } from '../services/service-manager/index.js';
 import { clearKbRulesNotes } from '../services/knowledge/kb-rules-notice.js';
 import {
   SUPERVISOR_WINDOWS_TASK_NAME,
   cleanupSupervisorService,
+  stopOwnedSupervisors,
+  runningInstalledSupervisors,
   type SupervisorCleanupResult,
   type SupervisorRegistration,
 } from '../services/supervisor-service-cleanup.js';
@@ -35,7 +40,7 @@ import {
   PROVIDER_STANDARD_MODELS,
   ProviderInstallConfig
 } from './config.js';
-import { getRunningApraFleetProcesses, type RunningApraFleetProcess } from './install-guard.js';
+import { fleetCommand, getRunningApraFleetProcesses, type RunningApraFleetProcess } from './install-guard.js';
 import { removeRecordedUserPath } from './user-path.js';
 import { BUILTIN_WORKFLOW_NAMES } from './workflow-assets.js';
 import { RETIRED_WORKFLOW, removeRetiredPrAgents, removeRetiredPrWorkflow } from './retired-pr-reviewer.js';
@@ -689,7 +694,11 @@ Options:
                       leaving any user-authored workflows/<name>/ directories in place.
   --dry-run          Preview the uninstall process without modifying anything.
   --force            Automatically stop the running server before uninstalling.
-  --yes              Bypass confirmation prompt.`);
+  --yes              Bypass confirmation prompt.
+  --supervisor-autostart --beads-dir <dir>
+                     Remove only the supervisor auto-start registration of that project (the running
+                     supervisor keeps running; stop it with POST /api/shutdown). Nothing else is
+                     uninstalled. A full uninstall stops and removes every registered supervisor.`);
     process.exit(0);
     return;
   }
@@ -728,14 +737,34 @@ Options:
   const skillMode = skill as SkillMode;
 
   // Reject unknown flags before any prompting
-  const knownFlagPrefixes = ['--llm=', '--skill='];
-  const knownFlagExact = new Set(['--llm', '--skill', '--dry-run', '--force', '--yes', '--help', '-h']);
+  const knownFlagPrefixes = ['--llm=', '--skill=', `${BEADS_DIR_FLAG}=`];
+  const knownFlagExact = new Set(['--llm', '--skill', '--dry-run', '--force', '--yes', '--help', '-h', SUPERVISOR_AUTOSTART_FLAG, BEADS_DIR_FLAG]);
   for (const a of args) {
     if (knownFlagExact.has(a)) continue;
     if (knownFlagPrefixes.some(p => a.startsWith(p))) continue;
     if (!a.startsWith('-')) continue; // positional value (e.g. provider name after --llm)
-    console.error(`Error: Unknown option "${a}". Run 'apra-fleet uninstall --help' for usage.`);
+    console.error(`Error: Unknown option "${a}". For usage, run: ${fleetCommand(['uninstall', '--help'])}`);
     process.exit(1);
+  }
+
+  // De-register one project's supervisor auto-start only: nothing else is touched.
+  const autostartParsed = parseSupervisorAutostartFlags(args, 'uninstall', false);
+  if ('error' in autostartParsed) {
+    console.error(`Error: ${autostartParsed.error}`);
+    process.exitCode = 1;
+    return;
+  }
+  if (autostartParsed.flags.enabled) {
+    if (llm !== undefined || skillValues.length > 0 || force) {
+      console.error(`Error: ${SUPERVISOR_AUTOSTART_FLAG} removes one supervisor registration only; it cannot be combined with --llm, --skill or --force. Nothing was done.`);
+      process.exitCode = 1;
+      return;
+    }
+    const outcome = await uninstallSupervisorAutostart(autostartParsed.flags, { dryRun });
+    for (const l of outcome.out) console.log(l);
+    for (const l of outcome.err) console.error(l);
+    process.exitCode = outcome.exitCode;
+    return;
   }
 
   console.log(`\nUninstalling Apra Fleet ${serverVersion}...${dryRun ? ' (DRY RUN)' : ''}\n`);
@@ -746,7 +775,7 @@ Options:
   // (1) Refuse while the server runs, unless --force.
   const serverRunning = isApraFleetRunning();
   if (serverRunning && !force) {
-    console.error('Error: apra-fleet server is currently running.\n\n  Run with --force to stop it automatically:\n    apra-fleet uninstall --force\n');
+    console.error(`Error: apra-fleet server is currently running.\n\n  Run with --force to stop it automatically:\n    ${fleetCommand(['uninstall', '--force'])}\n`);
     process.exit(1);
     return;
   }
@@ -777,13 +806,28 @@ Options:
     }
   }
 
-  // (3) --force server stop.
+  // (3) Full uninstall: the mark comes first, so that no supervisor or sprint
+  // starts the server again while it is being removed; the next install clears
+  // it. Then the registered supervisors, which use the server, then the server.
+  // An end before the first removal takes it back.
+  const installed = serverRunning || recordedProviders.length > 0 || fs.existsSync(BIN_DIR) || fs.existsSync(WORKFLOWS_DIR);
+  const mark = isFullUninstall && !dryRun && installed ? holdUninstallMarker(fleetCommand(['status'])) : null;
+  const stoppedSupervisors = isFullUninstall && !dryRun ? await stopOwnedSupervisors() : [];
+  // A refusal below leaves everything installed: take the mark back and say what was stopped.
+  const undoStop = (): void => {
+    mark?.release();
+    if (serverRunning) console.error(`  The apra-fleet server was stopped above; bring it back with: ${fleetCommand(['start'])}`);
+    for (const s of stoppedSupervisors) console.error(`  The supervisor for ${s.beadsDir} was stopped above; start it again with: ${registerCommand(s.beadsDir)}`);
+  };
+
+  // --force server stop.
   if (serverRunning) {
     if (dryRun) {
       console.log('  Note: apra-fleet server is currently running (would be stopped by --force).');
     } else {
-      try { await svcMgr.stop(); } catch {}
-      console.log('  Stopped running server.');
+      let left = false;
+      try { left = (await svcMgr.stop()) === false; } catch {}
+      if (!left) console.log('  Stopped running server.');
     }
   }
 
@@ -813,11 +857,12 @@ Options:
       if (others.length > 0) {
         console.error(`\nError E-UNINSTALL-EXE-IN-USE: ${exe} is also run by another process (pid ${others.join(', pid ')}), so it cannot be removed.`);
         console.error('  Nothing was uninstalled: no service, workflow, skill, hook or setting was touched.');
-        if (serverRunning) console.error('  The apra-fleet server was stopped above; bring it back with: apra-fleet start');
+        undoStop();
         console.error('  The likely holder is an apra-fleet server or fleet-sprint supervisor started from that exe. Stop it, then re-run the uninstall:');
         console.error(`    - by pid:         taskkill /PID ${others.join(' /PID ')}`);
         console.error('    - the supervisor: stop its sprints, then POST /api/shutdown on its port (Content-Type application/json, body {}),');
         console.error(`                      and if it runs as the ${SUPERVISOR_WINDOWS_TASK_NAME} scheduled task: schtasks /End /TN ${SUPERVISOR_WINDOWS_TASK_NAME}`);
+        console.error(`                      (one registered per project runs as ${SUPERVISOR_WINDOWS_TASK_NAME}-<id>; to list them with their ports: ${fleetCommand(['status'])})`);
         process.exit(1);
         return;
       }
@@ -834,11 +879,12 @@ Options:
       if (locked) {
         console.error(`\nError: ${exe} is in use by another process (${locked.code ?? 'locked'}), so it cannot be removed.`);
         console.error('  Nothing was uninstalled: no service, workflow, skill, hook or setting was touched.');
-        if (serverRunning) console.error('  The apra-fleet server was stopped above; bring it back with: apra-fleet start');
+        undoStop();
         console.error('  The likely holder is a running apra-fleet server or fleet-sprint supervisor started from that exe. Stop it, then re-run the uninstall:');
         console.error(`    - the server:     & '${exe.replace(/'/g, "''")}' stop`);
         console.error('    - the supervisor: stop its sprints, then POST /api/shutdown on its port (Content-Type application/json, body {}),');
         console.error(`                      and if it runs as the ${SUPERVISOR_WINDOWS_TASK_NAME} scheduled task: schtasks /End /TN ${SUPERVISOR_WINDOWS_TASK_NAME}`);
+        console.error(`                      (one registered per project runs as ${SUPERVISOR_WINDOWS_TASK_NAME}-<id>; to list them with their ports: ${fleetCommand(['status'])})`);
         process.exit(1);
         return;
       }
@@ -848,6 +894,7 @@ Options:
   // (4) Remove the service unit (idempotent -- tolerates "not installed"),
   // only on a full uninstall: a partial one leaves the service registered.
   if (!dryRun && isFullUninstall) {
+    await mark?.keep();
     try { await svcMgr.unregister(); } catch {}
   }
 
@@ -953,6 +1000,7 @@ Options:
 
   // Workflow subsystem removal (Phase 3 - Task 8): shared ~/.apra-fleet assets,
   // not tied to any specific --llm target.
+  let stillRunning: { pid: number; port: number }[] = [];
   let supervisorCleanup: SupervisorCleanupResult = { removed: [], kept: [], failed: [] };
   let keptUserWorkflows: string[] = [];
   if (skillMode === 'all' || skillMode === 'workflows') {
@@ -961,7 +1009,15 @@ Options:
     // tree is deleted -- and unconditionally here, not inside
     // cleanupWorkflows(), which returns early when the tree is already gone
     // (a re-run after an uninstall that left the unit behind).
+    if (!dryRun && !isFullUninstall) await stopOwnedSupervisors(); // a full one did it above
+    const registeredPorts = dryRun ? readSupervisorRegistry().map(r => r.port) : [];
     supervisorCleanup = cleanupSupervisorService(dryRun);
+    // One that is not registered any more (or was started by hand) is not ours to stop.
+    try {
+      stillRunning = runningInstalledSupervisors().filter(s => !registeredPorts.includes(s.port));
+    } catch (err) {
+      console.warn(`  WARNING: could not check for a supervisor that still runs: ${(err as Error).message.split('\n')[0]}`);
+    }
     if (supervisorCleanup.removed.length > 0 || supervisorCleanup.failed.length > 0) anythingRemoved = true;
     // A full uninstall reports foreign registrations in its Kept section
     // below; a partial one reports them here.
@@ -1095,6 +1151,11 @@ Options:
     console.log('  Please review your provider settings files if you suspect residual config.');
   } else {
     console.log('\nNothing to remove — no apra-fleet installation found for the specified scope.');
+  }
+
+  for (const s of stillRunning) {
+    console.log(`\nA fleet-sprint supervisor of this install ${dryRun ? 'is running and would keep running' : 'is still running'}: pid ${s.pid}, port ${s.port}.`);
+    console.log(`  Its files ${dryRun ? 'would be' : 'are'} removed, so stop it once its sprints are done: ${shutdownCommand(s.port)}`);
   }
 
   if (deferredDelete) {
