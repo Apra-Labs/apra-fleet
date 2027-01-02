@@ -62,6 +62,32 @@ function githubRepoOf(entry: string): string | undefined {
   return /^([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(path ?? '')?.[1];
 }
 
+/**
+ * What a repository list asks the GitHub App for. The App takes owner/name
+ * only, while a member's git_repos may hold full addresses (the form other
+ * parts of fleet need) and repositories of other hosts:
+ * - a github.com address becomes owner/name, and one repository listed in both
+ *   forms is asked for once;
+ * - an address on another host is left out and reported in `otherHosts`
+ *   (without user name or token);
+ * - anything else is passed on unchanged, so mintGitToken still refuses it.
+ */
+function appRepositories(entries: string[]): { repos: string[]; otherHosts: string[] } {
+  const repos = new Map<string, string>();
+  const otherHosts: string[] = [];
+  for (const entry of entries) {
+    const repo = githubRepoOf(entry);
+    const address = repo === undefined ? normaliseRepositoryRemote(entry) : undefined;
+    if (address !== undefined && detectVcsProviderFromRemoteUrl(entry) !== 'github') {
+      otherHosts.push(address);
+      continue;
+    }
+    const value = repo ?? entry;
+    if (!repos.has(value.toLowerCase())) repos.set(value.toLowerCase(), value);
+  }
+  return { repos: [...repos.values()], otherHosts };
+}
+
 /** The gh login step of a deploy; returns the ghCliAuth metadata value. */
 async function maybeGhLogin(
   agent: Agent,
@@ -102,8 +128,13 @@ async function deployAppToken(
   const accessLevel = creds.git_access ?? agent.gitAccess;
   if (!accessLevel) return { success: false, message: 'No git_access level specified and none on agent config.' };
 
-  const repos = creds.repos ?? agent.gitRepos;
-  if (!repos?.length) return { success: false, message: 'No repos specified and none on agent config.' };
+  const listed = creds.repos ?? agent.gitRepos;
+  if (!listed?.length) return { success: false, message: 'No repos specified and none on agent config.' };
+  const { repos, otherHosts } = appRepositories(listed);
+  // Never mint with an empty list: GitHub would grant every repository of the installation.
+  if (repos.length === 0) {
+    return { success: false, message: `None of the listed repositories is on ${HOST} (${otherHosts.join(', ')}). Pass repos, or add the GitHub repository to the member's git_repos.` };
+  }
 
   let privateKey: string;
   try {
@@ -132,7 +163,8 @@ async function deployAppToken(
 
   return {
     success: true,
-    message: `GitHub App credentials deployed (expires ${expiresAt})`,
+    message: `GitHub App credentials deployed (expires ${expiresAt})`
+      + (otherHosts.length > 0 ? `; not on ${HOST}, so not covered by this sign-in: ${otherHosts.join(', ')}` : ''),
     metadata: {
       mode: 'github-app',
       access: accessLevel,
