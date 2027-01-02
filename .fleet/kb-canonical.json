@@ -22,11 +22,11 @@
         "packages/apra-fleet-se/fleet-sprint/phases/review.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T12:30:00.000Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/dispatch-role.mjs": "0ec65ff65560e294bd48e6a1eef739d18534b208",
         "packages/apra-fleet-se/fleet-sprint/phases/review.mjs": "f2aeaab07bf57c30128ee356a2519f6c3a121cd1",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "c6395d9aa9c1bb7cc54ae5e486c648c047ae0f53",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "8e2d5ed1351853fde581f61a07592bbfc51a601f",
         "packages/apra-fleet-se/fleet-sprint/tier-policy.mjs": "bfbf057ea1b0808a8ce0242e3b34d41c221af371"
       }
     },
@@ -59,7 +59,7 @@
       "id": "0e9ea9d8-558d-4f95-b92c-ca97187a6b1d",
       "type": "knowledge",
       "title": "credentials.json is re-read on every lookup, so a running server sees a new live record at once",
-      "summary": "loadCredentialFile in src/services/credential-store.ts reads and parses credentials.json on every call, with no in-memory cache. A live or static secret registered by the secret CLI is therefore seen by an already running fleet server (orchestrator or member install) on its next lookup, with no restart. A live secret's minted token is still cached in memory (live-secret-cache.ts) until it nears expiry or the live secret is re-registered.",
+      "summary": "loadCredentialFile in src/services/credential-store.ts reads and parses credentials.json on every call, with no in-memory cache. A live or static secret registered by the secret CLI is therefore seen by an already running fleet server (orchestrator or member install) on its next lookup, with no restart. A live secret's minted token is still cached in process memory (live-secret-cache.ts) until it reaches its refresh point before expiry, a server rejects it (a KB HTTP 401 in knowledge/http-provider.ts, or a rejection reported through provision-auth-kinds.ts), the live secret is re-registered, or the server restarts.",
       "symbols": [
         "loadCredentialFile",
         "lookupLiveSecret",
@@ -67,13 +67,17 @@
       ],
       "source_files": [
         "src/services/credential-store.ts",
-        "src/services/live-secret-cache.ts"
+        "src/services/live-secret-cache.ts",
+        "src/services/knowledge/http-provider.ts",
+        "src/services/provision-auth-kinds.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T14:00:00.000Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
         "src/services/credential-store.ts": "44d1a85800c85fefc4c97f7f03b793d4d06a8701",
-        "src/services/live-secret-cache.ts": "536a2cc27d288b6264d7e18707860617109a3196"
+        "src/services/knowledge/http-provider.ts": "b8671a8a2f16238df9b162d870b127525cb43bab",
+        "src/services/live-secret-cache.ts": "536a2cc27d288b6264d7e18707860617109a3196",
+        "src/services/provision-auth-kinds.ts": "dd4d3221406bc1538c06295f536de09bb04622f0"
       }
     },
     {
@@ -119,6 +123,29 @@
         "memory-contract/v1/tests/roundtrip-harness.mjs": "894b9a366d3156347ba1f3afa39a2e5a2b7341fe",
         "src/services/tool-registry.ts": "90d3a697afafa9c88d17c3dd88c9079480784258",
         "src/tools/code-intelligence-readiness.ts": "b4b2573a0eee40645b0c09a59f377858a1d76799"
+      }
+    },
+    {
+      "id": "211ab4c4-8976-4c65-8378-0a84da6021a0",
+      "type": "knowledge",
+      "title": "fleet-sprint memberCall throws on an isError tool result; a raw MCP callTool resolves it",
+      "summary": "createMemberCall (member-call.mjs) throws MemberCallError for an isError tool result: E-TOOL for a local member (unwrapToolResult), for a remote apra-fleet call the remote's own error code, else E-REMOTE. Engine code that calls a tool through memberCall handles failure in a catch, not by checking result.isError; a raw MCP client callTool resolves such results instead (kb.mjs isToolError handles both). Example: a malformed bible makes kb_import throw, which reaches the catch around kb_import in createKbPrimingClient and becomes a non-fatal '[kb-prime] kb_import skipped' sprint warning.",
+      "symbols": [
+        "createMemberCall",
+        "createKbPrimingClient",
+        "kbImport"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/fleet-sprint/member-call.mjs",
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs",
+        "src/tools/kb-import.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-02T05:32:34.000Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/kb.mjs": "8ce5ca5fb986335ef40c6df3729243903d7786f3",
+        "packages/apra-fleet-se/fleet-sprint/member-call.mjs": "d7834ed2bf0a80bd9c649c66f34e014ab2e2eac4",
+        "src/tools/kb-import.ts": "ea4858060b85621ef8d18eb7fb31c34d678a73a7"
       }
     },
     {
@@ -242,9 +269,9 @@
         "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "1852e3762f2cd9e3fd335f860a92f388621c816f",
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "92bf590bd7868b077b838d645271d042b5fcd206",
         "packages/apra-fleet-se/fleet-sprint/dolt-sync.mjs": "c160b1e4ddc8eac909d67a2487be905035837ea6",
         "packages/apra-fleet-se/fleet-sprint/vcs-providers/dolt.mjs": "06217cba40ec697cc5b32d724e4dd1a955e78c2d",
         "packages/apra-fleet-se/test/fixtures/dolt-prune-flatten/prune-flatten-conflict.txt": "a1aac5765342b30ba84702799b45a208e3a50dd2"
@@ -312,10 +339,10 @@
         "src/cli/install.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
         "src/cli/config.ts": "dae0919cff28feca786425cc56becfa5000789fe",
-        "src/cli/install.ts": "9ddf3651b46a750d67f39dbcd3db188b77c55758",
+        "src/cli/install.ts": "95fa24204f45cb45632c92272e70e6d49849b2e0",
         "src/services/claude-local-scope-mcp.ts": "66b787a7f6de73420a69805ce699dfc321a113cb"
       }
     },
@@ -379,9 +406,9 @@
         "src/cli/fleet-se-guard.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
-        "src/cli/fleet-se-guard.ts": "dea71ba85086446526ea3e445faf48896d64eab3",
+        "src/cli/fleet-se-guard.ts": "081075689713758fe1e7fb04c29de53196065cc8",
         "src/cli/workflow.ts": "428f36a14ce7f65a6e2318541b574126fe4e6a2f"
       }
     },
@@ -401,9 +428,9 @@
         "src/cli/start.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
-        "src/cli/start.ts": "b95d97e3e144ec438d22d3cd7cb778bb526506b5",
+        "src/cli/start.ts": "f3b81b3ca441e3ff8292bb586ad936e05b565d4f",
         "src/paths.ts": "22c1060d37bb5c049119129dd2d5fec59f7aa0fb"
       }
     },
@@ -443,10 +470,10 @@
         "packages/apra-fleet-se/fleet-sprint/phases/final-review.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs": "79e4a6ef4e8a3509d5475d011d611e2a7ae77129",
-        "packages/apra-fleet-se/fleet-sprint/phases/final-review.mjs": "5384a926b49fb422ca83a2940d0ab7052d1ea037"
+        "packages/apra-fleet-se/fleet-sprint/phases/final-review.mjs": "f20fe1a17d49f37fb8723801437287f5bb42656d"
       }
     },
     {
@@ -463,10 +490,10 @@
         "src/cli/install.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
         "src/cli/beads-install.ts": "cf82c499baac213b8a8f2df4431dc751ea64038c",
-        "src/cli/install.ts": "9ddf3651b46a750d67f39dbcd3db188b77c55758"
+        "src/cli/install.ts": "95fa24204f45cb45632c92272e70e6d49849b2e0"
       }
     },
     {
@@ -600,12 +627,40 @@
         "packages/apra-fleet-se/test/dispatch-safety-guard.test.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T12:30:00.000Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/beads-children.mjs": "9012008d8fc08a4657eab2af7953651749ae9b87",
         "packages/apra-fleet-se/fleet-sprint/explicit-id-create-guard.mjs": "2f23987c7b2c75f47feff528258ba0a2a8455ced",
-        "packages/apra-fleet-se/fleet-sprint/guarded-modules.mjs": "f38bd5cc997ca345880ea6790448c7e8cf7af662",
+        "packages/apra-fleet-se/fleet-sprint/guarded-modules.mjs": "3f46124eef272e7fdc30f07c3a6ff4d0efaf5711",
         "packages/apra-fleet-se/test/dispatch-safety-guard.test.mjs": "0e37000d47e31692b1ccebea94ea4f551b27cbd3"
+      }
+    },
+    {
+      "id": "89feaf8b-70f4-4832-b972-40324929d827",
+      "type": "knowledge",
+      "title": "Member command output over 10 MB is truncated: read large member files with fileSize + readFilePart",
+      "summary": "A member command's stdout beyond 10 MB (MAX_OUTPUT_BYTES in src/services/strategy.ts and src/services/ssh.ts) is spilled to a temp file on the server, and the stdout returned starts with an '[OUTPUT TRUNCATED -- full stdout saved to ...]' line, so a large file printed by one command (e.g. the SE readFile primitive) never parses. Read it in byte ranges with the SE primitives fileSize and readFilePart (base64) and check each decoded part's length, as readInParts in beads-flatten-recovery.mjs does (FLATTEN_EXPORT_PART_BYTES, 3 MiB per part).",
+      "symbols": [
+        "readInParts",
+        "readFilePart",
+        "fileSize",
+        "FLATTEN_EXPORT_PART_BYTES"
+      ],
+      "source_files": [
+        "src/services/strategy.ts",
+        "src/services/ssh.ts",
+        "packages/apra-fleet-se/fleet-sprint/se-posix.mjs",
+        "packages/apra-fleet-se/fleet-sprint/se-windows.mjs",
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-02T05:32:34.000Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/fleet-sprint/beads-flatten-recovery.mjs": "92bf590bd7868b077b838d645271d042b5fcd206",
+        "packages/apra-fleet-se/fleet-sprint/se-posix.mjs": "9bee00508ebb0b86778d8447704470fbc9f7d4d0",
+        "packages/apra-fleet-se/fleet-sprint/se-windows.mjs": "9d4973cae1182de82ddf7c86a0d855341ef77f0f",
+        "src/services/ssh.ts": "4a1a2711f4ae33ae54abb905b3dacf8215c3cb92",
+        "src/services/strategy.ts": "c685a66f2a99e69d5c37b6715b91304c8d1b494e"
       }
     },
     {
@@ -773,9 +828,9 @@
         "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T12:30:00.000Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "c6395d9aa9c1bb7cc54ae5e486c648c047ae0f53",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "8e2d5ed1351853fde581f61a07592bbfc51a601f",
         "packages/apra-fleet-se/test/execution-role-dispatch-pins.test.mjs": "0861808b2aea6f6914664067143931c201f20b27",
         "packages/apra-fleet-se/test/planning-role-dispatch-pins.test.mjs": "bab83076d89bffa20172582c79acb2710b2db477"
       }
@@ -831,6 +886,23 @@
       }
     },
     {
+      "id": "d2e4c003-e9b2-4bef-af88-13f3568ba506",
+      "type": "learning",
+      "title": "A failed child_process spawn needs an 'error' listener before the pid check",
+      "summary": "When a program cannot be started, Node's spawn() returns a child without a pid and emits 'error' later. Throwing on the missing pid without first attaching an 'error' listener lets that later event end the whole supervisor process.",
+      "symbols": [
+        "createSpawner"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/src/supervisor/spawner.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-02T05:32:34.000Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/src/supervisor/spawner.mjs": "4acc9bf12701d42816c349c8e784f32f60e0ab89"
+      }
+    },
+    {
       "id": "dd912ec8-958c-49d0-9926-636ee3a17f95",
       "type": "knowledge",
       "title": "Only the doer and harvester dispatches push code (pushCode:true); every other role is read-side",
@@ -874,11 +946,37 @@
         "packages/apra-fleet-se/fleet-sprint/phases/final-review.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T12:30:00.000Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/phases/deploy.mjs": "298a3568f2d7abe37ac8fa1f9c24b2b5758cbae8",
-        "packages/apra-fleet-se/fleet-sprint/phases/final-review.mjs": "5384a926b49fb422ca83a2940d0ab7052d1ea037",
-        "packages/apra-fleet-se/fleet-sprint/runner.js": "c6395d9aa9c1bb7cc54ae5e486c648c047ae0f53"
+        "packages/apra-fleet-se/fleet-sprint/phases/final-review.mjs": "f20fe1a17d49f37fb8723801437287f5bb42656d",
+        "packages/apra-fleet-se/fleet-sprint/runner.js": "8e2d5ed1351853fde581f61a07592bbfc51a601f"
+      }
+    },
+    {
+      "id": "e1426156-f372-4165-9752-1154f3724b56",
+      "type": "knowledge",
+      "title": "Supervisor start-up: the watchdog's first pass runs before reconcile()",
+      "summary": "In bin/serve.mjs, supervisor.start() starts every seam (src/supervisor/server.mjs), and the watchdog's start() classifies every reserved sprint at once (classifyAll), releasing dead ones. reconciler.reconcile() runs only later, inside readopter.readopt(), so a sprint that died while no supervisor ran is normally handled by the watchdog's first pass, not by reconcile()'s restart path. Change restart-time handling of dead sprints in the watchdog, not only in reconcile.mjs.",
+      "symbols": [
+        "createWatchdog",
+        "createReconciler"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/bin/serve.mjs",
+        "packages/apra-fleet-se/src/supervisor/server.mjs",
+        "packages/apra-fleet-se/src/supervisor/watchdog.mjs",
+        "packages/apra-fleet-se/src/supervisor/readopt.mjs",
+        "packages/apra-fleet-se/src/supervisor/reconcile.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-02T05:32:34.000Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/bin/serve.mjs": "26ffc1dbbecfec3327df0212d9ecd4908ffe34b0",
+        "packages/apra-fleet-se/src/supervisor/readopt.mjs": "7ab7fa48268df4f92b35904190b1cbbb49024ce0",
+        "packages/apra-fleet-se/src/supervisor/reconcile.mjs": "7de248bd587351848f353196aa1c087cf503c192",
+        "packages/apra-fleet-se/src/supervisor/server.mjs": "21d819e77aa664583a6725d6dccf554ce56bb0f0",
+        "packages/apra-fleet-se/src/supervisor/watchdog.mjs": "d35896d2b3e2d5dfa08e77887a588e2ec64395df"
       }
     },
     {
@@ -918,12 +1016,33 @@
         "scripts/test-sandbox.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T14:00:00.000Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
         "scripts/test-sandbox.mjs": "2cd361cebdc558e4125c58c88c7d07f4d0ba7d81",
-        "src/cli/install-guard.ts": "1c13cead6360778911947b3215882f0c79d5b126",
-        "src/cli/install.ts": "9ddf3651b46a750d67f39dbcd3db188b77c55758",
-        "tests/install-member.test.ts": "580a236fcca61617a7008093e7977a28dc56a280"
+        "src/cli/install-guard.ts": "68a962fffbd69ec683cac8ca863761c073a09ff3",
+        "src/cli/install.ts": "95fa24204f45cb45632c92272e70e6d49849b2e0",
+        "tests/install-member.test.ts": "d21bc54a29c0be486d7ac0ba8d6fb7d2904ef6fb"
+      }
+    },
+    {
+      "id": "e47d1798-2248-48cd-9f0a-4ef41665aab4",
+      "type": "learning",
+      "title": "Record one new mock-sprint scenario: --test-name-pattern before the file",
+      "summary": "Each mock-sprint scenario has its own bd fixture (test/fixtures/bd-recordings/<key>.jsonl, bd-replay.mjs), and record mode rewrites the fixture of every scenario it runs. To record only a new scenario, from packages/apra-fleet-se run: node scripts/run-tests.mjs record --test-name-pattern=\"<test name>\" test/<file>.test.mjs. The option must come before the file: node --test ignores a --test-name-pattern given after a file path and records every scenario in the file. Always name the file too: extra args replace run-tests.mjs's default file list, so a pattern alone leaves node --test to its own default file discovery.",
+      "symbols": [
+        "runDevelopLoopScenario"
+      ],
+      "source_files": [
+        "packages/apra-fleet-se/scripts/run-tests.mjs",
+        "packages/apra-fleet-se/test/helpers/bd-replay.mjs",
+        "packages/apra-fleet-se/test/helpers/mock-sprint-harness.mjs"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-02T05:32:34.000Z",
+      "source_file_hashes": {
+        "packages/apra-fleet-se/scripts/run-tests.mjs": "36550030a0057e43863be59ad5937d5aa22a9aab",
+        "packages/apra-fleet-se/test/helpers/bd-replay.mjs": "17b0edf03ed23227dc9bc361f663c0d6c6a03d69",
+        "packages/apra-fleet-se/test/helpers/mock-sprint-harness.mjs": "0506f94c265efc7954272095751ae6b19d3b35f2"
       }
     },
     {
@@ -941,10 +1060,10 @@
         "src/os/windows-gitbash.ts"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2026-12-29T16:40:31.859Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
         "src/os/windows-gitbash.ts": "3e8333c1048e4ccd51939ddf47547f118b6744c6",
-        "src/services/member-fleet-install.ts": "83fc44ec586cc8cd445104afdf11da3421e9fded"
+        "src/services/member-fleet-install.ts": "9ef99a00a6195ee68c1abd7d88ff4255fefbcb31"
       }
     },
     {
@@ -968,6 +1087,31 @@
       "source_file_hashes": {
         "packages/apra-fleet-se/fleet-sprint/beads-scope.mjs": "79e4a6ef4e8a3509d5475d011d611e2a7ae77129",
         "packages/apra-fleet-se/fleet-sprint/worklists.mjs": "d139c75d8543f316ffdeb05d53d38372f18ce4bf"
+      }
+    },
+    {
+      "id": "f3385c77-ccab-4edd-8319-916b43d2cf2e",
+      "type": "knowledge",
+      "title": "Member replace-full finds a per-project supervisor service only by its port marker",
+      "summary": "Member replace-full knows only the port a supervisor answers on, not its project folder. buildSupervisorStop (member-fleet-install.ts) checks the legacy fixed task/unit first, then finds a per-project Windows task ApraFleetSupervisor-<id> by the supervisorPortMarker(port) text in its Description, or a Linux unit apra-fleet-supervisor-<id>.service by a '# <marker>' line. supervisor-service.ts writes both, so a change to the unit or task definition must keep the marker. A service name read back from the member is used in the restart command only when isKnownSupervisorServiceName accepts it (parseSupervisorVia).",
+      "symbols": [
+        "supervisorPortMarker",
+        "isKnownSupervisorServiceName",
+        "parseSupervisorVia",
+        "buildSupervisorStop",
+        "findSupervisorRegistrations"
+      ],
+      "source_files": [
+        "src/services/service-manager/supervisor-names.ts",
+        "src/services/service-manager/supervisor-service.ts",
+        "src/services/member-fleet-install.ts"
+      ],
+      "confidence": "CONFIRMED",
+      "updated_at": "2027-01-02T05:32:34.000Z",
+      "source_file_hashes": {
+        "src/services/member-fleet-install.ts": "9ef99a00a6195ee68c1abd7d88ff4255fefbcb31",
+        "src/services/service-manager/supervisor-names.ts": "94f8430d48057af82b353ca41de7c59414244025",
+        "src/services/service-manager/supervisor-service.ts": "a58827c91fc4d18e62441fdaace38fe6815377ef"
       }
     },
     {
@@ -1018,7 +1162,7 @@
       "id": "f880d635-d311-4003-85ba-0fb5a72e08e1",
       "type": "knowledge",
       "title": "Tier escalation is recorded as tierEscalatedFrom/To metadata; metadata.model is never rewritten",
-      "summary": "tier-escalation.mjs redoes a reviewer-reopened or verify-failed bead at a higher tier, only under a policy with escalation on (never quality); a doer's first max_total_time timeout (phases/develop.mjs) also escalates the bead. For a reopen or verify failure the target is the next tier above the declared one that a doer serves, capped at tierOverrides.doerCeiling. It is written as metadata tierEscalatedFrom=<declared> (plus tierEscalatedTo when it is not the next tier); nothing clears that metadata, so a bead escalates once, also across later sprints. metadata.model keeps the planner tier: read the running tier with effectiveBeadTier, never metadata.model.",
+      "summary": "tier-escalation.mjs redoes a bead at a higher tier after a reviewer reopen (phases/review.mjs), a verify failure or a doer's first max_total_time timeout (both phases/develop.mjs), only under a policy with escalation on (never quality). For every reason the target is the next tier above the declared one that some doer serves (sprintState.doerServedTiers), capped at tierOverrides.doerCeiling. It is written as metadata tierEscalatedFrom=<declared> (plus tierEscalatedTo when it is not the next tier); nothing clears that metadata, so a bead escalates once, also across later sprints. metadata.model keeps the planner tier: read the running tier with effectiveBeadTier, never metadata.model.",
       "symbols": [
         "planEscalations",
         "beadWasEscalated",
@@ -1027,13 +1171,15 @@
       ],
       "source_files": [
         "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs",
-        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs"
+        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs",
+        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs"
       ],
       "confidence": "CONFIRMED",
-      "updated_at": "2027-01-01T14:00:00.000Z",
+      "updated_at": "2027-01-02T05:32:34.000Z",
       "source_file_hashes": {
-        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs": "4af2d2dd402b5a5d5f1070980c543a81fbcf94b5",
-        "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs": "c99eccc660e43790f5bd3290fe21657075ed8d09"
+        "packages/apra-fleet-se/fleet-sprint/phases/develop.mjs": "f2c87739342511d45aa0f04fd0175b65ac2d500f",
+        "packages/apra-fleet-se/fleet-sprint/phases/review.mjs": "f2aeaab07bf57c30128ee356a2519f6c3a121cd1",
+        "packages/apra-fleet-se/fleet-sprint/tier-escalation.mjs": "a7cc63fe13eb2b392d5141c2406caa34625b69cb"
       }
     },
     {
